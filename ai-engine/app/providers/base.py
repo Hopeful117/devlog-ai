@@ -15,6 +15,25 @@ class OutputAllowanceError(ValueError):
     """Raised when Core did not authorize a usable output allowance."""
 
 
+def reserve_provider_attempt(request: "Prompt", *, retry: bool = False) -> float | None:
+    budget = request.evaluation_budget
+    if budget is None:
+        return None
+    if retry:
+        return budget.reserve_provider_retry()
+    return budget.remaining_seconds()
+
+
+def record_provider_network_attempt(request: "Prompt") -> None:
+    if request.evaluation_budget is not None:
+        request.evaluation_budget.reserve_network_attempt()
+
+
+def mark_provider_output_unknown(request: "Prompt") -> None:
+    if request.evaluation_budget is not None:
+        request.evaluation_budget.mark_output_unknown()
+
+
 def effective_output_tokens(request: "Prompt", fallback: int) -> int:
     """Use Core's allowance for Story Context instead of a local fallback."""
     value = request.generation_parameters.get("maxOutputTokens")
@@ -43,8 +62,12 @@ def effective_output_tokens(request: "Prompt", fallback: int) -> int:
                 "outputParameterSource": "CORE_AUTHORIZED",
             },
         )
+        if request.evaluation_budget is not None:
+            return request.evaluation_budget.remaining_output_tokens(value)
         return value
     effective = value if isinstance(value, int) else fallback
+    if request.evaluation_budget is not None:
+        effective = request.evaluation_budget.remaining_output_tokens(effective)
     logger.info(
         "LLM output allowance resolved",
         extra={
@@ -115,6 +138,7 @@ class Prompt:
     content_digest: str
     generation_parameters: dict[str, Any] = field(default_factory=dict)
     model_identifier: str | None = None
+    evaluation_budget: Any | None = None
 
 
 class LlmProvider(Protocol):

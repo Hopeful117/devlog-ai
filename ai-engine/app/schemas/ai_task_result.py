@@ -109,6 +109,9 @@ class AiTaskResultRequest(ResultContractModel):
     investigation_provider_output_tokens: int | None = Field(
         default=None, alias="investigationProviderOutputTokens", ge=0
     )
+    evaluation_accounting: dict[str, Any] | None = Field(
+        default=None, alias="evaluationAccounting"
+    )
 
 
 class AiTaskResultAcknowledgement(ResultContractModel):

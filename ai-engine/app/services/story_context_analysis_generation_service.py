@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import asyncio
 import hashlib
 import json
 import logging
@@ -221,6 +222,10 @@ class StoryContextAnalysisGenerationService:
                 analysis_result=None if follow_up else output,
                 follow_up_result=output if follow_up else None,
                 interaction_traces=traces.traces,
+                evaluation_accounting=(
+                    traces.evaluation_accounting()
+                    if hasattr(traces, "evaluation_accounting") else None
+                ),
             ),
         )
 
@@ -269,16 +274,27 @@ class StoryContextAnalysisGenerationService:
                 elif isinstance(decision, InvestigationActionDecision):
                     action = decision.action
 
+                evaluation_budget = getattr(traces, "evaluation_budget", None)
+                if evaluation_budget is not None:
+                    evaluation_budget.reserve_operation()
                 action_accounting = self._action_payload(action, submission, traces)
                 self._clamp_action_limits(action_accounting, budget, results)
                 self._append_protocol_event(
                     protocol_events, "ACTION_DISPATCHED",
                     action_id=action.action_id, capability=action.kind,
                 )
-                response = await self._callback_client.execute_investigation_action(
-                    submission.ai_task_id, submission.correlation_id,
-                    action_accounting
-                )
+                if evaluation_budget is None:
+                    response = await self._callback_client.execute_investigation_action(
+                        submission.ai_task_id, submission.correlation_id,
+                        action_accounting
+                    )
+                else:
+                    remaining = evaluation_budget.remaining_seconds()
+                    async with asyncio.timeout(remaining):
+                        response = await self._callback_client.execute_investigation_action(
+                            submission.ai_task_id, submission.correlation_id,
+                            action_accounting
+                        )
                 action_result = response.get("result")
                 if not isinstance(action_result, dict):
                     raise _InvestigationTerminal("INVESTIGATION_RESULT_INVALID")
@@ -430,6 +446,10 @@ class StoryContextAnalysisGenerationService:
                 investigation_provider_elapsed_millis=sum(trace.duration_ms for trace in traces.traces),
                 investigation_provider_output_tokens=self._provider_output_tokens(traces),
                 interaction_traces=traces.traces,
+                evaluation_accounting=(
+                    traces.evaluation_accounting()
+                    if hasattr(traces, "evaluation_accounting") else None
+                ),
             ),
         )
 
@@ -552,10 +572,15 @@ class StoryContextAnalysisGenerationService:
         if not isinstance(limits, dict):
             return
         remaining = cls._remaining(budget, results)
+        capability_limits = (
+            {"resultLimit": 20, "maximumBytes": 64_000, "maximumTokens": 8_000}
+            if payload.get("kind") == "SEARCH_EVIDENCE"
+            else {"resultLimit": 1, "maximumBytes": 64_000, "maximumTokens": 8_000}
+        )
         for key in ("resultLimit", "maximumBytes", "maximumTokens"):
             value = limits.get(key)
             if isinstance(value, int) and remaining[key] >= 1:
-                limits[key] = min(value, remaining[key])
+                limits[key] = min(value, remaining[key], capability_limits[key])
 
     @staticmethod
     def _action_payload(action: object, submission, traces) -> dict[str, object]:
@@ -1168,6 +1193,10 @@ class StoryContextAnalysisGenerationService:
                 ),
                 investigation_provider_output_tokens=self._provider_output_tokens(traces) if traces else None,
                 interaction_traces=traces.traces if traces else [],
+                evaluation_accounting=(
+                    traces.evaluation_accounting()
+                    if traces is not None and hasattr(traces, "evaluation_accounting") else None
+                ),
             ),
         )
 

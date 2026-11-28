@@ -22,6 +22,8 @@ import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -118,5 +120,152 @@ class StoryContextAgentCallbackFacadeTest {
                 task.getInvestigationState().get("protocolTraceStatus"));
         org.junit.jupiter.api.Assertions.assertEquals(List.of(),
                 task.getInvestigationState().get("protocolEvents"));
+    }
+
+    @Test
+    void q1AccountingMustMatchPersistedInteractionTraceCount() {
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        UUID taskId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        Map<String, Object> budget = Map.of(
+                "maxModelTurns", 8, "maxProviderCalls", 8,
+                "maxToolOrActionOperations", 8, "maxReadBytesPerOperation", 64000,
+                "maxReadTokensPerOperation", 8000, "maxWallClockSeconds", 120,
+                "maxOutputTokensPerResponse", 32768);
+        AiTask task = new AiTask();
+        task.setId(taskId);
+        task.setCorrelationId(correlationId);
+        task.setStatus(AiTaskStatus.PROCESSING);
+        task.setContextSnapshot(new java.util.LinkedHashMap<>(Map.of(
+                "q1Evaluation", Map.of(
+                        "contract", "devlog-ai-q1-technical-budgets-v1",
+                        "technicalBudgets", budget))));
+        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        Map<String, Object> accounting = Map.ofEntries(
+                Map.entry("contract", "devlog-ai-q1-technical-budgets-v1"),
+                Map.entry("budget", budget),
+                Map.entry("modelTurns", 1), Map.entry("generations", 1),
+                Map.entry("providerCalls", 1), Map.entry("providerRetries", 0),
+                Map.entry("networkAttempts", 0), Map.entry("toolOrActionOperations", 0),
+                Map.entry("providerOutputTokens", 0),
+                Map.entry("providerOutputTokenMeasurement", "DETERMINISTIC_TEST_FIXTURE"),
+                Map.entry("providerIdentity", "q1-scripted"),
+                Map.entry("providerExecutionMode", "IN_PROCESS_TEST_DOUBLE"),
+                Map.entry("elapsedMillis", 10));
+        AiTaskResultRequest request = new AiTaskResultRequest(
+                correlationId, "job", AiTaskResultStatus.FAILED, Instant.now(), List.of(),
+                new AiTaskResultError("MODEL_ERROR", "bounded failure"),
+                null, null, null, null, List.of(), null, null, null, null, null, accounting);
+        StoryContextAgentCallbackFacade facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+
+        assertThrows(com.hopeful117.devlogai.shared.exception.ConflictException.class,
+                () -> facade.callback(taskId, request));
+        verifyNoInteractions(resultService);
+    }
+
+    @Test
+    void persistsAccountingForTaskWithoutInvestigationAndLeavesSubmittedSnapshotUnchanged() {
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        UUID taskId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        Map<String, Object> budget = Map.of(
+                "maxModelTurns", 8, "maxProviderCalls", 8,
+                "maxToolOrActionOperations", 8, "maxReadBytesPerOperation", 64000,
+                "maxReadTokensPerOperation", 8000, "maxWallClockSeconds", 120,
+                "maxOutputTokensPerResponse", 32768);
+        Map<String, Object> q1Submission = Map.of(
+                "contract", "devlog-ai-q1-technical-budgets-v1", "technicalBudgets", budget);
+        Map<String, Object> snapshot = new java.util.LinkedHashMap<>(Map.of(
+                "scope", Map.of("projectSlug", "project-a"),
+                "submissionProof", Map.of("contextDigest", "a".repeat(64)),
+                "q1Evaluation", q1Submission));
+        Map<String, Object> snapshotBefore = new java.util.LinkedHashMap<>(snapshot);
+        AiTask task = new AiTask();
+        task.setId(taskId);
+        task.setCorrelationId(correlationId);
+        task.setStatus(AiTaskStatus.PROCESSING);
+        task.setContextSnapshot(snapshot);
+        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        AiTaskResultAcknowledgement acknowledgement = new AiTaskResultAcknowledgement(
+                correlationId, true, false, AiTaskStatus.FAILED, 0);
+        when(resultService.handle(eq(correlationId), any(AiTaskResultRequest.class)))
+                .thenReturn(acknowledgement);
+
+        Map<String, Object> accounting = new java.util.LinkedHashMap<>();
+        accounting.put("contract", "devlog-ai-q1-technical-budgets-v1");
+        accounting.put("budget", budget);
+        accounting.put("modelTurns", 0);
+        accounting.put("generations", 0);
+        accounting.put("providerCalls", 0);
+        accounting.put("providerRetries", 0);
+        accounting.put("networkAttempts", 0);
+        accounting.put("toolOrActionOperations", 0);
+        accounting.put("providerOutputTokens", null);
+        accounting.put("providerOutputTokenMeasurement", "UNKNOWN");
+        accounting.put("providerIdentity", "q1-scripted");
+        accounting.put("providerExecutionMode", "IN_PROCESS_TEST_DOUBLE");
+        accounting.put("elapsedMillis", 0);
+        AiTaskResultRequest request = new AiTaskResultRequest(
+                correlationId, "job", AiTaskResultStatus.FAILED, Instant.now(), List.of(),
+                new AiTaskResultError("MODEL_ERROR", "bounded failure"),
+                null, null, null, null, List.of(), null, null, null, null, null, accounting);
+        StoryContextAgentCallbackFacade facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+
+        facade.callback(taskId, request);
+
+        org.junit.jupiter.api.Assertions.assertEquals(snapshotBefore, task.getContextSnapshot());
+        org.junit.jupiter.api.Assertions.assertEquals(accounting,
+                task.getInvestigationState().get("q1EvaluationAccounting"));
+        org.junit.jupiter.api.Assertions.assertFalse(task.getInvestigationState().containsKey("initialized"));
+        org.junit.jupiter.api.Assertions.assertFalse(task.getInvestigationState().containsKey("executionId"));
+        org.junit.jupiter.api.Assertions.assertFalse(task.getInvestigationState().containsKey("actions"));
+        org.mockito.Mockito.verify(repository).save(task);
+    }
+
+    @Test
+    void invalidAccountingCannotReplacePreviouslyAcceptedTaskAccounting() {
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        UUID taskId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        Map<String, Object> previous = Map.of("providerCalls", 2, "providerOutputTokens", 11);
+        AiTask task = new AiTask();
+        task.setId(taskId);
+        task.setCorrelationId(correlationId);
+        task.setStatus(AiTaskStatus.PROCESSING);
+        task.setInvestigationState(new java.util.LinkedHashMap<>(Map.of(
+                "q1EvaluationAccounting", previous)));
+        task.setContextSnapshot(Map.of("q1Evaluation", Map.of(
+                "contract", "devlog-ai-q1-technical-budgets-v1",
+                "technicalBudgets", Map.of("maxModelTurns", 1))));
+        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        Map<String, Object> invalid = Map.ofEntries(
+                Map.entry("contract", "devlog-ai-q1-technical-budgets-v1"),
+                Map.entry("budget", Map.of("maxModelTurns", 999)),
+                Map.entry("modelTurns", 0), Map.entry("generations", 0),
+                Map.entry("providerCalls", 0), Map.entry("providerRetries", 0),
+                Map.entry("networkAttempts", 0), Map.entry("toolOrActionOperations", 0),
+                Map.entry("providerOutputTokenMeasurement", "UNKNOWN"),
+                Map.entry("providerIdentity", "q1-scripted"),
+                Map.entry("providerExecutionMode", "IN_PROCESS_TEST_DOUBLE"),
+                Map.entry("elapsedMillis", 0));
+        AiTaskResultRequest request = new AiTaskResultRequest(
+                correlationId, "job", AiTaskResultStatus.FAILED, Instant.now(), List.of(),
+                new AiTaskResultError("MODEL_ERROR", "bounded failure"),
+                null, null, null, null, List.of(), null, null, null, null, null, invalid);
+        StoryContextAgentCallbackFacade facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+
+        assertThrows(com.hopeful117.devlogai.shared.exception.ConflictException.class,
+                () -> facade.callback(taskId, request));
+
+        org.junit.jupiter.api.Assertions.assertEquals(previous,
+                task.getInvestigationState().get("q1EvaluationAccounting"));
+        verifyNoInteractions(resultService);
+        org.mockito.Mockito.verify(repository, org.mockito.Mockito.never()).save(task);
     }
 }

@@ -5,6 +5,7 @@ import com.hopeful117.devlogai.ai.engine.dto.AiTaskSubmissionResponse;
 import com.hopeful117.devlogai.ai.engine.dto.PromptExecutionMetadata;
 import com.hopeful117.devlogai.ai.engine.dto.PromptRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultRequest;
+import com.hopeful117.devlogai.ai.engine.dto.AiInteractionTraceRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import com.hopeful117.devlogai.ai.task.repository.AiTaskRepository;
@@ -114,6 +115,8 @@ class StoryContextCoreIntegrationTest {
     @Autowired private EngineeringStoryRepository storyRepository;
     @Autowired private SourceRepository sourceRepository;
     @Autowired private AiTaskRepository aiTaskRepository;
+    @Autowired private com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAgentCallbackFacade
+            agentCallbackFacade;
     @Autowired private com.hopeful117.devlogai.storycontextanalysis.service.AuthorizedStoryContextSnapshotReader traceReader;
     @Autowired private AnalysisRepository analysisRepository;
     @Autowired private ProjectProfileSnapshotRepository profileRepository;
@@ -139,7 +142,7 @@ class StoryContextCoreIntegrationTest {
 
         UUID taskId = useCase.execute(
                 fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
-                List.of("docs/q1.md"), null, "q1-a-integration", fixture.principal,
+                List.of("docs/q1.md"), q1EvaluationGuidance(null), "q1-a-integration", fixture.principal,
                 PROVIDER);
 
         assertThat(aiEngineClient.submitCount).isEqualTo(1);
@@ -148,12 +151,31 @@ class StoryContextCoreIntegrationTest {
         assertThat(task.getContextDigest()).isNotBlank();
         assertThat(task.getProjectionDigest()).isNotBlank();
         assertThat(task.getContextSnapshot()).containsKey("groundingContract");
+        String submittedSnapshotJson = objectMapper.writeValueAsString(task.getContextSnapshot());
+        String submittedContextDigest = task.getContextDigest();
+        String submittedProjectionDigest = task.getProjectionDigest();
+        String submittedSubmissionDigest = task.getSubmissionDigest();
         assertThat(task.getStatus().name()).isNotEqualTo("COMPLETED");
 
         if (Boolean.getBoolean("q1.core.fullPython")) {
             Map<String, Object> pythonArtifact = runPythonOneShot(task, workspace);
             AiTask completed = aiTaskRepository.findById(taskId).orElseThrow();
             assertThat(completed.getStatus().name()).isEqualTo("COMPLETED");
+            assertQ1Accounting(completed, 0);
+            assertThat(objectMapper.writeValueAsString(completed.getContextSnapshot()))
+                    .isEqualTo(submittedSnapshotJson);
+            assertThat(completed.getContextDigest()).isEqualTo(submittedContextDigest);
+            assertThat(completed.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+            assertThat(completed.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
+            assertThat(completed.getInvestigationState())
+                    .doesNotContainKeys("initialized", "executionId", "actions", "protocolEvents");
+            AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
+                    fixture.principal.principalId(), fixture.principal.kind(),
+                    fixture.principal.authenticationSource(), fixture.principal.technicalActorId(),
+                    fixture.principal.delegationGrantId(), fixture.principal.delegatedProjectId(),
+                    "MCP_STORY_AGENT_READ_RESULT");
+            assertThat(traceReader.readInvestigationTrace(tracePrincipal, taskId))
+                    .containsEntry("traceStatus", "NO_INVESTIGATION");
             StoryContextAnalysis persisted = storyContextAnalysisRepository.findAll().stream()
                     .filter(value -> value.getAiTask().getId().equals(taskId))
                     .findFirst().orElseThrow();
@@ -174,6 +196,18 @@ class StoryContextCoreIntegrationTest {
 
         AiTask completed = aiTaskRepository.findById(taskId).orElseThrow();
         assertThat(completed.getStatus().name()).isEqualTo("COMPLETED");
+        assertThat(objectMapper.writeValueAsString(completed.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
+        assertThat(completed.getContextDigest()).isEqualTo(submittedContextDigest);
+        assertThat(completed.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+        assertThat(completed.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
+        AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
+                fixture.principal.principalId(), fixture.principal.kind(),
+                fixture.principal.authenticationSource(), fixture.principal.technicalActorId(),
+                fixture.principal.delegationGrantId(), fixture.principal.delegatedProjectId(),
+                "MCP_STORY_AGENT_READ_RESULT");
+        assertThat(traceReader.readInvestigationTrace(tracePrincipal, taskId))
+                .containsEntry("traceStatus", "NO_INVESTIGATION");
         StoryContextAnalysis persisted = storyContextAnalysisRepository.findAll().stream()
                 .filter(value -> value.getAiTask().getId().equals(taskId))
                 .findFirst().orElseThrow();
@@ -190,6 +224,76 @@ class StoryContextCoreIntegrationTest {
     }
 
     @Test
+    void q1AccountingForTaskWithoutInvestigationPersistsOutsideImmutableSnapshot(
+            @TempDir Path workspace) throws Exception {
+        Fixture fixture = fixture(workspace, false);
+        Map<String, Object> budget = Map.of(
+                "maxModelTurns", 8, "maxProviderCalls", 8,
+                "maxToolOrActionOperations", 8, "maxReadBytesPerOperation", 64000,
+                "maxReadTokensPerOperation", 8000, "maxWallClockSeconds", 120,
+                "maxOutputTokensPerResponse", 32768);
+        Map<String, Object> guidance = Map.of("evaluation", Map.of("q1Evaluation", Map.of(
+                "contract", "devlog-ai-q1-technical-budgets-v1",
+                "technicalBudgets", budget)));
+        UUID taskId = useCase.execute(
+                fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
+                List.of("docs/q1.md"), guidance, "q1-a-accounting-persistence",
+                fixture.principal, PROVIDER);
+        AiTask submitted = aiTaskRepository.findById(taskId).orElseThrow();
+        String submittedSnapshotJson = objectMapper.writeValueAsString(submitted.getContextSnapshot());
+        String submittedDigest = submitted.getContextDigest();
+        String submittedProjectionDigest = submitted.getProjectionDigest();
+        String submittedSubmissionDigest = submitted.getSubmissionDigest();
+        String submittedReferenceMappingJson = objectMapper.writeValueAsString(
+                submitted.getAiReferenceMappingSnapshot());
+        String submittedSelectedKnowledgeJson = objectMapper.writeValueAsString(
+                submitted.getSelectedKnowledgeSnapshot());
+        AiTaskResultRequest callback = completedCallback(submitted);
+        Map<String, Object> accounting = Map.ofEntries(
+                Map.entry("contract", "devlog-ai-q1-technical-budgets-v1"),
+                Map.entry("budget", budget), Map.entry("modelTurns", 0),
+                Map.entry("generations", 0), Map.entry("providerCalls", 0),
+                Map.entry("providerRetries", 0), Map.entry("networkAttempts", 0),
+                Map.entry("toolOrActionOperations", 0),
+                Map.entry("providerOutputTokenMeasurement", "UNKNOWN"),
+                Map.entry("providerIdentity", "q1-mock"),
+                Map.entry("providerExecutionMode", "IN_PROCESS_TEST_DOUBLE"),
+                Map.entry("elapsedMillis", 0));
+        AiTaskResultRequest callbackWithAccounting = new AiTaskResultRequest(
+                callback.correlationId(), callback.externalJobId(), callback.status(),
+                callback.completedAt(), callback.proposals(), callback.error(), callback.promptExecution(),
+                callback.synthesis(), callback.analysisResult(), callback.followUpResult(),
+                callback.interactionTraces(), callback.investigationStopReason(),
+                callback.investigationProviderGenerationCount(), callback.investigationProviderElapsedMillis(),
+                callback.investigationProviderOutputTokens(), callback.investigationProtocol(), accounting);
+
+        agentCallbackFacade.callback(taskId, callbackWithAccounting);
+
+        AiTask persisted = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(persisted.getStatus().name()).isEqualTo("COMPLETED");
+        assertThat(objectMapper.writeValueAsString(persisted.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
+        assertThat(persisted.getContextDigest()).isEqualTo(submittedDigest);
+        assertThat(persisted.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+        assertThat(persisted.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
+        assertThat(objectMapper.writeValueAsString(persisted.getAiReferenceMappingSnapshot()))
+                .isEqualTo(submittedReferenceMappingJson);
+        assertThat(objectMapper.writeValueAsString(persisted.getSelectedKnowledgeSnapshot()))
+                .isEqualTo(submittedSelectedKnowledgeJson);
+        assertThat(persisted.getInvestigationState().get("q1EvaluationAccounting")).isEqualTo(accounting);
+        assertThat(persisted.getInvestigationState())
+                .doesNotContainKeys("initialized", "executionId", "actions", "protocolEvents");
+        AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
+                fixture.principal.principalId(), fixture.principal.kind(),
+                fixture.principal.authenticationSource(), fixture.principal.technicalActorId(),
+                fixture.principal.delegationGrantId(), fixture.principal.delegatedProjectId(),
+                "MCP_STORY_AGENT_READ_RESULT");
+        Map<?, ?> trace = traceReader.readInvestigationTrace(tracePrincipal, taskId);
+        assertThat(trace.get("traceStatus")).isEqualTo("NO_INVESTIGATION");
+        assertThat(((Map<?, ?>) trace.get("evaluationAccounting")).get("providerCalls")).isEqualTo(0);
+    }
+
+    @Test
     void boundedActionsTraverseRealCoreValidationExecutionAndSnapshotLedger(
             @TempDir Path workspace) throws Exception {
         Assumptions.assumeTrue(selected("Q1-C-DEVLOG-ENGINEERING-ANALYST-r1"));
@@ -197,10 +301,18 @@ class StoryContextCoreIntegrationTest {
 
         UUID taskId = useCase.execute(
                 fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
-                List.of("docs/q1.md"), investigationGuidance(), "q1-c-integration",
+                List.of("docs/q1.md"), q1EvaluationGuidance(investigationGuidance()), "q1-c-integration",
                 fixture.principal, PROVIDER);
         AiTask task = aiTaskRepository.findById(taskId).orElseThrow();
         Map<String, Object> submittedSnapshot = new LinkedHashMap<>(task.getContextSnapshot());
+        String submittedSnapshotJson = objectMapper.writeValueAsString(task.getContextSnapshot());
+        String submittedContextDigest = task.getContextDigest();
+        String submittedProjectionDigest = task.getProjectionDigest();
+        String submittedSubmissionDigest = task.getSubmissionDigest();
+        String submittedReferenceMappingJson = objectMapper.writeValueAsString(
+                task.getAiReferenceMappingSnapshot());
+        String submittedSelectedKnowledgeJson = objectMapper.writeValueAsString(
+                task.getSelectedKnowledgeSnapshot());
         Map<?, ?> investigation = (Map<?, ?>) task.getContextSnapshot().get("investigation");
         UUID executionId = UUID.fromString(String.valueOf(investigation.get("executionId")));
 
@@ -208,6 +320,22 @@ class StoryContextCoreIntegrationTest {
             Map<String, Object> pythonArtifact = runPythonInvestigation(task, workspace);
             AiTask completed = aiTaskRepository.findById(taskId).orElseThrow();
             assertThat(completed.getStatus().name()).isEqualTo("COMPLETED");
+            assertQ1Accounting(completed, 2);
+            assertThat(objectMapper.writeValueAsString(completed.getContextSnapshot()))
+                    .isEqualTo(submittedSnapshotJson);
+            assertThat(completed.getContextDigest()).isEqualTo(submittedContextDigest);
+            assertThat(completed.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+            assertThat(completed.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
+            AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
+                    fixture.principal.principalId(), fixture.principal.kind(),
+                    fixture.principal.authenticationSource(), fixture.principal.technicalActorId(),
+                    fixture.principal.delegationGrantId(), fixture.principal.delegatedProjectId(),
+                    "MCP_STORY_AGENT_READ_RESULT");
+            Map<?, ?> persistedTrace = traceReader.readInvestigationTrace(tracePrincipal, taskId);
+            assertThat(persistedTrace.get("traceStatus")).isEqualTo("COMPLETE");
+            assertThat((List<?>) persistedTrace.get("coreActions")).hasSize(2);
+            assertThat(((Map<?, ?>) persistedTrace.get("usage")).get("retrievalCalls")).isEqualTo(2);
+            assertThat(((Map<?, ?>) persistedTrace.get("usage")).get("providerOutputTokens")).isEqualTo(300);
             StoryContextAnalysis persisted = storyContextAnalysisRepository.findAll().stream()
                     .filter(value -> value.getAiTask().getId().equals(taskId))
                     .findFirst().orElseThrow();
@@ -240,10 +368,55 @@ class StoryContextCoreIntegrationTest {
         assertThat((List<?>) updatedInvestigation.get("actions")).hasSize(2);
         assertThat(((Map<?, ?>) updatedInvestigation.get("usage")).get("steps")).isEqualTo(2);
         assertThat(updated.getContextSnapshot()).isEqualTo(submittedSnapshot);
+        assertThat(objectMapper.writeValueAsString(updated.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
 
-        AiTaskResultRequest callback = completedCallback(updated);
-        useCase.handleCallback(updated.getCorrelationId(), callback);
-        assertThat(aiTaskRepository.findById(taskId).orElseThrow().getStatus().name()).isEqualTo("COMPLETED");
+        AiTaskResultRequest callback = completedCallbackWithInvestigationProtocol(updated);
+        agentCallbackFacade.callback(taskId, callback);
+        AiTask completed = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(completed.getStatus().name()).isEqualTo("COMPLETED");
+        assertThat(completed.getContextSnapshot()).isEqualTo(submittedSnapshot);
+        assertThat(objectMapper.writeValueAsString(completed.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
+        assertThat(completed.getContextDigest()).isEqualTo(submittedContextDigest);
+        assertThat(completed.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+        assertThat(completed.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
+        assertThat(objectMapper.writeValueAsString(completed.getAiReferenceMappingSnapshot()))
+                .isEqualTo(submittedReferenceMappingJson);
+        assertThat(objectMapper.writeValueAsString(completed.getSelectedKnowledgeSnapshot()))
+                .isEqualTo(submittedSelectedKnowledgeJson);
+        String terminalExecutionState = objectMapper.writeValueAsString(completed.getInvestigationState());
+        var duplicateAcknowledgement = agentCallbackFacade.callback(taskId, callback);
+        assertThat(duplicateAcknowledgement.duplicate()).isTrue();
+        AiTask afterDuplicate = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(objectMapper.writeValueAsString(afterDuplicate.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
+        assertThat(objectMapper.writeValueAsString(afterDuplicate.getInvestigationState()))
+                .isEqualTo(terminalExecutionState);
+        AiTaskResultRequest contradictory = new AiTaskResultRequest(callback.correlationId(),
+                "contradictory-job", callback.status(), callback.completedAt(), callback.proposals(),
+                callback.error(), callback.promptExecution(), callback.synthesis(), callback.analysisResult(),
+                callback.followUpResult(), callback.interactionTraces(), callback.investigationStopReason(),
+                callback.investigationProviderGenerationCount(), callback.investigationProviderElapsedMillis(),
+                callback.investigationProviderOutputTokens(), callback.investigationProtocol(),
+                callback.evaluationAccounting());
+        assertThatThrownBy(() -> agentCallbackFacade.callback(taskId, contradictory))
+                .isInstanceOf(RuntimeException.class);
+        AiTask afterConflict = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(objectMapper.writeValueAsString(afterConflict.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
+        assertThat(objectMapper.writeValueAsString(afterConflict.getInvestigationState()))
+                .isEqualTo(terminalExecutionState);
+        AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
+                fixture.principal.principalId(), fixture.principal.kind(),
+                fixture.principal.authenticationSource(), fixture.principal.technicalActorId(),
+                fixture.principal.delegationGrantId(), fixture.principal.delegatedProjectId(),
+                "MCP_STORY_AGENT_READ_RESULT");
+        Map<?, ?> persistedTrace = traceReader.readInvestigationTrace(tracePrincipal, taskId);
+        assertThat(persistedTrace.get("traceStatus")).isEqualTo("COMPLETE");
+        assertThat((List<?>) persistedTrace.get("coreActions")).hasSize(2);
+        assertThat(((Map<?, ?>) persistedTrace.get("usage")).get("retrievalCalls")).isEqualTo(2);
+        assertThat(((Map<?, ?>) persistedTrace.get("usage")).get("providerOutputTokens")).isEqualTo(200);
         writeArtifact("Q1-C-DEVLOG-ENGINEERING-ANALYST-r1", updated, fixture.principal, callback, List.of(
                 "AnalyzeStoryContextUseCase", "StoryContextPreparationService",
                 "StoryContextSubmissionService", "StoryContextInvestigationActionService",
@@ -354,6 +527,7 @@ class StoryContextCoreIntegrationTest {
                 List.of(path), secondGuidance, "dynamic-range-grounding-second", fixture.principal, PROVIDER);
         assertThat(secondTaskId).isNotEqualTo(taskId);
         AiTask secondTask = aiTaskRepository.findById(secondTaskId).orElseThrow();
+        String secondSnapshotJson = objectMapper.writeValueAsString(secondTask.getContextSnapshot());
         assertThat(secondTask.getStatus().name()).isNotEqualTo("COMPLETED");
         assertThat(secondTask.getInvestigationState() == null
                 || ((List<?>) secondTask.getInvestigationState().get("actions")).isEmpty()).isTrue();
@@ -365,6 +539,9 @@ class StoryContextCoreIntegrationTest {
                 .hasMessageContaining("No persisted successful investigation range resolves");
         assertThat(aiTaskRepository.findById(secondTaskId).orElseThrow().getStatus().name())
                 .isNotEqualTo("COMPLETED");
+        assertThat(objectMapper.writeValueAsString(
+                aiTaskRepository.findById(secondTaskId).orElseThrow().getContextSnapshot()))
+                .isEqualTo(secondSnapshotJson);
         assertThat(storyContextAnalysisRepository.findAll())
                 .noneMatch(value -> value.getAiTask().getId().equals(secondTaskId));
         assertThatThrownBy(() -> useCase.handleCallback(secondTask.getCorrelationId(),
@@ -668,6 +845,42 @@ class StoryContextCoreIntegrationTest {
                         "maximumElapsedMillis", 30_000, "maximumProviderOutputTokens", 1_000))));
     }
 
+    private Map<String, Object> q1EvaluationGuidance(Map<String, Object> base) {
+        if (!Boolean.getBoolean("q1.core.fullPython")) return base;
+        String budgetsJson = System.getProperty("q1.core.technicalBudgets");
+        if (budgetsJson == null || budgetsJson.isBlank()) {
+            throw new IllegalStateException("Q1 technical budgets were not supplied to the Core harness");
+        }
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> budgets = objectMapper.readValue(budgetsJson, Map.class);
+            String budgetContract = System.getProperty(
+                    "q1.core.budgetContract", "devlog-ai-q1-technical-budgets-v1");
+            Map<String, Object> guidance = base == null ? new LinkedHashMap<>() : new LinkedHashMap<>(base);
+            guidance.put("evaluation", Map.of("q1Evaluation", Map.of(
+                    "contract", budgetContract,
+                    "technicalBudgets", budgets)));
+            return guidance;
+        } catch (Exception exception) {
+            throw new IllegalStateException("Q1 technical budgets are invalid JSON", exception);
+        }
+    }
+
+    private void assertQ1Accounting(AiTask task, int expectedOperations) {
+        Object value = task.getInvestigationState().get("q1EvaluationAccounting");
+        assertThat(value).isInstanceOf(Map.class);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> accounting = (Map<String, Object>) value;
+        String budgetContract = System.getProperty(
+                "q1.core.budgetContract", "devlog-ai-q1-technical-budgets-v1");
+        assertThat(accounting)
+                .containsEntry("contract", budgetContract)
+                .containsEntry("providerExecutionMode", "IN_PROCESS_TEST_DOUBLE")
+                .containsEntry("toolOrActionOperations", expectedOperations)
+                .containsEntry("networkAttempts", 0);
+        assertThat(accounting.get("providerIdentity").toString()).contains("mock");
+    }
+
     private AiTaskResultRequest dynamicRangeCallback(
             AiTask task, String reference, int startLine, int endLine) {
         Map<?, ?> contract = (Map<?, ?>) task.getContextSnapshot().get("groundingContract");
@@ -791,6 +1004,38 @@ class StoryContextCoreIntegrationTest {
                                  true, "Directly grounded"))));
         return new AiTaskResultRequest(task.getCorrelationId(), Q1_EXTERNAL_JOB_ID.toString(), AiTaskResultStatus.COMPLETED,
                 Instant.now(), List.of(), null, metadata, null, result);
+    }
+
+    private AiTaskResultRequest completedCallbackWithInvestigationProtocol(AiTask task) {
+        AiTaskResultRequest callback = completedCallback(task);
+        Map<?, ?> investigation = (Map<?, ?>) task.getContextSnapshot().get("investigation");
+        Map<String, Object> protocol = Map.of(
+                "contractVersion", "story-context-investigation-trace/v1",
+                "aiTaskId", task.getId().toString(),
+                "executionId", String.valueOf(investigation.get("executionId")),
+                "correlationId", task.getCorrelationId().toString(),
+                "events", List.of(
+                        Map.of("sequence", 0, "eventType", "PLAN"),
+                        Map.of("sequence", 1, "eventType", "ACTION_DISPATCHED",
+                                "actionId", "search-1", "capability", "SEARCH_EVIDENCE"),
+                        Map.of("sequence", 2, "eventType", "ACTION_DISPATCHED",
+                                "actionId", "read-1", "capability", "READ_EVIDENCE_RANGE"),
+                        Map.of("sequence", 3, "eventType", "FINAL", "stopReason", "COMPLETED")));
+        return new AiTaskResultRequest(callback.correlationId(), callback.externalJobId(), callback.status(),
+                callback.completedAt(), callback.proposals(), callback.error(), callback.promptExecution(),
+                callback.synthesis(), callback.analysisResult(), callback.followUpResult(),
+                investigationProviderTraces(), "COMPLETED",
+                2, 2L, 200L, protocol, callback.evaluationAccounting());
+    }
+
+    private List<AiInteractionTraceRequest> investigationProviderTraces() {
+        Instant started = Instant.parse("2026-11-28T10:00:00Z");
+        return List.of(1, 2).stream().map(attempt -> new AiInteractionTraceRequest(
+                UUID.randomUUID(), attempt, "INVESTIGATION_GENERATION", "NORMAL", PROVIDER,
+                MODEL, "engineering-story-context-analysis", "v1", "story-context-analysis-prompt-v1",
+                started, started.plusMillis(1), 1, "SUCCEEDED", null, null,
+                "a".repeat(64), "b".repeat(64), 0, 0, 0, 0, "c".repeat(64),
+                null, 100, null, null, null, null, null, null, null, null)).toList();
     }
 
     private record Fixture(String projectSlug, EngineeringStory story, AuthenticatedPrincipal principal,

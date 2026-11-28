@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING
 
 from anthropic import AsyncAnthropic
 
-from app.providers.base import Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens
+from app.providers.base import (
+    Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens,
+    record_provider_network_attempt, reserve_provider_attempt,
+)
 from uuid import UUID
 
 if TYPE_CHECKING:
@@ -59,7 +62,7 @@ class AnthropicLlmProvider:
         last_exception: Exception | None = None
         for attempt in range(1 + self._max_retries):
             try:
-                return await self._call_api(request, response_model)
+                return await self._call_api(request, response_model, retry=attempt > 0)
             except Exception as exc:
                 last_exception = exc
                 if attempt >= self._max_retries or not self._is_retryable(exc):
@@ -79,8 +82,11 @@ class AnthropicLlmProvider:
         self,
         request: Prompt,
         response_model: type[StructuredOutput],
+        *,
+        retry: bool = False,
     ) -> ProviderGenerationResult:
         started_at = datetime.now(timezone.utc)
+        remaining = reserve_provider_attempt(request, retry=retry)
         tool_name = "structured_output"
         max_output_tokens = effective_output_tokens(request, self._max_output_tokens)
         logger.info(
@@ -101,6 +107,9 @@ class AnthropicLlmProvider:
         if client is None:
             raise ValueError("Anthropic credential is not configured")
         try:
+            if remaining is not None:
+                client = client.with_options(timeout=remaining)
+            record_provider_network_attempt(request)
             response = await client.messages.create(
                 model=request.model_identifier or self._model,
                 system=request.system_message,

@@ -6,8 +6,12 @@ import hashlib
 import json
 import time
 import re
+import signal
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from evaluations.comparative_baseline.collection_runtime import (
     ProviderRequest,
@@ -19,6 +23,7 @@ from evaluations.comparative_baseline.collection_runtime import (
 
 from .protocol import (
     ExecutionStatus,
+    EvaluationBudget,
     EvidenceItem,
     ResourceAccounting,
     SafetyCeilings,
@@ -42,6 +47,57 @@ from .protocol import (
 
 V4_NATIVE_PROVIDER_TIMEOUT_SECONDS = 30.0
 V4_NATIVE_TOOL_TIMEOUT_SECONDS = 15.0
+
+
+class EvaluationBudgetExceeded(RuntimeError):
+    """A Q1 evaluation-only ceiling prevented the next operation."""
+
+
+class ObservationDeadlineExpired(BaseException):
+    """The local observation deadline interrupted an in-flight provider wait."""
+
+    def __init__(self, phase: str, mechanism: str = "POSIX_ITIMER_REAL") -> None:
+        super().__init__(f"Q1 observation deadline expired during {phase}")
+        self.phase = phase
+        self.mechanism = mechanism
+
+
+@contextmanager
+def _bounded_observation_wait(deadline: float, *, phase: str) -> Iterator[None]:
+    """Interrupt a synchronous wait on the main thread without leaving a worker behind."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ObservationDeadlineExpired(phase, mechanism="PREVENTIVE_DEADLINE_CHECK")
+    if threading.current_thread() is not threading.main_thread():
+        raise RuntimeError("Q1 deadline-bounded provider waits require the main thread")
+    if not hasattr(signal, "setitimer") or not hasattr(signal, "ITIMER_REAL"):
+        raise RuntimeError("effective Q1 provider wait interruption is unavailable")
+    previous_handler = signal.getsignal(signal.SIGALRM)
+    previous_timer = signal.getitimer(signal.ITIMER_REAL)
+    if previous_timer[0] > 0:
+        raise RuntimeError("cannot enforce Q1 deadline while another real-time timer is active")
+
+    def expire(_signum: int, _frame: Any) -> None:
+        raise ObservationDeadlineExpired(phase)
+
+    signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, remaining)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous_handler)
+        if previous_timer[0] > 0:
+            signal.setitimer(signal.ITIMER_REAL, *previous_timer)
+
+
+@dataclass
+class _EvaluationUsage:
+    provider_calls: int = 0
+    model_turns: int = 0
+    tool_operations: int = 0
+    delivered_read_bytes: int = 0
+    read_token_upper_bound: int = 0
 
 
 def _tool_schema() -> list[dict[str, Any]]:
@@ -148,9 +204,10 @@ def _trace_error(operation: Any, arguments: Any, *, status: str, error: str) -> 
 class V4CollectionRuntime:
     """Execute one V4 assignment without importing V3 budgets or semantics."""
 
-    def __init__(self, provider: Any, *, ceilings: SafetyCeilings, devlog_contexts: dict[str, Any] | None = None, tool_factory: Any | None = None, run_id: str = "UNASSIGNED", test_only: bool = False, provider_timeout_seconds: float = V4_NATIVE_PROVIDER_TIMEOUT_SECONDS, tool_timeout_seconds: float = V4_NATIVE_TOOL_TIMEOUT_SECONDS):
+    def __init__(self, provider: Any, *, ceilings: SafetyCeilings, evaluation_budget: EvaluationBudget | None = None, devlog_contexts: dict[str, Any] | None = None, tool_factory: Any | None = None, run_id: str = "UNASSIGNED", test_only: bool = False, provider_timeout_seconds: float = V4_NATIVE_PROVIDER_TIMEOUT_SECONDS, tool_timeout_seconds: float = V4_NATIVE_TOOL_TIMEOUT_SECONDS):
         self.provider = provider
         self.ceilings = ceilings
+        self.evaluation_budget = evaluation_budget
         self.devlog_contexts = devlog_contexts or {}
         self.tool_factory = tool_factory
         self.run_id = run_id
@@ -191,6 +248,24 @@ class V4CollectionRuntime:
         on_transport_attempt: Any | None = None,
         on_provider_response: Any | None = None,
     ) -> ProviderResponse:
+        timeout = self.provider_timeout_seconds
+        if self.evaluation_budget is not None:
+            remaining = self._budget_deadline - time.monotonic()
+            if remaining <= 0:
+                raise ObservationDeadlineExpired(
+                    "PROVIDER_WAIT", mechanism="PREVENTIVE_DEADLINE_CHECK"
+                )
+            if self._budget_usage.provider_calls >= self.evaluation_budget.max_provider_calls:
+                raise EvaluationBudgetExceeded("Q1 provider-call budget exhausted before provider request")
+            if self._budget_usage.model_turns >= self.evaluation_budget.max_model_turns:
+                raise EvaluationBudgetExceeded("Q1 model-turn budget exhausted before provider request")
+            if output_tokens > self.evaluation_budget.max_output_tokens_per_response:
+                raise EvaluationBudgetExceeded("provider output allowance exceeds Q1 per-response ceiling")
+            # A provider call is reserved before entering the transport. An
+            # exception or unknown outcome therefore remains charged.
+            self._budget_usage.provider_calls += 1
+            self._budget_usage.model_turns += 1
+            timeout = min(timeout, remaining)
         validate_provider_payload(assignment.condition, payload)
         request = ProviderRequest(
             assignment=assignment,
@@ -199,12 +274,39 @@ class V4CollectionRuntime:
             input_payload=payload,
             tool_schema=tool_schema,
             max_output_tokens=output_tokens,
+            timeout_seconds=timeout,
             on_transport_attempt=on_transport_attempt,
             on_provider_response=on_provider_response,
         )
-        if on_transport_attempt is not None:
-            on_transport_attempt()
-        return self.provider.complete(request)
+        if self.evaluation_budget is not None:
+            if time.monotonic() >= self._budget_deadline:
+                raise ObservationDeadlineExpired("PROVIDER_WAIT", mechanism="PREVENTIVE_DEADLINE_CHECK")
+            with _bounded_observation_wait(self._budget_deadline, phase="PROVIDER_WAIT"):
+                if on_transport_attempt is not None:
+                    on_transport_attempt()
+                response = self.provider.complete(request)
+            if time.monotonic() >= self._budget_deadline:
+                # A transport can suppress an interruption and return late.
+                # Keep callback-recorded usage, but never consume its answer.
+                raise ObservationDeadlineExpired("PROVIDER_WAIT", mechanism="LATE_RESULT_REJECTED")
+        else:
+            if on_transport_attempt is not None:
+                on_transport_attempt()
+            response = self.provider.complete(request)
+        return response
+
+    @staticmethod
+    def _deadline_event(error: ObservationDeadlineExpired) -> dict[str, Any]:
+        return {
+            "technicalEvent": "OBSERVATION_DEADLINE_EXPIRED",
+            "phase": error.phase,
+            "localInterruption": {
+                "status": "INTERRUPTED",
+                "mechanism": error.mechanism,
+            },
+            "remoteCancellation": "UNCONFIRMED",
+            "message": str(error),
+        }
 
     def _observation(self, assignment: V4Assignment, raw: Any, resources: ResourceAccounting, status: ExecutionStatus, evaluation: dict[str, Any] | None = None, provider_failure: dict[str, Any] | None = None) -> dict[str, Any]:
         resources.assignment_latency_ms = round((time.perf_counter() - self._started) * 1000)
@@ -212,7 +314,27 @@ class V4CollectionRuntime:
             raw = {**raw, "providerAttempts": resources.provider_attempts_as_raw()}
         else:
             raw = {"events": raw, "providerAttempts": resources.provider_attempts_as_raw()}
-        return build_observation(assignment=assignment.identity(), run_id=self.run_id, raw_output=raw, evaluation=evaluation or not_evaluated(), resources=resources, execution_status=status, experiment_identity=v4_experiment_identity(safety=self.ceilings), provider_failure=provider_failure)
+        observation = build_observation(assignment=assignment.identity(), run_id=self.run_id, raw_output=raw, evaluation=evaluation or not_evaluated(), resources=resources, execution_status=status, experiment_identity=v4_experiment_identity(safety=self.ceilings), provider_failure=provider_failure)
+        if self.evaluation_budget is not None:
+            usage = {
+                "providerCallsReserved": self._budget_usage.provider_calls,
+                "modelTurnsReserved": self._budget_usage.model_turns,
+                "toolOperationsReserved": self._budget_usage.tool_operations,
+            }
+            if self.evaluation_budget.max_read_tokens_per_operation is not None:
+                usage["deliveredReadTokenUpperBound"] = self._budget_usage.read_token_upper_bound
+            observation["evaluationBudgetEnforcement"] = {
+                "budget": self.evaluation_budget.as_dict(),
+                "usage": usage,
+                "contract": self.evaluation_budget.contract,
+                "readTokenMeasurement": (
+                    "UTF8_BYTE_UPPER_BOUND"
+                    if self.evaluation_budget.max_read_tokens_per_operation is not None
+                    else "NOT_APPLICABLE"
+                ),
+                "providerTokenMeasurement": "NOT_MEASURED",
+            }
+        return observation
 
     def _run_devlog(self, assignment: V4Assignment) -> dict[str, Any]:
         context = self.devlog_contexts.get(assignment.question_id)
@@ -235,6 +357,13 @@ class V4CollectionRuntime:
                 resources.record_attempt_latency(attempt, round((time.perf_counter() - started) * 1000))
             resources.stop("PROVIDER_FAILURE")
             return self._observation(assignment, [], resources, ExecutionStatus.PROVIDER_FAILURE, provider_failure=error.attribution or provider_failure_attribution(error))
+        except ObservationDeadlineExpired as error:
+            if attempt is not None:
+                resources.record_attempt_latency(attempt, round((time.perf_counter() - started) * 1000))
+            resources.stop("Q1_OBSERVATION_DEADLINE_EXCEEDED")
+            return self._observation(
+                assignment, [self._deadline_event(error)], resources, ExecutionStatus.CENSORED
+            )
         except TimeoutError as error:
             if attempt is not None:
                 resources.record_attempt_latency(attempt, round((time.perf_counter() - started) * 1000))
@@ -261,7 +390,6 @@ class V4CollectionRuntime:
         final: dict[str, Any] | None = None
         provider_failure: dict[str, Any] | None = None
         status = ExecutionStatus.CENSORED
-        self._started = time.perf_counter()
         turn = 0
         while final is None:
             turn += 1
@@ -269,6 +397,17 @@ class V4CollectionRuntime:
             request_size = _canonical_bytes(payload)
             resources.record_request(request_size)
             attempt = None
+            if self.evaluation_budget is not None and time.monotonic() >= self._budget_deadline:
+                resources.stop("Q1_OBSERVATION_DEADLINE_EXCEEDED")
+                status = ExecutionStatus.CENSORED
+                break
+            if self.evaluation_budget is not None and (
+                self._budget_usage.provider_calls >= self.evaluation_budget.max_provider_calls
+                or self._budget_usage.model_turns >= self.evaluation_budget.max_model_turns
+            ):
+                resources.stop("Q1_PROVIDER_OR_MODEL_BUDGET_EXHAUSTED")
+                status = ExecutionStatus.CENSORED
+                break
             try:
                 call_started = time.perf_counter()
                 config = v4_execution_configuration()
@@ -277,6 +416,19 @@ class V4CollectionRuntime:
                 latency = round((time.perf_counter() - call_started) * 1000)
                 resources.record_usable_provider(attempt, response, final=response.kind == "FINAL", latency_ms=latency)
                 resources.record_attempt_latency(attempt, latency)
+            except ObservationDeadlineExpired as error:
+                if attempt is not None:
+                    resources.record_attempt_latency(attempt, round((time.perf_counter() - call_started) * 1000))
+                responses.append(self._deadline_event(error))
+                resources.stop("Q1_OBSERVATION_DEADLINE_EXCEEDED")
+                status = ExecutionStatus.CENSORED
+                break
+            except EvaluationBudgetExceeded as error:
+                if attempt is not None:
+                    resources.record_attempt_latency(attempt, round((time.perf_counter() - call_started) * 1000))
+                resources.stop(str(error))
+                status = ExecutionStatus.CENSORED
+                break
             except TransportFailure as error:
                 if attempt is not None:
                     resources.record_attempt_latency(attempt, round((time.perf_counter() - call_started) * 1000))
@@ -336,10 +488,40 @@ class V4CollectionRuntime:
                     # Policy A: only the deterministic contract error is exposed.
                     conversation.append({"role": "tool", "operation": operation, "toolCallId": call_ids[index], "error": error})
                     continue
+                if self.evaluation_budget is not None:
+                    if time.monotonic() >= self._budget_deadline:
+                        resources.stop("Q1_OBSERVATION_DEADLINE_EXCEEDED")
+                        status = ExecutionStatus.CENSORED
+                        stop_after_turn = True
+                        break
+                    if self._budget_usage.tool_operations >= self.evaluation_budget.max_tool_operations:
+                        resources.stop("Q1_TOOL_OPERATION_BUDGET_EXHAUSTED")
+                        status = ExecutionStatus.CENSORED
+                        stop_after_turn = True
+                        break
+                    self._budget_usage.tool_operations += 1
                 operation_index = resources.tool_calls + 1
                 started = time.perf_counter()
                 try:
+                    remaining = None
+                    if self.evaluation_budget is not None:
+                        remaining = self._budget_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise ObservationDeadlineExpired(
+                                "LOCAL_TOOL_WAIT", mechanism="PREVENTIVE_DEADLINE_CHECK"
+                            )
+                    set_timeout = getattr(tools, "set_operation_timeout", None)
+                    if callable(set_timeout) and remaining is not None:
+                        set_timeout(remaining)
+                    if self.evaluation_budget is not None and time.monotonic() >= self._budget_deadline:
+                        raise ObservationDeadlineExpired(
+                            "LOCAL_TOOL_WAIT", mechanism="PREVENTIVE_DEADLINE_CHECK"
+                        )
                     result = tools.execute(operation, {**arguments, "repositoryRevision": base["repositoryRevision"]})
+                    if self.evaluation_budget is not None and time.monotonic() >= self._budget_deadline:
+                        raise ObservationDeadlineExpired(
+                            "LOCAL_TOOL_WAIT", mechanism="LATE_RESULT_REJECTED"
+                        )
                 except RuntimeContractError as error:
                     trace = _trace_error(operation, arguments, status="EXECUTED_RUNTIME_FAILURE", error=str(error))
                     trace["operationIndex"] = operation_index
@@ -349,6 +531,27 @@ class V4CollectionRuntime:
                     status = ExecutionStatus.RUNTIME_FAILURE
                     stop_after_turn = True
                     break
+                except ObservationDeadlineExpired as error:
+                    trace = _trace_error(
+                        operation, arguments, status="EXECUTED_OBSERVATION_DEADLINE_EXPIRED",
+                        error=str(error),
+                    )
+                    trace.update({
+                        "operationIndex": operation_index,
+                        "durationMs": round((time.perf_counter() - started) * 1000),
+                        "localInterruption": {
+                            "status": "INTERRUPTED",
+                            "mechanism": error.mechanism,
+                        },
+                    })
+                    resources.tool_timeouts += 1
+                    resources.record_tool(operation, valid=True, executed=True)
+                    tool_trace.append(trace)
+                    responses.append(self._deadline_event(error))
+                    resources.stop("Q1_OBSERVATION_DEADLINE_EXCEEDED")
+                    status = ExecutionStatus.CENSORED
+                    stop_after_turn = True
+                    break
                 except TimeoutError as error:
                     trace = _trace_error(operation, arguments, status="EXECUTED_TOOL_TIMEOUT", error=str(error))
                     trace["operationIndex"] = operation_index
@@ -356,8 +559,18 @@ class V4CollectionRuntime:
                     resources.tool_timeouts += 1
                     resources.record_tool(operation, valid=True, executed=True)
                     tool_trace.append(trace)
-                    resources.stop("TOOL_TIMEOUT")
-                    status = ExecutionStatus.TOOL_TIMEOUT
+                    if (
+                        self.evaluation_budget is not None
+                        and time.monotonic() >= self._budget_deadline
+                    ):
+                        responses.append(self._deadline_event(ObservationDeadlineExpired(
+                            "LOCAL_TOOL_WAIT", mechanism="SUBPROCESS_TIMEOUT_KILL_AND_REAP"
+                        )))
+                        resources.stop("Q1_OBSERVATION_DEADLINE_EXCEEDED")
+                        status = ExecutionStatus.CENSORED
+                    else:
+                        resources.stop("TOOL_TIMEOUT")
+                        status = ExecutionStatus.TOOL_TIMEOUT
                     stop_after_turn = True
                     break
                 except Exception as error:
@@ -370,7 +583,98 @@ class V4CollectionRuntime:
                     continue
                 result_size = _canonical_bytes(result)
                 result_hash = hashlib.sha256(canonical_text(result).encode("utf-8")).hexdigest()
+                read_content = result.get("content") if operation == "read_file" else None
+                read_content_utf8_bytes = (
+                    len(read_content.encode("utf-8"))
+                    if isinstance(read_content, str) else 0
+                )
+                if (
+                    self.evaluation_budget is not None
+                    and operation == "read_file"
+                    and result_size > self.evaluation_budget.max_read_bytes_per_operation
+                ):
+                    trace = {
+                        "operationIndex": operation_index,
+                        "operationType": operation,
+                        "targetOrQuery": arguments,
+                        "repositoryRevision": base["repositoryRevision"],
+                        "executionStatus": "RESULT_REJECTED_Q1_READ_BYTE_LIMIT",
+                        "resultIdentity": result_hash,
+                        "resultByteCount": result_size,
+                        "serializedResultBytes": result_size,
+                        "contentUtf8Bytes": read_content_utf8_bytes,
+                        "providerInputTokens": None,
+                        "providerOutputTokens": None,
+                        "providerTokenMeasurement": "NOT_MEASURED",
+                        "resultSha256": result_hash,
+                        "durationMs": round((time.perf_counter() - started) * 1000),
+                        "delivered": False,
+                        "result": None,
+                    }
+                    tool_trace.append(trace)
+                    resources.record_tool(
+                        operation, valid=True, executed=True, result_bytes=result_size,
+                        rejected_bytes=result_size,
+                    )
+                    resources.stop("Q1_READ_BYTE_LIMIT_EXCEEDED_BEFORE_MODEL_DELIVERY")
+                    status = ExecutionStatus.CENSORED
+                    stop_after_turn = True
+                    break
+                # The v1 behavior is retained only for replaying/executing the
+                # historical identity. Its UTF-8 byte proxy is not a tokenizer
+                # measurement and is never applied by v2.
+                legacy_read_token_proxy = (
+                    read_content_utf8_bytes
+                    if self.evaluation_budget is not None
+                    and self.evaluation_budget.max_read_tokens_per_operation is not None
+                    else None
+                )
+                if (
+                    self.evaluation_budget is not None
+                    and operation == "read_file"
+                    and legacy_read_token_proxy is not None
+                    and legacy_read_token_proxy > self.evaluation_budget.max_read_tokens_per_operation
+                ):
+                    trace = {
+                        "operationIndex": operation_index,
+                        "operationType": operation,
+                        "targetOrQuery": arguments,
+                        "repositoryRevision": base["repositoryRevision"],
+                        "executionStatus": "RESULT_REJECTED_Q1_READ_TOKEN_UPPER_BOUND",
+                        "resultIdentity": result_hash,
+                        "resultByteCount": result_size,
+                        "readTokenUpperBound": legacy_read_token_proxy,
+                        "readTokenMeasurement": "UTF8_BYTE_UPPER_BOUND",
+                        "resultSha256": result_hash,
+                        "durationMs": round((time.perf_counter() - started) * 1000),
+                        "delivered": False,
+                        "result": None,
+                    }
+                    tool_trace.append(trace)
+                    resources.record_tool(
+                        operation, valid=True, executed=True, result_bytes=result_size,
+                        rejected_bytes=result_size,
+                    )
+                    resources.stop("Q1_V1_READ_TOKEN_PROXY_BUDGET_EXCEEDED_BEFORE_MODEL_DELIVERY")
+                    status = ExecutionStatus.CENSORED
+                    stop_after_turn = True
+                    break
                 trace = {"operationIndex": operation_index, "operationType": operation, "targetOrQuery": arguments, "repositoryRevision": base["repositoryRevision"], "executionStatus": "EXECUTED_SUCCESS", "resultIdentity": result_hash, "resultByteCount": result_size, "resultSha256": result_hash, "durationMs": round((time.perf_counter() - started) * 1000), "delivered": True, "result": result}
+                if operation == "read_file":
+                    if self.evaluation_budget is not None and self.evaluation_budget.contract == "devlog-ai-q1-technical-budgets-v2":
+                        trace.update({
+                            "serializedResultBytes": result_size,
+                            "contentUtf8Bytes": read_content_utf8_bytes,
+                            "estimatedTokens": None,
+                            "estimatedTokensMeasurement": "NOT_ESTIMATED",
+                            "providerInputTokens": None,
+                            "providerOutputTokens": None,
+                            "providerTokenMeasurement": "NOT_MEASURED",
+                        })
+                    elif self.evaluation_budget is not None:
+                        trace["readTokenUpperBound"] = legacy_read_token_proxy
+                        trace["readTokenMeasurement"] = "UTF8_BYTE_UPPER_BOUND"
+                        self._budget_usage.read_token_upper_bound += legacy_read_token_proxy or 0
                 tool_trace.append(trace)
                 resources.record_tool(operation, valid=True, executed=True, result_bytes=result_size, delivered_bytes=result_size)
                 conversation.append({"role": "tool", "operation": operation, "toolCallId": call_ids[index], "content": result})
@@ -407,6 +711,11 @@ class V4CollectionRuntime:
     def run_assignment(self, assignment: Any) -> dict[str, Any]:
         self.ceilings.require_approved()
         self._started = time.perf_counter()
+        if self.evaluation_budget is not None:
+            self._budget_usage = _EvaluationUsage()
+            self._budget_deadline = (
+                time.monotonic() + self.evaluation_budget.max_wall_clock_seconds
+            )
         v4_assignment = self._assignment(assignment)
         return self._run_devlog(v4_assignment) if v4_assignment.condition == "DEVLOG" else self._run_direct(v4_assignment)
 

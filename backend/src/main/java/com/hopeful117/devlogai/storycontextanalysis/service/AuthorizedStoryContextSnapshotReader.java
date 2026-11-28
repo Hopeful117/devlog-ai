@@ -125,6 +125,25 @@ public class AuthorizedStoryContextSnapshotReader {
         response.put("usage", boundedMap(state.get("usage"),
                 List.of("retrievalCalls", "evidenceItems", "bytes", "tokens", "providerOutputTokens",
                         "elapsedMillis")));
+        Object accounting = task.getInvestigationState() == null ? null
+                : task.getInvestigationState().get("q1EvaluationAccounting");
+        // Read-only compatibility for tasks written before execution
+        // accounting moved out of the submitted snapshot.
+        if (accounting == null && task.getContextSnapshot() != null) {
+            accounting = task.getContextSnapshot().get("q1EvaluationAccounting");
+        }
+        Map<String, Object> projectedAccounting = boundedMap(
+                accounting,
+                List.of("contract", "modelTurns", "generations", "providerCalls", "providerRetries",
+                        "networkAttempts", "toolOrActionOperations", "providerOutputTokens",
+                        "providerOutputTokenMeasurement", "providerIdentity", "providerExecutionMode",
+                        "deadlineAt", "elapsedMillis", "budget"));
+        if (!projectedAccounting.isEmpty()) {
+            // These are callback-reported runtime observations validated and
+            // persisted by Core, not independently measured Core metrics.
+            projectedAccounting.put("source", "AI_ENGINE_OBSERVATION");
+        }
+        response.put("evaluationAccounting", projectedAccounting);
         response.put("stopReason", state.get("stopReason"));
         return response;
     }

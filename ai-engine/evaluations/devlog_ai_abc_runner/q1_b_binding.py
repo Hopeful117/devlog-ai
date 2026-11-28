@@ -20,7 +20,7 @@ from evaluations.comparative_baseline.live_adapters import (
 from evaluations.comparative_baseline.collection_runtime import ProviderResponse
 from evaluations.comparative_baseline.testing import ScriptedProvider
 from evaluations.comparative_baseline_v4 import runtime as v4_runtime
-from evaluations.comparative_baseline_v4.protocol import SafetyCeilings, V4Assignment
+from evaluations.comparative_baseline_v4.protocol import EvaluationBudget, SafetyCeilings, V4Assignment
 
 from .provenance import Q1_REPOSITORY_ID, Q1_SOURCE_REVISION, snapshot_probe, verify_commit
 
@@ -29,7 +29,8 @@ class Q1BBindingError(ValueError):
     """Raised when the Q1 B binding cannot establish its identity."""
 
 
-Q1_B_CONFIG = Path("docs/evaluation/devlog-ai-q1-b-direct-config-v1.json")
+Q1_B_CONFIG_V1 = Path("docs/evaluation/devlog-ai-q1-b-direct-config-v1.json")
+Q1_B_CONFIG = Path("docs/evaluation/devlog-ai-q1-b-direct-config-v2.json")
 Q1_B_REFERENCE = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/StoryContextSubmissionService.java"
 Q1_B_NATIVE_V4_CASE = "Q1"
 
@@ -60,6 +61,23 @@ def load_q1_b_config(repository_root: Path, config_path: Path = Q1_B_CONFIG, *, 
         raise Q1BBindingError("Q1 B runtime status is not connected")
     if value.get("bindingStatus") != "Q1_B_RUNTIME_INTEGRATION_PASS":
         raise Q1BBindingError("Q1 B binding status is not connected")
+    if value.get("experimentIdentity") == "devlog-ai-abc-q1-budget-v2":
+        manifest_identity = value.get("manifest")
+        if not isinstance(manifest_identity, dict):
+            raise Q1BBindingError("Q1 B v2 manifest identity is missing")
+        manifest_path = repository_root / manifest_identity.get("path", "")
+        try:
+            manifest_bytes = manifest_path.read_bytes()
+        except OSError as error:
+            raise Q1BBindingError("Q1 B v2 manifest artifact is unavailable") from error
+        if hashlib.sha256(manifest_bytes).hexdigest() != manifest_identity.get("sha256"):
+            raise Q1BBindingError("Q1 B v2 manifest digest mismatch")
+        manifest = json.loads(manifest_bytes.decode("utf-8"))
+        if manifest.get("experimentIdentity") != value["experimentIdentity"]:
+            raise Q1BBindingError("Q1 B experiment identity mismatch")
+        contract = manifest.get("budgetContract")
+        if not isinstance(contract, dict) or contract != value.get("runtime", {}).get("budgetContract"):
+            raise Q1BBindingError("Q1 B budget contract identity mismatch")
     if not allow_live and value.get("liveStatus") != "Q1_LIVE_TECHNICALLY_BLOCKED":
         raise Q1BBindingError("Q1 live status must remain blocked")
     return value
@@ -78,7 +96,14 @@ class Q1PinnedRepositoryTools:
         verify_commit(repository_root, revision)
         self.revision = revision
         self._delegate = PinnedGitRepositoryTools(repository_root, revision=revision)
+        self._configured_operation_timeout = self._delegate.timeout_seconds
         self.operations: list[dict[str, Any]] = []
+
+    def set_operation_timeout(self, timeout_seconds: float) -> None:
+        """Bound the next blocking Git command by the remaining local deadline."""
+        if timeout_seconds <= 0:
+            raise TimeoutError("Q1 local operation deadline expired before Git execution")
+        self._delegate.timeout_seconds = min(self._configured_operation_timeout, timeout_seconds)
 
     def execute(self, operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if arguments.get("repositoryRevision") != self.revision:
@@ -151,6 +176,15 @@ def _q1_runtime_input(config: Mapping[str, Any]) -> Iterator[None]:
 
 def run_q1_b_binding(repository_root: Path, config_path: Path = Q1_B_CONFIG) -> dict[str, Any]:
     config = load_q1_b_config(repository_root, config_path)
+    manifest_path = repository_root / config.get(
+        "manifest", {}
+    ).get(
+        "path", "docs/evaluation/devlog-ai-abc-first-test-manifest-v1.json"
+    )
+    from .runner import load_manifest
+    manifest = load_manifest(manifest_path)
+    if manifest.get("experimentIdentity") != config.get("experimentIdentity"):
+        raise Q1BBindingError("Q1 B manifest and configuration identities differ")
     revision = str(config["repository"]["revision"])
     verify_commit(repository_root, revision)
     source_probe = snapshot_probe(repository_root, revision)
@@ -166,6 +200,7 @@ def run_q1_b_binding(repository_root: Path, config_path: Path = Q1_B_CONFIG) -> 
     runtime = v4_runtime.V4CollectionRuntime(
         provider,
         ceilings=SafetyCeilings(),
+        evaluation_budget=EvaluationBudget.from_q1_manifest(manifest),
         tool_factory=lambda _assignment: tools,
         run_id="q1-b-binding",
         test_only=True,

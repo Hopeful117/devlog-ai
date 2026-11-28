@@ -17,6 +17,8 @@ from app.providers.base import (
     ProviderGenerationResult,
     StructuredOutput,
     effective_output_tokens,
+    record_provider_network_attempt,
+    reserve_provider_attempt,
 )
 from app.security.credential_resolver import ProviderCredentialResolver
 from app.services.chatgpt_oauth import required_scopes_granted
@@ -69,7 +71,7 @@ class OpenAiChatGptProvider:
             task_id = UUID(request.traceability.ai_task_id)
             credential = self._resolver.resolve_for_task(task_id, "chatgpt")
             if credential.access_token_expires_at and credential.access_token_expires_at <= started_at:
-                credential = await self._refresh(task_id, credential)
+                credential = await self._refresh(task_id, credential, request)
             if not required_scopes_granted(credential.scopes):
                 raise ChatGptProviderError("ChatGPT plan authorization is incomplete")
             effective_tokens = effective_output_tokens(request, self._max_output_tokens)
@@ -102,7 +104,8 @@ class OpenAiChatGptProvider:
                     "schema": schema,
                 }},
             }
-            output_text = await self._stream(credential.access_token, body)
+            remaining = reserve_provider_attempt(request) if request.evaluation_budget is not None else None
+            output_text = await self._stream(credential.access_token, body, request, remaining)
             completed_at = datetime.now(timezone.utc)
             logger.info(
                 "ChatGPT provider usage measured",
@@ -135,7 +138,7 @@ class OpenAiChatGptProvider:
         except (ValueError, KeyError, json.JSONDecodeError, httpx.HTTPError) as exception:
             raise ChatGptProviderError("ChatGPT provider request failed") from exception
 
-    async def _refresh(self, task_id: UUID, credential):
+    async def _refresh(self, task_id: UUID, credential, request: Prompt):
         if not credential.refresh_token or not self._token_endpoint or not credential.client_id:
             raise ChatGptProviderError("ChatGPT credential requires reauthorization")
         try:
@@ -146,7 +149,13 @@ class OpenAiChatGptProvider:
             }
             if self._resource:
                 data["resource"] = self._resource
-            async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
+            remaining = (
+                request.evaluation_budget.remaining_seconds()
+                if request.evaluation_budget is not None else self._timeout_seconds
+            )
+            if request.evaluation_budget is not None:
+                request.evaluation_budget.reserve_network_attempt()
+            async with httpx.AsyncClient(timeout=remaining) as client:
                 response = await client.post(self._token_endpoint, data=data)
             if response.status_code >= 400:
                 self._resolver.invalidate(credential.handle)
@@ -166,11 +175,16 @@ class OpenAiChatGptProvider:
             self._resolver.invalidate(credential.handle)
             raise ChatGptProviderError("ChatGPT credential requires reauthorization") from exception
 
-    async def _stream(self, access_token: str, body: dict) -> str:
+    async def _stream(
+        self, access_token: str, body: dict, request: Prompt,
+        timeout_seconds: float | None = None,
+    ) -> str:
         chunks: list[str] = []
         completed = False
         self._last_usage = {}
-        async with httpx.AsyncClient(timeout=self._timeout_seconds) as client:
+        timeout = timeout_seconds or self._timeout_seconds
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            record_provider_network_attempt(request)
             async with client.stream(
                     "POST", self._endpoint,
                     headers={"Authorization": f"Bearer {access_token}"},

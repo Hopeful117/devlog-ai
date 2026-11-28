@@ -38,6 +38,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Creates the immutable Core snapshot and submits the prepared task to the AI engine. */
@@ -234,6 +235,10 @@ public class StoryContextSubmissionService {
         metadata.put("freshness", projection.get("freshness"));
         metadata.put("groundingDigest", digestService.sha256(digestService.canonicalJson(groundingContract)));
         metadata.put("storyAgentContractVersion", projection.get("contractVersion"));
+        addQ1EvaluationBudget(metadata, guidance);
+        if (metadata.containsKey("q1Evaluation")) {
+            snapshot.put("q1Evaluation", metadata.get("q1Evaluation"));
+        }
         Object investigation = snapshot.get("investigation");
         if (investigation instanceof Map<?, ?> initialized
                 && Boolean.TRUE.equals(initialized.get("initialized"))) {
@@ -285,6 +290,48 @@ public class StoryContextSubmissionService {
             }
         }
         return task.getId();
+    }
+
+    private static void addQ1EvaluationBudget(Map<String, Object> metadata, Map<String, Object> guidance) {
+        Object evaluationValue = guidance == null ? null : guidance.get("evaluation");
+        if (!(evaluationValue instanceof Map<?, ?> evaluation)) {
+            return;
+        }
+        Object q1Value = evaluation.get("q1Evaluation");
+        if (!(q1Value instanceof Map<?, ?> q1)) {
+            return;
+        }
+        Object contractValue = q1.get("contract");
+        if (!(contractValue instanceof String contract)
+                || !Set.of("devlog-ai-q1-technical-budgets-v1",
+                "devlog-ai-q1-technical-budgets-v2").contains(contract)
+                || !(q1.get("technicalBudgets") instanceof Map<?, ?> budgets)) {
+            throw new IllegalArgumentException("Q1 technical budget contract is unsupported or malformed");
+        }
+        Map<String, Object> accepted = new LinkedHashMap<>();
+        List<String> budgetKeys = new java.util.ArrayList<>(List.of(
+                "maxModelTurns", "maxProviderCalls", "maxToolOrActionOperations",
+                "maxReadBytesPerOperation", "maxWallClockSeconds",
+                "maxOutputTokensPerResponse"));
+        if ("devlog-ai-q1-technical-budgets-v1".equals(contract)) {
+            budgetKeys.add(4, "maxReadTokensPerOperation");
+        }
+        if (budgets.size() != budgetKeys.size()) {
+            throw new IllegalArgumentException("Q1 technical budget dimensions do not match contract");
+        }
+        for (String key : budgetKeys) {
+            Object value = budgets.get(key);
+            if (!(value instanceof Integer number) || number <= 0) {
+                throw new IllegalArgumentException("Q1 technical budget is invalid: " + key);
+            }
+            accepted.put(key, number);
+        }
+        metadata.put("q1Evaluation", Map.of(
+                "contract", contract,
+                "technicalBudgets", accepted,
+                "deadlineAt", Instant.now().plusSeconds(
+                        (Integer) accepted.get("maxWallClockSeconds")).toString()
+        ));
     }
 
     private long elapsedMillis(long startedAt) {

@@ -129,7 +129,10 @@ def test_question_fidelity_requires_the_exact_frozen_text() -> None:
 def test_core_conditions_receive_frozen_question_and_case_scope(condition: str) -> None:
     case = load_case(ROOT, "Q1")
     mcp = RecordingMcp()
-    manifest = {"repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039"}
+    manifest = {
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "technicalBudgets": {"maxWallClockSeconds": 120},
+    }
     adapter = CoreLiveTreatmentAdapter(condition, _config(), manifest, mcp, case=case)
 
     result = adapter.execute({"observationId": f"Q1-{condition}-r1"}, manifest)

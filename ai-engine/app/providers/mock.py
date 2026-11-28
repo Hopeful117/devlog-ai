@@ -12,6 +12,8 @@ from app.providers.base import Prompt, ProviderGenerationResult, StructuredOutpu
 class MockLlmProvider:
     """Deterministic provider used by default without external credentials."""
 
+    evaluation_execution_mode = "IN_PROCESS_TEST_DOUBLE"
+
     def __init__(self, outputs: Iterable[Any] | None = None) -> None:
         self._outputs = deque(outputs or [])
         self.requests: list[Prompt] = []

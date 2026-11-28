@@ -167,6 +167,62 @@ class SafetyCeilings:
 
 
 @dataclass(frozen=True)
+class EvaluationBudget:
+    """Per-observation benchmark limits, separate from the frozen V4 identity."""
+
+    max_model_turns: int
+    max_provider_calls: int
+    max_tool_operations: int
+    max_read_bytes_per_operation: int
+    max_read_tokens_per_operation: int | None
+    max_wall_clock_seconds: int
+    max_output_tokens_per_response: int
+    contract: str = "devlog-ai-q1-technical-budgets-v1"
+
+    @classmethod
+    def from_q1_manifest(cls, manifest: dict[str, Any]) -> "EvaluationBudget":
+        values = manifest.get("technicalBudgets")
+        contract = manifest.get("budgetContract", {}).get("contract") if isinstance(
+            manifest.get("budgetContract"), dict
+        ) else "devlog-ai-q1-technical-budgets-v1"
+        fields = {
+            "max_model_turns": "maxModelTurns",
+            "max_provider_calls": "maxProviderCalls",
+            "max_tool_operations": "maxToolOrActionOperations",
+            "max_read_bytes_per_operation": "maxReadBytesPerOperation",
+            "max_wall_clock_seconds": "maxWallClockSeconds",
+            "max_output_tokens_per_response": "maxOutputTokensPerResponse",
+        }
+        if contract == "devlog-ai-q1-technical-budgets-v1":
+            fields["max_read_tokens_per_operation"] = "maxReadTokensPerOperation"
+        elif contract != "devlog-ai-q1-technical-budgets-v2":
+            raise ValueError("unsupported Q1 evaluation budget contract")
+        if not isinstance(values, dict):
+            raise ValueError("Q1 evaluation budget is missing")
+        resolved: dict[str, int] = {}
+        for attribute, key in fields.items():
+            value = values.get(key)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValueError(f"Q1 evaluation budget {key} must be a positive integer")
+            resolved[attribute] = value
+        resolved.setdefault("max_read_tokens_per_operation", None)
+        return cls(**resolved, contract=contract)
+
+    def as_dict(self) -> dict[str, int]:
+        values = {
+            "maxModelTurns": self.max_model_turns,
+            "maxProviderCalls": self.max_provider_calls,
+            "maxToolOrActionOperations": self.max_tool_operations,
+            "maxReadBytesPerOperation": self.max_read_bytes_per_operation,
+            "maxWallClockSeconds": self.max_wall_clock_seconds,
+            "maxOutputTokensPerResponse": self.max_output_tokens_per_response,
+        }
+        if self.max_read_tokens_per_operation is not None:
+            values["maxReadTokensPerOperation"] = self.max_read_tokens_per_operation
+        return values
+
+
+@dataclass(frozen=True)
 class V4Assignment:
     assignment_id: str
     question_id: str
@@ -367,6 +423,7 @@ class ProviderAttempt:
 class ResourceAccounting:
     model_turns: int = 0
     total_provider_calls: int = 0
+    provider_call_invocations: int = 0
     provider_transport_attempts: int = 0
     provider_responses_received: int = 0
     usable_provider_responses: int = 0
@@ -407,6 +464,7 @@ class ResourceAccounting:
     def begin_provider_attempt(self, turn_index: int) -> ProviderAttempt:
         attempt = ProviderAttempt(turn_index=turn_index)
         self.provider_attempts.append(attempt)
+        self.provider_call_invocations += 1
         return attempt
 
     def record_transport_attempt(self, attempt: ProviderAttempt) -> None:
@@ -489,6 +547,7 @@ class ResourceAccounting:
             "resourceAccountingVersion": V4_IDENTITIES["resources"],
             "modelTurns": self.model_turns,
             "totalProviderCalls": self.total_provider_calls,
+            "providerCallInvocations": self.provider_call_invocations,
             "providerTransportAttempts": self.provider_transport_attempts,
             "providerResponsesReceived": self.provider_responses_received,
             "usableProviderResponses": self.usable_provider_responses,
@@ -1046,6 +1105,8 @@ def evaluate_answer(
 def classify_failure(*, execution_status: str = ExecutionStatus.COMPLETED, structural_valid: bool | None, grounding_status: str, semantic_evaluated: bool, semantic_correct: bool | str, stopping_reason: str = "NOT_STOPPED") -> str:
     if execution_status == ExecutionStatus.CENSORED_RUNAWAY or stopping_reason.startswith("RUNAWAY_GUARD_"):
         return "RUNAWAY_GUARD_CENSORING"
+    if stopping_reason == "Q1_OBSERVATION_DEADLINE_EXCEEDED":
+        return "OBSERVATION_DEADLINE_EXCEEDED"
     if execution_status == ExecutionStatus.CENSORED or stopping_reason.startswith("SAFETY_"):
         return "SAFETY_CEILING_CENSORING"
     if execution_status == ExecutionStatus.PROVIDER_TIMEOUT or stopping_reason == "PROVIDER_TIMEOUT":

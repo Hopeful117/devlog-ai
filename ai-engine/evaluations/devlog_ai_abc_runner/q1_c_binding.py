@@ -31,6 +31,7 @@ class ScriptedInvestigationProvider(LlmProvider):
     """Deterministic PLAN -> ACTION -> FINAL provider for one Core task."""
 
     provider_name = "mock"
+    evaluation_execution_mode = "IN_PROCESS_TEST_DOUBLE"
     model_identifier = "q1-c-scripted-v1"
 
     def __init__(self, submission: PromptRequest) -> None:

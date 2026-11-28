@@ -46,6 +46,7 @@ public class StoryContextAgentCallbackFacade {
             metrics.increment("sca_digest_mismatch_total");
             throw new IllegalArgumentException("snapshotId must equal aiTaskId");
         }
+        persistEvaluationAccounting(task, request);
         accountFinalInvestigationGeneration(task, request);
         persistInvestigationProtocol(task, request);
         try {
@@ -68,6 +69,81 @@ public class StoryContextAgentCallbackFacade {
             }
             throw exception;
         }
+    }
+
+    private void persistEvaluationAccounting(AiTask task, AiTaskResultRequest request) {
+        Map<String, Object> snapshot = task.getContextSnapshot();
+        Map<String, Object> q1 = snapshot == null ? Map.of() : map(snapshot.get("q1Evaluation"));
+        Map<String, Object> accounting = request.evaluationAccounting();
+        if (q1.isEmpty()) {
+            if (accounting != null) {
+                throw new ConflictException("Evaluation accounting is not authorized for this task");
+            }
+            return;
+        }
+        Object contract = q1.get("contract");
+        if (!(contract instanceof String contractId)
+                || !Set.of("devlog-ai-q1-technical-budgets-v1",
+                "devlog-ai-q1-technical-budgets-v2").contains(contractId)
+                || accounting == null || !contractId.equals(accounting.get("contract"))) {
+            throw new ConflictException("Q1 evaluation accounting is missing or malformed");
+        }
+        Map<String, Object> budget = map(q1.get("technicalBudgets"));
+        if (!budget.equals(accounting.get("budget"))) {
+            throw new ConflictException("Q1 evaluation accounting budget does not match the authorized budget");
+        }
+        long generations = number(accounting, "generations");
+        long modelTurns = number(accounting, "modelTurns");
+        long calls = number(accounting, "providerCalls");
+        long retries = number(accounting, "providerRetries");
+        long network = number(accounting, "networkAttempts");
+        long operations = number(accounting, "toolOrActionOperations");
+        if (generations != request.interactionTraces().size() || modelTurns != generations
+                || calls < modelTurns || retries != calls - modelTurns
+                || network > calls || modelTurns > number(budget, "maxModelTurns")
+                || calls > number(budget, "maxProviderCalls")
+                || operations > number(budget, "maxToolOrActionOperations")) {
+            throw new ConflictException("Q1 evaluation accounting counters are inconsistent or exceed budget");
+        }
+        long dispatchedActions = request.investigationProtocol() == null ? 0
+                : mapList(request.investigationProtocol().get("events")).stream()
+                .filter(event -> "ACTION_DISPATCHED".equals(event.get("eventType"))).count();
+        if (operations != dispatchedActions) {
+            throw new ConflictException("Q1 action-operation accounting does not match protocol events");
+        }
+        Object measured = accounting.get("providerOutputTokens");
+        String measurement = String.valueOf(accounting.get("providerOutputTokenMeasurement"));
+        if ("MEASURED".equals(measurement) || "DETERMINISTIC_TEST_FIXTURE".equals(measurement)) {
+            long traceOutput = 0;
+            for (var trace : request.interactionTraces()) {
+                if (trace.outputTokens() == null) {
+                    throw new ConflictException("Q1 output accounting is marked measured but a trace is unknown");
+                }
+                traceOutput = add(traceOutput, trace.outputTokens());
+            }
+            if (!(measured instanceof Number value) || value.longValue() != traceOutput) {
+                throw new ConflictException("Q1 output accounting does not match interaction traces");
+            }
+        } else if (!"UNKNOWN".equals(measurement) || measured != null) {
+            throw new ConflictException("Q1 output accounting measurement status is invalid");
+        }
+        long elapsed = number(accounting, "elapsedMillis");
+        if (elapsed > number(budget, "maxWallClockSeconds") * 1000) {
+            throw new ConflictException("Q1 elapsed time exceeds the evaluation deadline");
+        }
+        String executionMode = String.valueOf(accounting.get("providerExecutionMode"));
+        String providerIdentity = String.valueOf(accounting.get("providerIdentity"));
+        if ("IN_PROCESS_TEST_DOUBLE".equals(executionMode)) {
+            if (network != 0 || !providerIdentity.contains("mock")
+                    && !providerIdentity.contains("scripted")) {
+                throw new ConflictException("Q1 in-process provider accounting is inconsistent");
+            }
+        } else if (!"NETWORK_PROVIDER".equals(executionMode) || network < calls) {
+            throw new ConflictException("Q1 network provider accounting is inconsistent");
+        }
+        Map<String, Object> executionState = map(task.getInvestigationState());
+        executionState.put("q1EvaluationAccounting", new LinkedHashMap<>(accounting));
+        task.setInvestigationState(executionState);
     }
 
     private void persistInvestigationProtocol(AiTask task, AiTaskResultRequest request) {
@@ -106,7 +182,13 @@ public class StoryContextAgentCallbackFacade {
         Map<String, Object> state = map(task.getInvestigationState());
         if (state.isEmpty()) state = initial;
         if (initial.containsKey("budget")) state.put("budget", initial.get("budget"));
-        if (initial.containsKey("usage")) state.put("usage", initial.get("usage"));
+        // The context snapshot is the initial, immutable budget projection. Core
+        // action execution updates the authoritative cumulative usage on the
+        // task investigation state; do not roll that usage back to its initial
+        // zero values when persisting the agent's final protocol trace.
+        if (!state.containsKey("usage") && initial.containsKey("usage")) {
+            state.put("usage", initial.get("usage"));
+        }
         if (initial.containsKey("stopReason")) state.put("stopReason", initial.get("stopReason"));
         if (!String.valueOf(state.get("executionId")).equals(String.valueOf(protocol.get("executionId")))) {
             throw new ConflictException("Investigation protocol trace execution is invalid");
@@ -196,11 +278,13 @@ public class StoryContextAgentCallbackFacade {
         }
         Map<String, Object> snapshot = task.getContextSnapshot();
         if (snapshot == null || !(snapshot.get("investigation") instanceof Map<?, ?> raw)) return;
-        Map<String, Object> investigation = new LinkedHashMap<>();
-        raw.forEach((key, value) -> { if (key instanceof String name) investigation.put(name, value); });
-        if (!Boolean.TRUE.equals(investigation.get("initialized"))) return;
+        Map<String, Object> initial = new LinkedHashMap<>();
+        raw.forEach((key, value) -> { if (key instanceof String name) initial.put(name, value); });
+        if (!Boolean.TRUE.equals(initial.get("initialized"))) return;
+        Map<String, Object> investigation = map(task.getInvestigationState());
+        if (investigation.isEmpty()) investigation = initial;
         Map<String, Object> usage = map(investigation.get("usage"));
-        Map<String, Object> budget = map(investigation.get("budget"));
+        Map<String, Object> budget = map(initial.get("budget"));
         int accounted = Math.toIntExact(number(investigation, "accountedProviderGenerationCount"));
         if (accounted < 0 || accounted > request.interactionTraces().size()) {
             throw new ConflictException("Investigation provider generation accounting boundary is invalid");
@@ -239,6 +323,7 @@ public class StoryContextAgentCallbackFacade {
         }
         usage.put("providerOutputTokens", providerOutput);
         usage.put("elapsedMillis", elapsedTotal);
+        investigation.put("usage", usage);
         investigation.put("accountedProviderGenerationCount", request.interactionTraces().size());
         investigation.put("accountedProviderElapsedMillis", request.investigationProviderElapsedMillis());
         if (request.investigationStopReason() == null
@@ -248,8 +333,7 @@ public class StoryContextAgentCallbackFacade {
             throw new ConflictException("Investigation final stop reason is required");
         }
         investigation.put("stopReason", request.investigationStopReason());
-        investigation.put("usage", usage);
-        snapshot.put("investigation", investigation);
+        task.setInvestigationState(investigation);
     }
 
     private Map<String, Object> map(Object value) {
@@ -296,8 +380,10 @@ public class StoryContextAgentCallbackFacade {
                 .map(trace -> trace.incompleteReason()).filter(value -> value != null && !value.isBlank())
                 .distinct().sorted().toList());
         ContextLossLedger updated = ledger.withProviderOutcome(status, visibleCount, details, objectMapper);
-        snapshot.put("lossAccounting", objectMapper.convertValue(updated, Map.class));
-        snapshot.put("providerOutcome", updated.providerOutcome());
+        Map<String, Object> executionState = map(task.getInvestigationState());
+        executionState.put("lossAccounting", objectMapper.convertValue(updated, Map.class));
+        executionState.put("providerOutcome", updated.providerOutcome());
+        task.setInvestigationState(executionState);
     }
 
 }

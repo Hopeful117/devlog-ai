@@ -17,7 +17,7 @@ from evaluations.devlog_ai_abc_runner import (
     replay_run,
     run,
 )
-from evaluations.devlog_ai_abc_runner.runner import FixtureTreatmentAdapter, RunResult, _result_payload
+from evaluations.devlog_ai_abc_runner.runner import FixtureTreatmentAdapter, RunResult, _result_payload, load_manifest
 from evaluations.devlog_ai_abc_runner.provenance import current_head
 
 
@@ -54,6 +54,35 @@ def test_dry_run_executes_three_isolated_observations_and_replays(tmp_path: Path
         assert derived["observationId"] == observation_id
         assert derived["semanticEligibility"] == "NOT_EVALUATED"
         assert derived["acceptability"]["status"] == "NOT_EVALUATED"
+
+
+def test_v2_manifest_identity_and_budget_contract_are_validated() -> None:
+    manifest = load_manifest(
+        ROOT / "docs/evaluation/devlog-ai-abc-first-test-manifest-v2.json"
+    )
+    assert manifest["manifestId"] == "devlog-ai-abc-first-test-v2"
+    assert manifest["version"] == "2.0.0"
+    assert manifest["experimentIdentity"] == "devlog-ai-abc-q1-budget-v2"
+    assert manifest["budgetContract"]["contract"] == "devlog-ai-q1-technical-budgets-v2"
+    assert manifest["technicalBudgets"]["maxReadBytesPerOperation"] == 64_000
+    assert "maxReadTokensPerOperation" not in manifest["technicalBudgets"]
+
+
+def test_v2_manifest_rejects_incoherent_budget_contract_identity(tmp_path: Path) -> None:
+    manifest = json.loads(
+        (ROOT / "docs/evaluation/devlog-ai-abc-first-test-manifest-v2.json").read_text()
+    )
+    manifest["budgetContract"]["contract"] = "devlog-ai-q1-technical-budgets-v1"
+    candidate = tmp_path / "manifest.json"
+    candidate.write_text(json.dumps(manifest))
+    with pytest.raises(ManifestValidationError, match="inconsistent"):
+        load_manifest(candidate, repository_root=ROOT)
+
+
+def test_historical_v1_manifest_remains_loadable_with_its_original_budget() -> None:
+    historical = load_manifest(MANIFEST)
+    assert historical["version"] == "1.1.0"
+    assert historical["technicalBudgets"]["maxReadTokensPerOperation"] == 8_000
 
 
 def test_result_payload_extracts_json_safe_summary_from_run_result(tmp_path: Path) -> None:

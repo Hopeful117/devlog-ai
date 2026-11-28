@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, replace as dataclass_replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 
 from app.providers.base import LlmProvider, Prompt, ProviderGenerationResult
 from app.schemas.interaction_trace import AiInteractionTrace
+from app.services.q1_evaluation_budget import Q1EvaluationBudget
 
 
 _SECRET_PATTERNS = (
@@ -113,6 +115,13 @@ class InteractionTraceCollector:
         self.traces: list[AiInteractionTrace] = []
         self._retry_reason: str | None = None
         self._accounted_provider_generations = 0
+        self.evaluation_budget = Q1EvaluationBudget.from_submission_metadata(
+            getattr(self.submission, "metadata", {}),
+            provider_identity=str(getattr(self.provider, "provider_name", "unknown")),
+            provider_execution_mode=str(
+                getattr(self.provider, "evaluation_execution_mode", "NETWORK_PROVIDER")
+            ),
+        )
 
     @property
     def diagnostic(self) -> bool:
@@ -167,6 +176,10 @@ class InteractionTraceCollector:
         execution_phase = "PROVIDER"
         provider_status: str | None = None
         incomplete_reason: str | None = None
+        budget = self.evaluation_budget
+        if budget is not None:
+            budget.reserve_model_turn()
+            budget.remaining_seconds()
         try:
             logger.info(
                 "AI provider generation started",
@@ -181,7 +194,13 @@ class InteractionTraceCollector:
                     "phase": "PROVIDER",
                 },
             )
-            generation = await self._generate(prompt, response_model)
+            if budget is None:
+                generation = await self._generate(prompt, response_model)
+            else:
+                budget_prompt = dataclass_replace(prompt, evaluation_budget=budget)
+                async with asyncio.timeout(budget.remaining_seconds()):
+                    generation = await self._generate(budget_prompt, response_model)
+                budget.record_output_tokens(generation.output_tokens)
             try:
                 parsed = response_model.model_validate(generation.output)
             except Exception:
@@ -213,6 +232,12 @@ class InteractionTraceCollector:
             )
             return parsed
         except Exception as error:
+            if budget is not None and generation is None:
+                # A failed or timed-out call may have reached the provider and
+                # consumed output. It stays charged as an invocation, and C
+                # fails closed before another generation when aggregate output
+                # accounting is required.
+                budget.mark_output_unknown()
             failure_message = _failure_message(error)
             failure_code = failure_code or _failure_code(error)
             provider_status = getattr(error, "provider_status", None)
@@ -262,6 +287,9 @@ class InteractionTraceCollector:
                 )
             )
             self._retry_reason = None
+
+    def evaluation_accounting(self) -> dict[str, Any] | None:
+        return self.evaluation_budget.accounting() if self.evaluation_budget is not None else None
 
     async def _generate(
         self, prompt: Prompt, response_model: type[BaseModel]
