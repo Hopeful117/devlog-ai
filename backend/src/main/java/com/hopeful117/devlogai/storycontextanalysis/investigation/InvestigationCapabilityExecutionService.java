@@ -97,7 +97,7 @@ public class InvestigationCapabilityExecutionService {
                 continue;
             }
             authorizedPathMatches++;
-            ResolvedEvidence resolved = resolveEvidence(evidence, action, context);
+            ResolvedEvidence resolved = resolveEvidence(projectId, evidence, action, context);
             if (resolved.unavailable()) {
                 return unavailable(projectId, storyId, action, resolved.message());
             }
@@ -118,6 +118,12 @@ public class InvestigationCapabilityExecutionService {
             }
             revisionMatches++;
             String evidenceReference = resolved.reference();
+            if (action instanceof ReadEvidenceRangeRequest read
+                    && !("SOURCE_FILE".equals(evidence.kind())
+                    || "TEST_FILE".equals(evidence.kind())
+                    || "ENGINEERING_STORY".equals(evidence.kind()))) {
+                continue;
+            }
             TrustTier trustTier = TrustTierClassifier.publicTrustTier(
                     evidence.kind(), evidence.provenance().sourceType());
             if (trustTier == null || evidence.reference() == null || evidence.reference().isBlank()) {
@@ -125,17 +131,37 @@ public class InvestigationCapabilityExecutionService {
                         projectId, storyId, action, "UNSUPPORTED_RESULT", "Core returned unsupported evidence metadata");
             }
             String content = null;
+            String requestedRangeContent = null;
             Integer startLine = null;
             Integer endLine = null;
             if (action instanceof ReadEvidenceRangeRequest read) {
+                if (("SOURCE_FILE".equals(evidence.kind()) || "TEST_FILE".equals(evidence.kind()))
+                        && (evidence.content() == null || evidence.content().text() == null
+                        || evidence.content().status() != com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.COMPLETE)) {
+                    ResolvedEvidence full = resolvePinnedDocument(projectId, evidence, read.path(), action.revision(), context);
+                    if (full.unavailable()) return unavailable(projectId, storyId, action, full.message());
+                    if (full.evidence() == null) continue;
+                    evidence = full.evidence();
+                    evidenceReference = full.reference();
+                    path = evidence.provenance().originatingFile();
+                }
                 if (evidence.content() == null || evidence.content().text() == null) {
                     return InvestigationCapabilityResult.rejected(
                             projectId, storyId, action, "UNSUPPORTED_RESULT", "Core returned no readable evidence content");
                 }
-                content = boundedContent(slice(evidence.content().text(), read.startLine(), read.endLine()),
-                        remainingBytes, remainingTokens);
-                startLine = read.startLine();
-                endLine = read.endLine();
+                Range range = slice(evidence.content().text(), read.startLine(), read.endLine());
+                if (range == null) {
+                    return unavailable(projectId, storyId, action,
+                            "Requested evidence range is outside the resolved file");
+                }
+                content = boundedContent(range.content(), remainingBytes, remainingTokens);
+                if (!range.content().equals(content)) {
+                    return unavailable(projectId, storyId, action,
+                            "Requested evidence range exceeds the action result budget");
+                }
+                requestedRangeContent = range.content();
+                startLine = range.startLine();
+                endLine = range.endLine();
             }
             String summary = boundedContent(evidence.summary(), remainingBytes, remainingTokens);
             long summaryBytes = utf8Bytes(summary);
@@ -144,6 +170,10 @@ public class InvestigationCapabilityExecutionService {
             remainingTokens -= summaryTokens;
             if (content != null) {
                 content = boundedContent(content, remainingBytes, remainingTokens);
+                if (!requestedRangeContent.equals(content)) {
+                    return unavailable(projectId, storyId, action,
+                            "Requested evidence range exceeds the action result budget");
+                }
             }
             long payloadBytes = summaryBytes + utf8Bytes(content);
             long payloadTokens = estimateTokens(payloadBytes);
@@ -179,11 +209,18 @@ public class InvestigationCapabilityExecutionService {
     }
 
     private ResolvedEvidence resolveEvidence(
+            UUID projectId,
             RepositoryEvidence evidence,
             InvestigationAction action,
             RepositoryContext context) {
         if (!"ENGINEERING_STORY".equals(evidence.kind())
                 || evidence.provenance() == null) {
+            if (action instanceof ReadEvidenceRangeRequest read
+                    && ("SOURCE_FILE".equals(evidence.kind()) || "TEST_FILE".equals(evidence.kind()))
+                    && (evidence.content() == null || evidence.content().text() == null
+                    || evidence.content().status() != com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.COMPLETE)) {
+                return resolvePinnedDocument(projectId, evidence, read.path(), action.revision(), context);
+            }
             return ResolvedEvidence.available(evidence, evidence.reference());
         }
         String path = evidence.provenance().originatingFile();
@@ -224,6 +261,36 @@ public class InvestigationCapabilityExecutionService {
             return ResolvedEvidence.available(evidence.withExtractionMetadata(metadata), evidence.reference());
         } catch (EvidenceResolutionException exception) {
             return ResolvedEvidence.unavailable("Authorized Story document is unavailable");
+        }
+    }
+
+    private ResolvedEvidence resolvePinnedDocument(UUID projectId, RepositoryEvidence evidence, String path,
+                                                   String revision, RepositoryContext context) {
+        var scope = context.revisionScope();
+        if (evidence.provenance() == null || !path.equals(evidence.provenance().originatingFile())
+                || scope == null || scope.sourceId() == null
+                || projectId == null || !projectId.equals(scope.projectId())
+                || !scope.sourceId().toString().equals(evidence.extractionMetadata().get("sourceId"))
+                || !scope.sourceId().toString().equals(evidence.provenance().repositoryLocation())
+                || !revision.equals(scope.resolvedRevision())
+                || !revision.equals(resolvedRevision(evidence))) {
+            return ResolvedEvidence.unavailable("Authorized source evidence has no matching pinned revision scope");
+        }
+        String reference = "document:" + scope.sourceId() + ":" + path + "@" + revision;
+        try {
+            var result = evidenceResolutionFacade.resolve(new EvidenceResolutionRequest(
+                    reference, EvidenceResolutionMode.CURRENT));
+            if (!(result.payload() instanceof DocumentResolutionPayload payload)
+                    || !revision.equals(payload.revision()) || !path.equals(payload.path())) {
+                return ResolvedEvidence.unavailable(
+                        "Resolved source document did not match the authorized path and revision");
+            }
+            var content = new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                    com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.COMPLETE,
+                    payload.content(), null, null, null, payload.revision());
+            return ResolvedEvidence.available(evidence.withContent(content), evidence.reference());
+        } catch (EvidenceResolutionException exception) {
+            return ResolvedEvidence.unavailable("Authorized source document is unavailable");
         }
     }
 
@@ -271,12 +338,15 @@ public class InvestigationCapabilityExecutionService {
         return action instanceof SearchEvidenceRequest search ? search.query() : null;
     }
 
-    private String slice(String text, int startLine, int endLine) {
+    private Range slice(String text, int startLine, int endLine) {
+        if (text.isEmpty()) return null;
         String[] lines = text.split("\\R", -1);
         int from = startLine - 1;
-        if (from >= lines.length) return "";
+        if (from >= lines.length) return null;
         int to = Math.min(endLine, lines.length);
-        return String.join("\n", java.util.Arrays.copyOfRange(lines, from, to));
+        if (to <= from) return null;
+        return new Range(String.join("\n", java.util.Arrays.copyOfRange(lines, from, to)),
+                startLine, to);
     }
 
     private String boundedContent(String value, long maximumBytes, long maximumTokens) {
@@ -312,4 +382,6 @@ public class InvestigationCapabilityExecutionService {
             return new ResolvedEvidence(null, null, true, message);
         }
     }
+
+    private record Range(String content, int startLine, int endLine) { }
 }

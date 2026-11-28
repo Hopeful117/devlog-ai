@@ -103,6 +103,14 @@ public class AiTask {
     @Column(nullable = false, columnDefinition = "jsonb")
     private Map<String, Object> contextSnapshot;
 
+    /**
+     * Mutable, task-owned execution state. Kept separate from the immutable
+     * submitted context snapshot and reference mapping.
+     */
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "investigation_state", columnDefinition = "jsonb")
+    private Map<String, Object> investigationState;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "synthesis_snapshot", columnDefinition = "jsonb")
     private Map<String, Object> synthesisSnapshot;

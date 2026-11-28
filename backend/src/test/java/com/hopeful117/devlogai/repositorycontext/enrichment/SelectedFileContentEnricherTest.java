@@ -274,6 +274,39 @@ class SelectedFileContentEnricherTest {
                 "CONTENT_ALLOCATION_METADATA_BUDGET_EXHAUSTED"));
     }
 
+    @Test
+    void truncatesRelevantFileAtConfiguredPerFileLimitEvenWhenTokenBudgetHasRoom()
+            throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        Files.createDirectories(workspacePath.resolve("src"));
+        String sentinel = "ANSWER_CRITICAL_CALLBACK_PERSISTENCE_BODY";
+        Files.writeString(workspacePath.resolve("src/Flow.java"),
+                "x".repeat(4_500) + "\n" + sentinel);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        Source source = source(projectId, sourceId);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, "abc123")).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, "abc123"));
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                new RepositoryContentPolicy(), new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        RepositoryEvidence selected = evidence(sourceId, "SOURCE_FILE", "src/Flow.java");
+
+        var result = enricher.enrich(request(projectId, 20_000),
+                selection(List.of(selected)));
+
+        RepositoryEvidence returned = result.selection().selected().getFirst();
+        assertEquals(RepositoryEvidenceContent.Status.TRUNCATED,
+                returned.content().status());
+        assertEquals(4_000, returned.content().text().length());
+        assertTrue(!returned.content().text().contains(sentinel));
+        assertTrue(result.selection().usedTokens() < 20_000);
+    }
+
     private Source source(UUID projectId, UUID sourceId) {
         return Source.builder().id(sourceId).active(true)
                 .type(SourceType.GIT_REPOSITORY)

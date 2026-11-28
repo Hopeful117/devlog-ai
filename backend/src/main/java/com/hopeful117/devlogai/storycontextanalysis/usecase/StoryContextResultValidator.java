@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.LinkedHashMap;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.Objects;
 
 /** Coordinates authoritative validation of the structured Story Context result. */
 public final class StoryContextResultValidator {
@@ -15,9 +16,7 @@ public final class StoryContextResultValidator {
 
     public static StoryContextAnalysisResult validate(StoryContextAnalysisResult result, AiTask task) {
         @SuppressWarnings("unchecked")
-        Map<String, Object> groundingContract = task.getContextSnapshot() != null
-                ? (Map<String, Object>) task.getContextSnapshot().get("groundingContract")
-                : Map.of();
+        Map<String, Object> groundingContract = effectiveGroundingContract(task);
 
         Set<String> allowedRefSet = AnalyzeStoryContextUseCase.allowedGroundingReferences(groundingContract, task);
         Map<String, String> resourceByReference = groundingResources(groundingContract);
@@ -79,6 +78,79 @@ public final class StoryContextResultValidator {
             throw new IllegalStateException("Invalid confidence level: " + result.confidence());
         }
         return result;
+    }
+
+    @SuppressWarnings("unchecked")
+    static Map<String, Object> effectiveGroundingContract(AiTask task) {
+        Map<String, Object> initial = task.getContextSnapshot() != null
+                && task.getContextSnapshot().get("groundingContract") instanceof Map<?, ?> contract
+                ? new LinkedHashMap<>((Map<String, Object>) contract) : new LinkedHashMap<>();
+        Object rawInitialEntries = initial.get("allowedGroundingReferences");
+        if (!(rawInitialEntries instanceof java.util.List<?> initialEntries)) return initial;
+        Map<String, Map<String, Object>> byReference = new LinkedHashMap<>();
+        for (Object raw : initialEntries) {
+            if (raw instanceof Map<?, ?> item && item.get("ref") instanceof String ref) {
+                byReference.put(ref, new LinkedHashMap<>((Map<String, Object>) item));
+            }
+        }
+        if (task.getInvestigationState() == null
+                || !(task.getInvestigationState().get("actions") instanceof java.util.List<?> actions)) {
+            return initial;
+        }
+        Object scopeValue = task.getContextSnapshot().get("scope");
+        Map<?, ?> scope = scopeValue instanceof Map<?, ?> value ? value : Map.of();
+        String expectedProject = scope.get("projectSlug") instanceof String value ? value : null;
+        String revisionValue = scope.get("revision") instanceof String value ? value : null;
+        if (revisionValue == null && task.getSelectedKnowledgeSnapshot() != null
+                && task.getSelectedKnowledgeSnapshot().get("freshness") instanceof Map<?, ?> freshness
+                && freshness.get("sourceRevision") instanceof Map<?, ?> source
+                && source.get("revision") instanceof String revision) {
+            revisionValue = revision;
+        }
+        final String expectedRevision = revisionValue;
+        for (Object rawAction : actions) {
+            if (!(rawAction instanceof Map<?, ?> action)
+                    || !"RESULTS".equals(action.get("outcome"))
+                    || !Objects.equals(expectedProject, action.get("projectSlug"))
+                    || !Objects.equals(expectedRevision, action.get("revision"))
+                    || !(action.get("result") instanceof Map<?, ?> result)
+                    || !"RESULTS".equals(result.get("outcome"))
+                    || !Objects.equals(expectedProject, result.get("projectSlug"))
+                    || !Objects.equals(expectedRevision, result.get("revision"))
+                    || !Objects.equals(action.get("actionId"), result.get("actionId"))
+                    || !(result.get("groundingContract") instanceof Map<?, ?> dynamicContract)
+                    || !(dynamicContract.get("allowedGroundingReferences") instanceof java.util.List<?> additions)
+                    || !(result.get("evidence") instanceof java.util.List<?> evidenceItems)) continue;
+            for (Object rawEntry : additions) {
+                if (!(rawEntry instanceof Map<?, ?> entry)
+                        || !(entry.get("ref") instanceof String ref)
+                        || byReference.containsKey(ref)
+                        || !"REPOSITORY_EVIDENCE".equals(entry.get("type"))
+                        || !"PROJECT_REVISION".equals(entry.get("scope"))
+                        || !Objects.equals(expectedProject, entry.get("project"))
+                        || !Objects.equals(expectedRevision, entry.get("revision"))
+                        || !Boolean.TRUE.equals(entry.get("citable"))) continue;
+                boolean backedByActionEvidence = evidenceItems.stream().anyMatch(rawEvidence -> {
+                    if (!(rawEvidence instanceof Map<?, ?> evidence)) return false;
+                    Object provenance = entry.get("provenance");
+                    return Objects.equals(ref, evidence.get("reference"))
+                            && Boolean.TRUE.equals(evidence.get("citable"))
+                            && Objects.equals(expectedRevision, evidence.get("revision"))
+                            && Objects.equals(entry.get("resource"), evidence.get("path"))
+                            && Objects.equals(ref, entry.get("coreReference"))
+                            && Objects.equals(ref, entry.get("taskReference"))
+                            && Objects.equals(entry.get("trust"), evidence.get("trustTier"))
+                            && provenance instanceof Map<?, ?> source
+                            && Objects.equals(source.get("sourceType"), evidence.get("sourceType"))
+                            && Objects.equals(source.get("originatingFile"), evidence.get("path"))
+                            && Objects.equals(source.get("identifier"), evidence.get("identifier"));
+                });
+                if (backedByActionEvidence) byReference.put(ref, new LinkedHashMap<>((Map<String, Object>) entry));
+            }
+        }
+        if (byReference.size() > 100) throw new IllegalStateException("Dynamic grounding reference capacity exceeded");
+        initial.put("allowedGroundingReferences", new java.util.ArrayList<>(byReference.values()));
+        return initial;
     }
 
     private static void validateOutputClassification(StoryContextAnalysisResult result) {

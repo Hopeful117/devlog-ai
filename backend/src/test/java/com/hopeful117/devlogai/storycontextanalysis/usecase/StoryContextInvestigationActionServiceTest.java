@@ -78,7 +78,7 @@ class StoryContextInvestigationActionServiceTest {
         assertThat(second.duplicate()).isTrue();
         assertThat(second.result()).isEqualTo(first.result());
         assertThat(task.getContextSnapshot()).containsKey("investigation");
-        Map<String, Object> investigation = (Map<String, Object>) task.getContextSnapshot().get("investigation");
+        Map<String, Object> investigation = task.getInvestigationState();
         Map<String, Object> usage = (Map<String, Object>) investigation.get("usage");
         assertThat(investigation).containsEntry("accountedProviderGenerationCount", 1);
         assertThat(usage).containsEntry("providerOutputTokens", 0);
@@ -114,7 +114,7 @@ class StoryContextInvestigationActionServiceTest {
         service().execute(principal(), TASK_ID, requestWith("action-1", 100));
         service().execute(principal(), TASK_ID, requestWith("action-2", 50));
 
-        Map<String, Object> investigation = (Map<String, Object>) task.getContextSnapshot().get("investigation");
+        Map<String, Object> investigation = task.getInvestigationState();
         Map<String, Object> usage = (Map<String, Object>) investigation.get("usage");
         assertThat(usage).containsEntry("steps", 2).containsEntry("retrievalCalls", 2)
                 .containsEntry("evidenceItems", 2).containsEntry("providerOutputTokens", 150);
@@ -136,7 +136,7 @@ class StoryContextInvestigationActionServiceTest {
                         "EVIDENCE_UNAVAILABLE", "document unavailable"));
 
         var response = service().execute(principal(), TASK_ID, request());
-        Map<String, Object> investigation = (Map<String, Object>) task.getContextSnapshot().get("investigation");
+        Map<String, Object> investigation = task.getInvestigationState();
         Map<String, Object> usage = (Map<String, Object>) investigation.get("usage");
         List<?> actions = (List<?>) investigation.get("actions");
 
@@ -151,7 +151,7 @@ class StoryContextInvestigationActionServiceTest {
     }
 
     @Test
-    void appendsCitableRetrievedEvidenceToFinalGroundingAndReferenceMapping() {
+    void persistsCitableRetrievedEvidenceSeparatelyFromImmutableSubmittedSnapshot() {
         AiTask task = task(snapshotWithGrounding());
         when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
         when(authorization.isAuthorized(any(), eq(PROJECT_ID), eq("MCP_STORY_AGENT_EXECUTE"))).thenReturn(true);
@@ -161,7 +161,7 @@ class StoryContextInvestigationActionServiceTest {
         var response = service().execute(principal(), TASK_ID, request());
 
         Map<String, Object> snapshot = task.getContextSnapshot();
-        Map<String, Object> contract = (Map<String, Object>) snapshot.get("groundingContract");
+        Map<String, Object> contract = (Map<String, Object>) response.result().get("groundingContract");
         Map<String, Object> entry = (Map<String, Object>) ((List<?>) contract.get("allowedGroundingReferences")).getFirst();
         assertThat(entry).containsEntry("ref", "retrieved:backend/App.java@revision-1")
                 .containsEntry("citable", true).containsEntry("revision", REVISION)
@@ -170,7 +170,7 @@ class StoryContextInvestigationActionServiceTest {
                 "actionId", "kind", "projectSlug", "revision", "outcome", "evidence",
                 "groundingContract", "groundingDigest");
         assertThat(response.result().get("groundingDigest"))
-                .isEqualTo(snapshot.get("groundingDigest"));
+                .isNotEqualTo(snapshot.get("groundingDigest"));
         var allowed = AnalyzeStoryContextUseCase.allowedGroundingReferences(contract, task);
         assertThat(allowed).contains("retrieved:backend/App.java@revision-1");
         assertThatCode(() -> StoryContextResultValidator.validateImplementationPreparation(
@@ -179,7 +179,13 @@ class StoryContextInvestigationActionServiceTest {
                                 "backend/App.java", "retrieved", List.of(new com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef(
                                         "retrieved:backend/App.java@revision-1", "backend/App.java")))), List.of(), List.of()),
                 allowed, Map.of("retrieved:backend/App.java@revision-1", "backend/App.java")));
-        assertThat(((Map<?, ?>) snapshot.get("referenceMapping")).toString())
+        assertThat(snapshot.get("referenceMapping").toString())
+                .doesNotContain("retrieved:backend/App.java@revision-1");
+        assertThat(task.getAiReferenceMappingSnapshot().toString())
+                .doesNotContain("retrieved:backend/App.java@revision-1");
+        assertThat(task.getInvestigationState()).containsKey("actions");
+        Map<String, Object> finalContract = StoryContextResultValidator.effectiveGroundingContract(task);
+        assertThat(AnalyzeStoryContextUseCase.allowedGroundingReferences(finalContract, task))
                 .contains("retrieved:backend/App.java@revision-1");
     }
 
@@ -200,7 +206,7 @@ class StoryContextInvestigationActionServiceTest {
                 "story-context-agent-protocol/v2", EXECUTION_ID, TASK_ID, CORRELATION_ID, "openai", BINDING_ID, 0);
         assertThat(service().execute(principal(), TASK_ID, mismatchedProject).result())
                 .containsEntry("rejectionCode", "SCOPE_MISMATCH");
-        Map<String, Object> investigation = (Map<String, Object>) task.getContextSnapshot().get("investigation");
+        Map<String, Object> investigation = task.getInvestigationState();
         Map<String, Object> usage = (Map<String, Object>) investigation.get("usage");
         assertThat(investigation).containsEntry("accountedProviderGenerationCount", 1);
         assertThat(usage).containsEntry("providerOutputTokens", 0)

@@ -4,12 +4,6 @@ import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskType;
 import com.hopeful117.devlogai.ai.task.repository.AiTaskRepository;
-import com.hopeful117.devlogai.ai.reference.AiReference;
-import com.hopeful117.devlogai.ai.reference.AiReferenceBinding;
-import com.hopeful117.devlogai.ai.reference.AiReferenceMappingSnapshot;
-import com.hopeful117.devlogai.ai.reference.AiReferenceRegistry;
-import com.hopeful117.devlogai.ai.reference.AiReferenceScope;
-import com.hopeful117.devlogai.ai.reference.AiReferenceType;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
@@ -108,7 +102,8 @@ public class StoryContextInvestigationActionService {
         }
 
         Map<String, Object> snapshot = copy(task.getContextSnapshot());
-        Map<String, Object> investigation = map(snapshot.get("investigation"));
+        Map<String, Object> investigation = task.getInvestigationState() == null
+                ? map(snapshot.get("investigation")) : copy(task.getInvestigationState());
         if (!Boolean.TRUE.equals(investigation.get("initialized"))) {
             throw new ConflictException("Investigation budget has not been explicitly initialized");
         }
@@ -185,11 +180,10 @@ public class StoryContextInvestigationActionService {
         investigation.put("accountedProviderElapsedMillis", accountedProviderElapsed(investigation)
                 + request.providerElapsedMillis());
         investigation.put("ledger", ledger(actions));
-        snapshot.put("investigation", investigation);
-        GroundingUpdate grounding = appendCitableGrounding(task, snapshot, result, projectSlug, revision);
-        task.setContextSnapshot(snapshot);
+        GroundingUpdate grounding = appendCitableGrounding(snapshot, result, projectSlug, revision);
         Map<String, Object> response = canonicalResult(metadata, result, grounding);
         metadata.put("result", response);
+        task.setInvestigationState(investigation);
         aiTaskRepository.save(task);
         return new ActionResponse(aiTaskId, false, response);
     }
@@ -260,11 +254,10 @@ public class StoryContextInvestigationActionService {
         if (actions.size() < MAX_STORED_ACTIONS) actions.add(metadata);
         investigation.put("actions", actions);
         investigation.put("ledger", ledger(actions));
-        snapshot.put("investigation", investigation);
-        task.setContextSnapshot(snapshot);
         Map<String, Object> canonical = new LinkedHashMap<>(metadata);
         canonical.remove("requestDigest");
         metadata.put("result", canonical);
+        task.setInvestigationState(investigation);
         aiTaskRepository.save(task);
         return new ActionResponse(task.getId(), false, canonical);
     }
@@ -399,7 +392,7 @@ public class StoryContextInvestigationActionService {
         return value;
     }
 
-        private GroundingUpdate appendCitableGrounding(AiTask task, Map<String, Object> snapshot,
+    private GroundingUpdate appendCitableGrounding(Map<String, Object> snapshot,
                                                    InvestigationCapabilityResult result, String projectSlug,
                                                    String revision) {
         Map<String, Object> contract = map(snapshot.get("groundingContract"));
@@ -447,17 +440,7 @@ public class StoryContextInvestigationActionService {
         }
         updatedEntries.addAll(boundedAdditions);
         contract.put("allowedGroundingReferences", updatedEntries);
-        Set<String> boundedReferences = boundedAdditions.stream()
-                .map(entry -> String.valueOf(entry.get("ref"))).collect(java.util.stream.Collectors.toSet());
-        Map<String, Object> updatedMapping = appendReferenceMapping(task.getAiReferenceMappingSnapshot(), boundedReferences);
-        if (updatedMapping.isEmpty()) {
-            throw new ConflictException("Investigation reference mapping cannot represent retrieved evidence");
-        }
-        snapshot.put("groundingContract", contract);
-        snapshot.put("referenceMapping", updatedMapping);
-        task.setAiReferenceMappingSnapshot(updatedMapping);
         String digest = digestService.sha256(digestService.canonicalJson(contract));
-        snapshot.put("groundingDigest", digest);
         return new GroundingUpdate(contract, digest);
     }
 
@@ -499,26 +482,6 @@ public class StoryContextInvestigationActionService {
         entry.put("trust", evidence.trustTier().name());
         entry.put("citable", true);
         return entry;
-    }
-
-    private Map<String, Object> appendReferenceMapping(Map<String, Object> rawMapping, Set<String> references) {
-        if (rawMapping == null || references.isEmpty()) return Map.of();
-        try {
-            AiReferenceMappingSnapshot current = objectMapper.convertValue(rawMapping, AiReferenceMappingSnapshot.class);
-            List<AiReferenceBinding> bindings = new ArrayList<>();
-            current.bindings().forEach(binding -> bindings.add(new AiReferenceBinding(
-                    new AiReference(binding.type(), binding.ref(), binding.scope()),
-                    binding.type().name(), binding.canonicalSourceIdentity(), binding.groundingCapabilities())));
-            references.stream().sorted().forEach(ref -> bindings.add(new AiReferenceBinding(
-                    new AiReference(AiReferenceType.REPOSITORY_EVIDENCE, ref, AiReferenceScope.PROJECT_REVISION),
-                    "REPOSITORY_EVIDENCE", ref, Set.of("EVIDENCE_REFERENCE"))));
-            Set<AiReference> architectureReferences = current.architectureKnowledgeReferences().stream()
-                    .map(reference -> new AiReference(reference.type(), reference.ref(), reference.scope()))
-                    .collect(java.util.stream.Collectors.toSet());
-            return AiReferenceMappingSnapshot.from(new AiReferenceRegistry(bindings, architectureReferences)).asMap();
-        } catch (RuntimeException exception) {
-            return Map.of();
-        }
     }
 
     private Map<String, Object> ledger(List<Map<String, Object>> actions) {

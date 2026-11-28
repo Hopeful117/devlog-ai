@@ -131,6 +131,7 @@ acceptation humaine de l'architecture ou du comportement produit.
 
 ## References
 
+- [Story 0257 - Revision-Pinned Evidence Range Resolution](../../stories/0257-revision-pinned-evidence-range-resolution/story.md) — related Core evidence-retrieval follow-up; accepted on 2026-11-28. Epic completion remains pending.
 - [ADR-006](../../decisions/ADR-006.md)
 - [ADR-063](../../decisions/ADR-063.md)
 - [ADR-066](../../decisions/ADR-066.md)

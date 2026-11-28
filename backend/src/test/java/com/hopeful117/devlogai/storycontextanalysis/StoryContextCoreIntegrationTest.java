@@ -20,8 +20,11 @@ import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.authorization.ProjectMembership;
 import com.hopeful117.devlogai.authorization.ProjectMembershipRepository;
 import com.hopeful117.devlogai.authorization.ProjectRole;
+import com.hopeful117.devlogai.knowledge.repository.KnowledgeEventRepository;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
+import com.hopeful117.devlogai.collection.workspace.GitWorkspaceManager;
+import com.hopeful117.devlogai.collection.workspace.ProcessGitCommandExecutor;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
@@ -73,6 +76,7 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
@@ -113,6 +117,7 @@ class StoryContextCoreIntegrationTest {
     @Autowired private AnalysisRepository analysisRepository;
     @Autowired private ProjectProfileSnapshotRepository profileRepository;
     @Autowired private StoryContextAnalysisRepository storyContextAnalysisRepository;
+    @Autowired private KnowledgeEventRepository knowledgeEventRepository;
     @Autowired private CapturingAiEngineClient aiEngineClient;
     @Autowired private WorkspaceManager workspaceManager;
     @Autowired private AiTaskExecutionAuthorizationService taskAuthorizationService;
@@ -194,6 +199,7 @@ class StoryContextCoreIntegrationTest {
                 List.of("docs/q1.md"), investigationGuidance(), "q1-c-integration",
                 fixture.principal, PROVIDER);
         AiTask task = aiTaskRepository.findById(taskId).orElseThrow();
+        Map<String, Object> submittedSnapshot = new LinkedHashMap<>(task.getContextSnapshot());
         Map<?, ?> investigation = (Map<?, ?>) task.getContextSnapshot().get("investigation");
         UUID executionId = UUID.fromString(String.valueOf(investigation.get("executionId")));
 
@@ -229,9 +235,10 @@ class StoryContextCoreIntegrationTest {
         assertThat(read.result()).containsEntry("kind", "READ_EVIDENCE_RANGE");
 
         AiTask updated = aiTaskRepository.findById(taskId).orElseThrow();
-        Map<?, ?> updatedInvestigation = (Map<?, ?>) updated.getContextSnapshot().get("investigation");
+        Map<?, ?> updatedInvestigation = updated.getInvestigationState();
         assertThat((List<?>) updatedInvestigation.get("actions")).hasSize(2);
         assertThat(((Map<?, ?>) updatedInvestigation.get("usage")).get("steps")).isEqualTo(2);
+        assertThat(updated.getContextSnapshot()).isEqualTo(submittedSnapshot);
 
         AiTaskResultRequest callback = completedCallback(updated);
         useCase.handleCallback(updated.getCorrelationId(), callback);
@@ -244,6 +251,197 @@ class StoryContextCoreIntegrationTest {
                 "AiTaskService", "StoryContextAnalysisRepository"), List.of(
                 "AIEngineClient", "WorkspaceManager", "AiTaskExecutionAuthorizationService",
                 "AiEngineBindingClient", "StoryContextCompletionPolicyResolver"));
+    }
+
+    @Test
+    void dynamicallyReadRangeIsPersistedGroundedByCallbackAndTaskScoped(
+            @TempDir Path workspace) throws Exception {
+        String path = "docs/q1.md";
+        String marker = "DYNAMIC_RANGE_GROUNDING_MARKER";
+        String fileText = java.util.stream.IntStream.rangeClosed(1, 500)
+                .mapToObj(line -> line == 200
+                        ? "LINE-200 Core resolves and persists " + marker
+                        : "LINE-" + line + "-" + "x".repeat(32))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        GitFixture gitFixture = gitFixture(workspace, path, fileText);
+        Fixture fixture = fixture(workspace, true, gitFixture.remote().toUri().toString(),
+                gitFixture.revision());
+        GitWorkspaceManager pinnedWorkspaces = new GitWorkspaceManager(
+                workspace.resolve("pinned-workspaces").toString(), new ProcessGitCommandExecutor());
+        doAnswer(invocation -> pinnedWorkspaces.synchronize(
+                invocation.getArgument(0), invocation.getArgument(1)))
+                .when(workspaceManager).synchronize(any(), any());
+        Files.createDirectories(workspace.resolve("docs"));
+        Map<String, Object> guidance = investigationGuidance("docs");
+        guidance.put("causalAnswerRequired", true);
+        guidance.put("relationAsked", "does Core persist and validate the requested range");
+        guidance.put("causalRelationship", Map.of(
+                "source", "Core",
+                "target", "dynamic source range",
+                "relationAsked", "does Core persist and validate the requested range",
+                "answerRequired", true));
+
+        UUID taskId = useCase.execute(
+                fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
+                List.of(path), guidance, "dynamic-range-grounding", fixture.principal, PROVIDER);
+        AiTask task = aiTaskRepository.findById(taskId).orElseThrow();
+        Map<String, Object> submittedSnapshot = new LinkedHashMap<>(task.getContextSnapshot());
+        String submittedDigest = task.getContextDigest();
+        assertThat(objectMapper.writeValueAsString(submittedSnapshot)).doesNotContain(marker);
+
+        Map<?, ?> investigation = (Map<?, ?>) submittedSnapshot.get("investigation");
+        UUID executionId = UUID.fromString(String.valueOf(investigation.get("executionId")));
+        var read = actionService.execute(fixture.principal, taskId, new InvestigationActionRequest(
+                "READ_EVIDENCE_RANGE", "dynamic-range-read", fixture.projectSlug, gitFixture.revision(),
+                "read the pinned source range",
+                new InvestigationActionRequest.Limits(1, 10_000, 2_000),
+                null, path, new InvestigationActionRequest.Range(200, 200),
+                "story-context-agent-protocol/v2", executionId, task.getId(),
+                task.getCorrelationId(), task.getProvider(), task.getCredentialBindingId(),
+                100, 1, 1L));
+        assertThat(read.duplicate()).isFalse();
+        Map<?, ?> actionResult = read.result();
+        assertThat(actionResult.get("outcome"))
+                .withFailMessage("action rejection: %s / %s",
+                        actionResult.get("rejectionCode"), actionResult.get("rejectionMessage"))
+                .isEqualTo("RESULTS");
+        Map<?, ?> returnedEvidence = (Map<?, ?>) ((List<?>) actionResult.get("evidence")).getFirst();
+        String generatedReference = String.valueOf(returnedEvidence.get("reference"));
+        assertThat(returnedEvidence.get("content").toString()).contains(marker);
+        assertThat(returnedEvidence.get("revision")).isEqualTo(gitFixture.revision());
+        assertThat(returnedEvidence.get("startLine")).isEqualTo(200);
+        assertThat(returnedEvidence.get("endLine")).isEqualTo(200);
+        assertThat(returnedEvidence.get("citable")).isEqualTo(true);
+        assertThat(((Number) returnedEvidence.get("content").toString()
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8).length).longValue()).isLessThan(10_000);
+
+        AiTask investigated = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(investigated.getInvestigationState()).isNotNull();
+        assertThat(investigated.getContextSnapshot()).isEqualTo(submittedSnapshot);
+        assertThat(investigated.getContextDigest()).isEqualTo(submittedDigest);
+        assertThat(objectMapper.writeValueAsString(investigated.getInvestigationState())).contains(marker);
+        long knowledgeEventsBeforeCallback = knowledgeEventRepository.findByProjectId(fixture.projectId()).size();
+
+        AiTaskResultRequest callback = dynamicRangeCallback(
+                investigated, generatedReference, 200, 200);
+        useCase.handleCallback(investigated.getCorrelationId(), callback);
+
+        AiTask completed = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(completed.getStatus().name()).isEqualTo("COMPLETED");
+        assertThat(completed.getContextSnapshot()).isEqualTo(submittedSnapshot);
+        assertThat(completed.getContextDigest()).isEqualTo(submittedDigest);
+        StoryContextAnalysis persisted = storyContextAnalysisRepository.findAll().stream()
+                .filter(value -> value.getAiTask().getId().equals(taskId))
+                .findFirst().orElseThrow();
+        assertThat(persisted.getContextDigest()).isEqualTo(submittedDigest);
+        assertThat(objectMapper.writeValueAsString(persisted.getAnalysisSnapshot()))
+                .contains(generatedReference, marker);
+        assertThat(knowledgeEventRepository.findByProjectId(fixture.projectId()))
+                .hasSize((int) knowledgeEventsBeforeCallback);
+
+        // The same source identity is not sufficient to cite a range that
+        // this task did not resolve.
+        Map<String, Object> secondGuidance = new LinkedHashMap<>(guidance);
+        secondGuidance.put("relationAsked", "can a separate task cite an unresolved range");
+        secondGuidance.put("causalRelationship", Map.of(
+                "source", "Core",
+                "target", "dynamic source range",
+                "relationAsked", "can a separate task cite an unresolved range",
+                "answerRequired", true));
+        UUID secondTaskId = useCase.execute(
+                fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
+                List.of(path), secondGuidance, "dynamic-range-grounding-second", fixture.principal, PROVIDER);
+        assertThat(secondTaskId).isNotEqualTo(taskId);
+        AiTask secondTask = aiTaskRepository.findById(secondTaskId).orElseThrow();
+        assertThat(secondTask.getStatus().name()).isNotEqualTo("COMPLETED");
+        assertThat(secondTask.getInvestigationState() == null
+                || ((List<?>) secondTask.getInvestigationState().get("actions")).isEmpty()).isTrue();
+        assertThat(objectMapper.writeValueAsString(secondTask.getContextSnapshot())).doesNotContain(marker);
+        assertThat(objectMapper.writeValueAsString(secondTask.getInvestigationState())).doesNotContain(marker);
+        assertThatThrownBy(() -> useCase.handleCallback(secondTask.getCorrelationId(),
+                dynamicRangeCallback(secondTask, generatedReference, 200, 200)))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("No persisted successful investigation range resolves");
+        assertThat(aiTaskRepository.findById(secondTaskId).orElseThrow().getStatus().name())
+                .isNotEqualTo("COMPLETED");
+        assertThat(storyContextAnalysisRepository.findAll())
+                .noneMatch(value -> value.getAiTask().getId().equals(secondTaskId));
+        assertThatThrownBy(() -> useCase.handleCallback(secondTask.getCorrelationId(),
+                dynamicRangeCallback(secondTask, "R1", path, 200, 200)))
+                .isInstanceOf(RuntimeException.class);
+
+        // The same source is reusable only after this distinct task performs its
+        // own authorized read; no terminal task is being replayed.
+        Map<?, ?> secondInvestigation = (Map<?, ?>) secondTask.getContextSnapshot().get("investigation");
+        UUID secondExecutionId = UUID.fromString(String.valueOf(secondInvestigation.get("executionId")));
+        var secondRead = actionService.execute(fixture.principal, secondTaskId, new InvestigationActionRequest(
+                "READ_EVIDENCE_RANGE", "second-task-own-read", fixture.projectSlug, gitFixture.revision(),
+                "read the same pinned source range in this task",
+                new InvestigationActionRequest.Limits(1, 10_000, 2_000),
+                null, path, new InvestigationActionRequest.Range(200, 200),
+                "story-context-agent-protocol/v2", secondExecutionId, secondTask.getId(),
+                secondTask.getCorrelationId(), secondTask.getProvider(), secondTask.getCredentialBindingId(),
+                100, 1, 1L));
+        assertThat(secondRead.duplicate()).isFalse();
+        assertThat(secondRead.result()).containsEntry("outcome", "RESULTS");
+        Map<?, ?> secondEvidence = (Map<?, ?>) ((List<?>) secondRead.result().get("evidence")).getFirst();
+        assertThat(secondEvidence.get("reference")).isEqualTo(generatedReference);
+        assertThat(secondEvidence.get("content").toString()).contains(marker);
+        AiTask independentlyInvestigated = aiTaskRepository.findById(secondTaskId).orElseThrow();
+        assertThat(independentlyInvestigated.getInvestigationState().get("actions")).asList().hasSize(1);
+        assertThat(independentlyInvestigated.getContextSnapshot()).isEqualTo(secondTask.getContextSnapshot());
+        assertThat(independentlyInvestigated.getContextDigest()).isEqualTo(secondTask.getContextDigest());
+        assertThat(objectMapper.writeValueAsString(completed.getInvestigationState()))
+                .isEqualTo(objectMapper.writeValueAsString(aiTaskRepository.findById(taskId)
+                        .orElseThrow().getInvestigationState()));
+
+        useCase.handleCallback(independentlyInvestigated.getCorrelationId(),
+                dynamicRangeCallback(independentlyInvestigated, generatedReference, 200, 200));
+        AiTask independentlyCompleted = aiTaskRepository.findById(secondTaskId).orElseThrow();
+        assertThat(independentlyCompleted.getStatus().name()).isEqualTo("COMPLETED");
+        StoryContextAnalysis secondPersisted = storyContextAnalysisRepository.findAll().stream()
+                .filter(value -> value.getAiTask().getId().equals(secondTaskId))
+                .findFirst().orElseThrow();
+        assertThat(objectMapper.writeValueAsString(secondPersisted.getAnalysisSnapshot()))
+                .contains(generatedReference, marker);
+        assertThat(independentlyCompleted.getContextSnapshot()).isEqualTo(secondTask.getContextSnapshot());
+        assertThat(independentlyCompleted.getContextDigest()).isEqualTo(secondTask.getContextDigest());
+        assertThat(knowledgeEventRepository.findByProjectId(fixture.projectId()))
+                .hasSize((int) knowledgeEventsBeforeCallback);
+    }
+
+    private GitFixture gitFixture(Path root, String relativePath, String content) throws Exception {
+        Path remote = root.resolve("evidence-source.git");
+        Path author = root.resolve("evidence-author");
+        Files.createDirectories(author);
+        git(root, "init", "--bare", "--initial-branch=main", remote.toString());
+        git(author, "init", "--initial-branch=main");
+        git(author, "config", "user.name", "Core integration fixture");
+        git(author, "config", "user.email", "core-fixture@example.test");
+        Path file = author.resolve(relativePath);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, content);
+        git(author, "add", ".");
+        git(author, "commit", "-m", "Add pinned evidence fixture");
+        String revision = git(author, "rev-parse", "HEAD");
+        git(author, "remote", "add", "origin", remote.toUri().toString());
+        git(author, "push", "origin", "main");
+        assertThat(git(remote, "show", revision + ":" + relativePath))
+                .contains("LINE-200", "DYNAMIC_RANGE_GROUNDING_MARKER");
+        return new GitFixture(remote, revision);
+    }
+
+    private String git(Path cwd, String... arguments) throws Exception {
+        List<String> command = new java.util.ArrayList<>();
+        command.add("git");
+        command.addAll(List.of(arguments));
+        Process process = new ProcessBuilder(command).directory(cwd.toFile())
+                .redirectErrorStream(true).start();
+        String output = new String(process.getInputStream().readAllBytes(),
+                java.nio.charset.StandardCharsets.UTF_8);
+        int exit = process.waitFor();
+        if (exit != 0) throw new IllegalStateException("Local Git fixture failed: " + output);
+        return output.trim();
     }
 
     private boolean selected(String observationId) {
@@ -399,6 +597,11 @@ class StoryContextCoreIntegrationTest {
     }
 
     private Fixture fixture(Path workspace, boolean investigation) throws Exception {
+        return fixture(workspace, investigation, "file:///q1-test", REVISION);
+    }
+
+    private Fixture fixture(Path workspace, boolean investigation, String repositoryUrl,
+                            String targetRevision) throws Exception {
         Files.createDirectories(workspace.resolve("docs"));
         Files.writeString(workspace.resolve("docs/q1.md"), "Core authorizes the Story Context request.\n" +
                 "The callback persists a non-trusted snapshot.\n");
@@ -410,17 +613,17 @@ class StoryContextCoreIntegrationTest {
                 .storyNumber(184).title("Bounded Story Context Investigation").status(StoryStatus.REGISTERED)
                 .storyPath("docs/q1.md").build());
         Source source = sourceRepository.save(Source.builder().project(project).type(SourceType.GIT_REPOSITORY)
-                .name("Q1 test source").repositoryUrl("file:///q1-test").defaultBranch("main")
+                .name("Q1 test source").repositoryUrl(repositoryUrl).defaultBranch("main")
                 .provider(GitProvider.GENERIC_GIT).active(true).build());
         Analysis profileAnalysis = analysisRepository.save(Analysis.builder().project(project)
                 .selectedSource(source).type(AnalysisType.STORY_CONTEXT_ANALYSIS)
                 .intentId("project-understanding").intentVersion("v1")
-                .status(AnalysisStatus.COMPLETED).targetRevision(REVISION)
+                .status(AnalysisStatus.COMPLETED).targetRevision(targetRevision)
                 .userGuidance(Map.of()).createdAt(Instant.EPOCH).updatedAt(Instant.EPOCH).build());
         profileRepository.save(ProjectProfileSnapshot.builder().id(UUID.randomUUID()).project(project)
                 .analysis(profileAnalysis).profileVersion("test-profile-v1").rendererVersion("test-renderer-v1")
-                .generatedAt(Instant.EPOCH).requestedRevision(REVISION)
-                .resolvedRevisions(Map.of("source", REVISION)).completenessStatus(ProfileCompletenessStatus.COMPLETE)
+                .generatedAt(Instant.EPOCH).requestedRevision(targetRevision)
+                .resolvedRevisions(Map.of("source", targetRevision)).completenessStatus(ProfileCompletenessStatus.COMPLETE)
                 .collectionComplete(true).truncated(false).warningCount(0).errorCount(0)
                 .successfulCollectorCount(1).collectorsWithWarningsCount(0).failedCollectorCount(0)
                 .sections(List.of(Map.of("name", "test", "content", "Q1 integration profile")))
@@ -438,7 +641,7 @@ class StoryContextCoreIntegrationTest {
                 new AiTaskExecutionAuthorizationService.AuthorizedExecution(
                         AiCredentialBinding.builder().id(bindingId).build(), PROVIDER, MODEL,
                         Map.of("maxOutputTokens", 4096)));
-        return new Fixture(projectSlug, story, delegatedPrincipal(project.getId()), investigation);
+        return new Fixture(projectSlug, story, delegatedPrincipal(project.getId()), investigation, project.getId());
     }
 
     private AuthenticatedPrincipal delegatedPrincipal(UUID projectId) {
@@ -447,11 +650,89 @@ class StoryContextCoreIntegrationTest {
     }
 
     private Map<String, Object> investigationGuidance() {
-        return Map.of("investigation", Map.of("enabled", true,
-                "allowedPathPrefixes", List.of("docs"), "budget", Map.of(
+        return investigationGuidance("docs");
+    }
+
+    private Map<String, Object> investigationGuidance(String allowedPathPrefix) {
+        return new LinkedHashMap<>(Map.of("investigation", Map.of("enabled", true,
+                "allowedPathPrefixes", List.of(allowedPathPrefix), "budget", Map.of(
                         "maximumSteps", 2, "maximumRetrievalCalls", 2, "maximumEvidenceItems", 10,
                         "maximumBytes", 20_000, "maximumTokens", 5_000,
-                        "maximumElapsedMillis", 30_000, "maximumProviderOutputTokens", 1_000)));
+                        "maximumElapsedMillis", 30_000, "maximumProviderOutputTokens", 1_000))));
+    }
+
+    private AiTaskResultRequest dynamicRangeCallback(
+            AiTask task, String reference, int startLine, int endLine) {
+        Map<?, ?> contract = (Map<?, ?>) task.getContextSnapshot().get("groundingContract");
+        List<?> allowedReferences = (List<?>) contract.get("allowedGroundingReferences");
+        String resource = allowedReferences.stream()
+                .filter(Map.class::isInstance)
+                .map(Map.class::cast)
+                .filter(entry -> reference.equals(entry.get("ref")))
+                .map(entry -> entry.get("resource"))
+                .filter(String.class::isInstance)
+                .map(String.class::cast)
+                .findFirst()
+                .orElseThrow();
+        return dynamicRangeCallback(task, reference, resource, startLine, endLine);
+    }
+
+    private AiTaskResultRequest dynamicRangeCallback(
+            AiTask task, String reference, String resource, int startLine, int endLine) {
+        Map<?, ?> contract = (Map<?, ?>) task.getContextSnapshot().get("groundingContract");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> scope = (Map<String, Object>) task.getContextSnapshot().get("scope");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> freshness = (Map<String, Object>) task.getContextSnapshot().get("freshness");
+        String projectSlug = String.valueOf(scope.get("projectSlug"));
+        UUID storyId = UUID.fromString(String.valueOf(scope.get("storyId")));
+        var evidenceReference = new com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef(
+                reference, resource,
+                com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef.CausalEvidenceRole
+                        .DIRECT_RELATIONSHIP_STATEMENT);
+        Map<?, ?> groundingContract = (Map<?, ?>) contract;
+        Map<?, ?> causalQuestion = (Map<?, ?>) groundingContract.get("causalQuestion");
+        var question = new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.CausalQuestion(
+                "Core", "dynamic source range", String.valueOf(causalQuestion.get("relationAsked")), true);
+        var assessment = new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.CausalAssessment(
+                question,
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.CausalClassification
+                        .EXPLICITLY_DOCUMENTED,
+                List.of(new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.EvidenceAssertion(
+                        evidenceReference,
+                        new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.EvidenceLocator(
+                                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult
+                                        .EvidenceLocator.LocatorKind.LINE_RANGE, startLine, endLine, null),
+                        null, null, null,
+                        com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef.CausalEvidenceRole
+                                .DIRECT_RELATIONSHIP_STATEMENT)),
+                "The exact requested range is the support for this answer.");
+        var grounding = new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.GroundingMetadata(
+                List.of(new com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef(reference, resource)),
+                "FACTUAL_EXTRACTION", true,
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.RelationType.EXPLICIT);
+        var result = new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult(
+                new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.ObjectiveUnderstanding(
+                        "Core resolves the requested source range.", List.of(), List.of(), List.of(), grounding),
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.ImplementationPreparation(
+                        List.of(), List.of(), List.of()),
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.Confidence.HIGH,
+                new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.Provenance(
+                        task.getContextDigest(), "story-context-analysis-prompt-v1", PROVIDER, MODEL,
+                        "c".repeat(64), "engineering-story-context-analysis", "v1", List.of(), Map.of()),
+                new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.OutputClassification(
+                        List.of(new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.OutputClassification
+                                .ClassificationEntry("objectiveUnderstanding",
+                                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.OutputClassification
+                                        .Classification.FACTUAL_EXTRACTION, true, "Bounded range citation"))),
+                List.of(), assessment);
+        PromptExecutionMetadata metadata = new PromptExecutionMetadata(
+                "story-context-analysis-prompt-v1", PROVIDER, MODEL, "a".repeat(64),
+                task.getContextDigest(), null, task.getProjectionDigest(), "sca/v1",
+                scope, freshness, String.valueOf(task.getContextSnapshot().get("groundingDigest")));
+        return new AiTaskResultRequest(task.getCorrelationId(), Q1_EXTERNAL_JOB_ID.toString(),
+                AiTaskResultStatus.COMPLETED, Instant.now(), List.of(), null, metadata, null, result);
     }
 
     private InvestigationActionRequest action(String projectSlug, String kind, String actionId, UUID executionId, AiTask task,
@@ -505,7 +786,9 @@ class StoryContextCoreIntegrationTest {
                 Instant.now(), List.of(), null, metadata, null, result);
     }
 
-    private record Fixture(String projectSlug, EngineeringStory story, AuthenticatedPrincipal principal, boolean investigation) {}
+    private record Fixture(String projectSlug, EngineeringStory story, AuthenticatedPrincipal principal,
+                           boolean investigation, UUID projectId) {}
+    private record GitFixture(Path remote, String revision) {}
 
     @TestConfiguration(proxyBeanMethods = false)
     static class IntegrationDoubles {
