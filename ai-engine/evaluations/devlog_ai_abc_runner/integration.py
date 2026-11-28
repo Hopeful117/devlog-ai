@@ -52,6 +52,18 @@ class IntegrationSimulationAdapter:
         payload["integrationStatus"] = "PASS"
         payload["boundaryDouble"] = self.core_boundary
         payload["coreIntegration"] = core_artifact
+        if self.condition == "C_DEVLOG_ENGINEERING_ANALYST":
+            # Story 0258: C's trace is read from the actual Core-persisted
+            # projection produced by the integration boundary, never a fixture.
+            payload["investigationTrace"] = core_artifact.get("investigationTrace", {
+                "traceStatus": "INCOMPLETE",
+                "traceError": "CORE_TRACE_PROJECTION_MISSING",
+            })
+        elif self.condition == "A_DEVLOG_CURRENT":
+            payload["investigationTrace"] = core_artifact.get("investigationTrace", {
+                "traceStatus": "INCOMPLETE",
+                "traceError": "CORE_TRACE_PROJECTION_MISSING",
+            })
         payload["providerType"] = "SIMULATED_PROVIDER"
         payload["simulatedProviderCalls"] = core_artifact.get("simulatedProviderCalls", 1)
         payload["externalProviderCalls"] = 0

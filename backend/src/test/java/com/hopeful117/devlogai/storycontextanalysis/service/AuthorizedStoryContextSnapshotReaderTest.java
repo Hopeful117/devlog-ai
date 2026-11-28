@@ -24,11 +24,14 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -119,6 +122,92 @@ class AuthorizedStoryContextSnapshotReaderTest {
         assertThrows(EntityNotFoundException.class,
                 () -> reader.readStoryContextSnapshot(delegated, TASK_ID));
         verifyNoInteractions(membershipRepository, mapper);
+    }
+
+    @Test
+    void traceProjectionUsesAllowListAndNeverReturnsEvidenceContent() {
+        when(taskRepository.findStoryContextSnapshotIdentity(TASK_ID))
+                .thenReturn(Optional.of(identity(Instant.parse("2026-09-02T00:00:00Z"))));
+        when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
+                eq("human-1"), eq(PROJECT_ID), any())).thenReturn(true);
+        AiTask task = new AiTask();
+        task.setInvestigationState(Map.of(
+                "initialized", true,
+                "protocolTraceVersion", "story-context-investigation-trace/v1",
+                "actions", java.util.List.of(Map.of(
+                        "actionId", "action-1", "kind", "READ_EVIDENCE_RANGE",
+                        "outcome", "RESULTS", "requestDigest", "must-not-leak",
+                        "result", Map.of("evidence", java.util.List.of(Map.of(
+                                "reference", "file:source#L1", "content", "private source bytes",
+                "revision", "rev", "startLine", 1, "endLine", 1))))),
+                "protocolEvents", java.util.List.of(
+                        Map.of("sequence", 0, "eventType", "PLAN"),
+                        Map.of("sequence", 1, "eventType", "ACTION_DISPATCHED", "actionId", "action-1",
+                                "capability", "READ_EVIDENCE_RANGE"),
+                        Map.of("sequence", 2, "eventType", "FINAL", "stopReason", "COMPLETED"))));
+        when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task));
+
+        Map<String, Object> projected = reader.readInvestigationTrace(PRINCIPAL, TASK_ID);
+
+        assertEquals("core-investigation-trace/v1", projected.get("contractVersion"));
+        assertEquals("COMPLETE", projected.get("traceStatus"));
+        String serialized = projected.toString();
+        assertFalse(serialized.contains("private source bytes"));
+        assertFalse(serialized.contains("must-not-leak"));
+        assertEquals("AI_ENGINE_OBSERVATION",
+                ((Map<?, ?>) ((java.util.List<?>) projected.get("protocolEvents")).get(1)).get("source"));
+    }
+
+    @Test
+    void traceProjectionMarksMissingDuplicateAndMismatchedEventsIncompleteAndDistinguishesNoInvestigation() {
+        when(taskRepository.findStoryContextSnapshotIdentity(TASK_ID))
+                .thenReturn(Optional.of(identity(Instant.parse("2026-09-02T00:00:00Z"))));
+        when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
+                eq("human-1"), eq(PROJECT_ID), any())).thenReturn(true);
+        AiTask task = new AiTask();
+        when(taskRepository.findById(TASK_ID)).thenReturn(Optional.of(task));
+
+        Map<String, Object> action = Map.of("actionId", "action-1", "kind", "SEARCH_EVIDENCE");
+        Map<String, Object> plan = Map.of("sequence", 0, "eventType", "PLAN");
+        Map<String, Object> dispatched = Map.of(
+                "sequence", 1, "eventType", "ACTION_DISPATCHED",
+                "actionId", "action-1", "capability", "SEARCH_EVIDENCE");
+        Map<String, Object> finalEvent = Map.of(
+                "sequence", 2, "eventType", "FINAL", "stopReason", "COMPLETED");
+
+        task.setInvestigationState(Map.of(
+                "initialized", true,
+                "protocolTraceVersion", "story-context-investigation-trace/v1",
+                "actions", List.of(action),
+                "protocolEvents", List.of(plan, finalEvent)));
+        assertEquals("INCOMPLETE",
+                reader.readInvestigationTrace(PRINCIPAL, TASK_ID).get("traceStatus"));
+
+        task.setInvestigationState(Map.of(
+                "initialized", true,
+                "protocolTraceVersion", "story-context-investigation-trace/v1",
+                "actions", List.of(action),
+                "protocolEvents", List.of(plan, dispatched,
+                        Map.of("sequence", 2, "eventType", "ACTION_DISPATCHED",
+                                "actionId", "action-1", "capability", "SEARCH_EVIDENCE"),
+                        Map.of("sequence", 3, "eventType", "FINAL", "stopReason", "COMPLETED"))));
+        assertEquals("INCOMPLETE",
+                reader.readInvestigationTrace(PRINCIPAL, TASK_ID).get("traceStatus"));
+
+        task.setInvestigationState(Map.of(
+                "initialized", true,
+                "protocolTraceVersion", "story-context-investigation-trace/v1",
+                "actions", List.of(action),
+                "protocolEvents", List.of(plan,
+                        Map.of("sequence", 1, "eventType", "ACTION_DISPATCHED",
+                                "actionId", "different-action", "capability", "SEARCH_EVIDENCE"),
+                        finalEvent)));
+        assertEquals("INCOMPLETE",
+                reader.readInvestigationTrace(PRINCIPAL, TASK_ID).get("traceStatus"));
+
+        task.setInvestigationState(Map.of());
+        assertEquals("NO_INVESTIGATION",
+                reader.readInvestigationTrace(PRINCIPAL, TASK_ID).get("traceStatus"));
     }
 
     private SnapshotIdentity identity(Instant createdAt) {

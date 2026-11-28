@@ -76,4 +76,42 @@ class StoryContextAgentProtocolToolTest {
 
         assertThrows(McpError.class, () -> tool.getSnapshot(UUID.randomUUID()));
     }
+
+    @Test
+    void investigationTraceAdapterForwardsAuthenticatedPrincipalAndTaskId() {
+        DevlogProjectContextClient client = mock(DevlogProjectContextClient.class);
+        UUID taskId = UUID.randomUUID();
+        Map<String, Object> trace = Map.of(
+                "contractVersion", "core-investigation-trace/v1",
+                "traceStatus", "COMPLETE");
+        when(client.getStoryContextAgentInvestigationTraceAuthenticated(
+                taskId, "Bearer test", "delegation-token")).thenReturn(trace);
+        McpAuthenticatedPrincipalProvider principalProvider = () -> Optional.of(
+                new McpAuthenticatedPrincipalProvider.McpPrincipal(
+                        "agent-1", McpAuthenticatedPrincipalProvider.PrincipalKind.AI_AGENT,
+                        "test", "Bearer test", "delegation-token"));
+        ResourceSupport resourceSupport = mock(ResourceSupport.class);
+        when(resourceSupport.getAuthorizedSnapshot(any(), any())).thenAnswer(invocation ->
+                ((Supplier<String>) invocation.getArgument(0)).get());
+        StoryContextAgentProtocolTool tool = new StoryContextAgentProtocolTool(
+                client, new ObjectMapper(), principalProvider, resourceSupport);
+
+        String result = tool.getInvestigationTrace(taskId, null);
+
+        assertTrue(result.contains("core-investigation-trace/v1"));
+        assertTrue(result.contains("COMPLETE"));
+        verify(client).getStoryContextAgentInvestigationTraceAuthenticated(
+                taskId, "Bearer test", "delegation-token");
+    }
+
+    @Test
+    void investigationTraceAdapterRejectsMissingPrincipalWithoutCallingCore() {
+        DevlogProjectContextClient client = mock(DevlogProjectContextClient.class);
+        StoryContextAgentProtocolTool tool = new StoryContextAgentProtocolTool(
+                client, new ObjectMapper(), () -> Optional.empty(), mock(ResourceSupport.class));
+
+        assertThrows(McpError.class,
+                () -> tool.getInvestigationTrace(UUID.randomUUID(), null));
+        verifyNoInteractions(client);
+    }
 }

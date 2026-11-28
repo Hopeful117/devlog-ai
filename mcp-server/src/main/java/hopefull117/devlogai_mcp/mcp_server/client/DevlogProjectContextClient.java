@@ -124,6 +124,12 @@ public interface DevlogProjectContextClient {
             @RequestHeader("Authorization") String authorization,
             @RequestHeader("X-DevLog-Delegation") String delegation);
 
+    @GetExchange("/story-context-agent/tasks/{aiTaskId}/investigation-trace")
+    Map<String, Object> getStoryContextAgentInvestigationTraceAuthenticated(
+            @PathVariable UUID aiTaskId,
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader("X-DevLog-Delegation") String delegation);
+
     @GetExchange("/story-context-agent/tasks/{aiTaskId}/result")
     StoryContextAnalysisResponse getStoryContextAgentResultAuthenticated(
             @PathVariable UUID aiTaskId,

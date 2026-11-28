@@ -377,6 +377,17 @@ async def test_initialized_investigation_executes_one_action_and_returns_final(m
     assert '"actionId":"action-1"' in traces.prompts[1]
     assert callback.results[0].status.value == "COMPLETED"
     assert callback.results[0].investigation_stop_reason.value == "SUFFICIENT_EVIDENCE"
+    protocol = callback.results[0].investigation_protocol
+    assert protocol.contract_version == "story-context-investigation-trace/v1"
+    assert protocol.ai_task_id == request.ai_task_id
+    assert protocol.correlation_id == request.correlation_id
+    assert [event.event_type for event in protocol.events] == [
+        "PLAN", "ACTION_DISPATCHED", "FINAL",
+    ]
+    assert protocol.events[1].action_id == "action-1"
+    assert protocol.events[1].capability == "SEARCH_EVIDENCE"
+    assert protocol.events[-1].stop_reason.value == "SUFFICIENT_EVIDENCE"
+    assert all(not hasattr(event, "query") for event in protocol.events)
 
 
 @pytest.mark.asyncio

@@ -114,6 +114,7 @@ class StoryContextCoreIntegrationTest {
     @Autowired private EngineeringStoryRepository storyRepository;
     @Autowired private SourceRepository sourceRepository;
     @Autowired private AiTaskRepository aiTaskRepository;
+    @Autowired private com.hopeful117.devlogai.storycontextanalysis.service.AuthorizedStoryContextSnapshotReader traceReader;
     @Autowired private AnalysisRepository analysisRepository;
     @Autowired private ProjectProfileSnapshotRepository profileRepository;
     @Autowired private StoryContextAnalysisRepository storyContextAnalysisRepository;
@@ -157,7 +158,7 @@ class StoryContextCoreIntegrationTest {
                     .filter(value -> value.getAiTask().getId().equals(taskId))
                     .findFirst().orElseThrow();
             assertThat(persisted.getAnalysisSnapshot()).isNotEmpty();
-            writeArtifact("Q1-A-DEVLOG-CURRENT-r1", completed,
+            writeArtifact("Q1-A-DEVLOG-CURRENT-r1", completed, fixture.principal,
                     completedCallback(completed), List.of(
                             "AnalyzeStoryContextUseCase", "StoryContextPreparationService",
                             "StoryContextSubmissionService", "StoryContextCallbackService",
@@ -179,7 +180,7 @@ class StoryContextCoreIntegrationTest {
         assertThat(persisted.getContextDigest()).isEqualTo(task.getContextDigest());
         assertThat(persisted.getAnalysisSnapshot()).isNotEmpty();
         assertThat(analysisRepository.findById(task.getAnalysis().getId())).isPresent();
-        writeArtifact("Q1-A-DEVLOG-CURRENT-r1", task, callback, List.of(
+        writeArtifact("Q1-A-DEVLOG-CURRENT-r1", task, fixture.principal, callback, List.of(
                 "AnalyzeStoryContextUseCase", "StoryContextPreparationService",
                 "StoryContextSubmissionService", "StoryContextCallbackService",
                 "StoryContextCallbackIdentityValidator", "StoryContextResultValidator",
@@ -211,7 +212,7 @@ class StoryContextCoreIntegrationTest {
                     .filter(value -> value.getAiTask().getId().equals(taskId))
                     .findFirst().orElseThrow();
             assertThat(persisted.getAnalysisSnapshot()).isNotEmpty();
-            writeArtifact("Q1-C-DEVLOG-ENGINEERING-ANALYST-r1", completed,
+            writeArtifact("Q1-C-DEVLOG-ENGINEERING-ANALYST-r1", completed, fixture.principal,
                     completedCallback(completed), List.of(
                             "AnalyzeStoryContextUseCase", "StoryContextPreparationService",
                             "StoryContextSubmissionService", "StoryContextInvestigationActionService",
@@ -243,7 +244,7 @@ class StoryContextCoreIntegrationTest {
         AiTaskResultRequest callback = completedCallback(updated);
         useCase.handleCallback(updated.getCorrelationId(), callback);
         assertThat(aiTaskRepository.findById(taskId).orElseThrow().getStatus().name()).isEqualTo("COMPLETED");
-        writeArtifact("Q1-C-DEVLOG-ENGINEERING-ANALYST-r1", updated, callback, List.of(
+        writeArtifact("Q1-C-DEVLOG-ENGINEERING-ANALYST-r1", updated, fixture.principal, callback, List.of(
                 "AnalyzeStoryContextUseCase", "StoryContextPreparationService",
                 "StoryContextSubmissionService", "StoryContextInvestigationActionService",
                 "InvestigationCapabilityExecutionService", "StoryContextCallbackService",
@@ -449,12 +450,14 @@ class StoryContextCoreIntegrationTest {
         return requested == null || requested.equals(observationId);
     }
 
-    private void writeArtifact(String observationId, AiTask task, AiTaskResultRequest callback,
+    private void writeArtifact(String observationId, AiTask task, AuthenticatedPrincipal principal,
+                               AiTaskResultRequest callback,
                                List<String> components, List<String> boundaryDoubles) throws Exception {
-        writeArtifact(observationId, task, callback, components, boundaryDoubles, null);
+        writeArtifact(observationId, task, principal, callback, components, boundaryDoubles, null);
     }
 
-    private void writeArtifact(String observationId, AiTask task, AiTaskResultRequest callback,
+    private void writeArtifact(String observationId, AiTask task, AuthenticatedPrincipal principal,
+                               AiTaskResultRequest callback,
                                List<String> components, List<String> boundaryDoubles,
                                Map<String, Object> pythonIntegration) throws Exception {
         String output = System.getProperty("q1.core.output");
@@ -489,7 +492,11 @@ class StoryContextCoreIntegrationTest {
         digests.put("submission", task.getSubmissionDigest());
         digests.put("callback", task.getTerminalCallbackDigest());
         artifact.put("digests", digests);
-        artifact.put("investigationTrace", snapshot.getOrDefault("investigation", Map.of()));
+        AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
+                principal.principalId(), principal.kind(), principal.authenticationSource(),
+                principal.technicalActorId(), principal.delegationGrantId(), principal.delegatedProjectId(),
+                "MCP_STORY_AGENT_READ_RESULT");
+        artifact.put("investigationTrace", traceReader.readInvestigationTrace(tracePrincipal, task.getId()));
         artifact.put("nativeResult", callback.analysisResult());
         if (pythonIntegration != null) artifact.put("pythonIntegration", pythonIntegration);
         Path outputPath = Path.of(output);

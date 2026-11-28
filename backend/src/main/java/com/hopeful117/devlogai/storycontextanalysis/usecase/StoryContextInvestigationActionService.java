@@ -322,6 +322,16 @@ public class StoryContextInvestigationActionService {
         value.put("evidenceCount", result.evidence().size());
         value.put("evidenceReferences", result.evidence().stream().limit(MAX_STORED_REFERENCES)
                 .map(InvestigationCapabilityResult.Evidence::reference).filter(Objects::nonNull).toList());
+        if (action instanceof SearchEvidenceRequest search) {
+            value.put("argumentCapture", "QUERY_OMITTED_HASHED");
+            value.put("querySha256", digestService.sha256(search.query()));
+            value.put("queryUtf8Bytes", search.query().getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        } else if (action instanceof ReadEvidenceRangeRequest read) {
+            value.put("argumentCapture", "BOUNDED_RANGE");
+            value.put("path", read.path());
+            value.put("startLine", read.startLine());
+            value.put("endLine", read.endLine());
+        }
         if (result.rejectionCode() != null) value.put("rejectionCode", result.rejectionCode());
         if (result.rejectionMessage() != null) value.put("rejectionMessage", bounded(result.rejectionMessage(), 500));
         return value;

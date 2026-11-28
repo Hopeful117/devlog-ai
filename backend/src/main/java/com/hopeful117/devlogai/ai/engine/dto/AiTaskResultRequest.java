@@ -27,7 +27,8 @@ public record AiTaskResultRequest(
         String investigationStopReason,
         Integer investigationProviderGenerationCount,
         Long investigationProviderElapsedMillis,
-        Long investigationProviderOutputTokens
+        Long investigationProviderOutputTokens,
+        Map<String, Object> investigationProtocol
 ) {
     public AiTaskResultRequest {
         interactionTraces = interactionTraces == null
@@ -56,7 +57,7 @@ public record AiTaskResultRequest(
                                AiTaskResultStatus status, Instant completedAt,
                                List<AiProposalResult> proposals, AiTaskResultError error) {
         this(correlationId, externalJobId, status, completedAt, proposals, error,
-                null, null, null, null, List.of(), null, null, null, null);
+                null, null, null, null, List.of(), null, null, null, null, null);
     }
 
     public AiTaskResultRequest(UUID correlationId, String externalJobId,
@@ -64,7 +65,7 @@ public record AiTaskResultRequest(
                                List<AiProposalResult> proposals, AiTaskResultError error,
                                PromptExecutionMetadata promptExecution, AnalysisSynthesisResult synthesis) {
         this(correlationId, externalJobId, status, completedAt, proposals, error,
-                promptExecution, synthesis, null, null, List.of(), null, null, null, null);
+                promptExecution, synthesis, null, null, List.of(), null, null, null, null, null);
     }
 
     public AiTaskResultRequest(UUID correlationId, String externalJobId,
@@ -74,7 +75,7 @@ public record AiTaskResultRequest(
                                AnalysisSynthesisResult synthesis,
                                StoryContextAnalysisResult analysisResult) {
         this(correlationId, externalJobId, status, completedAt, proposals, error,
-                promptExecution, synthesis, analysisResult, null, List.of(), null, null, null, null);
+                promptExecution, synthesis, analysisResult, null, List.of(), null, null, null, null, null);
     }
 
     /** Compatibility constructor for callers that provide interaction traces. */
@@ -86,6 +87,22 @@ public record AiTaskResultRequest(
                                 StoryContextAnalysisResult analysisResult,
                                 List<AiInteractionTraceRequest> interactionTraces) {
         this(correlationId, externalJobId, status, completedAt, proposals, error,
-                promptExecution, synthesis, analysisResult, null, interactionTraces, null, null, null, null);
+                promptExecution, synthesis, analysisResult, null, interactionTraces, null, null, null, null, null);
+    }
+
+    /** Compatibility constructor for the pre-trace full callback contract. */
+    public AiTaskResultRequest(UUID correlationId, String externalJobId,
+                               AiTaskResultStatus status, Instant completedAt,
+                               List<AiProposalResult> proposals, AiTaskResultError error,
+                               PromptExecutionMetadata promptExecution, AnalysisSynthesisResult synthesis,
+                               StoryContextAnalysisResult analysisResult, Map<String, Object> followUpResult,
+                               List<AiInteractionTraceRequest> interactionTraces, String investigationStopReason,
+                               Integer investigationProviderGenerationCount,
+                               Long investigationProviderElapsedMillis,
+                               Long investigationProviderOutputTokens) {
+        this(correlationId, externalJobId, status, completedAt, proposals, error, promptExecution, synthesis,
+                analysisResult, followUpResult, interactionTraces, investigationStopReason,
+                investigationProviderGenerationCount, investigationProviderElapsedMillis,
+                investigationProviderOutputTokens, null);
     }
 }

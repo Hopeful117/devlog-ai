@@ -14,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.Set;
@@ -46,6 +47,7 @@ public class StoryContextAgentCallbackFacade {
             throw new IllegalArgumentException("snapshotId must equal aiTaskId");
         }
         accountFinalInvestigationGeneration(task, request);
+        persistInvestigationProtocol(task, request);
         try {
             AiTaskResultAcknowledgement acknowledgement =
                     aiTaskResultService.handle(task.getCorrelationId(), request);
@@ -66,6 +68,125 @@ public class StoryContextAgentCallbackFacade {
             }
             throw exception;
         }
+    }
+
+    private void persistInvestigationProtocol(AiTask task, AiTaskResultRequest request) {
+        Map<String, Object> protocol = request.investigationProtocol();
+        if (protocol == null) return; // Old callback payloads remain compatible.
+        try {
+            persistValidatedInvestigationProtocol(task, request, protocol);
+        } catch (RuntimeException invalidTrace) {
+            // Trace data is observability, not business authority. Preserve the
+            // terminal callback while refusing to project any invalid event.
+            Map<String, Object> state = map(task.getInvestigationState());
+            if (state.isEmpty() && task.getContextSnapshot() != null) {
+                state = map(task.getContextSnapshot().get("investigation"));
+            }
+            state.put("protocolTraceVersion", "story-context-investigation-trace/v1");
+            state.put("protocolTraceStatus", "INCOMPLETE");
+            state.put("protocolTraceIssue", "PROTOCOL_VALIDATION_FAILED");
+            state.put("protocolEvents", List.of());
+            task.setInvestigationState(state);
+        }
+    }
+
+    private void persistValidatedInvestigationProtocol(
+            AiTask task, AiTaskResultRequest request, Map<String, Object> protocol) {
+        if (!protocol.keySet().equals(Set.of(
+                "contractVersion", "aiTaskId", "executionId", "correlationId", "events"))) {
+            throw new ConflictException("Investigation protocol trace fields are invalid");
+        }
+        if (!"story-context-investigation-trace/v1".equals(protocol.get("contractVersion"))
+                || !task.getId().toString().equals(protocol.get("aiTaskId"))
+                || !task.getCorrelationId().toString().equals(protocol.get("correlationId"))) {
+            throw new ConflictException("Investigation protocol trace identity is invalid");
+        }
+        Map<String, Object> snapshot = task.getContextSnapshot();
+        Map<String, Object> initial = map(snapshot == null ? null : snapshot.get("investigation"));
+        Map<String, Object> state = map(task.getInvestigationState());
+        if (state.isEmpty()) state = initial;
+        if (initial.containsKey("budget")) state.put("budget", initial.get("budget"));
+        if (initial.containsKey("usage")) state.put("usage", initial.get("usage"));
+        if (initial.containsKey("stopReason")) state.put("stopReason", initial.get("stopReason"));
+        if (!String.valueOf(state.get("executionId")).equals(String.valueOf(protocol.get("executionId")))) {
+            throw new ConflictException("Investigation protocol trace execution is invalid");
+        }
+        Object rawEvents = protocol.get("events");
+        if (!(rawEvents instanceof List<?> events) || events.size() > 256) {
+            throw new ConflictException("Investigation protocol trace event list is invalid");
+        }
+        Set<String> coreActionIds = mapList(state.get("actions")).stream()
+                .map(action -> action.get("actionId"))
+                .filter(String.class::isInstance).map(String.class::cast)
+                .collect(java.util.stream.Collectors.toSet());
+        Set<String> observedActionIds = new java.util.HashSet<>();
+        Set<String> terminalReasons = Set.of("COMPLETED", "SUFFICIENT_EVIDENCE", "BUDGET_EXHAUSTED",
+                "NO_RELEVANT_EVIDENCE", "REVISION_INVALID", "ACTION_REJECTED",
+                "PROVIDER_INCOMPLETE", "VALIDATION_FAILED");
+        for (int index = 0; index < events.size(); index++) {
+            Map<String, Object> event = map(events.get(index));
+            Object sequenceValue = event.get("sequence");
+            String eventType = event.get("eventType") instanceof String value ? value : null;
+            if (!Set.of("sequence", "eventType", "actionId", "capability", "stopReason")
+                    .containsAll(event.keySet())
+                    || !(sequenceValue instanceof Number sequence)
+                    || sequence.doubleValue() != index
+                    || !Set.of("PLAN", "ACTION_DISPATCHED", "FINAL", "TERMINAL").contains(eventType)) {
+                throw new ConflictException("Investigation protocol trace ordering or event type is invalid");
+            }
+            if ("ACTION_DISPATCHED".equals(eventType)) {
+                String actionId = event.get("actionId") instanceof String value ? value : null;
+                if (actionId == null || !coreActionIds.contains(actionId) || !observedActionIds.add(actionId)) {
+                    throw new ConflictException("Investigation protocol trace action correlation is invalid");
+                }
+                if (!Set.of("SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE").contains(event.get("capability"))
+                        || event.containsKey("stopReason")) {
+                    throw new ConflictException("Investigation protocol trace capability is invalid");
+                }
+            } else if ("FINAL".equals(eventType) || "TERMINAL".equals(eventType)) {
+                if (event.containsKey("actionId") || event.containsKey("capability")
+                        || !(event.get("stopReason") instanceof String reason)
+                        || !terminalReasons.contains(reason)) {
+                    throw new ConflictException("Investigation protocol trace terminal event is invalid");
+                }
+            } else if (event.containsKey("actionId") || event.containsKey("capability")
+                    || event.containsKey("stopReason")) {
+                throw new ConflictException("Investigation protocol trace contains unexpected action fields");
+            }
+        }
+        if (!events.isEmpty()) {
+            Map<String, Object> first = map(events.getFirst());
+            Map<String, Object> last = map(events.getLast());
+            long finalCount = events.stream().filter(value ->
+                    "FINAL".equals(map(value).get("eventType"))).count();
+            long terminalCount = events.stream().filter(value ->
+                    "TERMINAL".equals(map(value).get("eventType"))).count();
+            int finalIndex = -1;
+            int terminalIndex = -1;
+            for (int index = 0; index < events.size(); index++) {
+                String type = map(events.get(index)).get("eventType") instanceof String text ? text : "";
+                if ("FINAL".equals(type)) finalIndex = index;
+                if ("TERMINAL".equals(type)) terminalIndex = index;
+            }
+            if (!"PLAN".equals(first.get("eventType"))
+                    || !Set.of("FINAL", "TERMINAL").contains(last.get("eventType"))
+                    || finalCount > 1 || terminalCount > 1 || finalCount + terminalCount == 0
+                    || finalIndex >= 0 && terminalIndex >= 0 && finalIndex >= terminalIndex) {
+                throw new ConflictException("Investigation protocol trace terminal ordering is invalid");
+            }
+        }
+        state.put("protocolTraceVersion", "story-context-investigation-trace/v1");
+        state.put("protocolTraceStatus", "RECEIVED");
+        state.put("protocolEvents", events.stream().map(this::map).toList());
+        if (request.investigationStopReason() != null) {
+            state.put("stopReason", request.investigationStopReason());
+        }
+        task.setInvestigationState(state);
+    }
+
+    private List<Map<String, Object>> mapList(Object value) {
+        if (!(value instanceof List<?> values)) return List.of();
+        return values.stream().map(this::map).toList();
     }
 
     @SuppressWarnings("unchecked")

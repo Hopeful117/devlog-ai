@@ -229,6 +229,7 @@ class StoryContextAnalysisGenerationService:
     ) -> None:
         traces = InteractionTraceCollector(self._provider, submission)
         results: list[dict[str, object]] = []
+        protocol_events: list[dict[str, object]] = []
         actions_taken = 0
         budget = submission.metadata["investigation"].get("budget", {})
         maximum_steps = budget.get("maximumSteps", 0)
@@ -240,13 +241,18 @@ class StoryContextAnalysisGenerationService:
             )
             if not isinstance(decision, InvestigationPlanDecision):
                 raise ValueError("Investigation must begin with a PLAN decision")
+            self._append_protocol_event(protocol_events, "PLAN")
             pending = list(decision.plan.actions)
             if not pending:
                 raise ValueError("Investigation plan must contain an action")
             while True:
                 if isinstance(decision, InvestigationFinalDecision):
+                    self._append_protocol_event(
+                        protocol_events, "FINAL", stop_reason=decision.stop_reason.value
+                    )
                     await self._complete_investigation(
-                        submission, external_job_id, prompt, traces, decision.stop_reason, decision.result, results
+                        submission, external_job_id, prompt, traces, decision.stop_reason,
+                        decision.result, results, protocol_events,
                     )
                     return
                 if actions_taken >= maximum_steps:
@@ -265,6 +271,10 @@ class StoryContextAnalysisGenerationService:
 
                 action_accounting = self._action_payload(action, submission, traces)
                 self._clamp_action_limits(action_accounting, budget, results)
+                self._append_protocol_event(
+                    protocol_events, "ACTION_DISPATCHED",
+                    action_id=action.action_id, capability=action.kind,
+                )
                 response = await self._callback_client.execute_investigation_action(
                     submission.ai_task_id, submission.correlation_id,
                     action_accounting
@@ -306,16 +316,23 @@ class StoryContextAnalysisGenerationService:
                 decision, prompt = await self._investigation_decision_with_retry(
                     submission, prompt, traces, final_required=final_required
                 )
+                if isinstance(decision, InvestigationPlanDecision):
+                    self._append_protocol_event(protocol_events, "PLAN")
         except _InvestigationTerminal as error:
+            self._append_protocol_event(
+                protocol_events, "TERMINAL", stop_reason=self._investigation_stop_reason(error.code)
+            )
             await self._send_failure(
                 submission, external_job_id, error.code, error, prompt, traces,
-                self._investigation_stop_reason(error.code),
+                self._investigation_stop_reason(error.code), protocol_events,
             )
         except Exception as error:
+            stop_reason = self._investigation_stop_reason(self._callback_error_code(error, "INVESTIGATION_FAILED"))
+            self._append_protocol_event(protocol_events, "TERMINAL", stop_reason=stop_reason)
             await self._send_failure(
                 submission, external_job_id, self._callback_error_code(error, "INVESTIGATION_FAILED"),
                 error, prompt, traces,
-                self._investigation_stop_reason(self._callback_error_code(error, "INVESTIGATION_FAILED")),
+                stop_reason, protocol_events,
             )
 
     async def _investigation_decision(
@@ -371,6 +388,7 @@ class StoryContextAnalysisGenerationService:
         stop_reason,
         provider_result: ProviderStoryContextAnalysisResult,
         results: list[dict[str, object]],
+        protocol_events: list[dict[str, object]],
     ) -> None:
         if prompt is None:
             raise ValueError("Investigation final prompt is missing")
@@ -407,6 +425,7 @@ class StoryContextAnalysisGenerationService:
                 completed_at=datetime.now(timezone.utc), proposals=[], error=None,
                 prompt_execution=self._execution_metadata(prompt), analysis_result=output,
                 investigation_stop_reason=stop_reason,
+                investigation_protocol=self._protocol_trace(submission, protocol_events),
                 investigation_provider_generation_count=len(traces.traces),
                 investigation_provider_elapsed_millis=sum(trace.duration_ms for trace in traces.traces),
                 investigation_provider_output_tokens=self._provider_output_tokens(traces),
@@ -1118,6 +1137,7 @@ class StoryContextAnalysisGenerationService:
         prompt: Prompt | None = None,
         traces: InteractionTraceCollector | None = None,
         investigation_stop_reason: str | None = None,
+        protocol_events: list[dict[str, object]] | None = None,
     ) -> None:
         await self._callback_client.send_result(
             submission.ai_task_id,
@@ -1138,6 +1158,10 @@ class StoryContextAnalysisGenerationService:
                     else self._failure_execution_metadata(submission)
                 ),
                 investigation_stop_reason=investigation_stop_reason,
+                investigation_protocol=(
+                    self._protocol_trace(submission, protocol_events)
+                    if protocol_events is not None else None
+                ),
                 investigation_provider_generation_count=len(traces.traces) if traces else None,
                 investigation_provider_elapsed_millis=(
                     sum(trace.duration_ms for trace in traces.traces) if traces else None
@@ -1146,6 +1170,38 @@ class StoryContextAnalysisGenerationService:
                 interaction_traces=traces.traces if traces else [],
             ),
         )
+
+    @staticmethod
+    def _append_protocol_event(
+        events: list[dict[str, object]], event_type: str, *,
+        action_id: str | None = None, capability: str | None = None,
+        stop_reason: str | None = None,
+    ) -> None:
+        if len(events) >= 256:
+            raise _InvestigationTerminal("BUDGET_EXHAUSTED")
+        event: dict[str, object] = {"sequence": len(events), "eventType": event_type}
+        if action_id is not None:
+            event["actionId"] = action_id
+        if capability is not None:
+            event["capability"] = capability
+        if stop_reason is not None:
+            event["stopReason"] = stop_reason
+        events.append(event)
+
+    @staticmethod
+    def _protocol_trace(
+        submission: AiTaskSubmissionRequest, events: list[dict[str, object]]
+    ) -> dict[str, object]:
+        investigation = submission.metadata.get("investigation")
+        if not isinstance(investigation, dict) or not investigation.get("executionId"):
+            raise _InvestigationTerminal("INVESTIGATION_STATE_INVALID")
+        return {
+            "contractVersion": "story-context-investigation-trace/v1",
+            "aiTaskId": str(submission.ai_task_id),
+            "executionId": str(investigation["executionId"]),
+            "correlationId": str(submission.correlation_id),
+            "events": list(events),
+        }
 
     @staticmethod
     def _investigation_stop_reason(error_code: str) -> str:

@@ -474,6 +474,36 @@ class CoreLiveTreatmentAdapter:
                     "mcpResponse": response_diagnostic,
                 }
         completed = execution_status == "COMPLETED"
+        investigation_trace: dict[str, Any] = {
+            "contractVersion": "core-investigation-trace/v1",
+            "aiTaskId": task_id,
+            "traceStatus": "UNAVAILABLE",
+            "coreActions": [],
+            "protocolEvents": [],
+        }
+        if completed:
+            try:
+                candidate = self._mcp.tool(
+                    "story_context_agent_get_investigation_trace_authenticated",
+                    {"aiTaskId": task_id},
+                )
+                if (
+                    isinstance(candidate, dict)
+                    and candidate.get("contractVersion") == "core-investigation-trace/v1"
+                    and candidate.get("aiTaskId") == task_id
+                    and candidate.get("traceStatus") in {
+                        "COMPLETE", "INCOMPLETE", "NO_INVESTIGATION",
+                    }
+                    and isinstance(candidate.get("coreActions"), list)
+                    and isinstance(candidate.get("protocolEvents"), list)
+                ):
+                    investigation_trace = candidate
+                else:
+                    investigation_trace["traceStatus"] = "INCOMPLETE"
+                    investigation_trace["traceError"] = "TRACE_RESPONSE_CONTRACT_INVALID"
+            except (OSError, RuntimeError, TimeoutError):
+                investigation_trace["traceStatus"] = "INCOMPLETE"
+                investigation_trace["traceError"] = "TRACE_READ_FAILED"
         return {
             "executionMode": "LIVE",
             "executionStatus": execution_status,
@@ -494,6 +524,7 @@ class CoreLiveTreatmentAdapter:
             "submission": {"status": "MCP_ACCEPTED", "aiTaskId": task_id},
             "finalResponse": result,
             "mcpExecution": execution,
+            "investigationTrace": investigation_trace,
             "mcpResponse": response_diagnostic,
         }
 

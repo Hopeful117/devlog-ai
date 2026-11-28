@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.storycontextanalysis.service;
 
 import com.hopeful117.devlogai.ai.engine.dto.AiInteractionTraceRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultError;
+import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultAcknowledgement;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultStatus;
 import com.hopeful117.devlogai.ai.engine.exception.InvalidAiTaskResultException;
@@ -76,5 +77,46 @@ class StoryContextAgentCallbackFacadeTest {
         assertThrows(com.hopeful117.devlogai.shared.exception.ConflictException.class,
                 () -> facade.callback(taskId, request));
         verifyNoInteractions(resultService);
+    }
+
+    @Test
+    void malformedProtocolEventCorrelationIsRejectedBeforeResultPersistence() {
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        UUID taskId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        UUID executionId = UUID.randomUUID();
+        AiTask task = new AiTask();
+        task.setId(taskId);
+        task.setCorrelationId(correlationId);
+        task.setStatus(AiTaskStatus.PROCESSING);
+        task.setInvestigationState(new java.util.LinkedHashMap<>(Map.of(
+                "executionId", executionId.toString(),
+                "actions", List.of(Map.of("actionId", "action-1")))));
+        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        Map<String, Object> protocol = Map.of(
+                "contractVersion", "story-context-investigation-trace/v1",
+                "aiTaskId", taskId.toString(),
+                "executionId", executionId.toString(),
+                "correlationId", correlationId.toString(),
+                "events", List.of(
+                        Map.of("sequence", 0, "eventType", "ACTION_DISPATCHED",
+                                "actionId", "action-1", "capability", "READ_EVIDENCE_RANGE"),
+                        Map.of("sequence", 2, "eventType", "FINAL", "stopReason", "COMPLETED")));
+        AiTaskResultRequest request = new AiTaskResultRequest(
+                correlationId, "job", AiTaskResultStatus.COMPLETED, Instant.now(),
+                List.of(), null, null, null, null, null, List.of(),
+                "COMPLETED", 0, 0L, 0L, protocol);
+        when(resultService.handle(correlationId, request)).thenReturn(
+                new AiTaskResultAcknowledgement(correlationId, true, false, AiTaskStatus.COMPLETED, 0));
+        StoryContextAgentCallbackFacade facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+
+        facade.callback(taskId, request);
+
+        org.junit.jupiter.api.Assertions.assertEquals("INCOMPLETE",
+                task.getInvestigationState().get("protocolTraceStatus"));
+        org.junit.jupiter.api.Assertions.assertEquals(List.of(),
+                task.getInvestigationState().get("protocolEvents"));
     }
 }

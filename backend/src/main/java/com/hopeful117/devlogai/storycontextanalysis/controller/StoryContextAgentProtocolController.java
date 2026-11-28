@@ -267,6 +267,20 @@ public class StoryContextAgentProtocolController {
         });
     }
 
+    @GetMapping("/tasks/{aiTaskId}/investigation-trace")
+    public ResponseEntity<Map<String, Object>> investigationTrace(
+            @PathVariable UUID aiTaskId, HttpServletRequest servletRequest) {
+        return metrics.time("investigation_trace", () -> {
+            metrics.request("investigation_trace");
+            if (snapshotReader == null || principalResolver == null) {
+                throw new UnauthenticatedPrincipalException();
+            }
+            var principal = principalResolver.resolve(servletRequest)
+                    .orElseThrow(UnauthenticatedPrincipalException::new);
+            return ResponseEntity.ok(snapshotReader.readInvestigationTrace(principal, aiTaskId));
+        });
+    }
+
     @GetMapping("/tasks/{aiTaskId}/result")
     public ResponseEntity<com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResponse> result(
             @PathVariable UUID aiTaskId, HttpServletRequest servletRequest) {

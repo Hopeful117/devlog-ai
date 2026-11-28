@@ -29,14 +29,6 @@ OBSERVATIONS = (
     "Q1-B-DIRECT-INVESTIGATOR-r1",
     "Q1-C-DEVLOG-ENGINEERING-ANALYST-r1",
 )
-FROZEN_REVISION = "0673d1d32433cdaff054d5f1defd1bedd01c0039"
-
-
-def _require_frozen_revision() -> None:
-    if current_head(REPOSITORY) != FROZEN_REVISION:
-        pytest.skip("Q1 Core integration simulation requires the frozen manifest revision")
-
-
 def test_dry_run_executes_three_isolated_observations_and_replays(tmp_path: Path) -> None:
     result = run(
         mode=DRY_RUN,
@@ -139,7 +131,6 @@ def test_live_is_rejected_before_loading_or_constructing_any_transport(tmp_path:
 
 
 def test_integration_simulation_exercises_all_three_boundaries_without_external_calls(tmp_path: Path) -> None:
-    _require_frozen_revision()
     result = run(
         mode=INTEGRATION_SIMULATION,
         manifest_path=MANIFEST,
@@ -157,9 +148,12 @@ def test_integration_simulation_exercises_all_three_boundaries_without_external_
     assert statuses["C_DEVLOG_ENGINEERING_ANALYST"]["integrationStatus"] == "PASS"
     b_raw = json.loads((result.run_root / "observations" / "Q1-B-DIRECT-INVESTIGATOR-r1" / "raw" / "answer.json").read_text())["rawOutput"]
     assert b_raw["bindingStatus"] == "Q1_B_RUNTIME_INTEGRATION_PASS"
-    assert b_raw["sourceSnapshot"]["revision"] == "0673d1d32433cdaff054d5f1defd1bedd01c0039"
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    assert b_raw["sourceSnapshot"]["revision"] == manifest["repositoryRevision"]
+    assert result.summary["provenance"]["runtimeRevision"] == current_head(REPOSITORY)
+    assert result.summary["provenance"]["runtimeRevision"] != b_raw["sourceSnapshot"]["revision"]
     assert b_raw["toolTrace"][0]["executionStatus"] == "EXECUTED_SUCCESS"
-    assert b_raw["toolTrace"][0]["repositoryRevision"] == "0673d1d32433cdaff054d5f1defd1bedd01c0039"
+    assert b_raw["toolTrace"][0]["repositoryRevision"] == manifest["repositoryRevision"]
     assert b_raw["externalProviderCalls"] == 0
     assert b_raw["externalNetworkCalls"] == 0
     assert (result.run_root / "observations" / "Q1-B-DIRECT-INVESTIGATOR-r1" / "trace" / "events.json").read_text() != "[]"
@@ -167,7 +161,6 @@ def test_integration_simulation_exercises_all_three_boundaries_without_external_
 
 
 def test_integration_simulation_artifacts_identify_boundary_doubles(tmp_path: Path) -> None:
-    _require_frozen_revision()
     result = run(
         mode=INTEGRATION_SIMULATION,
         manifest_path=MANIFEST,
