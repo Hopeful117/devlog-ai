@@ -376,13 +376,28 @@ class V4CollectionRuntime:
                 conversation.append({"role": "tool", "operation": operation, "toolCallId": call_ids[index], "content": result})
                 if result.get("reference") and result.get("content") is not None:
                     content = str(result["content"])
-                    evidence.append({"reference": result["reference"], "content": content, "contentSha256": hashlib.sha256(content.encode("utf-8")).hexdigest(), "authorized": True, "resolved": True})
+                    evidence.append({
+                        "reference": result["reference"],
+                        "content": content,
+                        "contentSha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                        "repositoryRevision": base["repositoryRevision"],
+                        "startLine": result.get("startLine"),
+                        "endLine": result.get("endLine"),
+                        "authorized": True,
+                        "resolved": True,
+                    })
             if stop_after_turn:
                 break
         raw = {"responses": responses, "conversation": conversation, "toolTrace": tool_trace, "evidence": evidence}
         if final is not None:
             raw["finalResponse"] = final
-            evaluation = evaluate_answer(final, assignment, evidence)
+            evaluation = evaluate_answer(
+                final,
+                assignment,
+                evidence,
+                expected_repository_revision=base.get("repositoryRevision"),
+                tool_trace=tool_trace,
+            )
             if evaluation["structural"]["valid"] is False:
                 status = ExecutionStatus.MODEL_FAILURE
                 resources.stop("MODEL_STRUCTURAL_FAILURE")

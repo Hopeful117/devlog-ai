@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from evaluations.devlog_ai_abc_runner.q1_b_binding import (
     run_q1_b_binding,
 )
 from evaluations.devlog_ai_abc_runner.provenance import Q1_SOURCE_REVISION
+from evaluations.comparative_baseline_v4.protocol import raw_output_hash, replay_observation
 
 
 ROOT = Path(__file__).parents[1].parent
@@ -44,6 +46,17 @@ def test_binding_runs_native_v4_and_reads_real_q1_snapshot() -> None:
     assert result["nativeV4Output"]["rawOutput"]["toolTrace"][0]["repositoryRevision"] == Q1_SOURCE_REVISION
     # Q1-B uses the protocol question id Q1; CASE-03 is an oracle case id.
     assert result["nativeV4Output"]["rawOutput"]["finalResponse"]["questionId"] == "Q1"
+    assert result["nativeV4Output"]["groundingValid"] == "YES"
+    replay = replay_observation(result["nativeV4Output"])
+    assert replay["replayed"] is True
+    assert replay["providerCalls"] == replay["networkCalls"] == 0
+    tampered = deepcopy(result["nativeV4Output"])
+    read_event = tampered["rawOutput"]["toolTrace"][0]
+    read_event["result"]["startLine"] += 100
+    read_event["result"]["endLine"] += 100
+    tampered["rawOutputSha256"] = raw_output_hash(tampered["rawOutput"])
+    with pytest.raises(ValueError, match="replay mismatch: groundingValid"):
+        replay_observation(tampered)
     assert result["nativeV4RepositoryRevision"] != Q1_SOURCE_REVISION
     assert hashlib.sha256(V4_MANIFEST.read_bytes()).hexdigest() == before
 

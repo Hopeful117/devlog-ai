@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from evaluations.comparative_baseline.collection_runtime import (
     Assignment,
@@ -34,6 +35,7 @@ ROOT = PACKAGE.parents[2]
 V4_MANIFEST_PATH = PACKAGE / "v4-manifest.json"
 ORACLE_PATH = ROOT / "docs/stories/0131-devlog-product-value-evaluation-harness/evaluation/oracle-freeze-v1.json"
 BENCHMARK_PATH = ROOT / "docs/stories/0130-devlog-product-value-parity-investigation/evaluation/benchmark-suite-v1.json"
+Q1_MANIFEST_PATH = ROOT / "docs/evaluation/devlog-ai-abc-first-test-manifest-v1.json"
 
 V4_IDENTITIES = {
     "manifest": "comparative-baseline-v4-3.0.0",
@@ -304,6 +306,9 @@ class EvidenceItem:
     authorized: bool = True
     resolved: bool = True
     content_sha256: str | None = None
+    repository_revision: str | None = None
+    start_line: int | None = None
+    end_line: int | None = None
 
     @property
     def byte_length(self) -> int:
@@ -594,11 +599,15 @@ def _question(question_id: str) -> dict[str, Any]:
         oracle = json.loads((ROOT / "docs/evaluation/devlog-ai-abc-oracle-proposals-v1.json").read_text(encoding="utf-8"))
         q1 = next(item for item in oracle["oracles"] if item["caseId"] == "Q1")
         authorized = {reference.split("#", 1)[0] for reference in q1["requiredEvidenceReferences"]}
+        q1_manifest = json.loads(Q1_MANIFEST_PATH.read_text(encoding="utf-8"))
         return {
             "questionId": "Q1",
             "questionVersion": "1.0.0",
             "question": q1["question"],
             "authorizedEvidence": sorted(authorized),
+            # Evaluation-only source identity. condition_input deliberately
+            # does not pass this field to the treatment.
+            "repositoryRevision": q1_manifest["repositoryRevision"],
         }
     try:
         return next(item for item in load_manifest()["questions"] if item["questionId"] == question_id)
@@ -725,34 +734,205 @@ def _authorized_references(question_id: str) -> set[str]:
     return set(_question(question_id).get("authorizedEvidence", []))
 
 
-def evaluate_grounding(answer: dict[str, Any], evidence: list[EvidenceItem | dict[str, Any]], question_id: str | None = None) -> dict[str, Any]:
-    normalized = [item if isinstance(item, EvidenceItem) else EvidenceItem(item["reference"], item.get("content", ""), authorized=item.get("authorized", True), resolved=item.get("resolved", True), content_sha256=item.get("contentSha256")) for item in evidence]
+_Q1_LINE_REFERENCE = re.compile(r"^(?P<path>.+):L(?P<start>[1-9][0-9]*)(?:-L?(?P<end>[1-9][0-9]*))?$")
+
+
+def _q1_citation_source(
+    citation: dict[str, Any],
+    by_reference: dict[str, EvidenceItem],
+) -> tuple[EvidenceItem | None, str, str]:
+    """Resolve a Q1 line citation only through its exact tool-ledger file and range."""
+
+    reference = citation.get("reference")
+    if not isinstance(reference, str) or not reference:
+        return None, "REFERENCE_INVALID", ""
+    source = by_reference.get(reference)
+    locator = citation.get("locator")
+    if not isinstance(locator, dict) or locator.get("kind") != "LINE_RANGE":
+        return source, "LOCATOR_INVALID", ""
+    start, end = locator.get("startLine"), locator.get("endLine")
+    if not isinstance(start, int) or not isinstance(end, int) or start < 1 or end < start:
+        return source, "LOCATOR_INVALID", ""
+
+    parsed = _Q1_LINE_REFERENCE.fullmatch(reference)
+    if parsed is not None:
+        path = parsed.group("path")
+        cited_start = int(parsed.group("start"))
+        cited_end = int(parsed.group("end") or cited_start)
+        if (cited_start, cited_end) != (start, end):
+            return None, "REFERENCE_LOCATOR_MISMATCH", ""
+        source = by_reference.get(path)
+        if source is None:
+            return None, "TOOL_REFERENCE_NOT_OBTAINED", ""
+    elif source is None:
+        return None, "TOOL_REFERENCE_NOT_OBTAINED", ""
+    if source is not None and not source.resolved:
+        return source, "TOOL_REFERENCE_NOT_OBTAINED", ""
+
+    if source.content_sha256 is None:
+        return source, "CONTENT_DIGEST_MISSING", ""
+    if not source.digest_valid:
+        return source, "CONTENT_DIGEST_INVALID", ""
+    if source.start_line is None or source.end_line is None:
+        return source, "TOOL_RANGE_UNKNOWN", ""
+    if start < source.start_line or end > source.end_line:
+        return source, "LOCATOR_OUTSIDE_OBTAINED_RANGE", ""
+    lines = source.content.splitlines()
+    local_start = start - source.start_line
+    local_end = end - source.start_line + 1
+    if local_start < 0 or local_end > len(lines):
+        return source, "LOCATOR_OUTSIDE_OBTAINED_CONTENT", ""
+    return source, "LINE_RANGE_RESOLVED", "\n".join(lines[local_start:local_end])
+
+
+def _tool_result_provenance(
+    item: Mapping[str, Any],
+    tool_trace: list[dict[str, Any]],
+) -> tuple[str | None, int | None, int | None]:
+    matches = []
+    for event in tool_trace:
+        result = event.get("result") if isinstance(event, dict) else None
+        request = event.get("targetOrQuery") if isinstance(event, dict) else None
+        if (
+            isinstance(result, dict)
+            and isinstance(request, dict)
+            and event.get("operationType") == "read_file"
+            and event.get("executionStatus") == "EXECUTED_SUCCESS"
+            and event.get("delivered") is True
+            and result.get("reference") == item.get("reference")
+            and result.get("path") == item.get("reference")
+            and request.get("path") == item.get("reference")
+            and result.get("content") == item.get("content")
+            and isinstance(result.get("content"), str)
+            and type(result.get("startLine")) is int
+            and type(result.get("endLine")) is int
+            and result["startLine"] >= 1
+            and result["endLine"] >= result["startLine"]
+            and type(request.get("startLine", 1)) is int
+            and request.get("startLine", 1) == result.get("startLine")
+            and (
+                request.get("endLine") is None
+                or type(request.get("endLine")) is int
+                and request.get("endLine") == result.get("endLine")
+            )
+            and result["endLine"] - result["startLine"] + 1
+            == len(result["content"].splitlines())
+            and isinstance(event.get("repositoryRevision"), str)
+            and bool(event.get("repositoryRevision"))
+        ):
+            matches.append((
+                event.get("repositoryRevision"),
+                result.get("startLine"),
+                result.get("endLine"),
+            ))
+    if len(matches) == 1:
+        revision, start_line, end_line = matches[0]
+        return revision, start_line, end_line
+    return None, None, None
+
+
+def evaluate_grounding(
+    answer: dict[str, Any],
+    evidence: list[EvidenceItem | dict[str, Any]],
+    question_id: str | None = None,
+    *,
+    expected_repository_revision: str | None = None,
+    tool_trace: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    trace = tool_trace if isinstance(tool_trace, list) else []
+    normalized = [
+        item if isinstance(item, EvidenceItem) else EvidenceItem(
+            item["reference"],
+            item.get("content", ""),
+            authorized=item.get("authorized", True),
+            resolved=(
+                item.get("resolved", True)
+                and (question_id != "Q1" or _tool_result_provenance(item, trace)[0] is not None)
+            ),
+            content_sha256=item.get("contentSha256"),
+            repository_revision=(
+                _tool_result_provenance(item, trace)[0]
+                if question_id == "Q1"
+                else item.get("repositoryRevision", item.get("revision"))
+            ),
+            start_line=(
+                _tool_result_provenance(item, trace)[1]
+                if question_id == "Q1" else item.get("startLine")
+            ),
+            end_line=(
+                _tool_result_provenance(item, trace)[2]
+                if question_id == "Q1" else item.get("endLine")
+            ),
+        )
+        for item in evidence if isinstance(item, Mapping)
+    ]
+    for item in evidence:
+        if not isinstance(item, EvidenceItem):
+            continue
+        if question_id != "Q1":
+            normalized.append(item)
+            continue
+        provenance = _tool_result_provenance(
+            {"reference": item.reference, "content": item.content},
+            trace,
+        )
+        if provenance[0] is not None:
+            normalized.append(EvidenceItem(
+                item.reference,
+                item.content,
+                source_type=item.source_type,
+                locator_contract_version=item.locator_contract_version,
+                provider_visible_source_identity=item.provider_visible_source_identity,
+                authorized=item.authorized,
+                resolved=item.resolved,
+                content_sha256=item.content_sha256,
+                repository_revision=provenance[0],
+                start_line=provenance[1],
+                end_line=provenance[2],
+            ))
     by_reference = {item.reference: item for item in normalized}
     authorized = _authorized_references(question_id) if question_id else None
     resolutions: list[dict[str, Any]] = []
     valid = True
     if question_id == "Q1":
+        expected_revision = expected_repository_revision or _question("Q1").get("repositoryRevision")
         for citation in answer.get("evidence", []):
             reference = citation.get("reference")
-            source = by_reference.get(reference)
+            source, locator_status, resolved_content = _q1_citation_source(citation, by_reference)
             excerpt = citation.get("excerpt")
-            item_valid = (
+            authorization_ok = source is not None and source.authorized and source.reference in authorized
+            resolution_ok = source is not None and source.resolved
+            revision_ok = (
                 source is not None
-                and source.authorized
-                and reference in authorized
-                and source.resolved
-                and isinstance(excerpt, str)
-                and bool(excerpt)
+                and isinstance(expected_revision, str)
+                and bool(expected_revision)
+                and source.repository_revision == expected_revision
+            )
+            excerpt_ok = isinstance(excerpt, str) and bool(excerpt) and excerpt in resolved_content
+            item_valid = (
+                authorization_ok
+                and resolution_ok
+                and locator_status == "LINE_RANGE_RESOLVED"
+                and revision_ok
+                and excerpt_ok
+                and source.content_sha256 is not None
                 and source.digest_valid
             )
             valid = valid and item_valid
             resolutions.append({
                 "reference": reference,
-                "authorization": "AUTHORIZED" if source is not None and reference in authorized else "NOT_AUTHORIZED",
-                "resolution": "RESOLVED" if source is not None and source.resolved else "UNRESOLVED",
-                "locator": "Q1_BOUNDED_CONTENT",
-                "exactExcerpt": bool(isinstance(excerpt, str) and source is not None and excerpt in source.content),
-                "contentDigestValid": bool(source is not None and source.digest_valid),
+                "canonicalReference": source.reference if source is not None else None,
+                "authorization": "AUTHORIZED" if authorization_ok else "NOT_AUTHORIZED",
+                "resolution": "RESOLVED" if resolution_ok else "UNRESOLVED",
+                "locator": locator_status,
+                "exactExcerpt": excerpt_ok,
+                "contentDigestValid": bool(
+                    source is not None
+                    and source.content_sha256 is not None
+                    and source.digest_valid
+                ),
+                "revision": source.repository_revision if source is not None else None,
+                "revisionValid": revision_ok,
                 "status": "PASS" if item_valid else "FAIL",
             })
         if answer.get("relationshipResult") == "ESTABLISHED" and not answer.get("evidence"):
@@ -838,7 +1018,14 @@ def _is_censored(status: str | ExecutionStatus) -> bool:
     return status in {ExecutionStatus.CENSORED, ExecutionStatus.CENSORED_RUNAWAY}
 
 
-def evaluate_answer(answer: dict[str, Any], assignment: Any, evidence: list[EvidenceItem | dict[str, Any]]) -> dict[str, Any]:
+def evaluate_answer(
+    answer: dict[str, Any],
+    assignment: Any,
+    evidence: list[EvidenceItem | dict[str, Any]],
+    *,
+    expected_repository_revision: str | None = None,
+    tool_trace: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     structural: dict[str, Any] = {"valid": False, "status": "NOT_EVALUATED"}
     try:
         validate_answer(answer, Assignment(assignment.assignment_id, assignment.question_id, assignment.question_version, assignment.case_id, "AGENT_DIRECT", assignment.repetition))
@@ -847,7 +1034,11 @@ def evaluate_answer(answer: dict[str, Any], assignment: Any, evidence: list[Evid
         structural = {"valid": False, "status": "FAIL", "error": str(error)}
     if not structural["valid"]:
         return {"structural": structural, "grounding": {"status": "NOT_EVALUATED"}, "semantic": {"semanticEvaluated": False, "semanticCorrect": "NOT_EVALUATED"}, "correctGroundedAnswer": "NOT_EVALUATED"}
-    grounding = evaluate_grounding(answer, evidence, assignment.question_id)
+    grounding = evaluate_grounding(
+        answer, evidence, assignment.question_id,
+        expected_repository_revision=expected_repository_revision,
+        tool_trace=tool_trace,
+    )
     semantic = evaluate_semantics(answer, assignment.question_id)
     return {"structural": structural, "grounding": grounding, "semantic": semantic, "correctGroundedAnswer": grounding["status"] == "PASS" and semantic["semanticCorrect"]}
 
@@ -974,8 +1165,44 @@ def _replay_evaluation(observation: dict[str, Any]) -> dict[str, Any]:
         return not_evaluated()
     identity = observation["assignment"]
     assignment = V4Assignment(identity["assignmentId"], identity["questionId"], identity["questionVersion"], identity["caseId"], identity["condition"], identity["repetition"])
-    evidence = [EvidenceItem(item["reference"], item.get("content", ""), authorized=item.get("authorized", True), resolved=item.get("resolved", True), content_sha256=item.get("contentSha256")) for item in raw.get("evidence", [])]
-    return evaluate_answer(final, assignment, evidence)
+    evidence = []
+    trace = raw.get("toolTrace", [])
+    for item in raw.get("evidence", []):
+        source_revision = item.get("repositoryRevision", item.get("revision"))
+        start_line, end_line = item.get("startLine"), item.get("endLine")
+        if source_revision is None or start_line is None or end_line is None:
+            matches = []
+            if isinstance(trace, list):
+                for event in trace:
+                    result = event.get("result") if isinstance(event, dict) else None
+                    if (
+                        isinstance(result, dict)
+                        and result.get("reference") == item.get("reference")
+                        and result.get("content") == item.get("content")
+                    ):
+                        matches.append((event.get("repositoryRevision"), result.get("startLine"), result.get("endLine")))
+            if matches and len(set(matches)) == 1:
+                source_revision, start_line, end_line = matches[0]
+        evidence.append(EvidenceItem(
+            item["reference"],
+            item.get("content", ""),
+            authorized=item.get("authorized", True),
+            resolved=item.get("resolved", True),
+            content_sha256=item.get("contentSha256"),
+            repository_revision=source_revision,
+            start_line=start_line,
+            end_line=end_line,
+        ))
+    expected_revision = (
+        _question("Q1").get("repositoryRevision")
+        if assignment.question_id == "Q1"
+        else None
+    )
+    return evaluate_answer(
+        final, assignment, evidence,
+        expected_repository_revision=expected_revision,
+        tool_trace=trace if isinstance(trace, list) else [],
+    )
 
 
 def replay_observation(observation: dict[str, Any]) -> dict[str, Any]:

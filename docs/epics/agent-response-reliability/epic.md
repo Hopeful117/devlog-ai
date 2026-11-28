@@ -2,7 +2,9 @@
 
 ## Statut
 
-DESIGN MATERIALIZED - implementation not authorized.
+DESIGN MATERIALIZED — selected implementation Stories have been authorized and
+accepted individually. The Epic itself remains open and is not accepted or
+complete; all other work remains governed by its individual Story gates.
 
 Cette epic est approuvee pour figer son perimetre et ses artefacts de
 planification. Elle n'autorise pas l'implementation, la modification des
@@ -132,6 +134,8 @@ acceptation humaine de l'architecture ou du comportement produit.
 ## References
 
 - [Story 0257 - Revision-Pinned Evidence Range Resolution](../../stories/0257-revision-pinned-evidence-range-resolution/story.md) — related Core evidence-retrieval follow-up; accepted on 2026-11-28. Epic completion remains pending.
+- [Story 0258 - Core Investigation Trace Read Projection](../../stories/0258-core-investigation-trace-read-projection/story.md) — accepted locally on 2026-11-28; no deployed/live MCP-to-Core validation. Epic completion remains pending.
+- [Story 0259 - Q1 Native Grounding Line-Reference Resolution](../../stories/0259-q1-native-grounding-line-reference-resolution/story.md) — accepted locally on 2026-11-28; no live validation or historical reclassification. Epic completion remains pending.
 - [ADR-006](../../decisions/ADR-006.md)
 - [ADR-063](../../decisions/ADR-063.md)
 - [ADR-066](../../decisions/ADR-066.md)

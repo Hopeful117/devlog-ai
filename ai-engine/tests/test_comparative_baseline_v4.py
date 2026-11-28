@@ -454,6 +454,298 @@ def test_grounding_and_semantics_are_independent():
     assert result["correctGroundedAnswer"] is False
 
 
+def test_q1_grounding_resolves_cited_line_range_from_exact_tool_result_and_revision():
+    source = "first authorized source line\nsecond authorized source line\n"
+    reference = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    answer = {
+        "evidence": [{
+            "reference": f"{reference}:L1-L2",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 2},
+            "excerpt": "second authorized source line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": reference,
+        "content": source,
+        "contentSha256": hashlib.sha256(source.encode()).hexdigest(),
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "startLine": 1,
+        "endLine": 2,
+    }]
+
+    result = evaluate_grounding(answer, evidence, "Q1", tool_trace=[{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": reference, "startLine": 1, "endLine": 2},
+        "executionStatus": "EXECUTED_SUCCESS", "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": reference, "path": reference, "content": source,
+            "startLine": 1, "endLine": 2,
+        },
+    }])
+
+    assert result["status"] == "PASS"
+    assert result["resolutions"][0]["locator"] == "LINE_RANGE_RESOLVED"
+    assert result["resolutions"][0]["revisionValid"] is True
+
+
+@pytest.mark.parametrize(
+    ("citation_reference", "locator", "source_revision", "expected_locator"),
+    [
+        ("backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java:L2", {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1}, "0673d1d32433cdaff054d5f1defd1bedd01c0039", "REFERENCE_LOCATOR_MISMATCH"),
+        ("backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java:L3-L4", {"kind": "LINE_RANGE", "startLine": 3, "endLine": 4}, "0673d1d32433cdaff054d5f1defd1bedd01c0039", "LOCATOR_OUTSIDE_OBTAINED_RANGE"),
+        ("backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java:L1-L2", {"kind": "LINE_RANGE", "startLine": 1, "endLine": 2}, "different-revision", "LINE_RANGE_RESOLVED"),
+    ],
+)
+def test_q1_grounding_fails_closed_for_unobtained_ranges_and_revision_mismatch(
+    citation_reference, locator, source_revision, expected_locator,
+):
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first authorized source line\nsecond authorized source line\n"
+    answer = {
+        "evidence": [{
+            "reference": citation_reference,
+            "locator": locator,
+            "excerpt": "first authorized source line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path,
+        "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "repositoryRevision": source_revision,
+        "startLine": 1,
+        "endLine": 2,
+    }]
+
+    tool_result = {
+        "reference": path,
+        "content": content,
+        "startLine": 1,
+        "endLine": 2,
+    }
+    result = evaluate_grounding(answer, evidence, "Q1", tool_trace=[{
+        "operationType": "read_file",
+        "targetOrQuery": {
+            "path": path, "startLine": 1, "endLine": 2,
+        },
+        "executionStatus": "EXECUTED_SUCCESS", "delivered": True,
+        "repositoryRevision": source_revision,
+        "result": {**tool_result, "path": path},
+    }])
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0]["locator"] == expected_locator
+    if source_revision == "different-revision":
+        assert result["resolutions"][0]["revisionValid"] is False
+
+
+def test_q1_grounding_rejects_unproven_or_ambiguous_tool_evidence():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "authorized line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L1",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1},
+            "excerpt": content,
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path, "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "startLine": 1, "endLine": 1,
+    }]
+    assert evaluate_grounding(answer, evidence, "Q1")["resolutions"][0]["locator"] == (
+        "TOOL_REFERENCE_NOT_OBTAINED"
+    )
+    trace_event = {
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 1},
+        "executionStatus": "EXECUTED_SUCCESS", "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            "startLine": 1, "endLine": 1,
+        },
+    }
+    ambiguous = evaluate_grounding(answer, evidence, "Q1", tool_trace=[trace_event, trace_event])
+    assert ambiguous["resolutions"][0]["locator"] == "TOOL_REFERENCE_NOT_OBTAINED"
+
+
+@pytest.mark.parametrize(
+    ("citation_excerpt", "authorized", "digest", "expected_field"),
+    [
+        ("second line", True, None, "exactExcerpt"),
+        ("first line", False, None, "authorization"),
+        ("first line", True, "0" * 64, "contentDigestValid"),
+    ],
+)
+def test_q1_grounding_separately_enforces_excerpt_authorization_and_digest(
+    citation_excerpt, authorized, digest, expected_field,
+):
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first line\nsecond line"
+    item = {
+        "reference": path,
+        "content": content,
+        "authorized": authorized,
+        "contentSha256": digest or hashlib.sha256(content.encode()).hexdigest(),
+    }
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L1",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1},
+            "excerpt": citation_excerpt,
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    trace = [{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 2},
+        "executionStatus": "EXECUTED_SUCCESS",
+        "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            "startLine": 1, "endLine": 2,
+        },
+    }]
+
+    result = evaluate_grounding(answer, [item], "Q1", tool_trace=trace)
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0][expected_field] in {
+        False, "NOT_AUTHORIZED",
+    }
+
+
+def test_q1_grounding_rejects_absent_digest_and_content_changed_without_digest_update():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    original = "first line\nsecond line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L1",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1},
+            "excerpt": "first line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+
+    def trace_for(content):
+        return [{
+            "operationType": "read_file",
+            "targetOrQuery": {"path": path, "startLine": 1, "endLine": 2},
+            "executionStatus": "EXECUTED_SUCCESS",
+            "delivered": True,
+            "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+            "result": {
+                "reference": path, "path": path, "content": content,
+                "startLine": 1, "endLine": 2,
+            },
+        }]
+
+    without_digest = {
+        "reference": path,
+        "content": original,
+        "authorized": True,
+        "resolved": True,
+    }
+    missing = evaluate_grounding(answer, [without_digest], "Q1", tool_trace=trace_for(original))
+    assert missing["status"] == "FAIL"
+    assert missing["resolutions"][0]["contentDigestValid"] is False
+
+    altered = "forged line\nsecond line"
+    unchanged_digest = {
+        **without_digest,
+        "content": altered,
+        "contentSha256": hashlib.sha256(original.encode()).hexdigest(),
+    }
+    altered_result = evaluate_grounding(
+        answer, [unchanged_digest], "Q1", tool_trace=trace_for(altered)
+    )
+    assert altered_result["status"] == "FAIL"
+    assert altered_result["resolutions"][0]["contentDigestValid"] is False
+
+
+def test_q1_grounding_rejects_range_metadata_inconsistent_with_read_request():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first line\nsecond line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L10",
+            "locator": {"kind": "LINE_RANGE", "startLine": 10, "endLine": 10},
+            "excerpt": "first line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path,
+        "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "authorized": True,
+        # Evidence-side offsets are not authoritative and cannot override
+        # request/result correlation in the executed tool trace.
+        "startLine": 10,
+        "endLine": 11,
+    }]
+    trace = [{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 2},
+        "executionStatus": "EXECUTED_SUCCESS",
+        "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            # Forged offsets used to relocate the same content to lines 10-11.
+            "startLine": 10, "endLine": 11,
+        },
+    }]
+
+    result = evaluate_grounding(answer, [evidence], "Q1", tool_trace=trace)
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0]["locator"] == "TOOL_REFERENCE_NOT_OBTAINED"
+
+
+def test_q1_grounding_rejects_range_metadata_wider_than_returned_content():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first line\nsecond line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L3",
+            "locator": {"kind": "LINE_RANGE", "startLine": 3, "endLine": 3},
+            "excerpt": "second line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path,
+        "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "authorized": True,
+    }]
+    trace = [{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 3},
+        "executionStatus": "EXECUTED_SUCCESS",
+        "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            "startLine": 1, "endLine": 3,
+        },
+    }]
+
+    result = evaluate_grounding(answer, [evidence], "Q1", tool_trace=trace)
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0]["locator"] == "TOOL_REFERENCE_NOT_OBTAINED"
+
+
 def test_censored_observation_is_not_structural_failure():
     resources = ResourceAccounting()
     resources.stop("SAFETY_MAX_MODEL_TURNS")
