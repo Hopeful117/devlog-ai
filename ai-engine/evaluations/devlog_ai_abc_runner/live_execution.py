@@ -1161,15 +1161,19 @@ def resolve_case_story(case: BenchmarkCase, config: LiveConfiguration, mcp: McpC
     return story_id
 
 
-FRESHNESS_BLOCKING_STATES = frozenset({"UNKNOWN", "NOT_ESTABLISHED", "NO_BASELINE"})
+FRESHNESS_BLOCKING_STATES = frozenset({
+    "UNKNOWN", "NOT_ESTABLISHED", "NO_BASELINE", "STALE", "PARTIALLY_FRESH",
+})
 
 
 def require_known_freshness(case: BenchmarkCase, config: LiveConfiguration, mcp: McpClient,
                             story_id: str | None) -> dict[str, Any]:
-    """Block a live run before authorization consumption when Core freshness is unknown.
+    """Block a live run before binding/authorization when context is not comparable.
 
     Freshness is read from the Core-owned projection, which creates no task and
-    performs no provider call. The harness never derives freshness itself.
+    performs no provider call. The harness never derives freshness or revision
+    consistency itself. Runtime/source revision differences are validated by
+    their own pinned-run contracts and are not compared here.
     """
 
     if story_id is None:
@@ -1185,12 +1189,28 @@ def require_known_freshness(case: BenchmarkCase, config: LiveConfiguration, mcp:
         raise LiveConfigurationError("Q1_FRESHNESS_GATE_UNAVAILABLE: Core projection could not be read") from error
     freshness = projection.get("freshness") if isinstance(projection, dict) else None
     state = freshness.get("state") if isinstance(freshness, dict) else None
-    if not isinstance(state, str) or state.upper() in FRESHNESS_BLOCKING_STATES:
+    normalized_state = state.upper() if isinstance(state, str) else None
+    if normalized_state in {"UNKNOWN", "NOT_ESTABLISHED", "NO_BASELINE"} or normalized_state is None:
         raise LiveConfigurationError(
-            f"Q1_FRESHNESS_UNKNOWN: Core reports freshness state {state!r}; refresh the project baseline "
-            "before live evaluation"
+            f"Q1_FRESHNESS_UNKNOWN: Core reports freshness state {state!r}; "
+            "refresh the project baseline before live evaluation"
         )
-    return {"state": state, "revisionConsistency": freshness.get("revisionConsistency")}
+    if normalized_state in FRESHNESS_BLOCKING_STATES or normalized_state != "FRESH":
+        raise LiveConfigurationError(
+            f"Q1_FRESHNESS_NOT_CURRENT: Core reports freshness state {state!r}; "
+            "a FRESH context is required for comparative evaluation"
+        )
+    revision_consistency = freshness.get("revisionConsistency")
+    if revision_consistency == "MISMATCH":
+        raise LiveConfigurationError(
+            "Q1_REVISION_MISMATCH: Core reports a critical mismatch between evidence and freshness revisions"
+        )
+    if revision_consistency != "CONSISTENT":
+        raise LiveConfigurationError(
+            f"Q1_REVISION_CONSISTENCY_UNKNOWN: Core reports revision consistency "
+            f"{revision_consistency!r}; a known consistent projection is required"
+        )
+    return {"state": state, "revisionConsistency": revision_consistency}
 
 
 def run_live_execution(*, manifest_path: str | Path, output_root: str | Path, repository_root: str | Path, manifest: Mapping[str, Any], authorization: Mapping[str, Any], prepared_plan: Mapping[str, Any] | None = None, oracle: Mapping[str, Any] | None = None, pricing_contract: Mapping[str, Any] | None = None, environment: Mapping[str, str] | None = None, observation_ids: tuple[str, ...] | None = None):

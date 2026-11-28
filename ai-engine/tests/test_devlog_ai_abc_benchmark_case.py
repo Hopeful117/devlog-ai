@@ -194,13 +194,52 @@ def test_unknown_freshness_blocks_live_execution(state) -> None:
     assert arguments["files"] == list(load_case(ROOT, "Q1").scope_files)
 
 
-def test_known_freshness_allows_live_execution() -> None:
+def test_fresh_consistent_projection_allows_comparative_preflight() -> None:
     mcp = RecordingMcp({"story_context_agent_get_projection": {
-        "freshness": {"state": "PARTIALLY_FRESH", "revisionConsistency": "CONSISTENT"}}})
+        "freshness": {"state": "FRESH", "revisionConsistency": "CONSISTENT"}}})
 
     gate = require_known_freshness(load_case(ROOT, "Q1"), _config(), mcp, "00000000-0000-0000-0000-000000000223")
 
-    assert gate == {"state": "PARTIALLY_FRESH", "revisionConsistency": "CONSISTENT"}
+    assert gate == {"state": "FRESH", "revisionConsistency": "CONSISTENT"}
+
+
+@pytest.mark.parametrize("state", ["STALE", "PARTIALLY_FRESH", "CURRENT"])
+def test_non_fresh_projection_blocks_comparative_preflight(state: str) -> None:
+    mcp = RecordingMcp({"story_context_agent_get_projection": {
+        "freshness": {"state": state, "revisionConsistency": "CONSISTENT"}}})
+
+    with pytest.raises(LiveConfigurationError, match="Q1_FRESHNESS_NOT_CURRENT"):
+        require_known_freshness(load_case(ROOT, "Q1"), _config(), mcp,
+                                "00000000-0000-0000-0000-000000000223")
+
+
+def test_critical_revision_mismatch_blocks_even_when_freshness_is_positive() -> None:
+    mcp = RecordingMcp({"story_context_agent_get_projection": {
+        "freshness": {
+            "state": "FRESH",
+            "revisionConsistency": "MISMATCH",
+            "revisionMismatch": {
+                "evidenceRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+                "freshnessRevision": "7ecc16806e3dea3c412f98139952ed0cfabb6f54",
+            },
+        },
+    }})
+
+    with pytest.raises(LiveConfigurationError, match="Q1_REVISION_MISMATCH"):
+        require_known_freshness(load_case(ROOT, "Q1"), _config(), mcp,
+                                "00000000-0000-0000-0000-000000000223")
+
+
+@pytest.mark.parametrize("consistency", [None, "UNKNOWN", "NOT_REPORTED"])
+def test_unknown_revision_consistency_blocks_even_when_freshness_is_positive(consistency) -> None:
+    freshness = {"state": "FRESH"}
+    if consistency is not None:
+        freshness["revisionConsistency"] = consistency
+    mcp = RecordingMcp({"story_context_agent_get_projection": {"freshness": freshness}})
+
+    with pytest.raises(LiveConfigurationError, match="Q1_REVISION_CONSISTENCY_UNKNOWN"):
+        require_known_freshness(load_case(ROOT, "Q1"), _config(), mcp,
+                                "00000000-0000-0000-0000-000000000223")
 
 
 def test_freshness_gate_without_story_fails_closed() -> None:
@@ -214,7 +253,16 @@ def test_live_case_must_match_manifest_case_version() -> None:
         load_live_case(ROOT, {"caseId": "Q1", "caseVersion": "2.0.0"})
 
 
-def test_unknown_freshness_never_consumes_the_authorization(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("freshness", "diagnostic"),
+    [
+        ({"state": "UNKNOWN"}, "Q1_FRESHNESS_UNKNOWN"),
+        ({"state": "FRESH", "revisionConsistency": "MISMATCH"}, "Q1_REVISION_MISMATCH"),
+    ],
+)
+def test_ineligible_freshness_never_reserves_or_consumes_authorization(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, freshness: dict, diagnostic: str,
+) -> None:
     from dataclasses import replace
 
     from evaluations.devlog_ai_abc_runner import live_execution
@@ -230,7 +278,7 @@ def test_unknown_freshness_never_consumes_the_authorization(monkeypatch: pytest.
             if name == "get_bounded_live_evaluation_preparation":
                 return {"planId": "plan-1", "projectSlug": "devlog-ai", "planDigest": "digest-1"}
             if name == "story_context_agent_get_projection":
-                return {"freshness": {"state": "UNKNOWN"}}
+                return {"freshness": freshness}
             raise AssertionError(name)
 
         def close(self) -> None:
@@ -245,7 +293,7 @@ def test_unknown_freshness_never_consumes_the_authorization(monkeypatch: pytest.
         live_execution, "resolve_live_story",
         lambda config, mcp: replace(config, story_id="00000000-0000-0000-0000-000000000223"))
 
-    with pytest.raises(LiveConfigurationError, match="Q1_FRESHNESS_UNKNOWN"):
+    with pytest.raises(LiveConfigurationError, match=diagnostic):
         live_execution.run_live_execution(
             manifest_path=tmp_path / "manifest.json",
             output_root=tmp_path / "out",
@@ -305,7 +353,7 @@ def test_live_run_ignores_a_stale_b_task_id_and_reserves_a_fresh_binding(
             if name == "get_bounded_live_evaluation_preparation":
                 return {"planId": "plan-1", "projectSlug": "devlog-ai", "planDigest": "digest-1"}
             if name == "story_context_agent_get_projection":
-                return {"freshness": {"state": "FRESH"}}
+                return {"freshness": {"state": "FRESH", "revisionConsistency": "CONSISTENT"}}
             if name == "story_context_agent_prepare_task_binding":
                 return {"aiTaskId": "00000000-0000-0000-0000-0000000000f2"}
             if name == "consume_bounded_live_evaluation_authorization":

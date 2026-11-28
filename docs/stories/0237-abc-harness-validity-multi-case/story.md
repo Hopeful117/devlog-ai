@@ -1,5 +1,28 @@
 # Story 0237 - ABC Harness Validity: Question Fidelity, Scope Parity and Multi-Case Campaign
 
+> Follow-up: D1 comparative-eligibility and source-revision integrity are
+> specified prospectively in Story [0258](../0258-core-investigation-trace-read-projection/story.md)
+> (A/C Core freshness plus trace visibility) and Story
+> [0259](../0259-q1-native-grounding-line-reference-resolution/story.md) (B
+> native evidence provenance). These follow-ups do not rewrite historical
+> campaign artifacts or change the frozen oracle.
+
+## Human Acceptance — D1 Corrections Only
+
+On 2026-11-28, the human accepted the D1 comparative-eligibility and
+source/runtime-separation corrections, including their provider-free
+validation. This acceptance is limited to those D1 corrections and does not
+accept Story 0237 as a whole, its proposed scope review, or the Epic. No live
+validation, Gate 5, historical reclassification, or qualitative-superiority
+claim is implied. Migration V97 compatibility remains to be checked before
+integration onto a newer branch.
+
+Evidence includes the passing Core freshness/revision-consistency and B
+source/runtime-separation regression tests; comparative eligibility also
+fails closed for missing or mismatched pinned source/tool revisions and
+incomplete C trace data. Frozen campaign/oracle and historical Gate 4 artifacts
+remain unchanged.
+
 ## Status
 
 **IMPLEMENTED - HUMAN ACCEPTANCE PENDING.**
