@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.engineeringcontext.CanonicalContextDigest;
 import com.hopeful117.devlogai.engineeringcontext.CanonicalEngineeringContext;
 import com.hopeful117.devlogai.contracts.storycontextagent.StoryContextAgentProtocolV1;
 import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness;
+import com.hopeful117.devlogai.repositorycontext.DocumentReference;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessSummary;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
@@ -210,6 +211,8 @@ public final class StoryContextAgentProjectionV1 {
     static String canonicalRevision(CanonicalEngineeringContext c) {
         Set<String> evidenceRevisions = new LinkedHashSet<>();
         if (c.repositoryContext() != null) for (var evidence : c.repositoryContext().evidence()) {
+            DocumentReference documentReference = DocumentReference.parse(evidence.reference());
+            if (documentReference != null) addRevision(evidenceRevisions, documentReference.revision());
             if (evidence.extractionMetadata() != null) {
                 addRevision(evidenceRevisions, evidence.extractionMetadata().get("resolvedRevision"));
             }
@@ -219,7 +222,6 @@ public final class StoryContextAgentProjectionV1 {
         if (evidenceRevisions.size() > 1) {
             throw new IllegalArgumentException("Evidence snapshot contains mixed project revisions");
         }
-
         Set<String> freshnessRevisions = new LinkedHashSet<>();
         Object rawFreshness = c.freshness().get("sourceRevision");
         if (rawFreshness == null) {
@@ -248,6 +250,12 @@ public final class StoryContextAgentProjectionV1 {
             addRevision(freshnessRevisions, (String) rawFreshness);
         }
         if (evidenceRevisions.size() == 1) return evidenceRevisions.iterator().next();
+        // Freshness is a repository checkpoint, not an evidence revision. When
+        // selected evidence has no revision of its own, use the immutable
+        // revision already resolved for this execution instead.
+        if (c.repositoryContext() != null && c.repositoryContext().revisionScope() != null) {
+            return c.repositoryContext().revisionScope().resolvedRevision();
+        }
         if (freshnessRevisions.isEmpty()) throw new IllegalArgumentException("PROJECT_REVISION identity is missing");
         if (freshnessRevisions.size() != 1) throw new IllegalArgumentException("Evidence snapshot contains mixed project revisions");
         return freshnessRevisions.iterator().next();

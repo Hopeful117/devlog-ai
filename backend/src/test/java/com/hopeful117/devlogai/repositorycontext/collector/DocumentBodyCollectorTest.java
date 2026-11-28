@@ -209,6 +209,13 @@ class DocumentBodyCollectorTest {
         assertTrue(paths(result).contains(adrPath(1)));
         assertTrue(result.stream().anyMatch(evidence -> evidence.content().status()
                 == com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED));
+        RepositoryEvidence truncatedAdr = result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(1)))
+                .findFirst().orElseThrow();
+        assertEquals(REVISION, truncatedAdr.content().revision());
+        assertEquals(REVISION, truncatedAdr.extractionMetadata().get("resolvedRevision"));
+        assertEquals(REVISION, com.hopeful117.devlogai.repositorycontext.DocumentReference
+                .parse(truncatedAdr.reference()).revision());
         verify(contentReader).read(workspace, adrPath(1), 1000);
     }
 
