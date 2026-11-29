@@ -284,6 +284,7 @@ def _investigation_request():
             "allowedGroundingReferences": [],
             "causalAnswerRequired": False,
         },
+        "allowed_parameters": {"maxOutputTokens": 4096},
     })
 
 
@@ -340,6 +341,75 @@ class _InvestigationCallback(_Callback):
         return {"result": result}
 
 
+class _MeasuredServiceTraces(_ServiceTraces):
+    """Provider-free collector double that preserves measured failed turns."""
+
+    def __init__(self, responses, output_tokens):
+        super().__init__(responses)
+        self._output_tokens = iter(output_tokens)
+        self._accounted = 0
+
+    async def generate_and_validate(self, prompt, response_model, validator):
+        from datetime import datetime, timezone
+
+        from app.schemas.interaction_trace import AiInteractionTrace
+
+        output_tokens = next(self._output_tokens)
+        status = "SUCCEEDED"
+        error = None
+        try:
+            return await super().generate_and_validate(prompt, response_model, validator)
+        except Exception as exc:
+            status = "VALIDATION_FAILED"
+            error = exc
+            raise
+        finally:
+            now = datetime.now(timezone.utc)
+            self.traces.append(AiInteractionTrace.model_validate({
+                "id": str(UUID(int=self.calls)),
+                "attempt": self.calls,
+                "interactionType": "INITIAL_GENERATION" if self.calls == 1 else "CORRECTIVE_RETRY",
+                "traceLevel": "NORMAL",
+                "provider": "mock",
+                "modelIdentifier": "scripted-investigation",
+                "intent": "engineering-story-context-analysis",
+                "intentVersion": "v1",
+                "promptVersion": "story-context-investigation-prompt-v2",
+                "startedAt": now.isoformat(),
+                "completedAt": now.isoformat(),
+                "durationMs": 1,
+                "validationStatus": status,
+                "failureCategory": "GROUNDING_ERROR" if error else None,
+                "failureCode": getattr(error, "failure_code", None) if error else None,
+                "selectedKnowledgeFingerprint": "a" * 64,
+                "promptFingerprint": hashlib.sha256(prompt.user_message.encode()).hexdigest(),
+                "selectedFactCount": 0,
+                "selectedObservationCount": 0,
+                "selectedInsightCount": 0,
+                "selectedEngineeringEventCount": 0,
+                "groundingFingerprint": "b" * 64,
+                "inputTokens": 500,
+                "outputTokens": output_tokens,
+                "totalTokens": 500 + output_tokens,
+                "executionPhase": "VALIDATION",
+                "measurementUnit": "tokens",
+                "measurementStatus": "EXACT",
+            }))
+
+    def provider_accounting_delta(self):
+        pending = self.traces[self._accounted:]
+        return len(pending), sum(trace.duration_ms for trace in pending), sum(
+            trace.output_tokens for trace in pending
+        )
+
+    def account_provider_generations(self, count):
+        self._accounted += count
+
+    @property
+    def provider_output_tokens(self):
+        return sum(trace.output_tokens for trace in self.traces)
+
+
 @pytest.mark.asyncio
 async def test_generation_retries_grounding_failure_once_and_completes(monkeypatch):
     request = load_scenario("engineering-story-context-analysis-v1").prompt_request.model_copy(update={
@@ -394,6 +464,99 @@ async def test_initialized_investigation_executes_one_action_and_returns_final(m
 
 
 @pytest.mark.asyncio
+async def test_provider_free_investigation_retries_grounding_and_finishes_within_cumulative_budget(monkeypatch):
+    import copy
+
+    request = _investigation_request()
+    request.metadata["groundingDigest"] = "c" * 64
+    submitted_knowledge = copy.deepcopy(request.selected_knowledge)
+    submitted_investigation = copy.deepcopy(request.metadata["investigation"])
+    reference = "retrieved:backend/StoryContext.java@revision-1"
+    contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [{
+            "type": "REPOSITORY_EVIDENCE",
+            "ref": reference,
+            "coreReference": reference,
+            "taskReference": reference,
+            "scope": "PROJECT_REVISION",
+            "project": "devlog",
+            "revision": "revision-1",
+            "provenance": {"sourceType": "REPOSITORY", "repositoryLocation": "backend/StoryContext.java"},
+            "resource": "backend/StoryContext.java",
+            "trust": "TECHNICAL_EVIDENCE",
+            "citable": True,
+        }],
+        "causalAnswerRequired": False,
+    }
+    evidence = {
+        "reference": reference,
+        "path": "backend/StoryContext.java",
+        "revision": "revision-1",
+        "summary": "Core validates and persists the callback.",
+        "content": "The callback is validated before persistence.",
+        "citable": True,
+    }
+    callback = _InvestigationCallback({
+        "actionId": "action-1",
+        "outcome": "RESULTS",
+        "evidence": [evidence],
+        "groundingContract": contract,
+        "groundingDigest": hashlib.sha256(
+            json.dumps(contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        ).hexdigest(),
+    })
+    invalid_final = _final_decision()
+    invalid_final["result"]["architectureFindings"] = [{
+        "title": "AI Engine",
+        "description": "The engine uses the retrieved implementation.",
+        "grounding": {
+            "evidenceReferences": [],
+            "classification": "AI_INTERPRETATION",
+            "grounded": True,
+        },
+    }]
+    valid_final = _final_decision()
+    valid_final["result"]["objectiveUnderstanding"] = {
+        "summary": "Core validates and persists the investigation callback.",
+        "keyDomains": ["validation", "persistence"],
+        "primaryTechnologies": ["Java"],
+        "architecturalPatterns": ["Core authority"],
+        "grounding": {
+            "evidenceReferences": [{"reference": "R1"}],
+            "classification": "FACTUAL_EXTRACTION",
+            "grounded": True,
+        },
+    }
+    valid_final["result"]["outputClassification"] = {"entries": [{
+        "findingReference": "objectiveUnderstanding",
+        "classification": "FACTUAL_EXTRACTION",
+        "grounded": True,
+        "rationale": "Supported by dynamically retrieved Core evidence.",
+    }]}
+    traces = _MeasuredServiceTraces(
+        [_investigation_plan(request.ai_task_id), invalid_final, valid_final],
+        [100, 3000, 700],
+    )
+    service = _service(monkeypatch, traces, callback)
+
+    await service.process(request, UUID("00000000-0000-0000-0000-0000000000f1"))
+
+    assert len(callback.actions) == 1
+    assert callback.results[0].status.value == "COMPLETED"
+    assert callback.results[0].investigation_provider_generation_count == 3
+    assert callback.results[0].investigation_provider_output_tokens == 3800
+    assert [trace.output_tokens for trace in callback.results[0].interaction_traces] == [100, 3000, 700]
+    assert callback.results[0].analysis_result.objective_understanding.grounding.evidence_references[0].reference == reference
+    assert "R1 = " + reference in traces.prompts[1]
+    assert "GROUNDING MISSING-EVIDENCE CORRECTION" in traces.prompts[2]
+    assert "This generation is capped at 900" in traces.prompts[2]
+    assert request.selected_knowledge == submitted_knowledge
+    assert request.metadata["investigation"] == submitted_investigation
+    assert request.metadata["groundingDigest"] == "c" * 64
+
+
+@pytest.mark.asyncio
 async def test_investigation_retries_final_output_contract_failure_once(monkeypatch):
     request = _investigation_request()
     invalid_final = _final_decision()
@@ -414,6 +577,106 @@ async def test_investigation_retries_final_output_contract_failure_once(monkeypa
     assert len(traces.retry_reasons) == 1
     assert "Core's deterministic output validation" in traces.prompts[2]
     assert callback.results[0].status.value == "COMPLETED"
+
+
+def test_investigation_missing_evidence_retry_is_specific_and_fail_closed():
+    request = _investigation_request()
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+
+    retry = StoryContextAnalysisPromptBuilder().investigation_corrective_retry(
+        prompt,
+        generation_module.StoryContextAnalysisMissingEvidenceError(
+            "Finding Snapshot de contexte partiellement frais requires at least one evidence reference"
+        ),
+    )
+
+    assert "GROUNDING MISSING-EVIDENCE CORRECTION" in retry.user_message
+    assert "`Snapshot de contexte partiellement frais`" in retry.user_message
+    assert "dynamically retrieved evidence" in retry.user_message
+    assert "remove the finding and its outputClassification entry" in retry.user_message
+    assert "empty summary and null grounding" in retry.user_message
+    assert "Do not add evidence or references outside the authorized contract" in retry.user_message
+
+
+def test_investigation_generation_allowance_uses_measured_remaining_budget():
+    from app.providers.base import effective_output_tokens
+    from app.services.story_context_analysis_generation_service import (
+        StoryContextAnalysisGenerationService,
+    )
+
+    request = _investigation_request()
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+    service = StoryContextAnalysisGenerationService.__new__(
+        StoryContextAnalysisGenerationService
+    )
+    traces = SimpleNamespace(traces=[
+        SimpleNamespace(output_tokens=746),
+        SimpleNamespace(output_tokens=239),
+        SimpleNamespace(output_tokens=286),
+    ])
+
+    bounded = service._prompt_with_remaining_investigation_budget(
+        request, prompt, traces, final_required=True
+    )
+
+    assert bounded.generation_parameters["maxOutputTokens"] == 4096
+    assert bounded.generation_parameters["investigationRemainingOutputTokens"] == 2729
+    assert effective_output_tokens(bounded, 8192) == 2729
+    assert "Measured output already consumed: 1271; remaining: 2729." in bounded.user_message
+    assert "If the supplied evidence is sufficient, return FINAL now" in bounded.user_message
+    assert "No further action is permitted; return FINAL now." in bounded.user_message
+
+
+@pytest.mark.parametrize(
+    ("outputs", "expected"),
+    [
+        ([3800], "256-token minimum"),
+        ([None], "unknown output usage"),
+        ([True], "unknown output usage"),
+        ([-1], "unknown output usage"),
+    ],
+)
+def test_investigation_does_not_call_provider_with_inadequate_or_unknown_budget(outputs, expected):
+    from app.services.story_context_analysis_generation_service import (
+        StoryContextAnalysisGenerationService,
+        _InvestigationTerminal,
+    )
+
+    request = _investigation_request()
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+    service = StoryContextAnalysisGenerationService.__new__(
+        StoryContextAnalysisGenerationService
+    )
+    traces = SimpleNamespace(traces=[SimpleNamespace(output_tokens=value) for value in outputs])
+
+    with pytest.raises(_InvestigationTerminal, match=expected):
+        service._prompt_with_remaining_investigation_budget(
+            request, prompt, traces, final_required=True
+        )
+
+
+@pytest.mark.asyncio
+async def test_investigation_budget_exhaustion_does_not_trigger_corrective_retry():
+    from app.services.story_context_analysis_generation_service import (
+        StoryContextAnalysisGenerationService,
+        _InvestigationTerminal,
+    )
+
+    request = _investigation_request()
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+    service = StoryContextAnalysisGenerationService.__new__(
+        StoryContextAnalysisGenerationService
+    )
+    traces = _ServiceTraces([])
+    traces.traces = [SimpleNamespace(output_tokens=3800)]
+
+    with pytest.raises(_InvestigationTerminal, match="256-token minimum"):
+        await service._investigation_decision_with_retry(
+            request, prompt, traces, final_required=True
+        )
+
+    assert traces.calls == 0
+    assert traces.retry_reasons == []
 
 
 @pytest.mark.asyncio

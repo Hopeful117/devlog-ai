@@ -650,8 +650,12 @@ class StoryContextAnalysisPromptBuilder:
 
     def investigation_corrective_retry(self, original_prompt: Prompt, error: Exception) -> Prompt:
         error_message = str(error)
+        # A retry starts from the original evidence/contract view, not a stale
+        # generation-budget notice from the failed turn.
+        budget_marker = "\n\nINVESTIGATION GENERATION BUDGET\n"
+        original_message = original_prompt.user_message.split(budget_marker, 1)[0]
         corrective_user_message = (
-            original_prompt.user_message
+            original_message
             + "\n\nCORRECTIVE RETRY\n"
             "The previous FINAL result failed Core's deterministic output validation.\n"
             f"Validation error: {error_message}\n"
@@ -659,6 +663,7 @@ class StoryContextAnalysisPromptBuilder:
             "but make every outputClassification.findingReference match an item that is actually "
             "present in the corresponding output array. Remove stale classification entries instead "
             "of inventing identifiers. Do not add evidence or references outside the authorized contract.\n"
+            + _missing_evidence_retry_rule(error_message)
             + _classification_retry_rule(error_message)
             + _unknown_reference_retry_rule(error_message)
         )
@@ -678,3 +683,31 @@ class StoryContextAnalysisPromptBuilder:
             generation_parameters=original_prompt.generation_parameters,
             model_identifier=original_prompt.model_identifier,
         )
+
+
+def _missing_evidence_retry_rule(error_message: str) -> str:
+    """Give a precise, fail-closed correction for missing-evidence findings."""
+    labels = re.findall(
+        r"Finding (.+?) requires at least one evidence reference",
+        error_message,
+        flags=re.IGNORECASE,
+    )
+    if "GROUNDING_MISSING_EVIDENCE" not in error_message and not labels:
+        return ""
+    named = ""
+    if labels:
+        named = " Rejected finding(s): " + ", ".join(
+            f"`{label.strip()}`" for label in labels[:8]
+        ) + "."
+    return (
+        "\nGROUNDING MISSING-EVIDENCE CORRECTION\n"
+        "A factual or interpretative finding was rejected because it had no evidence reference."
+        + named
+        + " Re-check the exact exhaustive CITABLE REFERENCES list and prior Core capability "
+        "results, including dynamically retrieved evidence. Cite an exact listed alias (R1, R2, …) "
+        "only when that evidence directly supports the finding. If no listed evidence supports it, "
+        "remove the finding and its outputClassification entry; do not mark it grounded with an "
+        "empty reference list. For an unsupported objective summary, return an empty summary and null "
+        "grounding. Keep a recommendation only when it is genuinely advisory, and do not use it to "
+        "state an unsupported fact. Never invent or infer a reference.\n"
+    )

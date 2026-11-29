@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
 import asyncio
+from dataclasses import replace
 import hashlib
 import json
 import logging
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
 
@@ -387,6 +388,9 @@ class StoryContextAnalysisGenerationService:
         self, submission: AiTaskSubmissionRequest, prompt: Prompt,
         traces: InteractionTraceCollector, *, final_required: bool = False,
     ):
+        prompt = self._prompt_with_remaining_investigation_budget(
+            submission, prompt, traces, final_required=final_required
+        )
         response = await traces.generate_and_validate(
             prompt,
             InvestigationDecisionResponse,
@@ -394,24 +398,104 @@ class StoryContextAnalysisGenerationService:
                 submission, value, final_required=final_required
             ),
         )
-        return response.root
+        return response.root, prompt
+
+    @staticmethod
+    def _prompt_with_remaining_investigation_budget(
+        submission: AiTaskSubmissionRequest,
+        prompt: Prompt,
+        traces: InteractionTraceCollector,
+        *,
+        final_required: bool,
+    ) -> Prompt:
+        """Clamp every investigation turn to measured Core-authorized capacity."""
+        investigation = submission.metadata.get("investigation")
+        budget = investigation.get("budget") if isinstance(investigation, dict) else None
+        maximum = budget.get("maximumProviderOutputTokens") if isinstance(budget, dict) else None
+        if isinstance(maximum, bool) or not isinstance(maximum, int) or maximum < 1:
+            raise _InvestigationTerminal(
+                "BUDGET_EXHAUSTED", "Investigation provider output budget is unavailable"
+            )
+
+        generations = getattr(traces, "traces", [])
+        if any(
+            isinstance(getattr(trace, "output_tokens", None), bool)
+            or not isinstance(getattr(trace, "output_tokens", None), int)
+            or trace.output_tokens < 0
+            for trace in generations
+        ):
+            raise _InvestigationTerminal(
+                "BUDGET_EXHAUSTED",
+                "A previous provider generation has unknown output usage; no further generation is safe",
+            )
+        used = sum(
+            trace.output_tokens for trace in generations
+            if isinstance(getattr(trace, "output_tokens", None), int)
+            and not isinstance(trace.output_tokens, bool)
+            and trace.output_tokens >= 0
+        )
+        remaining = maximum - used
+        if remaining < 256:
+            raise _InvestigationTerminal(
+                "BUDGET_EXHAUSTED",
+                "Remaining investigation output budget is below the authorized 256-token minimum",
+            )
+
+        authorized = prompt.generation_parameters.get("maxOutputTokens")
+        if (isinstance(authorized, bool) or not isinstance(authorized, int)
+                or not 256 <= authorized <= 32_768):
+            raise _InvestigationTerminal(
+                "BUDGET_EXHAUSTED", "Core did not authorize a usable provider output allowance"
+            )
+        allowance = min(authorized, remaining)
+        # The agent gets the exact remaining capacity on every turn. This
+        # encourages FINAL as soon as evidence suffices without reserving an
+        # arbitrary amount of tokens for a later phase.
+        marker = "\n\nINVESTIGATION GENERATION BUDGET\n"
+        user_message = prompt.user_message.split(marker, 1)[0]
+        notice = (
+            f"{marker}Core-authorized task maximum: {maximum} output tokens.\n"
+            f"Measured output already consumed: {used}; remaining: {remaining}.\n"
+            f"This generation is capped at {allowance}. Every generation, including "
+            "invalid output and corrective retries, consumes this same cumulative budget. "
+            "If the supplied evidence is sufficient, return FINAL now; do not spend budget "
+            "on another action. Do not omit evidence or weaken grounding to fit the budget."
+            + ("\nNo further action is permitted; return FINAL now." if final_required else "")
+        )
+        parameters = dict(prompt.generation_parameters)
+        parameters["investigationRemainingOutputTokens"] = allowance
+        content = f"{prompt.system_message}\n\n{user_message}{notice}"
+        digest = hashlib.sha256(content.encode()).hexdigest()
+        return replace(
+            prompt,
+            prompt_id=str(uuid5(NAMESPACE_URL, digest)),
+            user_message=f"{user_message}{notice}",
+            content_digest=digest,
+            generation_parameters=parameters,
+        )
 
     async def _investigation_decision_with_retry(
         self, submission: AiTaskSubmissionRequest, prompt: Prompt,
         traces: InteractionTraceCollector, *, final_required: bool,
     ) -> tuple[object, Prompt]:
         try:
-            return await self._investigation_decision(
+            decision, effective_prompt = await self._investigation_decision(
                 submission, prompt, traces, final_required=final_required
-            ), prompt
+            )
+            return decision, effective_prompt
+        except _InvestigationTerminal:
+            # Budget exhaustion is an execution boundary, not a model-output
+            # validation failure; never spend a corrective call after it.
+            raise
         except (ValidationError, StoryContextAnalysisOutputValidationError, ValueError) as error:
             if not getattr(error, "retryable", True):
                 raise
             corrective_prompt = self._prompt_builder.investigation_corrective_retry(prompt, error)
             traces.retry(error)
-            return await self._investigation_decision(
+            decision, effective_prompt = await self._investigation_decision(
                 submission, corrective_prompt, traces, final_required=final_required
-            ), corrective_prompt
+            )
+            return decision, effective_prompt
 
     def _validate_investigation_decision(
         self, submission: AiTaskSubmissionRequest, response: InvestigationDecisionResponse,

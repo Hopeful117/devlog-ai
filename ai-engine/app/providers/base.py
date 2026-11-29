@@ -51,6 +51,22 @@ def effective_output_tokens(request: "Prompt", fallback: int) -> int:
                 },
             )
             raise OutputAllowanceError("Story Context output allowance was not authorized by Core")
+        effective = value
+        investigation_limit = request.generation_parameters.get(
+            "investigationRemainingOutputTokens"
+        )
+        if investigation_limit is not None:
+            if (isinstance(investigation_limit, bool)
+                    or not isinstance(investigation_limit, int)
+                    or not 256 <= investigation_limit <= 32_768):
+                raise OutputAllowanceError(
+                    "Story Context investigation output allowance is invalid"
+                )
+            effective = min(effective, investigation_limit)
+        if request.evaluation_budget is not None:
+            effective = min(
+                effective, request.evaluation_budget.remaining_output_tokens(value)
+            )
         logger.info(
             "Story Context output allowance resolved",
             extra={
@@ -58,13 +74,12 @@ def effective_output_tokens(request: "Prompt", fallback: int) -> int:
                 "taskId": task_id,
                 "intent": request.intent_id,
                 "authorizedOutputTokens": value,
-                "effectiveOutputTokens": value,
+                "investigationRemainingOutputTokens": investigation_limit,
+                "effectiveOutputTokens": effective,
                 "outputParameterSource": "CORE_AUTHORIZED",
             },
         )
-        if request.evaluation_budget is not None:
-            return request.evaluation_budget.remaining_output_tokens(value)
-        return value
+        return effective
     effective = value if isinstance(value, int) else fallback
     if request.evaluation_budget is not None:
         effective = request.evaluation_budget.remaining_output_tokens(effective)
