@@ -229,6 +229,8 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
     private String searchableText(RepositoryEvidence evidence) {
         return (evidence.kind() + " " + evidence.summary() + " "
                 + Objects.toString(evidence.provenance().originatingFile(), ""))
+                .replaceAll("([a-z0-9])([A-Z])", "$1 $2")
+                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
                 .toLowerCase(Locale.ROOT);
     }
 

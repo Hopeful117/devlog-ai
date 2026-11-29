@@ -417,20 +417,16 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
         return firstSegment;
     }
 
-    private static Set<String> extractStoryTerms(com.hopeful117.devlogai.repositorycontext.ContextRequest request) {
-        String objective = request.intent().objective();
-        if (objective == null || objective.isBlank()) {
-            return Set.of();
+    private static Set<String> extractQueryTerms(ContextRequest request) {
+        List<String> queryParts = new ArrayList<>();
+        if (request.intent() != null) queryParts.add(request.intent().objective());
+        if (request.guidance() != null) {
+            queryParts.add(request.guidance().focus());
+            queryParts.add(request.guidance().outputContext());
         }
-        // Split by whitespace and non-alphanumeric characters, normalize to lowercase
-        String[] rawTerms = objective.toLowerCase().split("[^a-z0-9]+");
-        Set<String> terms = new java.util.LinkedHashSet<>();
-        for (String term : rawTerms) {
-            if (term.length() >= 3) {
-                terms.add(term);
-            }
-        }
-        return terms;
+        String query = String.join(" ", queryParts.stream()
+                .filter(java.util.Objects::nonNull).toList());
+        return RequestedScopeRelevance.queryStems(query);
     }
 
     private static boolean containsSourceRoot(String relativePath) {
@@ -466,10 +462,10 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
             com.hopeful117.devlogai.repositorycontext.ContextRequest request,
             SynchronizedWorkspace workspace
     ) {
-        Set<String> storyTerms = extractStoryTerms(request);
+        Set<String> queryTerms = extractQueryTerms(request);
         Map<FileEvidenceKind, List<RepositoryEvidence>> candidates =
                 collectFileCandidates(scan, sourceId, resolvedRevision, request);
-        sortFileCandidates(candidates, storyTerms);
+        sortFileCandidates(candidates, queryTerms);
         rankRequestedCandidates(candidates, scan, request, workspace);
         return allocateFileCandidates(candidates);
     }
@@ -558,11 +554,11 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
 
     private void sortFileCandidates(
             Map<FileEvidenceKind, List<RepositoryEvidence>> candidates,
-            Set<String> storyTerms
+            Set<String> queryTerms
     ) {
         Comparator<RepositoryEvidence> priority = Comparator
-                .<RepositoryEvidence, Integer>comparing(value -> storyTermMatches(
-                        value.provenance().originatingFile(), storyTerms))
+                .<RepositoryEvidence, Integer>comparing(value -> queryTermMatches(
+                        value.provenance().originatingFile(), queryTerms))
                 .reversed()
                 .thenComparing(value -> value.provenance().originatingFile());
         candidates.values().forEach(values -> values.sort(priority));
@@ -646,9 +642,12 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
         return evidence.withExtractionMetadata(metadata);
     }
 
-    private int storyTermMatches(String path, Set<String> storyTerms) {
-        String normalized = path.toLowerCase();
-        return (int) storyTerms.stream().filter(normalized::contains).count();
+    private int queryTermMatches(String path, Set<String> queryTerms) {
+        String normalized = path
+                .replaceAll("([a-z0-9])([A-Z])", "$1 $2")
+                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
+                .toLowerCase(java.util.Locale.ROOT);
+        return (int) queryTerms.stream().filter(normalized::contains).count();
     }
 
     private List<RepositoryEvidence> produceModuleEvidence(
