@@ -957,6 +957,46 @@ class StoryContextAnalysisGenerationService:
             if isinstance(entry.get("ref"), str):
                 allowed_refs.add(entry["ref"])
 
+        resource_by_reference = {
+            entry["ref"]: entry["resource"]
+            for entry in typed_list
+            if isinstance(entry, dict)
+            and isinstance(entry.get("ref"), str)
+            and isinstance(entry.get("resource"), str)
+        }
+        preparation = output.implementation_preparation
+        preparation_items = (
+            preparation.affected_files + preparation.constraints + preparation.test_plan
+        )
+        for item in preparation_items:
+            if not item.evidence_references:
+                raise StoryContextAnalysisMissingEvidenceError(
+                    "Implementation preparation item is ungrounded"
+                )
+            unknown = {
+                reference.reference for reference in item.evidence_references
+            } - allowed_refs
+            if unknown:
+                raise StoryContextAnalysisUnknownReferenceError(
+                    f"Implementation preparation references unknown evidence: {sorted(unknown)}"
+                )
+        for item in preparation.affected_files:
+            supported = any(
+                item.path == reference.reference
+                or item.path == reference.resource
+                or (reference.resource is not None and reference.resource.endswith(f"/{item.path}"))
+                or item.path == resource_by_reference.get(reference.reference)
+                or (
+                    resource_by_reference.get(reference.reference) is not None
+                    and resource_by_reference[reference.reference].endswith(f"/{item.path}")
+                )
+                for reference in item.evidence_references
+            )
+            if not supported:
+                raise StoryContextAnalysisGroundingError(
+                    f"Affected file is not supported by cited evidence: {item.path}"
+                )
+
         self._validate_requested_file_grounding(output, context, typed_list)
 
         all_findings = (

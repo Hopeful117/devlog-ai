@@ -1,5 +1,6 @@
 import json
 import hashlib
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
@@ -12,10 +13,12 @@ import app.services.story_context_analysis_generation_service as generation_modu
 from app.providers.chatgpt import ChatGptProviderError
 from app.schemas.story_context_analysis import (
     GroundingMetadata,
+    ImplementationPreparation,
     ProviderStoryContextAnalysisResult,
     StoryContextAnalysisResult,
     provider_result_to_internal,
 )
+from app.schemas.ai_task import PromptRequest
 from app.schemas.interaction_trace import AiInteractionTrace
 from evaluations.loader import load_scenario
 
@@ -48,6 +51,127 @@ def _result() -> StoryContextAnalysisResult:
             }]
         },
     })
+
+
+def test_implementation_preparation_rejects_cited_evidence_from_another_file(monkeypatch):
+    service = _service(monkeypatch, None, _Callback())
+    result = _result().model_copy(update={
+        "implementation_preparation": ImplementationPreparation.model_validate({
+            "affectedFiles": [{
+                "path": "backend/src/Target.java",
+                "reason": "The cited evidence is unrelated",
+                "evidenceReferences": [{"reference": "R1", "resource": "docs/architecture.md"}],
+            }]
+        })
+    })
+    contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [{
+            "type": "REPOSITORY_EVIDENCE", "scope": "PROJECT_REVISION",
+            "project": "devlog", "revision": "revision-1", "ref": "R1",
+            "coreReference": "R1", "taskReference": "R1",
+            "resource": "docs/architecture.md",
+        }],
+    }
+
+    with pytest.raises(
+        generation_module.StoryContextAnalysisGroundingError,
+        match="Affected file is not supported by cited evidence",
+    ):
+        service._validate_output(result, {}, contract)
+
+
+def test_implementation_preparation_accepts_exact_authorized_resource(monkeypatch):
+    service = _service(monkeypatch, None, _Callback())
+    result = _result().model_copy(update={
+        "implementation_preparation": ImplementationPreparation.model_validate({
+            "affectedFiles": [{
+                "path": "backend/src/Target.java",
+                "reason": "The file is directly evidenced",
+                "evidenceReferences": [{"reference": "R1"}],
+            }]
+        })
+    })
+    contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [{
+            "type": "REPOSITORY_EVIDENCE", "scope": "PROJECT_REVISION",
+            "project": "devlog", "revision": "revision-1", "ref": "R1",
+            "coreReference": "R1", "taskReference": "R1",
+            "resource": "backend/src/Target.java",
+        }],
+    }
+
+    service._validate_output(result, {}, contract)
+
+
+def test_explanatory_analysis_accepts_empty_implementation_preparation(monkeypatch):
+    service = _service(monkeypatch, None, _Callback())
+    result = _result().model_copy(update={
+        "objective_understanding": _result().objective_understanding.model_copy(update={
+            "summary": "The documented component handles configuration loading.",
+            "grounding": GroundingMetadata.model_validate({
+                "evidenceReferences": [{"reference": "R1"}],
+                "classification": "FACTUAL_EXTRACTION",
+                "grounded": True,
+                "relationType": "EXPLICIT",
+            }),
+        }),
+        "output_classification": _result().output_classification.model_copy(update={
+            "entries": [_result().output_classification.entries[0].model_copy(update={
+                "classification": "FACTUAL_EXTRACTION",
+                "grounded": True,
+            })]
+        }),
+        # Omitted in provider output: the schema supplies empty arrays.
+    })
+    contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [{
+            "type": "REPOSITORY_EVIDENCE", "scope": "PROJECT_REVISION",
+            "project": "devlog", "revision": "revision-1", "ref": "R1",
+            "coreReference": "R1", "taskReference": "R1",
+            "resource": "docs/overview.md",
+        }],
+    }
+
+    assert result.implementation_preparation.affected_files == []
+    service._validate_output(result, {}, contract)
+
+
+def test_available_but_uncited_evidence_does_not_support_affected_file(monkeypatch):
+    service = _service(monkeypatch, None, _Callback())
+    result = _result().model_copy(update={
+        "implementation_preparation": ImplementationPreparation.model_validate({
+            "affectedFiles": [{
+                "path": "backend/src/Target.java",
+                "reason": "Evidence exists in the contract but is not cited",
+                "evidenceReferences": [],
+            }]
+        })
+    })
+    contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [{
+            "type": "REPOSITORY_EVIDENCE", "scope": "PROJECT_REVISION",
+            "project": "devlog", "revision": "revision-1", "ref": "R1",
+            "coreReference": "R1", "taskReference": "R1",
+            "resource": "backend/src/Target.java",
+        }],
+    }
+
+    with pytest.raises(generation_module.StoryContextAnalysisMissingEvidenceError):
+        service._validate_output(result, {}, contract)
+
+
+def test_prompt_distinguishes_explanatory_files_from_affected_files():
+    scenario_path = Path(__file__).parents[1] / "evaluations/scenarios/engineering-story-context-analysis-v1/scenario.json"
+    request = PromptRequest.model_validate(json.loads(scenario_path.read_text())["promptRequest"])
+    prompt = StoryContextAnalysisPromptBuilder().build(request)
+
+    assert "For a purely explanatory question" in prompt.user_message
+    assert "files actually expected to change" in prompt.user_message
+    assert "exact file" in prompt.user_message
 
 
 def test_core_callback_serializes_confidence_as_canonical_enum_string():
@@ -260,7 +384,8 @@ def _service(monkeypatch, traces, callback):
 
 
 def _investigation_request():
-    request = load_scenario("engineering-story-context-analysis-v1").prompt_request
+    scenario_path = Path(__file__).parents[1] / "evaluations/scenarios/engineering-story-context-analysis-v1/scenario.json"
+    request = PromptRequest.model_validate(json.loads(scenario_path.read_text())["promptRequest"])
     return request.model_copy(update={
         "metadata": {
             **request.metadata,
@@ -507,15 +632,15 @@ async def test_provider_free_investigation_retries_grounding_and_finishes_within
         ).hexdigest(),
     })
     invalid_final = _final_decision()
-    invalid_final["result"]["architectureFindings"] = [{
-        "title": "AI Engine",
-        "description": "The engine uses the retrieved implementation.",
-        "grounding": {
-            "evidenceReferences": [],
-            "classification": "AI_INTERPRETATION",
-            "grounded": True,
-        },
-    }]
+    invalid_final["result"]["implementationPreparation"] = {
+        "affectedFiles": [{
+            "path": "backend/Unrelated.java",
+            "reason": "The cited reference belongs to another file.",
+            "evidenceReferences": [{"reference": "R1"}],
+        }],
+        "constraints": [],
+        "testPlan": [],
+    }
     valid_final = _final_decision()
     valid_final["result"]["objectiveUnderstanding"] = {
         "summary": "Core validates and persists the investigation callback.",
@@ -534,6 +659,15 @@ async def test_provider_free_investigation_retries_grounding_and_finishes_within
         "grounded": True,
         "rationale": "Supported by dynamically retrieved Core evidence.",
     }]}
+    valid_final["result"]["implementationPreparation"] = {
+        "affectedFiles": [{
+            "path": "backend/StoryContext.java",
+            "reason": "This exact file was retrieved during the investigation.",
+            "evidenceReferences": [{"reference": "R1"}],
+        }],
+        "constraints": [],
+        "testPlan": [],
+    }
     traces = _MeasuredServiceTraces(
         [_investigation_plan(request.ai_task_id), invalid_final, valid_final],
         [100, 3000, 700],
@@ -548,8 +682,9 @@ async def test_provider_free_investigation_retries_grounding_and_finishes_within
     assert callback.results[0].investigation_provider_output_tokens == 3800
     assert [trace.output_tokens for trace in callback.results[0].interaction_traces] == [100, 3000, 700]
     assert callback.results[0].analysis_result.objective_understanding.grounding.evidence_references[0].reference == reference
+    assert callback.results[0].analysis_result.implementation_preparation.affected_files[0].path == "backend/StoryContext.java"
     assert "R1 = " + reference in traces.prompts[1]
-    assert "GROUNDING MISSING-EVIDENCE CORRECTION" in traces.prompts[2]
+    assert "Affected file is not supported by cited evidence: backend/Unrelated.java" in traces.prompts[2]
     assert "This generation is capped at 900" in traces.prompts[2]
     assert request.selected_knowledge == submitted_knowledge
     assert request.metadata["investigation"] == submitted_investigation
