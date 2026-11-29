@@ -457,7 +457,7 @@ class StoryContextCoreIntegrationTest {
 
         UUID taskId = useCase.execute(
                 fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
-                List.of(path), guidance, "dynamic-range-grounding", fixture.principal, PROVIDER);
+                List.of(), guidance, "dynamic-range-grounding", fixture.principal, PROVIDER);
         AiTask task = aiTaskRepository.findById(taskId).orElseThrow();
         Map<String, Object> submittedSnapshot = new LinkedHashMap<>(task.getContextSnapshot());
         String submittedDigest = task.getContextDigest();
@@ -498,6 +498,27 @@ class StoryContextCoreIntegrationTest {
 
         AiTaskResultRequest callback = dynamicRangeCallback(
                 investigated, generatedReference, 200, 200);
+        PromptExecutionMetadata validMetadata = callback.promptExecution();
+        String incompatibleDigest = "0".repeat(64);
+        assertThat(incompatibleDigest).isNotEqualTo(submittedSnapshot.get("groundingDigest"));
+        PromptExecutionMetadata dynamicallyReboundMetadata = new PromptExecutionMetadata(
+                validMetadata.promptVersion(), validMetadata.provider(), validMetadata.modelIdentifier(),
+                validMetadata.promptContentDigest(), validMetadata.contextDigest(),
+                validMetadata.selectionDigest(), validMetadata.projectionDigest(),
+                validMetadata.projectionVersion(), validMetadata.scope(), validMetadata.freshness(),
+                incompatibleDigest, validMetadata.protocolVersion());
+        AiTaskResultRequest incompatibleGroundingCallback = new AiTaskResultRequest(
+                callback.correlationId(), callback.externalJobId(), callback.status(), callback.completedAt(),
+                callback.proposals(), callback.error(), dynamicallyReboundMetadata, callback.synthesis(),
+                callback.analysisResult(), callback.followUpResult(), callback.interactionTraces(),
+                callback.investigationStopReason(), callback.investigationProviderGenerationCount(),
+                callback.investigationProviderElapsedMillis(), callback.investigationProviderOutputTokens(),
+                callback.investigationProtocol(), callback.evaluationAccounting());
+        assertThatThrownBy(() -> useCase.handleCallback(
+                investigated.getCorrelationId(), incompatibleGroundingCallback))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("Grounding identity mismatch in callback");
+
         useCase.handleCallback(investigated.getCorrelationId(), callback);
 
         AiTask completed = aiTaskRepository.findById(taskId).orElseThrow();

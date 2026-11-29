@@ -686,8 +686,12 @@ class StoryContextAnalysisGenerationService:
         ).hexdigest()
         if digest != expected:
             raise _InvestigationTerminal("GROUNDING_CONTRACT_INVALID")
+        # The action response carries an expanded, task-authorized contract for
+        # validating citations in subsequent prompts. Its digest is not the
+        # identity of the immutable submission snapshot used by the final
+        # callback, so keep metadata["groundingDigest"] bound to the initial
+        # Core-issued contract.
         submission.grounding_contract = contract
-        submission.metadata["groundingDigest"] = digest
 
     def _apply_execution_provenance(
         self, output: StoryContextAnalysisResult, prompt: Prompt

@@ -53,6 +53,14 @@ def _provider_payload() -> dict:
 def _request(*, initialized: bool, maximum_steps: int = 2):
     request = load_scenario("engineering-story-context-analysis-v1").prompt_request
     metadata = {**request.metadata}
+    grounding_contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [],
+        "causalAnswerRequired": False,
+    }
+    metadata["groundingDigest"] = hashlib.sha256(
+        json.dumps(grounding_contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
     if initialized:
         metadata["investigation"] = {
             "initialized": True,
@@ -71,11 +79,7 @@ def _request(*, initialized: bool, maximum_steps: int = 2):
         metadata["credentialBindingId"] = str(request.ai_task_id)
     return request.model_copy(update={
         "metadata": metadata,
-        "grounding_contract": {
-            "groundingContractVersion": "story-context-grounding/v1",
-            "allowedGroundingReferences": [],
-            "causalAnswerRequired": False,
-        },
+        "grounding_contract": grounding_contract,
     })
 
 

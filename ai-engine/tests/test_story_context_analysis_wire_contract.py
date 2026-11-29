@@ -414,8 +414,14 @@ async def test_investigation_retries_final_output_contract_failure_once(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_investigation_synchronizes_updated_grounding_for_final_callback(monkeypatch):
+async def test_investigation_keeps_initial_grounding_identity_for_final_callback(monkeypatch):
     request = _investigation_request()
+    initial_grounding_digest = hashlib.sha256(
+        json.dumps(
+            request.grounding_contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode()
+    ).hexdigest()
+    request.metadata["groundingDigest"] = initial_grounding_digest
     contract = {
         "groundingContractVersion": "story-context-grounding/v1",
         "allowedGroundingReferences": [{
@@ -441,9 +447,10 @@ async def test_investigation_synchronizes_updated_grounding_for_final_callback(m
     await service.process(request, UUID("00000000-0000-0000-0000-000000000009"))
 
     assert request.grounding_contract == contract
-    assert request.metadata["groundingDigest"] == digest
+    assert request.metadata["groundingDigest"] == initial_grounding_digest
+    assert request.metadata["groundingDigest"] != digest
     assert callback.results[0].status.value == "COMPLETED"
-    assert callback.results[0].prompt_execution.grounding_digest == digest
+    assert callback.results[0].prompt_execution.grounding_digest == initial_grounding_digest
 
 
 @pytest.mark.asyncio
