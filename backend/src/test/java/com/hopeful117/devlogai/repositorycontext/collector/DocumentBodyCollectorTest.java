@@ -10,6 +10,7 @@ import com.hopeful117.devlogai.intent.model.IntentDefinition;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.projectcontext.ProjectContextSnapshot.EngineeringStorySnapshot;
 import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
+import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
@@ -62,6 +63,7 @@ class DocumentBodyCollectorTest {
     @Mock private DocumentReferenceExtractor referenceExtractor;
     @Mock private DocumentBudgetPolicy budgetPolicy;
     @Mock private ApplicationEventPublisher eventPublisher;
+    @Mock private AdrDocumentDiscoveryIndex adrDiscoveryIndex;
 
     private DocumentPriorityComparator priorityComparator;
     private DocumentBodyCollector collector;
@@ -78,7 +80,7 @@ class DocumentBodyCollectorTest {
         collector = new DocumentBodyCollector(
                 contentReader, sourceRepository, workspaceManager, storyRepository,
                 referenceExtractor, new AdrStatusParser(), budgetPolicy,
-                priorityComparator, new EvidenceFactory(), eventPublisher);
+                priorityComparator, new EvidenceFactory(), eventPublisher, adrDiscoveryIndex);
         lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(4000);
         lenient().when(budgetPolicy.maxSelectedDocuments()).thenReturn(5);
         lenient().when(budgetPolicy.maxTotalCharacters()).thenReturn(12000);
@@ -97,6 +99,58 @@ class DocumentBodyCollectorTest {
                 new RepositoryContext.ContextBudget(60, 500, 20, 6000), createScope());
 
         assertTrue(collector.collect(request).isEmpty());
+    }
+
+    @Test
+    void discoversAndMaterializesQuestionMatchedAdrWithoutEngineeringStory() {
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(67), acceptedAdr(67)), Set.of(),
+                references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("How are proposals promoted?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 950)),
+                        true, null, true, 2));
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of()), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "How are proposals promoted?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+
+        assertEquals(List.of(adrPath(67)), paths(result));
+        assertEquals("QUESTION", result.getFirst().extractionMetadata().get("discoveryModes"));
+        assertEquals("950", result.getFirst().extractionMetadata().get("questionDiscoveryRelevance"));
+        assertEquals(REVISION, result.getFirst().content().revision());
+        verify(contentReader).read(workspace, adrPath(67), 4000);
+    }
+
+    @Test
+    void questionAndStoryRelationDeduplicateOnCanonicalDocumentIdentity() {
+        prepareWorkspace(null);
+        stubDocuments(Map.of(STORY_PATH, "story", adrPath(67), acceptedAdr(67)),
+                Set.of(), references(Set.of("67"), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("How are proposals promoted?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 950)),
+                        true, null, true, 2));
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of(createStory())), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "How are proposals promoted?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+        RepositoryEvidence adr = result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(67)))
+                .findFirst().orElseThrow();
+
+        assertEquals(1, result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(67)))
+                .count());
+        assertEquals("RELATION,QUESTION", adr.extractionMetadata().get("discoveryModes"));
     }
 
     @Test
@@ -331,7 +385,7 @@ class DocumentBodyCollectorTest {
             DocumentReferenceExtractor.ExtractedReferences references
     ) {
         when(referenceExtractor.extract(anyString())).thenReturn(references);
-        when(contentReader.readComplete(eq(workspace), anyString(), anyInt()))
+        lenient().when(contentReader.readComplete(eq(workspace), anyString(), anyInt()))
                 .thenAnswer(invocation -> {
                     String path = invocation.getArgument(1);
                     int maximum = invocation.getArgument(2);

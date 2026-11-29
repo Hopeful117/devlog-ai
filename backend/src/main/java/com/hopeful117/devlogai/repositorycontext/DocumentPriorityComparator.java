@@ -23,6 +23,10 @@ public class DocumentPriorityComparator implements Comparator<DocumentCandidate>
         if (categoryOrder != 0) return categoryOrder;
 
         if (a.kind().equals("ADR_DOCUMENT") && b.kind().equals("ADR_DOCUMENT")) {
+            if (a.questionDiscovered() || b.questionDiscovered()) {
+                int relevanceOrder = Integer.compare(b.discoveryRelevance(), a.discoveryRelevance());
+                if (relevanceOrder != 0) return relevanceOrder;
+            }
             int numberOrder = Integer.compare(a.parsedAdrNumber(), b.parsedAdrNumber());
             if (numberOrder != 0) return numberOrder;
         }

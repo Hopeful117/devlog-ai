@@ -53,4 +53,20 @@ public interface RepositoryContextService {
             List<RepositoryEvidence> additionalCandidates,
             RepositoryRevisionScope revisionScope
     );
+
+    /**
+     * Story 0260: builds context with a distinct information-need signal.
+     * Existing consumers remain compatible and use the legacy no-question path.
+     */
+    default RepositoryContext build(
+            AnalysisContext context,
+            IntentDefinition intent,
+            UserGuidance guidance,
+            List<Insight> validatedInsights,
+            List<RepositoryEvidence> additionalCandidates,
+            RepositoryRevisionScope revisionScope,
+            String question
+    ) {
+        return build(context, intent, guidance, validatedInsights, additionalCandidates, revisionScope);
+    }
 }

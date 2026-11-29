@@ -5,6 +5,7 @@ import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.projectcontext.ProjectContextSnapshot.EngineeringStorySnapshot;
 import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
+import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
@@ -69,6 +70,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     private final DocumentPriorityComparator priorityComparator;
     private final EvidenceFactory evidenceFactory;
     private final ApplicationEventPublisher eventPublisher;
+    private final AdrDocumentDiscoveryIndex adrDiscoveryIndex;
 
     public DocumentBodyCollector(
             SecureRepositoryContentReader contentReader,
@@ -80,7 +82,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             DocumentBudgetPolicy budgetPolicy,
             DocumentPriorityComparator priorityComparator,
             EvidenceFactory evidenceFactory,
-            ApplicationEventPublisher eventPublisher
+            ApplicationEventPublisher eventPublisher,
+            AdrDocumentDiscoveryIndex adrDiscoveryIndex
     ) {
         this.contentReader = contentReader;
         this.sourceRepository = sourceRepository;
@@ -92,6 +95,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         this.priorityComparator = priorityComparator;
         this.evidenceFactory = evidenceFactory;
         this.eventPublisher = eventPublisher;
+        this.adrDiscoveryIndex = adrDiscoveryIndex;
     }
 
     @Override
@@ -107,10 +111,11 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             return List.of();
         }
         var stories = request.analysisContext().engineeringStories();
-        if (stories.isEmpty()) {
+        boolean questionDriven = request.question() != null && !request.question().isBlank();
+        if (stories.isEmpty() && !questionDriven) {
             return List.of();
         }
-        var currentStory = stories.getFirst();
+        EngineeringStorySnapshot currentStory = stories.isEmpty() ? null : stories.getFirst();
 
         ResolvedWorkspace resolved = resolveWorkspace(scope);
         if (resolved == null) {
@@ -126,7 +131,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         Set<String> seenReferences = new LinkedHashSet<>();
 
         // Build main story document candidate and extract references
-        String storyPath = currentStory.storyPath();
+        String storyPath = currentStory == null ? null : currentStory.storyPath();
         String storyContent = null;
         SecureRepositoryContentReader.ReadResult storyDiscoveryResult = null;
         DocumentReferenceExtractor.ExtractedReferences refs = null;
@@ -151,7 +156,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         normalizedPath,
                         null,
                         0,
-                        true
+                        true,
+                        0,
+                        true,
+                        false
                 ));
             }
         }
@@ -182,6 +190,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             normalizedPath,
                             adrNumber,
                             0,
+                            false,
+                            0,
+                            true,
                             false
                     ));
                 }
@@ -224,6 +235,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         normalizedPath,
                         null,
                         num,
+                        false,
+                        0,
+                        true,
                         false
                 ));
             }
@@ -246,8 +260,49 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         normalizedPath,
                         null,
                         0,
+                        false,
+                        0,
+                        true,
                         false
                 ));
+            }
+        }
+
+        if (questionDriven) {
+            AdrDocumentDiscoveryIndex.SearchResult discovery =
+                    adrDiscoveryIndex.search(scope, resolved.workspace, request.question());
+            if (!discovery.complete()) {
+                log.warn("Question-driven ADR discovery omitted for project/source/revision {} / {} / {}: {}",
+                        scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
+                        discovery.omissionReason());
+            } else {
+                for (AdrDocumentDiscoveryIndex.Hit hit : discovery.hits()) {
+                    String normalizedPath = normalizePath(hit.path());
+                    DocumentReference docRef =
+                            new DocumentReference(scope.sourceId(), normalizedPath, scope.resolvedRevision());
+                    String evidenceRef = docRef.toEvidenceReference();
+                    int existing = indexOfReference(docCandidates, evidenceRef);
+                    if (existing >= 0) {
+                        docCandidates.set(existing,
+                                docCandidates.get(existing).withQuestionDiscovery(hit.relevance()));
+                    } else if (seenReferences.add(evidenceRef)) {
+                        docCandidates.add(new DocumentCandidate(
+                                "ADR_DOCUMENT",
+                                normalizedPath,
+                                "ADR-" + hit.adrNumber(),
+                                RepositoryContextLayer.ADR,
+                                evidenceRef,
+                                occurredAt,
+                                scope.sourceId().toString(),
+                                normalizedPath,
+                                hit.adrNumber(),
+                                0,
+                                false,
+                                hit.relevance(),
+                                false,
+                                true));
+                    }
+                }
             }
         }
 
@@ -314,6 +369,11 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
             Map<String, String> extractionMeta = buildExtractionMeta(scope, candidate.path(), candidate.kind(),
                     docStatus, supersededBy);
+            extractionMeta.put("discoveryModes", discoveryModes(candidate));
+            if (candidate.questionDiscovered()) {
+                extractionMeta.put("questionDiscoveryRelevance",
+                        Integer.toString(candidate.discoveryRelevance()));
+            }
 
             RepositoryEvidence evidence = evidenceFactory.create(
                     metadata(),
@@ -338,6 +398,20 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
 
         return List.copyOf(selected);
+    }
+
+    private int indexOfReference(List<DocumentCandidate> candidates, String reference) {
+        for (int index = 0; index < candidates.size(); index++) {
+            if (candidates.get(index).evidenceRef().equals(reference)) return index;
+        }
+        return -1;
+    }
+
+    private String discoveryModes(DocumentCandidate candidate) {
+        if (candidate.relationshipDiscovered() && candidate.questionDiscovered()) return "RELATION,QUESTION";
+        if (candidate.relationshipDiscovered()) return "RELATION";
+        if (candidate.questionDiscovered()) return "QUESTION";
+        return "UNKNOWN";
     }
 
     private static class ResolvedWorkspace {

@@ -17,8 +17,39 @@ public record DocumentCandidate(
         String relativePath,
         String adrNumber,      // for ADR_DOCUMENT
         int storyNumber,       // for STORY_DOCUMENT (referenced)
-        boolean isMainStory    // for STORY_DOCUMENT
+        boolean isMainStory,   // for STORY_DOCUMENT
+        int discoveryRelevance,
+        boolean relationshipDiscovered,
+        boolean questionDiscovered
 ) {
+    public DocumentCandidate(
+            String kind,
+            String path,
+            String label,
+            RepositoryContextLayer layer,
+            String evidenceRef,
+            Instant occurredAt,
+            String sourceId,
+            String relativePath,
+            String adrNumber,
+            int storyNumber,
+            boolean isMainStory
+    ) {
+        this(kind, path, label, layer, evidenceRef, occurredAt, sourceId, relativePath,
+                adrNumber, storyNumber, isMainStory, 0, false, false);
+    }
+
+    public DocumentCandidate withQuestionDiscovery(int relevance) {
+        return new DocumentCandidate(kind, path, label, layer, evidenceRef, occurredAt,
+                sourceId, relativePath, adrNumber, storyNumber, isMainStory,
+                Math.max(discoveryRelevance, relevance), relationshipDiscovered, true);
+    }
+
+    public DocumentCandidate withRelationshipDiscovery() {
+        return new DocumentCandidate(kind, path, label, layer, evidenceRef, occurredAt,
+                sourceId, relativePath, adrNumber, storyNumber, isMainStory,
+                discoveryRelevance, true, questionDiscovered);
+    }
     public int parsedAdrNumber() {
         if (adrNumber == null || adrNumber.isBlank()) return Integer.MAX_VALUE;
         try {

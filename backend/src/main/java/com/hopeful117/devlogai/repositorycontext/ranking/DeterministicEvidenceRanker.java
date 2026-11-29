@@ -40,8 +40,11 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
             List<RepositoryEvidence> evidence,
             ContextRequest request
     ) {
+        String relevanceQuery = request.question() != null && !request.question().isBlank()
+                ? request.question()
+                : request.intent().id() + " " + request.intent().objective();
         TermModel semanticTerms = termModel(
-                request.intent().id() + " " + request.intent().objective(), evidence,
+                relevanceQuery, evidence,
                 request.contextPlan().precisionPolicy().maximumCommonTermPercentage());
         UserGuidance guidance = request.guidance();
         String guidanceQuery = guidance == null ? "" : String.join(" ", guidance.priorities())

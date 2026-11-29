@@ -124,10 +124,23 @@ public class RepositoryContextEngine implements RepositoryContextService {
             List<RepositoryEvidence> additionalCandidates,
             RepositoryRevisionScope revisionScope
     ) {
+        return build(context, intent, guidance, validatedInsights, additionalCandidates, revisionScope, null);
+    }
+
+    @Override
+    public RepositoryContext build(
+            AnalysisContext context,
+            IntentDefinition intent,
+            UserGuidance guidance,
+            List<Insight> validatedInsights,
+            List<RepositoryEvidence> additionalCandidates,
+            RepositoryRevisionScope revisionScope,
+            String question
+    ) {
         long startNano = System.nanoTime();
         ContextPlan contextPlan = contextIntelligence.plan(context, intent);
         ContextRequest request = new ContextRequest(
-                context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope);
+                context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope, question);
         List<RepositoryEvidence> candidates = new ArrayList<>(collectCandidates(request));
         candidates.addAll(additionalCandidates);
         List<RepositoryEvidence> ranked = ranker.rank(candidates, request);

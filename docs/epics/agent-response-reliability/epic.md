@@ -88,6 +88,7 @@ verification ou insuffisante.
 16. [Story 0237 - ABC Harness Validity and Multi-Case Campaign](../../stories/0237-abc-harness-validity-multi-case/story.md)
 17. [Story 0238 - Core Project Freshness Aggregation](../../stories/0238-core-project-freshness-aggregation/story.md)
 18. [Story 0239 - Core Multi-Case Live Evaluation Campaign Contract](../../stories/0239-core-multi-case-live-evaluation-campaign/story.md)
+19. [Story 0260 - Question-Driven Bounded ADR Documentary Discovery](../../stories/0260-question-driven-bounded-adr-discovery/story.md) — bounded documentary-discovery increment under ADR-084; implementation acceptance and Epic completion remain pending.
 
 Les Stories 0158, 0173, 0176, 0178 et 0209 sont des dependances ou travaux a
 reconcilier. Elles ne sont pas dupliquees par cette epic.
@@ -140,6 +141,7 @@ acceptation humaine de l'architecture ou du comportement produit.
 - [ADR-063](../../decisions/ADR-063.md)
 - [ADR-066](../../decisions/ADR-066.md)
 - [ADR-067](../../decisions/ADR-067.md)
+- [ADR-084](../../decisions/ADR-084.md)
 - [Story 0158](../../stories/0158-devlog-story-agent-response-specificity/story.md)
 - [Story 0178](../../stories/0178-story-context-loss-aware-composition/story.md)
 - [Story 0209](../../stories/0209-agent-response-quality-evidence-grounding/story.md)

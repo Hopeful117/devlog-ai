@@ -145,22 +145,31 @@ public class RepositoryContextAdapter {
         AnalysisContext syntheticContext =
                 synthesizeAnalysisContext(projectId, snapshot, boundedKnowledge, currentStory);
 
-        IntentDefinition intent = createIntentDefinition(selectionText);
+        String contextObjective = selectionText(storyDescription, null, currentStory, files);
+        IntentDefinition intent = createIntentDefinition(contextObjective);
 
         List<Insight> validatedInsights =
                 insightRepository.findByProjectIdAndStatusInOrderByCreatedAtDescIdDesc(
                         projectId, List.of(InsightStatus.ACTIVE));
 
-        UserGuidance guidance = createGuidance(selectionText, files);
+        UserGuidance guidance = createGuidance(contextObjective, files);
 
         RepositoryRevisionScope revisionScope = resolveRevisionScope(
-                projectId, currentStory, snapshot, requestedRevision);
-        RepositoryContext context = revisionScope == null
-                ? repositoryContextService.build(
-                        syntheticContext, intent, guidance, validatedInsights)
-                : repositoryContextService.build(
-                        syntheticContext, intent, guidance, validatedInsights,
-                        List.of(), revisionScope);
+                projectId, currentStory, snapshot, requestedRevision,
+                question != null && !question.isBlank());
+        RepositoryContext context;
+        if (question == null || question.isBlank()) {
+            context = revisionScope == null
+                    ? repositoryContextService.build(
+                            syntheticContext, intent, guidance, validatedInsights)
+                    : repositoryContextService.build(
+                            syntheticContext, intent, guidance, validatedInsights,
+                            List.of(), revisionScope);
+        } else {
+            context = repositoryContextService.build(
+                    syntheticContext, intent, guidance, validatedInsights,
+                    List.of(), revisionScope, question);
+        }
 
         if (storyId != null) {
             context = filterByStoryScope(context, projectId, snapshot, storyId,
@@ -172,9 +181,9 @@ public class RepositoryContextAdapter {
 
     private RepositoryRevisionScope resolveRevisionScope(
             UUID projectId, ProjectContextSnapshot.EngineeringStorySnapshot story,
-            ProjectContextSnapshot snapshot, String pinnedRevision) {
+            ProjectContextSnapshot snapshot, String pinnedRevision, boolean questionDriven) {
         boolean pinned = pinnedRevision != null && !pinnedRevision.isBlank();
-        if (story == null && !pinned) return null;
+        if (story == null && !pinned && !questionDriven) return null;
 
         List<Source> sources = sourceRepository
                 .findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId);
@@ -201,10 +210,11 @@ public class RepositoryContextAdapter {
             return new RepositoryRevisionScope(projectId, source.getId(), revision,
                     workspace.path(), RepositoryRevisionScope.SOURCE_REQUESTED);
         }
-        String requestedRevision = firstNonBlank(story.targetCommit(), analysisTargetRevision(snapshot));
+        String requestedRevision = firstNonBlank(
+                story == null ? null : story.targetCommit(), analysisTargetRevision(snapshot));
         SynchronizedWorkspace workspace = workspaceManager.synchronize(source, requestedRevision);
         String revision = workspace.resolvedRevision();
-        String revisionSource = story.targetCommit() != null && !story.targetCommit().isBlank()
+        String revisionSource = story != null && story.targetCommit() != null && !story.targetCommit().isBlank()
                 ? RepositoryRevisionScope.SOURCE_STORY_TARGET
                 : requestedRevision != null
                         ? RepositoryRevisionScope.SOURCE_ANALYSIS_TARGET
