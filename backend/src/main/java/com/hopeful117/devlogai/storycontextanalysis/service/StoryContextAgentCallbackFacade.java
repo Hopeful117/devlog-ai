@@ -202,6 +202,8 @@ public class StoryContextAgentCallbackFacade {
                 .filter(String.class::isInstance).map(String.class::cast)
                 .collect(java.util.stream.Collectors.toSet());
         Set<String> observedActionIds = new java.util.HashSet<>();
+        Set<String> rejectedActionIds = new java.util.HashSet<>();
+        Map<String, String> dispatchedCapabilities = new LinkedHashMap<>();
         Set<String> terminalReasons = Set.of("COMPLETED", "SUFFICIENT_EVIDENCE", "BUDGET_EXHAUSTED",
                 "NO_RELEVANT_EVIDENCE", "REVISION_INVALID", "ACTION_REJECTED",
                 "PROVIDER_INCOMPLETE", "VALIDATION_FAILED");
@@ -209,29 +211,45 @@ public class StoryContextAgentCallbackFacade {
             Map<String, Object> event = map(events.get(index));
             Object sequenceValue = event.get("sequence");
             String eventType = event.get("eventType") instanceof String value ? value : null;
-            if (!Set.of("sequence", "eventType", "actionId", "capability", "stopReason")
+            if (!Set.of("sequence", "eventType", "actionId", "capability", "rejectionCode", "stopReason")
                     .containsAll(event.keySet())
                     || !(sequenceValue instanceof Number sequence)
                     || sequence.doubleValue() != index
-                    || !Set.of("PLAN", "ACTION_DISPATCHED", "FINAL", "TERMINAL").contains(eventType)) {
+                    || !Set.of("PLAN", "ACTION_DISPATCHED", "ACTION_REJECTED", "FINAL", "TERMINAL")
+                    .contains(eventType)) {
                 throw new ConflictException("Investigation protocol trace ordering or event type is invalid");
             }
             if ("ACTION_DISPATCHED".equals(eventType)) {
                 String actionId = event.get("actionId") instanceof String value ? value : null;
+                String capability = event.get("capability") instanceof String value ? value : null;
                 if (actionId == null || !coreActionIds.contains(actionId) || !observedActionIds.add(actionId)) {
                     throw new ConflictException("Investigation protocol trace action correlation is invalid");
                 }
-                if (!Set.of("SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE").contains(event.get("capability"))
-                        || event.containsKey("stopReason")) {
+                if (!Set.of("SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE").contains(capability)
+                        || event.containsKey("stopReason") || event.containsKey("rejectionCode")) {
                     throw new ConflictException("Investigation protocol trace capability is invalid");
+                }
+                dispatchedCapabilities.put(actionId, capability);
+            } else if ("ACTION_REJECTED".equals(eventType)) {
+                String actionId = event.get("actionId") instanceof String value ? value : null;
+                String rejectionCode = event.get("rejectionCode") instanceof String value ? value : null;
+                if (actionId == null || !observedActionIds.contains(actionId)
+                        || !rejectedActionIds.add(actionId)
+                        || !java.util.Objects.equals(dispatchedCapabilities.get(actionId), event.get("capability"))
+                        || event.containsKey("rejectionCode")
+                        && (rejectionCode == null || rejectionCode.isBlank() || rejectionCode.length() > 100)
+                        || event.containsKey("stopReason")) {
+                    throw new ConflictException("Investigation protocol rejection correlation is invalid");
                 }
             } else if ("FINAL".equals(eventType) || "TERMINAL".equals(eventType)) {
                 if (event.containsKey("actionId") || event.containsKey("capability")
+                        || event.containsKey("rejectionCode")
                         || !(event.get("stopReason") instanceof String reason)
                         || !terminalReasons.contains(reason)) {
                     throw new ConflictException("Investigation protocol trace terminal event is invalid");
                 }
             } else if (event.containsKey("actionId") || event.containsKey("capability")
+                    || event.containsKey("rejectionCode")
                     || event.containsKey("stopReason")) {
                 throw new ConflictException("Investigation protocol trace contains unexpected action fields");
             }

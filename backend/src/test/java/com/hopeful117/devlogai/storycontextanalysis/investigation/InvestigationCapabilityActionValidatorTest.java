@@ -58,6 +58,8 @@ class InvestigationCapabilityActionValidatorTest {
                 "../secret", 1, 2, 1, 1, 1)), "INVALID_LOCATOR");
         assertRejected(validate(new ReadEvidenceRangeRequest("b", "devlog", "revision-1", "purpose",
                 "backend/file", 0, 2, 1, 1, 1)), "INVALID_LOCATOR");
+        assertRejected(validate(new ReadEvidenceRangeRequest("range", "devlog", "revision-1", "purpose",
+                "backend/file", 1, 501, 1, 1, 1)), "INVALID_LOCATOR");
         assertRejected(validate(new SearchEvidenceRequest("c", "devlog", "revision-1", "purpose",
                 "query", "backend", 21, 1, 1)), "CAPABILITY_LIMIT_EXCEEDED");
     }

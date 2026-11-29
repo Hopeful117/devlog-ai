@@ -269,7 +269,10 @@ def _investigation_request():
                 "protocolVersion": "story-context-agent-protocol/v2",
                 "executionId": str(request.ai_task_id),
                 "parentTaskId": str(request.ai_task_id),
-                "scope": {"projectSlug": "devlog", "revision": "revision-1"},
+                "scope": {
+                    "projectSlug": "devlog", "revision": "revision-1",
+                    "allowedPathPrefixes": ["backend"],
+                },
                 "budget": {"maximumSteps": 2, "maximumRetrievalCalls": 2,
                            "maximumEvidenceItems": 10, "maximumBytes": 64000,
                            "maximumTokens": 8000, "maximumElapsedMillis": 60000,
@@ -535,6 +538,24 @@ def _second_action(result_limit=5, max_bytes=1000, max_tokens=250):
     }}
 
 
+def _action_decision(action_id="action-2", *, query="different evidence", path_prefix="backend"):
+    return {"phase": "ACTION", "action": {
+        "kind": "SEARCH_EVIDENCE", "actionId": action_id, "projectSlug": "devlog",
+        "revision": "revision-1", "purpose": "adapt after refusal", "query": query,
+        "pathPrefix": path_prefix, "resultLimit": 1, "maximumBytes": 1000,
+        "maximumTokens": 250,
+    }}
+
+
+def _read_action_decision(action_id="action-2", *, start=1, end=50):
+    return {"phase": "ACTION", "action": {
+        "kind": "READ_EVIDENCE_RANGE", "actionId": action_id, "projectSlug": "devlog",
+        "revision": "revision-1", "purpose": "read a smaller bounded range", "path": "backend/App.java",
+        "startLine": start, "endLine": end, "resultLimit": 1, "maximumBytes": 1000,
+        "maximumTokens": 250,
+    }}
+
+
 @pytest.mark.asyncio
 async def test_investigation_clamps_action_limits_to_remaining_budget(monkeypatch):
     request = _investigation_request()
@@ -625,6 +646,143 @@ async def test_investigation_finalizes_with_gathered_evidence_after_scope_refusa
     assert len(callback.actions) == 2
     assert "No further action is allowed" in traces.prompts[2]
     assert callback.results[0].status.value == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_investigation_recovers_from_out_of_scope_search_without_widening_scope(monkeypatch):
+    request = _investigation_request()
+    original_digest = request.context_digest
+    original_grounding_digest = request.metadata.get("groundingDigest")
+    plan = _investigation_plan(request.ai_task_id)
+    plan["plan"]["actions"][0]["pathPrefix"] = "outside"
+    traces = _ServiceTraces([
+        plan,
+        _action_decision(path_prefix="backend"),
+        _final_decision(),
+    ])
+    callback = _SequencedInvestigationCallback([
+        {"actionId": "action-1", "outcome": "REJECTED", "rejectionCode": "PATH_OUT_OF_SCOPE"},
+        {"actionId": "action-2", "outcome": "RESULTS", "evidence": _evidence(1)},
+    ])
+    service = _service(monkeypatch, traces, callback)
+
+    await service.process(request, UUID("00000000-0000-0000-0000-0000000000d1"))
+
+    assert len(callback.actions) == 2
+    assert callback.actions[0]["path"] == "outside"
+    assert callback.actions[1]["path"] == "backend"
+    assert all(action["revision"] == "revision-1" for action in callback.actions)
+    assert request.context_digest == original_digest
+    assert request.metadata.get("groundingDigest") == original_grounding_digest
+    assert callback.results[0].status.value == "COMPLETED"
+    assert "PATH_OUT_OF_SCOPE" in traces.prompts[1]
+    assert '"pathPrefix":"outside"' in traces.prompts[1]
+    assert "different evidence" not in traces.prompts[1]
+    assert '"allowedPathPrefixes":["backend"]' in traces.prompts[1]
+    protocol = callback.results[0].investigation_protocol
+    assert [event.event_type for event in protocol.events] == [
+        "PLAN", "ACTION_DISPATCHED", "ACTION_REJECTED",
+        "ACTION_DISPATCHED", "FINAL",
+    ]
+    assert protocol.events[2].rejection_code == "PATH_OUT_OF_SCOPE"
+
+
+@pytest.mark.asyncio
+async def test_investigation_recovers_from_oversized_range_with_smaller_read(monkeypatch):
+    request = _investigation_request()
+    plan = _investigation_plan(request.ai_task_id)
+    plan["plan"]["actions"][0] = {
+        "kind": "READ_EVIDENCE_RANGE", "actionId": "action-1", "projectSlug": "devlog",
+        "revision": "revision-1", "purpose": "read an oversized range", "path": "backend/App.java",
+        "startLine": 1, "endLine": 501, "resultLimit": 1, "maximumBytes": 1000,
+        "maximumTokens": 250,
+    }
+    traces = _ServiceTraces([
+        plan, _read_action_decision(start=1, end=50), _final_decision(),
+    ])
+    callback = _SequencedInvestigationCallback([
+        {"actionId": "action-1", "outcome": "REJECTED", "rejectionCode": "INVALID_LOCATOR"},
+        {"actionId": "action-2", "outcome": "RESULTS", "evidence": _evidence(1)},
+    ])
+
+    await _service(monkeypatch, traces, callback).process(
+        request, UUID("00000000-0000-0000-0000-0000000000d5")
+    )
+
+    assert len(callback.actions) == 2
+    assert callback.actions[0]["range"] == {"startLine": 1, "endLine": 501}
+    assert callback.actions[1]["range"] == {"startLine": 1, "endLine": 50}
+    assert callback.actions[1]["path"] == callback.actions[0]["path"] == "backend/App.java"
+    assert callback.results[0].status.value == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_investigation_recovery_stops_when_step_budget_is_exhausted(monkeypatch):
+    base = _investigation_request()
+    request = base.model_copy(update={"metadata": {
+        **base.metadata,
+        "investigation": {
+            **base.metadata["investigation"],
+            "budget": {**base.metadata["investigation"]["budget"], "maximumSteps": 1},
+        },
+    }})
+    plan = _investigation_plan(request.ai_task_id)
+    plan["plan"]["actions"][0]["pathPrefix"] = "outside"
+    traces = _ServiceTraces([plan, _final_decision()])
+    callback = _InvestigationCallback({
+        "actionId": "action-1", "outcome": "REJECTED", "rejectionCode": "PATH_OUT_OF_SCOPE",
+    })
+
+    await _service(monkeypatch, traces, callback).process(
+        request, UUID("00000000-0000-0000-0000-0000000000d2")
+    )
+
+    assert len(callback.actions) == 1
+    assert traces.calls == 2
+    assert "No further action is allowed" in traces.prompts[1]
+    assert callback.results[0].status.value == "COMPLETED"
+
+
+@pytest.mark.asyncio
+async def test_investigation_does_not_repeat_rejected_locator(monkeypatch):
+    request = _investigation_request()
+    plan = _investigation_plan(request.ai_task_id)
+    plan["plan"]["actions"][0]["query"] = "same query"
+    plan["plan"]["actions"][0]["pathPrefix"] = "outside"
+    repeated = _action_decision(action_id="action-2", query="same query", path_prefix="outside")
+    traces = _ServiceTraces([
+        plan,
+        repeated,
+    ])
+    callback = _InvestigationCallback({
+        "actionId": "action-1", "outcome": "REJECTED", "rejectionCode": "PATH_OUT_OF_SCOPE",
+    })
+
+    await _service(monkeypatch, traces, callback).process(
+        request, UUID("00000000-0000-0000-0000-0000000000d3")
+    )
+
+    assert len(callback.actions) == 1
+    assert callback.results[0].status.value == "FAILED"
+    assert callback.results[0].error.code == "INVESTIGATION_ACTION_REJECTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["REVISION_MISMATCH", "PROJECT_OUT_OF_SCOPE", "UNKNOWN_CAPABILITY"])
+async def test_investigation_security_and_integrity_refusals_are_terminal(monkeypatch, code):
+    request = _investigation_request()
+    traces = _ServiceTraces([_investigation_plan(request.ai_task_id)])
+    callback = _InvestigationCallback({
+        "actionId": "action-1", "outcome": "REJECTED", "rejectionCode": code,
+    })
+
+    await _service(monkeypatch, traces, callback).process(
+        request, UUID("00000000-0000-0000-0000-0000000000d4")
+    )
+
+    assert len(callback.actions) == 1
+    assert traces.calls == 1
+    assert callback.results[0].status.value == "FAILED"
 
 
 @pytest.mark.asyncio

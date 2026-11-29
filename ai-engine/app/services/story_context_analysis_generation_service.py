@@ -236,6 +236,7 @@ class StoryContextAnalysisGenerationService:
         results: list[dict[str, object]] = []
         protocol_events: list[dict[str, object]] = []
         actions_taken = 0
+        rejected_locators: set[tuple[object, ...]] = set()
         budget = submission.metadata["investigation"].get("budget", {})
         maximum_steps = budget.get("maximumSteps", 0)
         prompt: Prompt | None = None
@@ -273,6 +274,9 @@ class StoryContextAnalysisGenerationService:
                     action = pending.pop(0)
                 elif isinstance(decision, InvestigationActionDecision):
                     action = decision.action
+                locator = self._investigation_action_locator(action)
+                if locator in rejected_locators:
+                    raise _InvestigationTerminal("INVESTIGATION_ACTION_REJECTED")
 
                 evaluation_budget = getattr(traces, "evaluation_budget", None)
                 if evaluation_budget is not None:
@@ -311,19 +315,47 @@ class StoryContextAnalysisGenerationService:
                 results.append(typed_result.model_dump(mode="json", by_alias=True, exclude_none=True))
                 actions_taken += 1
                 outcome = typed_result.outcome
-                if outcome in {"REJECTED", "UNAVAILABLE"} and self._has_gathered_evidence(results):
-                    # Story 0244 (budget) and Story 0245 (any refusal): Core refused
-                    # or could not serve an action after evidence was gathered.
-                    # Core's refusal stands; ask for the FINAL decision over the
-                    # evidence already authorized instead of failing the task.
-                    decision, prompt = await self._finalize_with_gathered_evidence(submission, results, traces)
-                    continue
-                if outcome in {"REJECTED", "UNAVAILABLE"}:
+                if outcome == "REJECTED":
+                    self._append_protocol_event(
+                        protocol_events, "ACTION_REJECTED",
+                        action_id=action.action_id, capability=action.kind,
+                        rejection_code=typed_result.rejection_code,
+                    )
+                    rejected_locators.add(locator)
+                    if self._recoverable_investigation_rejection(typed_result.rejection_code):
+                        result = results[-1]
+                        result["recoveryFeedback"] = self._recovery_feedback(action)
+                        # A precomputed plan may contain additional actions based on
+                        # assumptions invalidated by this refusal. Replan from the
+                        # bounded Core feedback instead of dispatching that stale tail.
+                        pending.clear()
+                        if actions_taken < maximum_steps and self._budget_allows_action(budget, results):
+                            prompt = self._prompt_builder.build_investigation(submission, results)
+                            decision, prompt = await self._investigation_decision_with_retry(
+                                submission, prompt, traces, final_required=False
+                            )
+                            continue
+                        # The final decision is still allowed after the last bounded
+                        # attempt; a new action is not.
+                        prompt = self._prompt_builder.build_investigation(
+                            submission, results, final_required=True
+                        )
+                        decision, prompt = await self._investigation_decision_with_retry(
+                            submission, prompt, traces, final_required=True
+                        )
+                        continue
+                    if typed_result.rejection_code == "BUDGET_EXHAUSTED" and self._has_gathered_evidence(results):
+                        decision, prompt = await self._finalize_with_gathered_evidence(
+                            submission, results, traces
+                        )
+                        continue
                     raise _InvestigationTerminal(
                         "BUDGET_EXHAUSTED" if typed_result.rejection_code == "BUDGET_EXHAUSTED"
                         or typed_result.stop_reason == "BUDGET_EXHAUSTED"
                         else "INVESTIGATION_ACTION_REJECTED"
                     )
+                if outcome == "UNAVAILABLE":
+                    raise _InvestigationTerminal("INVESTIGATION_ACTION_REJECTED")
                 self._synchronize_investigation_grounding(submission, response)
                 final_required = actions_taken >= maximum_steps
                 prompt = self._prompt_builder.build_investigation(
@@ -517,6 +549,45 @@ class StoryContextAnalysisGenerationService:
         return any(
             result.get("outcome") == "RESULTS" and result.get("evidence") for result in results
         )
+
+    @staticmethod
+    def _recoverable_investigation_rejection(code: str | None) -> bool:
+        # These describe a correctable proposal, not an authorization decision.
+        # Core's rejection remains final for that specific action.
+        return code in {"PATH_OUT_OF_SCOPE", "INVALID_LOCATOR", "CAPABILITY_LIMIT_EXCEEDED"}
+
+    @staticmethod
+    def _investigation_action_locator(action: object) -> tuple[object, ...]:
+        """Stable target identity used only to prevent repeating a rejected locator."""
+        return (
+            getattr(action, "kind", None),
+            getattr(action, "project_slug", None),
+            getattr(action, "revision", None),
+            getattr(action, "query", None),
+            getattr(action, "path_prefix", None),
+            getattr(action, "path", None),
+            getattr(action, "start_line", None),
+            getattr(action, "end_line", None),
+            getattr(action, "result_limit", None),
+            getattr(action, "maximum_bytes", None),
+            getattr(action, "maximum_tokens", None),
+        )
+
+    @staticmethod
+    def _recovery_feedback(action: object) -> dict[str, object]:
+        """Expose only the rejected locator needed to choose a different safe action."""
+        feedback: dict[str, object] = {
+            "kind": getattr(action, "kind", None),
+            "actionId": getattr(action, "action_id", None),
+        }
+        for attribute, key in (
+            ("path_prefix", "pathPrefix"), ("path", "path"),
+            ("start_line", "startLine"), ("end_line", "endLine"),
+        ):
+            value = getattr(action, attribute, None)
+            if value is not None:
+                feedback[key] = value
+        return feedback
 
     @staticmethod
     def _consumed(results: list[dict[str, object]]) -> tuple[int, int, int, int]:
@@ -1208,6 +1279,7 @@ class StoryContextAnalysisGenerationService:
     def _append_protocol_event(
         events: list[dict[str, object]], event_type: str, *,
         action_id: str | None = None, capability: str | None = None,
+        rejection_code: str | None = None,
         stop_reason: str | None = None,
     ) -> None:
         if len(events) >= 256:
@@ -1217,6 +1289,8 @@ class StoryContextAnalysisGenerationService:
             event["actionId"] = action_id
         if capability is not None:
             event["capability"] = capability
+        if rejection_code is not None:
+            event["rejectionCode"] = rejection_code
         if stop_reason is not None:
             event["stopReason"] = stop_reason
         events.append(event)

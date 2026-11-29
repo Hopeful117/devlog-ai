@@ -387,13 +387,21 @@ class StoryContextAnalysisPromptBuilder:
             f"QUESTION\n{projection.request.get('question', projection.request.get('intent', ''))}\n\n"
              f"INVESTIGATION STATE\n{self._canonical(investigation)}\n\n"
              f"AUTHORIZED PROJECTION\n{knowledge_json}\n\n"
-             "AUTHORIZED PATHS\n"
-             f"Use only these exact authorized paths for actions: {self._canonical(investigation.get('scope', {}).get('allowedPathPrefixes', []))}. "
-             "Do not invent filenames or substitute plausible paths. Every ACTION must use a new unique actionId; never reuse an earlier actionId.\n\n"
+              "AUTHORIZED PATHS\n"
+              f"Use only these exact authorized paths for actions: {self._canonical(investigation.get('scope', {}).get('allowedPathPrefixes', []))}. "
+              "Each prefix is a directory boundary: a path must equal a listed prefix or be below it; an ancestor is out of scope. "
+              "When this list is non-empty, never omit SEARCH_EVIDENCE pathPrefix to broaden a search.\n"
+              "Do not invent filenames or substitute plausible paths. Every ACTION must use a new unique actionId; never reuse an earlier actionId.\n\n"
              f"PRIOR CAPABILITY RESULTS\n{results_json}\n\n"
               "DECISION RULES\n"
               "Use PLAN only on the first turn when no capability result exists. After any capability result, never return PLAN; use ACTION for one additional bounded action "
-              "or FINAL when the supplied evidence is sufficient. If Core rejects an action, do not invent a result; stop. "
+              "or FINAL when the supplied evidence is sufficient. A Core refusal is final for that action and never means its evidence exists. "
+              "Only PATH_OUT_OF_SCOPE, INVALID_LOCATOR, and CAPABILITY_LIMIT_EXCEEDED may be followed by a different ACTION, "
+              "and only when recoveryFeedback is present and budget remains. Respect the exact authorized paths, pinned project/revision, "
+              "and locator/line limits below; never repeat a rejected locator. For any other rejection, Core terminates the task; "
+              "do not retry the refused action or infer evidence. "
+              "Action limits are also bounded: SEARCH_EVIDENCE resultLimit <= 20, READ_EVIDENCE_RANGE resultLimit <= 1, "
+              "maximumBytes <= 64000, and maximumTokens <= 8000, as well as the remaining investigation budget. "
               "READ_EVIDENCE_RANGE requires an exact authorized relative file path plus integer startLine and endLine; "
               "the range must be bounded, startLine >= 1, endLine >= startLine, and contain at most 500 lines. "
               "Never use READ_EVIDENCE_RANGE to request a whole document or omit its locator fields; use SEARCH_EVIDENCE "
@@ -401,7 +409,7 @@ class StoryContextAnalysisPromptBuilder:
               "do not claim an evidence-grounded objective understanding: leave its summary empty and its grounding null, "
               "leave grounded finding arrays empty, and express remaining work only as ungrounded recommendations or "
               "missing information.\n"
-               + ("No further action is allowed: the action budget is exhausted or Core refused an action. "
+               + ("No further action is allowed: the action budget is exhausted or recovery is unavailable. "
                   "Return FINAL now from the prior capability results; do not return PLAN or ACTION.\n"
                   if final_required else "")
               + "Final findings must cite only evidence references authorized in the Core grounding contract. "
@@ -517,7 +525,7 @@ class StoryContextAnalysisPromptBuilder:
                 for key in (
                     "actionId", "kind", "outcome", "projectSlug", "revision",
                     "evidence", "stopReason", "rejectionCode", "rejectionMessage",
-                    "path", "startLine", "endLine",
+                    "path", "startLine", "endLine", "recoveryFeedback",
                 )
                 if key in result
             }

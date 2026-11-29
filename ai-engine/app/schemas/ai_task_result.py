@@ -33,9 +33,12 @@ class AiProposalResult(ResultContractModel):
 
 class InvestigationProtocolEvent(ResultContractModel):
     sequence: int = Field(ge=0, le=255)
-    event_type: Literal["PLAN", "ACTION_DISPATCHED", "FINAL", "TERMINAL"] = Field(alias="eventType")
+    event_type: Literal[
+        "PLAN", "ACTION_DISPATCHED", "ACTION_REJECTED", "FINAL", "TERMINAL"
+    ] = Field(alias="eventType")
     action_id: str | None = Field(default=None, alias="actionId", max_length=100)
     capability: Literal["SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE"] | None = None
+    rejection_code: str | None = Field(default=None, alias="rejectionCode", max_length=100)
     stop_reason: InvestigationStopReason | None = Field(default=None, alias="stopReason")
 
 

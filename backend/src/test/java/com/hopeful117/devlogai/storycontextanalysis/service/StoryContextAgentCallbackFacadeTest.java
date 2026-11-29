@@ -123,6 +123,54 @@ class StoryContextAgentCallbackFacadeTest {
     }
 
     @Test
+    void recoveredInvestigationProtocolPersistsCorrelatedCoreRejection() {
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        UUID taskId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        UUID executionId = UUID.randomUUID();
+        AiTask task = new AiTask();
+        task.setId(taskId);
+        task.setCorrelationId(correlationId);
+        task.setStatus(AiTaskStatus.PROCESSING);
+        task.setInvestigationState(new java.util.LinkedHashMap<>(Map.of(
+                "executionId", executionId.toString(),
+                "actions", List.of(Map.of("actionId", "action-1"), Map.of("actionId", "action-2")))));
+        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        Map<String, Object> protocol = Map.of(
+                "contractVersion", "story-context-investigation-trace/v1",
+                "aiTaskId", taskId.toString(),
+                "executionId", executionId.toString(),
+                "correlationId", correlationId.toString(),
+                "events", List.of(
+                        Map.of("sequence", 0, "eventType", "PLAN"),
+                        Map.of("sequence", 1, "eventType", "ACTION_DISPATCHED",
+                                "actionId", "action-1", "capability", "SEARCH_EVIDENCE"),
+                        Map.of("sequence", 2, "eventType", "ACTION_REJECTED",
+                                "actionId", "action-1", "capability", "SEARCH_EVIDENCE",
+                                "rejectionCode", "PATH_OUT_OF_SCOPE"),
+                        Map.of("sequence", 3, "eventType", "ACTION_DISPATCHED",
+                                "actionId", "action-2", "capability", "SEARCH_EVIDENCE"),
+                        Map.of("sequence", 4, "eventType", "FINAL", "stopReason", "COMPLETED")));
+        AiTaskResultRequest request = new AiTaskResultRequest(
+                correlationId, "job", AiTaskResultStatus.COMPLETED, Instant.now(),
+                List.of(), null, null, null, null, null, List.of(),
+                "COMPLETED", 3, 0L, 0L, protocol);
+        when(resultService.handle(correlationId, request)).thenReturn(
+                new AiTaskResultAcknowledgement(correlationId, true, false, AiTaskStatus.COMPLETED, 0));
+        StoryContextAgentCallbackFacade facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+
+        facade.callback(taskId, request);
+
+        org.junit.jupiter.api.Assertions.assertEquals("RECEIVED",
+                task.getInvestigationState().get("protocolTraceStatus"));
+        List<Map<String, Object>> events = (List<Map<String, Object>>) task.getInvestigationState()
+                .get("protocolEvents");
+        org.junit.jupiter.api.Assertions.assertEquals("PATH_OUT_OF_SCOPE", events.get(2).get("rejectionCode"));
+    }
+
+    @Test
     void q1AccountingMustMatchPersistedInteractionTraceCount() {
         AiTaskRepository repository = mock(AiTaskRepository.class);
         AiTaskResultService resultService = mock(AiTaskResultService.class);
