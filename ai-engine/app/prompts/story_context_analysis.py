@@ -372,9 +372,13 @@ class StoryContextAnalysisPromptBuilder:
         if initialized.parent_task_id != request.ai_task_id:
             raise PromptConstructionError("Investigation parentTaskId does not match aiTaskId")
         knowledge_json = self._canonical(
-            projection.model_dump(by_alias=True, mode="json", exclude_none=True)
+            self._reasoning_projection(
+                projection.model_dump(by_alias=True, mode="json", exclude_none=True)
+            )
         )
-        results_json = self._canonical(capability_results or [])
+        results_json = self._canonical(
+            self._reasoning_action_results(capability_results, request.grounding_contract)
+        )
         decision_schema = TypeAdapter(InvestigationDecision).json_schema()
         user_message = (
             "BOUNDED INVESTIGATION PROTOCOL v2\n"
@@ -407,8 +411,7 @@ class StoryContextAnalysisPromptBuilder:
              "In FINAL, outputClassification must include exactly one matching entry for objectiveUnderstanding whenever "
              "the result contains objectiveUnderstanding.grounding, including when all finding arrays are empty.\n"
               + OUTPUT_CLASSIFICATION_RULE + REFERENCE_VERBATIM_RULE + "\n"
-            "EXPECTED OUTPUT SCHEMA\n"
-            f"{self._canonical(decision_schema)}"
+              "Return the strict decision envelope defined by the provider's attached structured-output schema."
         )
         content = f"{SYSTEM_MESSAGE}\n\n{user_message}"
         content_digest = hashlib.sha256(content.encode()).hexdigest()
@@ -445,6 +448,97 @@ class StoryContextAnalysisPromptBuilder:
 
     def _canonical(self, value: object) -> str:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    @staticmethod
+    def _reasoning_projection(projection: dict[str, Any]) -> dict[str, Any]:
+        """Render only reasoning material; retain the validated source untouched."""
+        request = projection.get("request")
+        request = request if isinstance(request, dict) else {}
+        freshness = projection.get("freshness")
+        freshness = freshness if isinstance(freshness, dict) else {}
+        context = projection.get("context")
+        context = dict(context) if isinstance(context, dict) else {}
+
+        # Some compatible snapshots carry the same evidence both directly and
+        # under repositoryContext. Keep the richer copy only once when identical.
+        direct_evidence = context.get("repositoryEvidence")
+        repository_context = context.get("repositoryContext")
+        if isinstance(repository_context, dict):
+            nested_evidence = repository_context.get("evidence")
+            if isinstance(direct_evidence, list) and nested_evidence == direct_evidence:
+                repository_context = dict(repository_context)
+                repository_context.pop("evidence", None)
+                if repository_context:
+                    context["repositoryContext"] = repository_context
+                else:
+                    context.pop("repositoryContext", None)
+
+        result: dict[str, Any] = {
+            "request": {
+                key: request[key]
+                for key in ("projectSlug", "storyId", "intent", "question", "files")
+                if key in request
+            },
+            "freshness": {
+                key: freshness[key]
+                for key in (
+                    "sourceRevision", "state", "status", "revisionConsistency",
+                    "revisionMismatch", "warnings", "truncated",
+                )
+                if key in freshness
+            },
+            "context": context,
+        }
+        accounting = projection.get("accounting")
+        if isinstance(accounting, dict):
+            # Counts/budget/digests are Core validation metadata. Truncation and
+            # warnings affect what conclusions the model may safely draw.
+            safety = {
+                key: accounting[key]
+                for key in ("truncated", "warnings")
+                if key in accounting
+            }
+            if safety:
+                result["contextLimitations"] = safety
+        return result
+
+    def _reasoning_action_results(
+        self, capability_results: list[dict[str, Any]] | None,
+        grounding_contract: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Omit Core validation envelopes while preserving evidence/action linkage."""
+        compact: list[dict[str, Any]] = []
+        aliases = alias_for(grounding_contract or {})
+        for result in capability_results or []:
+            if not isinstance(result, dict):
+                continue
+            item = {
+                key: result[key]
+                for key in (
+                    "actionId", "kind", "outcome", "projectSlug", "revision",
+                    "evidence", "stopReason", "rejectionCode", "rejectionMessage",
+                    "path", "startLine", "endLine",
+                )
+                if key in result
+            }
+            evidence = result.get("evidence")
+            if isinstance(evidence, list):
+                item["evidence"] = [
+                    {
+                        **entry,
+                        **(
+                            {"reference": aliases[entry["reference"]]}
+                            if isinstance(entry, dict)
+                            and isinstance(entry.get("reference"), str)
+                            and entry["reference"] in aliases
+                            else {}
+                        ),
+                    }
+                    for entry in evidence
+                    if isinstance(entry, dict)
+                ]
+            compact.append(item)
+        return compact
 
     def _citable_references_block(self, grounding_contract: dict[str, object] | None) -> str:
         """Story 0243: the exact, exhaustive list of references the answer may cite."""
