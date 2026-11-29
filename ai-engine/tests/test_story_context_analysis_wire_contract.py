@@ -557,6 +557,272 @@ async def test_provider_free_investigation_retries_grounding_and_finishes_within
 
 
 @pytest.mark.asyncio
+async def test_chatgpt_invalid_plan_retains_usage_and_is_eligible_for_bounded_retry(monkeypatch):
+    """Reproduce the adapter/collector boundary that caused the production callback rejection."""
+    from app.providers.chatgpt import OpenAiChatGptProvider
+    from app.services.interaction_trace import InteractionTraceCollector
+    from app.schemas.story_context_investigation import InvestigationDecisionResponse
+
+    class Resolver:
+        def resolve_for_task(self, task_id, provider):
+            return SimpleNamespace(
+                access_token="fixture-token",
+                access_token_expires_at=None,
+                scopes=["openid", "profile", "email"],
+            )
+
+    request = _investigation_request()
+    request.metadata["investigation"]["budget"]["maximumSteps"] = 4
+    invalid_plan = _investigation_plan(request.ai_task_id)
+    invalid_plan["plan"]["budget"]["maximumSteps"] = 4
+    invalid_plan["plan"]["actions"] = [
+        {
+            **invalid_plan["plan"]["actions"][0],
+            "actionId": f"action-{index}",
+            "query": f"query-{index}",
+        }
+        for index in range(1, 6)
+    ]
+    provider = OpenAiChatGptProvider(
+        resolver=Resolver(), endpoint="https://api.openai.com/v1/responses",
+        model="fixture-model", timeout_seconds=1, token_endpoint=None,
+        client_id=None, resource=None, max_output_tokens=2000,
+    )
+
+    async def fake_stream(access_token, body, prompt, timeout_seconds=None):
+        provider._last_usage = {
+            "input_tokens": 39_763,
+            "output_tokens": 1_194,
+            "total_tokens": 40_957,
+            "reasoning_tokens": 87,
+        }
+        return json.dumps({"root": invalid_plan})
+
+    monkeypatch.setattr("app.providers.chatgpt.required_scopes_granted", lambda scopes: True)
+    monkeypatch.setattr(provider, "_stream", fake_stream)
+    traces = InteractionTraceCollector(provider, request)
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+
+    with pytest.raises(ValueError):
+        await traces.generate_and_validate(
+            prompt, InvestigationDecisionResponse, lambda _decision: None
+        )
+
+    assert traces.traces[0].validation_status == "PARSING_FAILED"
+    assert traces.traces[0].output_tokens == 1_194
+    assert traces.traces[0].input_tokens == 39_763
+    assert traces.traces[0].measurement_status == "EXACT"
+    assert traces.provider_output_tokens == 1_194
+    assert traces.provider_accounting_delta() == (1, traces.traces[0].duration_ms, 1_194)
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_invalid_plan_retries_once_then_completes_provider_free(monkeypatch):
+    import copy
+
+    from app.providers.chatgpt import OpenAiChatGptProvider
+
+    class Resolver:
+        def resolve_for_task(self, task_id, provider):
+            return SimpleNamespace(
+                access_token="fixture-token", access_token_expires_at=None,
+                scopes=["openid", "profile", "email"],
+            )
+
+    request = _investigation_request()
+    request.metadata["investigation"]["budget"]["maximumSteps"] = 4
+    reference = "retrieved:backend/StoryContext.java@revision-1"
+    contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [{
+            "type": "REPOSITORY_EVIDENCE",
+            "ref": reference,
+            "coreReference": reference,
+            "taskReference": reference,
+            "scope": "PROJECT_REVISION",
+            "project": "devlog",
+            "revision": "revision-1",
+            "provenance": {"sourceType": "REPOSITORY", "repositoryLocation": "backend/StoryContext.java"},
+            "resource": "backend/StoryContext.java",
+            "trust": "TECHNICAL_EVIDENCE",
+            "citable": True,
+        }],
+        "causalAnswerRequired": False,
+    }
+    evidence = {
+        "reference": reference,
+        "path": "backend/StoryContext.java",
+        "revision": "revision-1",
+        "summary": "Core validates and persists the callback.",
+        "content": "The callback is validated before persistence.",
+        "citable": True,
+    }
+    request = request.model_copy(update={
+        "grounding_contract": contract,
+        "metadata": {
+            **request.metadata,
+            "groundingDigest": hashlib.sha256(
+                json.dumps(contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+            ).hexdigest(),
+        },
+    })
+    submitted_snapshot = copy.deepcopy(request.metadata["investigation"])
+    submitted_knowledge = copy.deepcopy(request.selected_knowledge)
+    invalid_plan = _investigation_plan(request.ai_task_id)
+    invalid_plan["plan"]["budget"]["maximumSteps"] = 4
+    invalid_plan["plan"]["actions"] = [
+        {
+            **invalid_plan["plan"]["actions"][0],
+            "actionId": f"invalid-{index}",
+            "query": f"query-{index}",
+        }
+        for index in range(1, 6)
+    ]
+    valid_plan = _investigation_plan(request.ai_task_id)
+    final = _final_decision()
+    final["result"]["objectiveUnderstanding"] = {
+        "summary": "Core validates and persists the investigation callback.",
+        "keyDomains": ["validation", "persistence"],
+        "primaryTechnologies": ["Java"],
+        "architecturalPatterns": ["Core authority"],
+        "grounding": {
+            "evidenceReferences": [{"reference": "R1"}],
+            "classification": "FACTUAL_EXTRACTION",
+            "grounded": True,
+        },
+    }
+    final["result"]["outputClassification"] = {"entries": [{
+        "findingReference": "objectiveUnderstanding",
+        "classification": "FACTUAL_EXTRACTION",
+        "grounded": True,
+        "rationale": "Supported by dynamically retrieved Core evidence.",
+    }]}
+    responses = iter([invalid_plan, valid_plan, final])
+    seen_prompts = []
+    provider = OpenAiChatGptProvider(
+        resolver=Resolver(), endpoint="https://api.openai.com/v1/responses",
+        model="fixture-model", timeout_seconds=1, token_endpoint=None,
+        client_id=None, resource=None, max_output_tokens=2000,
+    )
+
+    async def fake_stream(access_token, body, prompt, timeout_seconds=None):
+        seen_prompts.append(prompt.user_message)
+        provider._last_usage = {
+            "input_tokens": 39_763 if len(calls) == 0 else 200,
+            "output_tokens": 1_194 if len(calls) == 0 else 300,
+            "total_tokens": 40_957 if len(calls) == 0 else 500,
+            "reasoning_tokens": 87 if len(calls) == 0 else 0,
+        }
+        calls.append(body["max_output_tokens"])
+        return json.dumps({"root": next(responses)})
+
+    calls = []
+    monkeypatch.setattr("app.providers.chatgpt.required_scopes_granted", lambda scopes: True)
+    monkeypatch.setattr(provider, "_stream", fake_stream)
+    callback = _InvestigationCallback({
+        "actionId": "action-1",
+        "outcome": "RESULTS",
+        "evidence": [evidence],
+        "groundingContract": contract,
+        "groundingDigest": request.metadata["groundingDigest"],
+    })
+    service = generation_module.StoryContextAnalysisGenerationService(
+        provider=provider,
+        prompt_builder=StoryContextAnalysisPromptBuilder(),
+        callback_client=callback,
+    )
+
+    await service.process(request, UUID("00000000-0000-0000-0000-000000000051"))
+
+    result = callback.results[0]
+    assert result.status.value == "COMPLETED"
+    assert len(callback.actions) == 1
+    assert result.investigation_provider_generation_count == 3
+    assert result.investigation_provider_output_tokens == 1_794
+    assert [trace.output_tokens for trace in result.interaction_traces] == [1_194, 300, 300]
+    assert result.interaction_traces[0].input_tokens == 39_763
+    assert calls == [4_000, 2_806, 2_506]
+    assert result.interaction_traces[1].retry_reason == "FORMAT_ERROR"
+    assert result.investigation_protocol.events[0].event_type == "PLAN"
+    assert result.analysis_result.objective_understanding.grounding.evidence_references[0].reference == reference
+    assert "R1 = " + reference in seen_prompts[2]
+    assert request.metadata["investigation"] == submitted_snapshot
+    assert request.selected_knowledge == submitted_knowledge
+
+
+@pytest.mark.asyncio
+async def test_chatgpt_invalid_plan_exhausts_single_retry_and_sends_accounted_failure(monkeypatch):
+    import copy
+
+    from app.providers.chatgpt import OpenAiChatGptProvider
+
+    class Resolver:
+        def resolve_for_task(self, task_id, provider):
+            return SimpleNamespace(
+                access_token="fixture-token", access_token_expires_at=None,
+                scopes=["openid", "profile", "email"],
+            )
+
+    request = _investigation_request()
+    request.metadata["investigation"]["budget"]["maximumSteps"] = 4
+    submitted_snapshot = copy.deepcopy(request.metadata["investigation"])
+    submitted_knowledge = copy.deepcopy(request.selected_knowledge)
+    invalid_plan = _investigation_plan(request.ai_task_id)
+    invalid_plan["plan"]["budget"]["maximumSteps"] = 4
+    invalid_plan["plan"]["actions"] = [
+        {
+            **invalid_plan["plan"]["actions"][0],
+            "actionId": f"invalid-{index}",
+            "query": f"query-{index}",
+        }
+        for index in range(1, 6)
+    ]
+    responses = iter([invalid_plan, invalid_plan])
+    provider = OpenAiChatGptProvider(
+        resolver=Resolver(), endpoint="https://api.openai.com/v1/responses",
+        model="fixture-model", timeout_seconds=1, token_endpoint=None,
+        client_id=None, resource=None, max_output_tokens=2000,
+    )
+
+    async def fake_stream(access_token, body, prompt, timeout_seconds=None):
+        call_number = len(calls)
+        provider._last_usage = {
+            "input_tokens": 39_763 if call_number == 0 else 1_000,
+            "output_tokens": 1_194 if call_number == 0 else 700,
+            "total_tokens": 40_957 if call_number == 0 else 1_700,
+            "reasoning_tokens": 87 if call_number == 0 else 0,
+        }
+        calls.append(body["max_output_tokens"])
+        return json.dumps({"root": next(responses)})
+
+    calls = []
+    monkeypatch.setattr("app.providers.chatgpt.required_scopes_granted", lambda scopes: True)
+    monkeypatch.setattr(provider, "_stream", fake_stream)
+    callback = _InvestigationCallback({})
+    service = generation_module.StoryContextAnalysisGenerationService(
+        provider=provider,
+        prompt_builder=StoryContextAnalysisPromptBuilder(),
+        callback_client=callback,
+    )
+
+    await service.process(request, UUID("00000000-0000-0000-0000-000000000052"))
+
+    result = callback.results[0]
+    assert result.status.value == "FAILED"
+    assert result.investigation_stop_reason.value == "VALIDATION_FAILED"
+    assert result.investigation_provider_generation_count == 2
+    assert result.investigation_provider_output_tokens == 1_894
+    assert [trace.output_tokens for trace in result.interaction_traces] == [1_194, 700]
+    assert result.interaction_traces[0].input_tokens == 39_763
+    assert calls == [4_000, 2_806]
+    assert result.interaction_traces[1].retry_reason == "FORMAT_ERROR"
+    assert callback.actions == []
+    assert [event.event_type for event in result.investigation_protocol.events] == ["TERMINAL"]
+    assert request.metadata["investigation"] == submitted_snapshot
+    assert request.selected_knowledge == submitted_knowledge
+
+
+@pytest.mark.asyncio
 async def test_investigation_retries_final_output_contract_failure_once(monkeypatch):
     request = _investigation_request()
     invalid_final = _final_decision()

@@ -9,7 +9,7 @@ from uuid import UUID
 
 import httpx
 from openai.lib._pydantic import to_strict_json_schema
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.providers.base import (
     OutputAllowanceError,
@@ -35,6 +35,22 @@ class ChatGptProviderError(RuntimeError):
         incomplete = status == "RESPONSE.INCOMPLETE"
         self.failure_category = "PROVIDER_INCOMPLETE" if incomplete else "PROVIDER_ERROR"
         self.failure_code = "PROVIDER_INCOMPLETE_RESPONSE" if incomplete else "PROVIDER_ERROR"
+
+
+class ChatGptOutputValidationError(ValueError):
+    """Invalid structured output with provider usage retained for accounting."""
+
+    retryable = True
+    failure_category = "FORMAT_ERROR"
+    failure_code = "FORMAT_ERROR"
+
+    def __init__(self, cause: ValidationError, usage: dict[str, int | None],
+                 started_at: datetime, completed_at: datetime, raw_output: str) -> None:
+        super().__init__(str(cause))
+        self.usage = usage
+        self.started_at = started_at
+        self.completed_at = completed_at
+        self.raw_output = raw_output
 
 
 class OpenAiChatGptProvider:
@@ -122,7 +138,12 @@ class OpenAiChatGptProvider:
             payload = json.loads(output_text)
             if wrapped_root:
                 payload = payload["root"]
-            parsed = response_model.model_validate(payload)
+            try:
+                parsed = response_model.model_validate(payload)
+            except ValidationError as exception:
+                raise ChatGptOutputValidationError(
+                    exception, dict(self._last_usage), started_at, completed_at, output_text
+                ) from exception
             return ProviderGenerationResult(
                 output=parsed,
                 raw_output=output_text,
@@ -134,6 +155,8 @@ class OpenAiChatGptProvider:
                 response_status="COMPLETED",
             )
         except OutputAllowanceError:
+            raise
+        except ChatGptOutputValidationError:
             raise
         except (ValueError, KeyError, json.JSONDecodeError, httpx.HTTPError) as exception:
             raise ChatGptProviderError("ChatGPT provider request failed") from exception

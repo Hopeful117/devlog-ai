@@ -232,6 +232,19 @@ class InteractionTraceCollector:
             )
             return parsed
         except Exception as error:
+            measured_usage = getattr(error, "usage", None)
+            if generation is None and isinstance(measured_usage, dict):
+                generation = ProviderGenerationResult(
+                    output=None,
+                    raw_output=getattr(error, "raw_output", None),
+                    started_at=getattr(error, "started_at", started_at),
+                    completed_at=getattr(error, "completed_at", datetime.now(timezone.utc)),
+                    input_tokens=measured_usage.get("input_tokens"),
+                    output_tokens=measured_usage.get("output_tokens"),
+                    total_tokens=measured_usage.get("total_tokens"),
+                )
+                if budget is not None:
+                    budget.record_output_tokens(generation.output_tokens)
             if budget is not None and generation is None:
                 # A failed or timed-out call may have reached the provider and
                 # consumed output. It stays charged as an invocation, and C
@@ -246,6 +259,10 @@ class InteractionTraceCollector:
                 if isinstance(error, ValidationError):
                     status = "PARSING_FAILED"
                     failure_category = _failure_category(error)
+                elif measured_usage is not None:
+                    status = "PARSING_FAILED"
+                    execution_phase = "PARSING"
+                    failure_category = getattr(error, "failure_category", "FORMAT_ERROR")
                 else:
                     status = "PROVIDER_FAILED"
                     failure_category = _failure_category(error)

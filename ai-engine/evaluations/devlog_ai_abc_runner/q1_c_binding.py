@@ -28,29 +28,45 @@ class Q1CBindingError(RuntimeError):
 
 
 class ScriptedInvestigationProvider(LlmProvider):
-    """Deterministic PLAN -> ACTION -> FINAL provider for one Core task."""
+    """Deterministic provider for nominal and bounded lifecycle Core bindings."""
 
     provider_name = "mock"
     evaluation_execution_mode = "IN_PROCESS_TEST_DOUBLE"
     model_identifier = "q1-c-scripted-v1"
 
-    def __init__(self, submission: PromptRequest) -> None:
+    def __init__(self, submission: PromptRequest, scenario: str = "nominal") -> None:
+        if scenario not in {"nominal", "invalid-plan-failure", "invalid-plan-recovery"}:
+            raise Q1CBindingError(f"unsupported binding scenario: {scenario}")
         self._submission = submission
+        self.scenario = scenario
         self._turn = 0
         self.decisions: list[dict[str, Any]] = []
 
     async def generate_structured(self, request: Prompt, response_model: type[Any]) -> Any:
+        return response_model.model_validate(self._next_output(request))
+
+    def _next_output(self, request: Prompt) -> dict[str, Any]:
         self._turn += 1
-        if self._turn == 1:
+        if self.scenario == "nominal" and self._turn == 1:
             output = self._plan()
-        elif self._turn == 2:
+        elif self.scenario == "nominal" and self._turn == 2:
             output = self._read_action()
-        elif self._turn == 3:
+        elif self.scenario == "nominal" and self._turn == 3:
             output = self._final(request)
+        elif self.scenario == "invalid-plan-failure" and self._turn in {1, 2}:
+            output = self._invalid_plan()
+        elif self.scenario == "invalid-plan-recovery" and self._turn == 1:
+            output = self._invalid_plan()
+        elif self.scenario == "invalid-plan-recovery" and self._turn == 2:
+            output = self._recovery_plan()
+        elif self.scenario == "invalid-plan-recovery" and self._turn == 3:
+            output = self._final(request, require_dynamic_evidence=True)
         else:
-            raise Q1CBindingError("scripted provider received more than PLAN/ACTION/FINAL")
+            raise Q1CBindingError(
+                f"unexpected scripted generation {self._turn} for {self.scenario}"
+            )
         self.decisions.append(output)
-        return response_model.model_validate(output)
+        return output
 
     async def generate_structured_with_trace(
         self, request: Prompt, response_model: type[Any]
@@ -58,15 +74,25 @@ class ScriptedInvestigationProvider(LlmProvider):
         from datetime import datetime, timezone
 
         started = datetime.now(timezone.utc)
-        output = await self.generate_structured(request, response_model)
+        output = self._next_output(request)
+        output_token_schedule = {
+            "nominal": 100,
+            "invalid-plan-failure": (1_194, 700),
+            "invalid-plan-recovery": (1_194, 300, 300),
+        }
+        output_tokens = output_token_schedule[self.scenario]
+        if isinstance(output_tokens, tuple):
+            output_tokens = output_tokens[self._turn - 1]
         return ProviderGenerationResult(
+            # Central validation captures malformed output together with this
+            # measured usage rather than losing it inside the provider fixture.
             output=output,
-            raw_output=json.dumps(output.model_dump(mode="json", by_alias=True), sort_keys=True),
+            raw_output=json.dumps(output, sort_keys=True),
             started_at=started,
             completed_at=datetime.now(timezone.utc),
-            input_tokens=100,
-            output_tokens=100,
-            total_tokens=200,
+            input_tokens=200,
+            output_tokens=output_tokens,
+            total_tokens=200 + output_tokens,
             response_status="COMPLETED",
         )
 
@@ -136,6 +162,41 @@ class ScriptedInvestigationProvider(LlmProvider):
             },
         }
 
+    def _invalid_plan(self) -> dict[str, Any]:
+        plan = self._plan()
+        plan["plan"]["planId"] = "lifecycle-invalid-plan"
+        plan["plan"]["actions"] = [
+            {
+                **plan["plan"]["actions"][0],
+                "actionId": f"invalid-action-{index}",
+                "query": f"Core evidence {index}",
+            }
+            for index in range(1, plan["plan"]["budget"]["maximumSteps"] + 2)
+        ]
+        return plan
+
+    def _recovery_plan(self) -> dict[str, Any]:
+        investigation = self._investigation()
+        return {
+            "phase": "PLAN",
+            "plan": {
+                "protocolVersion": "story-context-agent-protocol/v2",
+                "planId": "lifecycle-recovery-plan",
+                "executionId": investigation["executionId"],
+                "parentTaskId": str(self._submission.ai_task_id),
+                "scope": self._scope(),
+                "budget": self._budget(),
+                "actions": [{
+                    **self._base_action(
+                        "lifecycle-search", "Retrieve citable evidence for the investigation."
+                    ),
+                    "kind": "SEARCH_EVIDENCE",
+                    "query": "Core callback",
+                    "pathPrefix": self._scope()["allowedPathPrefixes"][0],
+                }],
+            },
+        }
+
     def _read_action(self) -> dict[str, Any]:
         scope = self._scope()
         return {
@@ -161,12 +222,27 @@ class ScriptedInvestigationProvider(LlmProvider):
             raise Q1CBindingError("prior Core results are not a list")
         return value
 
-    def _final(self, request: Prompt) -> dict[str, Any]:
+    def _final(self, request: Prompt, *, require_dynamic_evidence: bool = False) -> dict[str, Any]:
         results = self._prior_results(request)
-        if len(results) != 2 or any(item.get("outcome") not in {"RESULTS", "EMPTY"} for item in results):
-            raise Q1CBindingError("FINAL was requested before both Core actions completed")
+        expected_results = 1 if require_dynamic_evidence else 2
+        if len(results) != expected_results or any(
+            item.get("outcome") not in {"RESULTS", "EMPTY"} for item in results
+        ):
+            raise Q1CBindingError("FINAL was requested before the planned Core actions completed")
         traceability = request.traceability
-        grounding_reference = self._submission.grounding_contract["allowedGroundingReferences"][0]["ref"]
+        dynamic_references = [
+            item.get("reference")
+            for result in results
+            for item in result.get("evidence", [])
+            if isinstance(item, dict) and isinstance(item.get("reference"), str)
+        ]
+        if require_dynamic_evidence and not dynamic_references:
+            raise Q1CBindingError("recovery FINAL requires evidence returned by the Core action")
+        grounding_reference = (
+            dynamic_references[0]
+            if dynamic_references
+            else self._submission.grounding_contract["allowedGroundingReferences"][0]["ref"]
+        )
         return {
             "phase": "FINAL",
             "stopReason": "SUFFICIENT_EVIDENCE",
@@ -244,25 +320,65 @@ async def run_binding(
     secret: str,
     external_job_id: UUID,
     artifact_path: Path,
+    scenario: str = "nominal",
 ) -> dict[str, Any]:
     submission = PromptRequest.model_validate(json.loads(prompt_path.read_text(encoding="utf-8")))
-    provider = ScriptedInvestigationProvider(submission)
+    provider = ScriptedInvestigationProvider(submission, scenario)
     callback = RecordingCoreCallbackClient(CoreCallbackClient(core_url, callback_secret=secret, max_attempts=1))
     service = StoryContextAnalysisGenerationService(provider, StoryContextAnalysisPromptBuilder(), callback)
     await service.process(submission, external_job_id)
-    if len(provider.decisions) != 3 or [item["event"] for item in callback.events] != [
-        "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
-        "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
-        "PYTHON_FINAL", "CORE_CALLBACK_ACKNOWLEDGED",
-    ]:
+    expected = {
+        "nominal": (
+            3,
+            [
+                "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
+                "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
+                "PYTHON_FINAL", "CORE_CALLBACK_ACKNOWLEDGED",
+            ],
+            "COMPLETED",
+        ),
+        "invalid-plan-failure": (
+            2, ["PYTHON_FINAL", "CORE_CALLBACK_ACKNOWLEDGED"], "FAILED",
+        ),
+        "invalid-plan-recovery": (
+            3,
+            [
+                "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
+                "PYTHON_FINAL", "CORE_CALLBACK_ACKNOWLEDGED",
+            ],
+            "COMPLETED",
+        ),
+    }
+    expected_calls, expected_events, expected_status = expected[scenario]
+    if (len(provider.decisions) != expected_calls
+            or [item["event"] for item in callback.events] != expected_events):
         raise Q1CBindingError(
-            "Python/Core investigation did not complete PLAN/ACTION/FINAL: "
+            f"Python/Core {scenario} lifecycle had unexpected provider/callback transitions: "
             f"providerCalls={len(provider.decisions)}, events="
             f"{json.dumps(callback.events, sort_keys=True)}"
+        )
+    result = callback.events[-2]["result"]
+    if result.get("status") != expected_status:
+        raise Q1CBindingError(
+            f"Python generated {result.get('status')} callback for {scenario}, expected {expected_status}"
+        )
+    acknowledgement = callback.events[-1]["acknowledgement"]
+    if not acknowledgement.get("acknowledged") or acknowledgement.get("taskStatus") != expected_status:
+        raise Q1CBindingError(f"Core did not accept {scenario} callback: {acknowledgement}")
+    expected_output_tokens = {
+        "nominal": 300,
+        "invalid-plan-failure": 1_894,
+        "invalid-plan-recovery": 1_794,
+    }[scenario]
+    if result.get("investigationProviderOutputTokens") != expected_output_tokens:
+        raise Q1CBindingError(
+            f"Python callback reported unexpected output usage for {scenario}: "
+            f"{result.get('investigationProviderOutputTokens')}"
         )
     artifact = {
         "status": Q1_C_STATUS,
         "observationId": "Q1-C-DEVLOG-ENGINEERING-ANALYST-r1",
+        "scenario": scenario,
         "taskId": str(submission.ai_task_id),
         "correlationId": str(submission.correlation_id),
         "runtimePython": "StoryContextAnalysisGenerationService._process_investigation",
@@ -270,6 +386,10 @@ async def run_binding(
         "decisions": provider.decisions,
         "events": callback.events,
         "providerCalls": len(provider.decisions),
+        "providerOutputTokens": expected_output_tokens,
+        "callbackStatus": result.get("status"),
+        "pythonCallback": result,
+        "callbackAcknowledgement": acknowledgement,
         "externalProviderCalls": 0,
         "externalNetworkCalls": 0,
         "localCoreTransport": "HTTP_LOOPBACK_HMAC",
@@ -286,8 +406,16 @@ def main() -> None:
     parser.add_argument("--secret", required=True)
     parser.add_argument("--external-job-id", type=UUID, required=True)
     parser.add_argument("--artifact", type=Path, required=True)
+    parser.add_argument(
+        "--scenario",
+        choices=("nominal", "invalid-plan-failure", "invalid-plan-recovery"),
+        default="nominal",
+    )
     args = parser.parse_args()
-    asyncio.run(run_binding(args.prompt_file, args.core_url, args.secret, args.external_job_id, args.artifact))
+    asyncio.run(run_binding(
+        args.prompt_file, args.core_url, args.secret, args.external_job_id,
+        args.artifact, args.scenario
+    ))
 
 
 if __name__ == "__main__":

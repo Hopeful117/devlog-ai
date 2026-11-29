@@ -8,6 +8,7 @@ import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiInteractionTraceRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
+import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
 import com.hopeful117.devlogai.ai.task.repository.AiTaskRepository;
 import com.hopeful117.devlogai.aicredentialbinding.entity.AiCredentialBinding;
 import com.hopeful117.devlogai.aicredentialbinding.service.AiEngineBindingClient;
@@ -428,6 +429,133 @@ class StoryContextCoreIntegrationTest {
     }
 
     @Test
+    void invalidPlanRetryFailureCallbackIsAcceptedPersistedAndReadBackThroughCore(
+            @TempDir Path workspace) throws Exception {
+        Assumptions.assumeTrue(Boolean.getBoolean("q1.core.fullPython"));
+        assertPythonLifecycleCallback(
+                workspace, "invalid-plan-failure", AiTaskStatus.FAILED, 2, 0, 1_894, false);
+    }
+
+    @Test
+    void invalidPlanRecoveryExecutesCoreEvidenceAndPersistsGroundedFinalCallback(
+            @TempDir Path workspace) throws Exception {
+        Assumptions.assumeTrue(Boolean.getBoolean("q1.core.fullPython"));
+        assertPythonLifecycleCallback(
+                workspace, "invalid-plan-recovery", AiTaskStatus.COMPLETED, 3, 1, 1_794, true);
+    }
+
+    private void assertPythonLifecycleCallback(
+            Path workspace, String scenario, AiTaskStatus expectedStatus,
+            int expectedProviderCalls, int expectedActions, int expectedOutputTokens,
+            boolean expectGroundedResult) throws Exception {
+        Fixture fixture = fixture(workspace, true);
+        UUID taskId = useCase.execute(
+                fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
+                List.of("docs/q1.md"),
+                q1EvaluationGuidance(investigationGuidance("docs", 4, 8_000)),
+                "q1-c-" + scenario, fixture.principal, PROVIDER);
+        AiTask submitted = aiTaskRepository.findById(taskId).orElseThrow();
+        String submittedSnapshotJson = objectMapper.writeValueAsString(submitted.getContextSnapshot());
+        String submittedContextDigest = submitted.getContextDigest();
+        String submittedProjectionDigest = submitted.getProjectionDigest();
+        String submittedSubmissionDigest = submitted.getSubmissionDigest();
+        String submittedReferenceMappingJson = objectMapper.writeValueAsString(
+                submitted.getAiReferenceMappingSnapshot());
+        String submittedSelectedKnowledgeJson = objectMapper.writeValueAsString(
+                submitted.getSelectedKnowledgeSnapshot());
+        Map<?, ?> submittedInvestigation = (Map<?, ?>) submitted.getContextSnapshot().get("investigation");
+        Map<?, ?> testBudget = (Map<?, ?>) submittedInvestigation.get("budget");
+        assertThat(testBudget.get("maximumProviderOutputTokens"))
+                .as("test-only Core lifecycle output ceiling").isEqualTo(8_000);
+
+        Map<String, Object> pythonArtifact = runPythonInvestigation(submitted, workspace, scenario);
+        assertThat(pythonArtifact)
+                .containsEntry("scenario", scenario)
+                .containsEntry("callbackStatus", expectedStatus.name())
+                .containsEntry("providerCalls", expectedProviderCalls)
+                .containsEntry("providerOutputTokens", expectedOutputTokens)
+                .containsEntry("externalProviderCalls", 0)
+                .containsEntry("externalNetworkCalls", 0);
+        Map<?, ?> acknowledgement = (Map<?, ?>) pythonArtifact.get("callbackAcknowledgement");
+        assertThat(acknowledgement.get("acknowledged")).isEqualTo(true);
+        assertThat(acknowledgement.get("taskStatus")).isEqualTo(expectedStatus.name());
+
+        Map<?, ?> callback = (Map<?, ?>) pythonArtifact.get("pythonCallback");
+        assertThat(callback.get("status")).isEqualTo(expectedStatus.name());
+        assertThat(callback.get("investigationProviderGenerationCount")).isEqualTo(expectedProviderCalls);
+        assertThat(callback.get("investigationProviderOutputTokens")).isEqualTo(expectedOutputTokens);
+        List<?> interactionTraces = (List<?>) callback.get("interactionTraces");
+        assertThat(interactionTraces).hasSize(expectedProviderCalls);
+        List<Integer> generatedTokens = interactionTraces.stream()
+                .map(trace -> ((Number) ((Map<?, ?>) trace).get("outputTokens")).intValue()).toList();
+        assertThat(generatedTokens).containsExactlyElementsOf(scenario.equals("invalid-plan-failure")
+                ? List.of(1_194, 700) : List.of(1_194, 300, 300));
+        List<String> eventNames = ((List<?>) pythonArtifact.get("events")).stream()
+                .map(event -> String.valueOf(((Map<?, ?>) event).get("event"))).toList();
+        assertThat(eventNames).contains("CORE_CALLBACK_ACKNOWLEDGED");
+
+        AiTask persisted = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(persisted.getStatus()).isEqualTo(expectedStatus);
+        assertThat(objectMapper.writeValueAsString(persisted.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
+        assertThat(persisted.getContextDigest()).isEqualTo(submittedContextDigest);
+        assertThat(persisted.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+        assertThat(persisted.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
+        assertThat(objectMapper.writeValueAsString(persisted.getAiReferenceMappingSnapshot()))
+                .isEqualTo(submittedReferenceMappingJson);
+        assertThat(objectMapper.writeValueAsString(persisted.getSelectedKnowledgeSnapshot()))
+                .isEqualTo(submittedSelectedKnowledgeJson);
+        assertQ1Accounting(persisted, expectedActions);
+        Map<?, ?> persistedAccounting = (Map<?, ?>) persisted.getInvestigationState()
+                .get("q1EvaluationAccounting");
+        assertThat(persistedAccounting.get("providerCalls")).isEqualTo(expectedProviderCalls);
+        assertThat(persistedAccounting.get("providerOutputTokens")).isEqualTo(expectedOutputTokens);
+        assertThat(persistedAccounting.get("providerExecutionMode")).isEqualTo("IN_PROCESS_TEST_DOUBLE");
+        assertThat(persisted.getInvestigationState().get("stopReason"))
+                .isEqualTo(expectGroundedResult ? "SUFFICIENT_EVIDENCE" : "VALIDATION_FAILED");
+        List<?> persistedActions = (List<?>) persisted.getInvestigationState().get("actions");
+        assertThat(persistedActions == null ? List.of() : persistedActions).hasSize(expectedActions);
+
+        AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
+                fixture.principal.principalId(), fixture.principal.kind(),
+                fixture.principal.authenticationSource(), fixture.principal.technicalActorId(),
+                fixture.principal.delegationGrantId(), fixture.principal.delegatedProjectId(),
+                "MCP_STORY_AGENT_READ_RESULT");
+        Map<?, ?> readBack = traceReader.readInvestigationTrace(tracePrincipal, taskId);
+        assertThat(readBack.get("aiTaskId")).isEqualTo(taskId);
+        assertThat(((Map<?, ?>) readBack.get("usage")).get("providerOutputTokens"))
+                .isEqualTo(expectedOutputTokens);
+        Map<?, ?> readAccounting = (Map<?, ?>) readBack.get("evaluationAccounting");
+        assertThat(readAccounting.get("providerCalls")).isEqualTo(expectedProviderCalls);
+        assertThat(readAccounting.get("providerOutputTokens")).isEqualTo(expectedOutputTokens);
+        assertThat((List<?>) readBack.get("coreActions")).hasSize(expectedActions);
+        if (expectGroundedResult) {
+            assertThat(readBack.get("traceStatus")).isEqualTo("COMPLETE");
+            List<String> persistedEventTypes = ((List<?>) readBack.get("protocolEvents")).stream()
+                    .map(event -> String.valueOf(((Map<?, ?>) event).get("eventType"))).toList();
+            assertThat(persistedEventTypes).containsExactly("PLAN", "ACTION_DISPATCHED", "FINAL");
+            Map<?, ?> pythonActionEvent = (Map<?, ?>) ((List<?>) pythonArtifact.get("events")).get(1);
+            Map<?, ?> actionResponse = (Map<?, ?>) pythonActionEvent.get("result");
+            Map<?, ?> coreResult = (Map<?, ?>) actionResponse.get("result");
+            List<?> evidence = (List<?>) coreResult.get("evidence");
+            assertThat(evidence).isNotEmpty();
+            String dynamicReference = String.valueOf(((Map<?, ?>) evidence.getFirst()).get("reference"));
+            assertThat(dynamicReference).matches("story:[0-9a-f-]{36}");
+            StoryContextAnalysis analysis = storyContextAnalysisRepository.findAll().stream()
+                    .filter(value -> value.getAiTask().getId().equals(taskId))
+                    .findFirst().orElseThrow();
+            String persistedAnalysis = objectMapper.writeValueAsString(analysis.getAnalysisSnapshot());
+            assertThat(persistedAnalysis).contains(dynamicReference);
+        } else {
+            assertThat(readBack.get("traceStatus")).isEqualTo("NO_INVESTIGATION");
+            assertThat((List<?>) readBack.get("protocolEvents")).isEmpty();
+            assertThat((List<?>) readBack.get("coreActions")).isEmpty();
+            assertThat(storyContextAnalysisRepository.findAll().stream()
+                    .noneMatch(value -> value.getAiTask().getId().equals(taskId))).isTrue();
+        }
+    }
+
+    @Test
     void dynamicallyReadRangeIsPersistedGroundedByCallbackAndTaskScoped(
             @TempDir Path workspace) throws Exception {
         String path = "docs/q1.md";
@@ -703,6 +831,11 @@ class StoryContextCoreIntegrationTest {
     }
 
     private Map<String, Object> runPythonInvestigation(AiTask task, Path workspace) throws Exception {
+        return runPythonInvestigation(task, workspace, "nominal");
+    }
+
+    private Map<String, Object> runPythonInvestigation(
+            AiTask task, Path workspace, String scenario) throws Exception {
         Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         if (!Files.isDirectory(root.resolve("ai-engine"))) root = root.getParent();
         if (root == null || !Files.isDirectory(root.resolve("ai-engine"))) {
@@ -718,6 +851,7 @@ class StoryContextCoreIntegrationTest {
                 "--core-url", "http://127.0.0.1:" + localServerPort,
                 "--secret", "q1-test-secret",
                 "--external-job-id", Q1_EXTERNAL_JOB_ID.toString(),
+                "--scenario", scenario,
                 "--artifact", pythonArtifact.toString())
                 .directory(root.toFile())
                 .redirectErrorStream(true);
@@ -740,8 +874,20 @@ class StoryContextCoreIntegrationTest {
                 Files.readString(pythonArtifact), Map.class);
         assertThat(artifact).containsEntry("status", "Q1_C_FULL_INVESTIGATION_INTEGRATION_PASS");
         assertThat(artifact).containsEntry("taskId", task.getId().toString());
-        assertThat((List<?>) artifact.get("decisions")).hasSize(3);
-        assertThat((List<?>) artifact.get("events")).hasSize(6);
+        assertThat(artifact).containsEntry("scenario", scenario);
+        int expectedProviderCalls = switch (scenario) {
+            case "invalid-plan-failure" -> 2;
+            case "invalid-plan-recovery", "nominal" -> 3;
+            default -> throw new IllegalArgumentException("Unsupported Q1-C lifecycle scenario");
+        };
+        int expectedEventCount = switch (scenario) {
+            case "invalid-plan-failure" -> 2;
+            case "invalid-plan-recovery" -> 4;
+            case "nominal" -> 6;
+            default -> throw new IllegalArgumentException("Unsupported Q1-C lifecycle scenario");
+        };
+        assertThat((List<?>) artifact.get("decisions")).hasSize(expectedProviderCalls);
+        assertThat((List<?>) artifact.get("events")).hasSize(expectedEventCount);
         assertThat(artifact).containsEntry("externalProviderCalls", 0);
         assertThat(artifact).containsEntry("externalNetworkCalls", 0);
         String outputPath = System.getProperty("q1.core.output");
@@ -859,11 +1005,17 @@ class StoryContextCoreIntegrationTest {
     }
 
     private Map<String, Object> investigationGuidance(String allowedPathPrefix) {
+        return investigationGuidance(allowedPathPrefix, 2, 1_000);
+    }
+
+    private Map<String, Object> investigationGuidance(
+            String allowedPathPrefix, int maximumSteps, int maximumProviderOutputTokens) {
         return new LinkedHashMap<>(Map.of("investigation", Map.of("enabled", true,
                 "allowedPathPrefixes", List.of(allowedPathPrefix), "budget", Map.of(
-                        "maximumSteps", 2, "maximumRetrievalCalls", 2, "maximumEvidenceItems", 10,
+                        "maximumSteps", maximumSteps, "maximumRetrievalCalls", 2, "maximumEvidenceItems", 10,
                         "maximumBytes", 20_000, "maximumTokens", 5_000,
-                        "maximumElapsedMillis", 30_000, "maximumProviderOutputTokens", 1_000))));
+                        "maximumElapsedMillis", 30_000,
+                        "maximumProviderOutputTokens", maximumProviderOutputTokens))));
     }
 
     private Map<String, Object> q1EvaluationGuidance(Map<String, Object> base) {
