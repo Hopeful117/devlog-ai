@@ -9,6 +9,8 @@ class Settings:
     llm_provider: str = "mock"
     llm_model: str = "gpt-5.6-luna"
     llm_api_key: str | None = None
+    embedding_provider: str | None = None
+    embedding_api_key: str | None = None
     anthropic_workspace_id: str | None = None
     anthropic_user_credentials: bool = False
     llm_timeout_seconds: float = 90.0
@@ -55,6 +57,13 @@ class Settings:
     def from_environment(cls) -> "Settings":
         llm_provider = os.getenv("LLM_PROVIDER", "mock").lower()
         llm_api_key = os.getenv("LLM_API_KEY") or None
+        embedding_provider_value = os.getenv("EMBEDDING_PROVIDER")
+        embedding_provider = (
+            embedding_provider_value.strip().lower() or None
+            if embedding_provider_value is not None
+            else None
+        )
+        embedding_api_key = os.getenv("EMBEDDING_API_KEY") or None
         if llm_provider == "gemini":
             llm_api_key = (
                 os.getenv("GEMINI_API_KEY")
@@ -70,6 +79,8 @@ class Settings:
             llm_provider=llm_provider,
             llm_model=os.getenv("LLM_MODEL", "gpt-5.6-luna"),
             llm_api_key=llm_api_key,
+            embedding_provider=embedding_provider,
+            embedding_api_key=embedding_api_key,
             anthropic_workspace_id=os.getenv("ANTHROPIC_WORKSPACE_ID") or None,
             anthropic_user_credentials=os.getenv("ANTHROPIC_USER_CREDENTIALS", "false").lower() == "true",
             llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "90")),
@@ -169,6 +180,14 @@ class Settings:
                 raise ValueError("AI_ENGINE_CORS_ORIGINS must contain absolute HTTP(S) origins")
         if self.llm_provider not in {"mock", "openai", "openai_chatgpt", "gemini", "anthropic", "openrouter"}:
             raise ValueError("LLM_PROVIDER must be 'mock', 'openai', 'openai_chatgpt', 'gemini', 'anthropic', or 'openrouter'")
+        if self.embedding_provider is not None and self.embedding_provider != "openai":
+            raise ValueError("EMBEDDING_PROVIDER must be 'openai' when configured")
+        if self.embedding_provider is None and self.embedding_api_key is not None:
+            raise ValueError("EMBEDDING_PROVIDER is required when EMBEDDING_API_KEY is configured")
+        if self.embedding_provider == "openai" and not (
+            self.embedding_api_key and self.embedding_api_key.strip()
+        ):
+            raise ValueError("EMBEDDING_API_KEY is required when EMBEDDING_PROVIDER=openai")
         if self.llm_provider in {"openai", "gemini", "openrouter"} and not self.llm_api_key:
             raise ValueError(f"LLM_API_KEY is required when LLM_PROVIDER={self.llm_provider}")
         if self.llm_provider == "anthropic" and not self.llm_api_key and not self.anthropic_user_credentials:
