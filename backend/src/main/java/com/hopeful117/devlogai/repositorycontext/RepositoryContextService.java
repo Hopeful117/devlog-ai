@@ -69,4 +69,15 @@ public interface RepositoryContextService {
     ) {
         return build(context, intent, guidance, validatedInsights, additionalCandidates, revisionScope);
     }
+
+    RepositoryContext buildQueryUnderstanding(
+            AnalysisContext originalContext,
+            IntentDefinition originalIntent,
+            UserGuidance originalGuidance,
+            AnalysisContext enrichedContext,
+            IntentDefinition enrichedIntent,
+            UserGuidance enrichedGuidance,
+            List<Insight> validatedInsights,
+            RepositoryRevisionScope revisionScope
+    );
 }

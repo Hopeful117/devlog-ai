@@ -12,6 +12,9 @@ import com.hopeful117.devlogai.aicredentialbinding.model.AiCredentialAssociation
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
 import com.hopeful117.devlogai.authorization.ProjectRole;
+import com.hopeful117.devlogai.project.entity.Project;
+import com.hopeful117.devlogai.queryunderstanding.entity.QueryUnderstandingExecution;
+import com.hopeful117.devlogai.queryunderstanding.repository.QueryUnderstandingExecutionRepository;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,6 +39,7 @@ public class AiCredentialBindingServiceImpl implements AiCredentialBindingServic
     private final AiTaskRepository aiTaskRepository;
     private final CoreProjectAuthorizationService authorizationService;
     private final Clock clock;
+    private final QueryUnderstandingExecutionRepository queryUnderstandingRepository;
 
     @Value("${ai-credential-binding.ttl:PT15M}")
     private Duration bindingTtl;
@@ -47,13 +51,13 @@ public class AiCredentialBindingServiceImpl implements AiCredentialBindingServic
         requirePrincipal(principal);
         requireValue(provider, "provider");
         provider = AiProviderIdentity.engineProvider(provider);
+        if (bindingTtl == null || bindingTtl.isZero() || bindingTtl.isNegative()) {
+            throw new IllegalStateException("AI credential binding TTL must be positive");
+        }
         requireValue(credentialHandle, "credentialHandle");
         AiTask task = taskRepository(taskId);
         if (task.getStatus() != com.hopeful117.devlogai.ai.task.entity.AiTaskStatus.CREATED) {
             throw new IllegalStateException("AI credential binding must be issued before task submission");
-        }
-        if (bindingTtl == null || bindingTtl.isZero() || bindingTtl.isNegative()) {
-            throw new IllegalStateException("AI credential binding TTL must be positive");
         }
         authorize(principal, task);
         Instant issuedAt = clock.instant();
@@ -85,6 +89,41 @@ public class AiCredentialBindingServiceImpl implements AiCredentialBindingServic
         }
         verifyAssociation(association);
         return issue(principal, taskId, provider, association.getCredentialHandle());
+    }
+
+    @Override
+    @Transactional
+    public AiCredentialBinding issueAuxiliary(AuthenticatedPrincipal principal, UUID executionId,
+                                               Project project, String provider) {
+        requirePrincipal(principal);
+        requireValue(provider, "provider");
+        provider = AiProviderIdentity.engineProvider(provider);
+        if (bindingTtl == null || bindingTtl.isZero() || bindingTtl.isNegative()) {
+            throw new IllegalStateException("AI credential binding TTL must be positive");
+        }
+        QueryUnderstandingExecution execution = queryUnderstandingRepository.findById(executionId)
+                .orElseThrow(() -> new EntityNotFoundException("Query Understanding execution", executionId));
+        if (!execution.getProject().getId().equals(project.getId())
+                || !authorizationService.isAuthorized(principal, project, "MCP_STORY_AGENT_EXECUTE")) {
+            throw new EntityNotFoundException("AI credential binding", executionId);
+        }
+        AiCredentialAssociation association = associationRepository
+                .findByPrincipalIdAndProviderForUpdate(principal.principalId(), provider)
+                .orElseThrow(() -> new EntityNotFoundException("AI credential association", principal.principalId()));
+        if (association.getState() != AiCredentialAssociationState.PLAN_USAGE_AUTHORIZED) {
+            throw new EntityNotFoundException("AI credential association", principal.principalId());
+        }
+        verifyAssociation(association);
+        Instant issuedAt = clock.instant();
+        return bindingRepository.save(AiCredentialBinding.builder()
+                .queryUnderstandingExecution(execution)
+                .project(project)
+                .principalId(principal.principalId())
+                .provider(provider)
+                .credentialHandle(association.getCredentialHandle())
+                .issuedAt(issuedAt)
+                .expiresAt(issuedAt.plus(bindingTtl))
+                .build());
     }
 
     @Override

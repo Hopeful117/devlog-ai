@@ -155,6 +155,29 @@ class RepositoryContextAdapterTest {
     }
 
     @Test
+    void queryUnderstandingUsesOriginalAndEnrichedGuidanceWithoutChangingBoundedMaterialization() {
+        UUID projectId = UUID.randomUUID();
+        RepositoryContext expected = mock(RepositoryContext.class);
+        when(insightRepository.findByProjectIdAndStatusInOrderByCreatedAtDescIdDesc(
+                projectId, List.of(InsightStatus.ACTIVE))).thenReturn(List.of());
+        when(repositoryContextService.buildQueryUnderstanding(
+                any(), any(), any(), any(), any(), any(), anyList(), isNull()))
+                .thenReturn(expected);
+
+        RepositoryContext result = adapter.buildRepositoryContext(
+                projectId, "Prepare the story", snapshot(projectId),
+                List.of("README.md"), null, "Where is authorization enforced?",
+                List.of("credential binding", "authorization boundary"));
+
+        assertEquals(expected, result);
+        ArgumentCaptor<UserGuidance> guidance = ArgumentCaptor.forClass(UserGuidance.class);
+        verify(repositoryContextService).buildQueryUnderstanding(
+                any(), any(), guidance.capture(), any(), any(), any(), anyList(), isNull());
+        assertEquals("Prepare the story Where is authorization enforced? README.md",
+                guidance.getValue().focus());
+    }
+
+    @Test
     void shouldBuildRepositoryContextWithNullDescription() {
         UUID projectId = UUID.randomUUID();
         RepositoryContext expected = mock(RepositoryContext.class);

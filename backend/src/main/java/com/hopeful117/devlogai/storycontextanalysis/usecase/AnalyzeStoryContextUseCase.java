@@ -89,6 +89,18 @@ public class AnalyzeStoryContextUseCase {
         return preparationService.prepare(projectSlug, storyId, intent, files, question);
     }
 
+    public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
+                                        List<String> files, String question, List<String> queryTerms) {
+        return preparationService.prepare(projectSlug, storyId, intent, files, question, queryTerms);
+    }
+
+    public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
+                                        List<String> files, String question, String revision,
+                                        List<String> queryTerms) {
+        return preparationService.prepare(
+                projectSlug, storyId, intent, files, question, revision, queryTerms);
+    }
+
     /** Story 0242: prepare an execution pinned to an exact source revision. */
     public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
                                         List<String> files, String question, String revision) {

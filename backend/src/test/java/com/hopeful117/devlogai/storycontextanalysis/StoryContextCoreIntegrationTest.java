@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.ai.engine.dto.PromptExecutionMetadata;
 import com.hopeful117.devlogai.ai.engine.dto.PromptRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiInteractionTraceRequest;
+import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingResponse;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
@@ -46,6 +47,10 @@ import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationA
 import com.hopeful117.devlogai.storycontextanalysis.policy.StoryContextCompletionPolicy;
 import com.hopeful117.devlogai.storycontextanalysis.policy.StoryContextCompletionPolicyResolver;
 import com.hopeful117.devlogai.storycontextanalysis.usecase.AnalyzeStoryContextUseCase;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentRequest;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentService;
+import com.hopeful117.devlogai.queryunderstanding.repository.QueryUnderstandingExecutionRepository;
+import com.hopeful117.devlogai.queryunderstanding.service.QueryUnderstandingExecutionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Assumptions;
@@ -57,9 +62,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -110,6 +117,9 @@ class StoryContextCoreIntegrationTest {
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("pgvector/pgvector:pg17");
 
     @Autowired private AnalyzeStoryContextUseCase useCase;
+    @Autowired private DevLogStoryAgentService storyAgentService;
+    @Autowired private QueryUnderstandingExecutionService queryUnderstanding;
+    @Autowired private QueryUnderstandingExecutionRepository queryUnderstandingRepository;
     @Autowired private com.hopeful117.devlogai.storycontextanalysis.usecase.StoryContextInvestigationActionService actionService;
     @Autowired private ProjectRepository projectRepository;
     @Autowired private ProjectMembershipRepository membershipRepository;
@@ -133,6 +143,44 @@ class StoryContextCoreIntegrationTest {
     void resetCapture() {
         aiEngineClient.lastRequest = null;
         aiEngineClient.submitCount = 0;
+    }
+
+    @Test
+    @Transactional
+    void queryUnderstandingProviderAndFinalTaskAreReplayedExactlyOnce(@TempDir Path workspace) throws Exception {
+        Fixture fixture = fixture(workspace, false);
+        ReflectionTestUtils.setField(queryUnderstanding, "enabled", true);
+        UUID auxiliaryBindingId = UUID.randomUUID();
+        when(taskAuthorizationService.authorizeAuxiliaryAndIssue(any(), any(), any())).thenReturn(
+                new AiTaskExecutionAuthorizationService.AuthorizedExecution(
+                        AiCredentialBinding.builder().id(auxiliaryBindingId).build(),
+                        PROVIDER, MODEL, Map.of("maxOutputTokens", 256)));
+        aiEngineClient.queryUnderstandingResponse = new QueryUnderstandingResponse(
+                "Where is the authorization boundary enforced?",
+                List.of("credential binding", "Core authorization"));
+
+        DevLogStoryAgentRequest request = new DevLogStoryAgentRequest(
+                fixture.projectSlug, fixture.story.getId(),
+                "engineering-story-context-analysis",
+                "Where is the authorization boundary enforced?",
+                List.of("docs/q1.md"), Map.of(), "query-understanding-replay", null);
+
+        var first = storyAgentService.execute(request, fixture.principal);
+        var replay = storyAgentService.execute(request, fixture.principal);
+
+        assertThat(first.aiTaskId()).isEqualTo(replay.aiTaskId());
+        assertThat(aiEngineClient.queryUnderstandingCount).isEqualTo(1);
+        assertThat(aiEngineClient.submitCount).isEqualTo(1);
+        assertThat(queryUnderstandingRepository.findAll().stream()
+                .filter(value -> value.getOriginalQuestion().contains("authorization boundary"))
+                .count()).isEqualTo(1);
+        assertThat(aiTaskRepository.findAll().stream()
+                .filter(value -> {
+                    Object scope = value.getContextSnapshot().get("scope");
+                    return scope instanceof Map<?, ?> map
+                            && fixture.projectSlug.equals(map.get("projectSlug"));
+                })
+                .count()).isEqualTo(1);
     }
 
     @Test
@@ -1275,6 +1323,15 @@ class StoryContextCoreIntegrationTest {
     static class CapturingAiEngineClient implements AIEngineClient {
         private PromptRequest lastRequest;
         private int submitCount;
+        private int queryUnderstandingCount;
+        private QueryUnderstandingResponse queryUnderstandingResponse;
+
+        @Override
+        public QueryUnderstandingResponse understandQuery(
+                com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingRequest request) {
+            queryUnderstandingCount++;
+            return queryUnderstandingResponse;
+        }
 
         @Override
         public AiTaskSubmissionResponse submit(PromptRequest request) {

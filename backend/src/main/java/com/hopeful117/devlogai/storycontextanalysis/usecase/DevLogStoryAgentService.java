@@ -5,11 +5,14 @@ import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
 import com.hopeful117.devlogai.ai.task.service.AiTaskService;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAnalysisQueryService;
-import lombok.RequiredArgsConstructor;
+import com.hopeful117.devlogai.queryunderstanding.service.QueryUnderstandingExecutionService;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.StoryContextDigestService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -17,7 +20,6 @@ import java.util.Map;
  * Context construction and AI submission remain owned by the existing use case.
  */
 @Service
-@RequiredArgsConstructor
 public class DevLogStoryAgentService implements DevLogStoryAgent {
 
     private static final String STORY_CONTEXT_ANALYSIS_INTENT = "engineering-story-context-analysis";
@@ -26,6 +28,32 @@ public class DevLogStoryAgentService implements DevLogStoryAgent {
     private final AiTaskService aiTaskService;
     private final StoryContextAnalysisQueryService analysisQueryService;
     private final ObjectMapper objectMapper;
+    private final QueryUnderstandingExecutionService queryUnderstanding;
+    private final StoryContextDigestService digestService;
+
+    @Autowired
+    public DevLogStoryAgentService(
+            AnalyzeStoryContextUseCase analyzeStoryContextUseCase,
+            AiTaskService aiTaskService,
+            StoryContextAnalysisQueryService analysisQueryService,
+            ObjectMapper objectMapper,
+            QueryUnderstandingExecutionService queryUnderstanding,
+            StoryContextDigestService digestService) {
+        this.analyzeStoryContextUseCase = analyzeStoryContextUseCase;
+        this.aiTaskService = aiTaskService;
+        this.analysisQueryService = analysisQueryService;
+        this.objectMapper = objectMapper;
+        this.queryUnderstanding = queryUnderstanding;
+        this.digestService = digestService;
+    }
+
+    public DevLogStoryAgentService(
+            AnalyzeStoryContextUseCase analyzeStoryContextUseCase,
+            AiTaskService aiTaskService,
+            StoryContextAnalysisQueryService analysisQueryService,
+            ObjectMapper objectMapper) {
+        this(analyzeStoryContextUseCase, aiTaskService, analysisQueryService, objectMapper, null, null);
+    }
 
     @Override
     public DevLogStoryAgentExecution execute(DevLogStoryAgentRequest request) {
@@ -54,6 +82,57 @@ public class DevLogStoryAgentService implements DevLogStoryAgent {
                         request.files(),
                         request.question(),
                         request.revision());
+        if (queryUnderstanding != null && digestService != null) {
+            String questionDigest = digestService.sha256(request.question());
+            String requestDigest = digestService.sha256(digestService.canonicalJson(Map.of(
+                    "projectSlug", request.projectSlug(),
+                    "storyId", request.storyId() == null ? "" : request.storyId().toString(),
+                    "intent", request.intent(),
+                    "files", request.files(),
+                    "question", request.question())));
+            String idempotencyHash = request.idempotencyKey() == null
+                    ? null : digestService.sha256(request.idempotencyKey());
+            String scopeHash = request.idempotencyKey() == null ? null
+                    : digestService.sha256(digestService.canonicalJson(Map.of(
+                    "operation", "query-understanding",
+                    "projectSlug", request.projectSlug(),
+                    "principalId", principal.principalId())));
+            var queryOutcome = queryUnderstanding.execute(
+                    prepared.project(), prepared.story(),
+                    prepared.canonicalContext().repositoryContext() == null
+                            || prepared.canonicalContext().repositoryContext().revisionScope() == null
+                            ? null
+                            : prepared.canonicalContext().repositoryContext().revisionScope().sourceId(),
+                    StoryContextAgentProjectionV1.canonicalRevision(prepared.canonicalContext()),
+                    prepared.canonicalContext().repositoryContext() == null
+                            || prepared.canonicalContext().repositoryContext().revisionScope() == null
+                            ? "CORE_CANONICAL_CONTEXT"
+                            : prepared.canonicalContext().repositoryContext().revisionScope().revisionSource(),
+                    request.question(), questionDigest, requestDigest,
+                    idempotencyHash, scopeHash, principal);
+            if (queryOutcome.enriched()) {
+                Object rawConcepts = queryOutcome.result().get("concepts");
+                if (rawConcepts instanceof List<?> values) {
+                    List<String> concepts = values.stream().filter(String.class::isInstance)
+                            .map(String.class::cast).toList();
+                    Object reformulation = queryOutcome.result().get("reformulation");
+                    if (reformulation instanceof String value && !value.isBlank()) {
+                        concepts = java.util.stream.Stream.concat(
+                                        java.util.stream.Stream.of(value), concepts.stream())
+                                .distinct().toList();
+                    }
+                    prepared = request.revision() == null
+                            ? analyzeStoryContextUseCase.prepare(
+                            request.projectSlug(), request.storyId(),
+                            STORY_CONTEXT_ANALYSIS_INTENT, request.files(),
+                            request.question(), concepts)
+                            : analyzeStoryContextUseCase.prepare(
+                            request.projectSlug(), request.storyId(),
+                            STORY_CONTEXT_ANALYSIS_INTENT, request.files(),
+                            request.question(), request.revision(), concepts);
+                }
+            }
+        }
         var taskId = analyzeStoryContextUseCase.executePrepared(
                 prepared,
                 guidance,

@@ -6,6 +6,8 @@ import com.hopeful117.devlogai.ai.engine.dto.AiTaskSubmissionResponse;
 import com.hopeful117.devlogai.ai.engine.exception.AIEngineCommunicationException;
 import com.hopeful117.devlogai.ai.engine.dto.DeliverableGenerationRequest;
 import com.hopeful117.devlogai.ai.engine.dto.DeliverableGenerationResponse;
+import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingRequest;
+import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -83,6 +85,26 @@ public class RestAIEngineClient implements AIEngineClient {
             throw exception;
         } catch (RestClientException exception) {
             throw new AIEngineCommunicationException("AI Engine deliverable generation failed", exception);
+        }
+    }
+
+    @Override
+    public QueryUnderstandingResponse understandQuery(QueryUnderstandingRequest request) {
+        try {
+            QueryUnderstandingResponse response = restClient.post()
+                    .uri("/api/v1/query-understanding")
+                    .header(HEADER_NAME, request.executionId().toString())
+                    .body(request)
+                    .retrieve()
+                    .body(QueryUnderstandingResponse.class);
+            if (response == null) {
+                throw new AIEngineCommunicationException("AI Engine returned an empty query understanding response");
+            }
+            return response;
+        } catch (AIEngineCommunicationException exception) {
+            throw exception;
+        } catch (RestClientException exception) {
+            throw new AIEngineCommunicationException("AI Engine query understanding failed", exception);
         }
     }
 

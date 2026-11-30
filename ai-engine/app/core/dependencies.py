@@ -17,6 +17,7 @@ from app.services.insight_generation_service import InsightGenerationService
 from app.services.task_processing_service import AiTaskProcessingService
 from app.services.deliverable_generation_service import DeliverableGenerationService
 from app.services.story_context_analysis_generation_service import StoryContextAnalysisGenerationService
+from app.services.query_understanding_service import QueryUnderstandingService
 from app.prompts.engineering_event import EngineeringEventPromptBuilder
 from app.prompts.decision import EngineeringDecisionPromptBuilder
 from app.services.engineering_event_generation_service import EngineeringEventGenerationService
@@ -181,4 +182,12 @@ def get_deliverable_generation_service() -> DeliverableGenerationService:
     return DeliverableGenerationService(
         provider=build_llm_provider(settings),
         prompt_builder=DeliverablePromptBuilder(),
+    )
+
+
+@lru_cache
+def get_query_understanding_service() -> QueryUnderstandingService:
+    return QueryUnderstandingService(
+        provider=build_llm_provider(get_settings()),
+        binding_registry=get_binding_registry(),
     )

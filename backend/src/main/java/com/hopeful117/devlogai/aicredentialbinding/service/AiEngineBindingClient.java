@@ -39,7 +39,9 @@ public class AiEngineBindingClient {
         }
         Map<String, Object> payload = Map.of(
                 "bindingId", binding.getId(),
-                "taskId", binding.getAiTask().getId(),
+                "taskId", binding.getAiTask() != null
+                        ? binding.getAiTask().getId()
+                        : binding.getQueryUnderstandingExecution().getId(),
                 "provider", binding.getProvider(),
                 "credentialHandle", binding.getCredentialHandle(),
                 "expiresAt", binding.getExpiresAt().toString());

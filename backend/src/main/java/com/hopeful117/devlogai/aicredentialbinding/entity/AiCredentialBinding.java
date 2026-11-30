@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.aicredentialbinding.entity;
 
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import com.hopeful117.devlogai.project.entity.Project;
+import com.hopeful117.devlogai.queryunderstanding.entity.QueryUnderstandingExecution;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -27,8 +28,12 @@ public class AiCredentialBinding {
     private UUID id;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "ai_task_id", nullable = false, updatable = false)
+    @JoinColumn(name = "ai_task_id", updatable = false)
     private AiTask aiTask;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "query_understanding_execution_id", updatable = false)
+    private QueryUnderstandingExecution queryUnderstandingExecution;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "project_id", nullable = false, updatable = false)

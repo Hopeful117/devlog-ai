@@ -33,8 +33,49 @@ public class StoryContextPreparationService {
     }
 
     public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
-                                        List<String> files, String question) {
-        return prepare(projectSlug, storyId, intent, files, question, null);
+                                         List<String> files, String question) {
+        return prepare(projectSlug, storyId, intent, files, question, (String) null);
+    }
+
+    public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
+                                        List<String> files, String question, List<String> queryTerms) {
+        return prepare(projectSlug, storyId, intent, files, question, null, queryTerms);
+    }
+
+    public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
+                                        List<String> files, String question, String revision,
+                                        List<String> queryTerms) {
+        Project project = projectRepository.findBySlug(projectSlug)
+                .orElseThrow(() -> new EntityNotFoundException("Project", projectSlug));
+        EngineeringStory story = storyId == null ? null : storyRepository.findById(storyId)
+                .orElseThrow(() -> new EntityNotFoundException("EngineeringStory", storyId));
+        if (story != null && !story.getProject().getId().equals(project.getId())) {
+            throw new IllegalArgumentException("Story does not belong to project");
+        }
+        List<String> requestedFiles = files == null ? List.of() : List.copyOf(files);
+        String pinnedRevision = revision == null || revision.isBlank() ? null : revision.strip();
+        CanonicalEngineeringContext canonical = pinnedRevision != null
+                ? engineeringContextFacade.getCanonicalEngineeringContext(
+                projectSlug, intent, requestedFiles, storyId, question, pinnedRevision, queryTerms)
+                : question == null
+                ? engineeringContextFacade.getCanonicalEngineeringContext(
+                        projectSlug, intent, requestedFiles, storyId)
+                : engineeringContextFacade.getCanonicalEngineeringContext(
+                        projectSlug, intent, requestedFiles, storyId, question, queryTerms);
+        if (canonical == null) {
+            throw new IllegalStateException("Canonical EngineeringContext is required for Story Context Analysis");
+        }
+        var projection = StoryContextAgentProjectionV1.build(
+                canonical, projectSlug, storyId, intent, requestedFiles, story, question, objectMapper);
+        if (metrics != null) {
+            metrics.increment("sca_projection_construction_total");
+            if (Boolean.TRUE.equals(((java.util.Map<?, ?>) projection.get("accounting")).get("truncated"))) {
+                metrics.increment("sca_budget_truncated_total");
+            }
+        }
+        return new PreparedStoryContext(
+                projectSlug, storyId, intent, requestedFiles, project, story, canonical, projection,
+                (String) projection.get("projectionDigest"), question, pinnedRevision);
     }
 
     /** Story 0242: a non-blank revision pins the canonical context to that exact commit. */
