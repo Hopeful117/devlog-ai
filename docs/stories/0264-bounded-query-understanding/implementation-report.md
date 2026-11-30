@@ -65,6 +65,6 @@ are not attributable to this Story.
 - No push, merge, deployment, shared-workspace mutation, or functional
   acceptance was performed.
 - A dedicated local commit is authorized by the human owner; commit identity
-  and resulting hash are to be recorded after creation.
+  is `668bd09f` (`feat(retrieval): add bounded query understanding`).
 - Readiness: `READY_FOR_HUMAN_REVIEW`, with the timeout-boundary limitation
   above explicitly unresolved.
