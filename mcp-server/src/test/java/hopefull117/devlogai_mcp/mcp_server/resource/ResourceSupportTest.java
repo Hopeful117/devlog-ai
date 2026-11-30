@@ -166,6 +166,21 @@ class ResourceSupportTest {
     }
 
     @Test
+    void mapsMissingOrForbiddenStoryContextResultToNonDisclosingNotFound() {
+        ResourceSupport support = new ResourceSupport(projectContextClient, resourceClient, objectMapper);
+        for (HttpStatus status : List.of(HttpStatus.NOT_FOUND, HttpStatus.FORBIDDEN)) {
+            var failure = HttpClientErrorException.create(status, status.getReasonPhrase(),
+                    org.springframework.http.HttpHeaders.EMPTY, new byte[0], null);
+            assertThatThrownBy(() -> support.getAuthorizedStoryContextResult(() -> {
+                throw failure;
+            }, "Story Context result not found"))
+                    .isInstanceOf(McpError.class)
+                    .satisfies(exception -> assertThat(((McpError) exception).getJsonRpcError().message())
+                            .isEqualTo("Story Context result not found"));
+        }
+    }
+
+    @Test
     void mapsAuthorizedFollowUpUnauthorizedAsCoreAuthentication() {
         ResourceSupport support = new ResourceSupport(projectContextClient, resourceClient, objectMapper);
 

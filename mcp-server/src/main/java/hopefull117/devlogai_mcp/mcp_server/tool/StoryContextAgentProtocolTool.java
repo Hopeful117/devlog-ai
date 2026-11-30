@@ -105,6 +105,25 @@ public class StoryContextAgentProtocolTool {
                 "Story Context snapshot '%s' not found".formatted(aiTaskId));
     }
 
+    public String getResult(
+            @McpArg(description = "AI task UUID", required = true) UUID aiTaskId) {
+        return getResult(aiTaskId, null);
+    }
+
+    @McpTool(name = "story_context_agent_get_result_authenticated",
+            description = "Read the complete persisted Story Context Agent result for an authorized AI task")
+    public String getResult(
+            @McpArg(description = "AI task UUID", required = true) UUID aiTaskId,
+            McpSyncRequestContext requestContext) {
+        var principal = principalProvider.currentPrincipal(requestContext)
+                .orElseThrow(() -> ResourceSupport.unauthenticated("Authentication is required"));
+        requireBearer(principal);
+        return resourceSupport.getAuthorizedStoryContextResult(
+                () -> write(client.getStoryContextAgentResultAuthenticated(
+                        aiTaskId, principal.bearerToken(), principal.delegationToken())),
+                "Story Context result '%s' not found".formatted(aiTaskId));
+    }
+
     @McpTool(name = "story_context_agent_get_investigation_trace_authenticated",
             description = "Read the bounded Core and AI Engine event trace for an authorized Story Context investigation")
     public String getInvestigationTrace(
