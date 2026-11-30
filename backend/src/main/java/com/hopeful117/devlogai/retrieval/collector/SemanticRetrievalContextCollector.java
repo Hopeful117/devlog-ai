@@ -10,11 +10,13 @@ import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,9 +32,13 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     private final EmbeddingClientProperties embeddingClientProperties;
     private final RetrievalDocumentRepository retrievalDocumentRepository;
     private final EvidenceFactory evidenceFactory;
+    private final RetrievalAdrIndexCoverageRepository adrCoverageRepository;
 
     @Value("${devlog.retrieval.semantic.enabled:false}")
     private boolean enabled;
+
+    @Value("${devlog.retrieval.adr-semantic.enabled:false}")
+    private boolean adrSemanticEnabled;
 
     @Value("${devlog.retrieval.semantic.max-results:10}")
     private int maxResults;
@@ -40,15 +46,27 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     @Value("${devlog.retrieval.semantic.max-distance:0.4}")
     private float maxDistance;
 
+    @Autowired
+    public SemanticRetrievalContextCollector(
+            EmbeddingClient embeddingClient,
+            EmbeddingClientProperties embeddingClientProperties,
+            RetrievalDocumentRepository retrievalDocumentRepository,
+            EvidenceFactory evidenceFactory,
+            RetrievalAdrIndexCoverageRepository adrCoverageRepository) {
+        this.embeddingClient = embeddingClient;
+        this.embeddingClientProperties = embeddingClientProperties;
+        this.retrievalDocumentRepository = retrievalDocumentRepository;
+        this.evidenceFactory = evidenceFactory;
+        this.adrCoverageRepository = adrCoverageRepository;
+    }
+
     public SemanticRetrievalContextCollector(
             EmbeddingClient embeddingClient,
             EmbeddingClientProperties embeddingClientProperties,
             RetrievalDocumentRepository retrievalDocumentRepository,
             EvidenceFactory evidenceFactory) {
-        this.embeddingClient = embeddingClient;
-        this.embeddingClientProperties = embeddingClientProperties;
-        this.retrievalDocumentRepository = retrievalDocumentRepository;
-        this.evidenceFactory = evidenceFactory;
+        this(embeddingClient, embeddingClientProperties, retrievalDocumentRepository,
+                evidenceFactory, null);
     }
 
     @Override
@@ -122,6 +140,69 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         return List.copyOf(results);
     }
 
+    /**
+     * Candidate-only ADR channel. Indexed text is never exposed as evidence;
+     * the document collector resolves and securely reads the pinned body.
+     */
+    public List<AdrCandidate> discoverAdrCandidates(ContextRequest request) {
+        if (!adrSemanticEnabled || request.question() == null || request.question().isBlank()
+                || request.revisionScope() == null || adrCoverageRepository == null) {
+            return List.of();
+        }
+        var scope = request.revisionScope();
+        var coverage = adrCoverageRepository.findByProjectIdAndSourceRepositoryId(
+                scope.projectId(), scope.sourceId()).orElse(null);
+        String model = embeddingClientProperties.defaultModel();
+        if (coverage == null
+                || !"COMPLETE".equals(coverage.getStatus())
+                || !scope.resolvedRevision().equalsIgnoreCase(coverage.getTargetRevision())
+                || !model.equals(coverage.getEmbeddingModel())) {
+            return List.of();
+        }
+
+        final float[] vector;
+        try {
+            var response = embeddingClient.embed(List.of(request.question()), model);
+            if (response.isEmpty() || response.get().embeddings().size() != 1
+                    || response.get().dimensions() != 1536
+                    || response.get().embeddings().getFirst().length != 1536
+                    || !model.equals(response.get().model())) {
+                log.warn("[{}] ADR query embedding unavailable or incompatible for project {}",
+                        collectorId(), scope.projectId());
+                return List.of();
+            }
+            vector = response.get().embeddings().getFirst();
+        } catch (Exception failure) {
+            log.warn("[{}] ADR query embedding failed for project {}: {}",
+                    collectorId(), scope.projectId(), failure.getMessage());
+            return List.of();
+        }
+
+        try {
+            return retrievalDocumentRepository.findAdrCandidates(
+                            scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
+                            coverage.getGenerationId(), model, toVectorLiteral(vector),
+                            maxResults, maxDistance)
+                    .stream()
+                    .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
+                    .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance()))
+                    .toList();
+        } catch (Exception failure) {
+            log.warn("[{}] ADR vector query failed for project {}: {}",
+                    collectorId(), scope.projectId(), failure.getMessage());
+            return List.of();
+        }
+    }
+
+    private static String toVectorLiteral(float[] vector) {
+        StringBuilder result = new StringBuilder("[");
+        for (int index = 0; index < vector.length; index++) {
+            if (index > 0) result.append(',');
+            result.append(vector[index]);
+        }
+        return result.append(']').toString();
+    }
+
     private String buildQueryText(ContextRequest request) {
         StringBuilder sb = new StringBuilder();
         String objective = request.intent().objective();
@@ -163,4 +244,6 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     private EvidenceFactory.ContextRequestMetadata metadata() {
         return new EvidenceFactory.ContextRequestMetadata(collectorId(), collectorVersion(), "SEMANTIC_RETRIEVAL");
     }
+
+    public record AdrCandidate(UUID sourceId, String path, double distance) {}
 }

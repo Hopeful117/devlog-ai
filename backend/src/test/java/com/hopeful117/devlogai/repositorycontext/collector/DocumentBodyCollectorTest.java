@@ -21,11 +21,14 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.intelligence.ContextPlan;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
 import com.hopeful117.devlogai.retrieval.event.AdrDocumentProcessedEvent;
 import com.hopeful117.devlogai.retrieval.listener.RetrievalIndexingEventListener;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingServiceImpl;
+import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
@@ -149,19 +152,6 @@ class DocumentBodyCollectorTest {
                         List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 950)),
                         true, null, true, 2));
 
-        EmbeddingClient embeddingClient = org.mockito.Mockito.mock(EmbeddingClient.class);
-        RetrievalDocumentRepository retrievalDocumentRepository =
-                org.mockito.Mockito.mock(RetrievalDocumentRepository.class);
-        RetrievalIndexingEventListener listener = new RetrievalIndexingEventListener(
-                org.mockito.Mockito.mock(RetrievalIndexingQueueRepository.class),
-                new RetrievalDocumentIndexingServiceImpl(
-                        retrievalDocumentRepository, embeddingClient,
-                        new EmbeddingClientProperties(Duration.ofSeconds(1), "test-model")));
-        lenient().doAnswer(invocation -> {
-            listener.onAdrDocumentProcessed(invocation.getArgument(0));
-            return null;
-        }).when(eventPublisher).publishEvent(any(Object.class));
-
         ContextRequest request = new ContextRequest(
                 createAnalysisContext(List.of()), createIntent(), null, List.of(),
                 new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
@@ -171,8 +161,7 @@ class DocumentBodyCollectorTest {
         List<RepositoryEvidence> result = collector.collect(request);
 
         assertEquals(List.of(adrPath(67)), paths(result));
-        verify(eventPublisher, never()).publishEvent(any(AdrDocumentProcessedEvent.class));
-        verifyNoInteractions(embeddingClient, retrievalDocumentRepository);
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test
@@ -200,7 +189,51 @@ class DocumentBodyCollectorTest {
                 .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(67)))
                 .count());
         assertEquals("RELATION,QUESTION", adr.extractionMetadata().get("discoveryModes"));
-        verify(eventPublisher, times(1)).publishEvent(any(AdrDocumentProcessedEvent.class));
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void fusesLexicalAndSemanticAdrRanksBeforeApplyingFiveDocumentCap() {
+        prepareWorkspace(null);
+        List<AdrDocumentDiscoveryIndex.Hit> lexicalHits = java.util.stream.IntStream.rangeClosed(1, 6)
+                .mapToObj(number -> new AdrDocumentDiscoveryIndex.Hit(
+                        adrPath(number), String.format("%03d", number), 1000 - number))
+                .toList();
+        Map<String, String> documents = new java.util.HashMap<>();
+        lexicalHits.forEach(hit -> documents.put(hit.path(), acceptedAdr(Integer.parseInt(hit.adrNumber()))));
+        stubDocuments(documents, Set.of(), references(Set.of("1", "2", "3", "4", "5", "6"), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("Which ADR answers this?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        lexicalHits, true, null, true, 6));
+
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        String semanticWinnerPath = adrPath(6);
+        UUID semanticWinnerId = AdrRepositoryDocumentInventory.canonicalSourceId(
+                PROJECT_ID, SOURCE_ID, semanticWinnerPath);
+        when(semanticCollector.discoverAdrCandidates(any()))
+                .thenReturn(List.of(new SemanticRetrievalContextCollector.AdrCandidate(
+                        semanticWinnerId, semanticWinnerPath, 0.01)));
+        collector = new DocumentBodyCollector(
+                contentReader, sourceRepository, workspaceManager, storyRepository,
+                referenceExtractor, new AdrStatusParser(), budgetPolicy,
+                priorityComparator, new EvidenceFactory(), adrDiscoveryIndex,
+                semanticCollector, new RetrievalFusionService(1.0, 1.0));
+
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of()), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "Which ADR answers this?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+
+        assertEquals(5, result.size());
+        assertTrue(paths(result).contains(semanticWinnerPath));
+        assertTrue(result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(semanticWinnerPath))
+                .findFirst().orElseThrow().extractionMetadata().containsKey("adrHybridRrfScore"));
     }
 
     @Test
@@ -215,7 +248,7 @@ class DocumentBodyCollectorTest {
 
         assertEquals(List.of(STORY_PATH, adrPath(67)), paths(result));
         verify(priorityComparator, atLeastOnce()).compare(any(), any());
-        verify(eventPublisher).publishEvent(any(AdrDocumentProcessedEvent.class));
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test

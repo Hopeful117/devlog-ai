@@ -15,6 +15,12 @@ public interface IndexableDocument {
 
     UUID sourceId();
 
+    /** Repository identity for repository-backed documents; null for domain entities. */
+    default UUID sourceRepositoryId() { return null; }
+
+    /** Coverage generation for independently indexed repository documents. */
+    default UUID generationId() { return null; }
+
     /** Nullable; e.g. Git SHA for ADR documents, null for Insights. */
     String sourceRevision();
 

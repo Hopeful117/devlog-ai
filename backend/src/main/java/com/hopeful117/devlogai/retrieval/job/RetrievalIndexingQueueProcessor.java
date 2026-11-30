@@ -8,6 +8,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
+import java.time.Instant;
+import java.time.Duration;
 
 @Component
 @RequiredArgsConstructor
@@ -17,8 +19,11 @@ public class RetrievalIndexingQueueProcessor {
     private final RetrievalIndexingQueueRepository queueRepository;
     private final RetrievalIndexingQueueProcessorDelegate delegate;
 
-    @Scheduled(fixedDelayString = "${devlog.retrieval.queue.process-delay-ms:30000}")
+    @Scheduled(
+            initialDelayString = "${devlog.retrieval.queue.initial-delay-ms:30000}",
+            fixedDelayString = "${devlog.retrieval.queue.process-delay-ms:30000}")
     public void process() {
+        queueRepository.releaseExpiredClaims(Instant.now().minus(Duration.ofMinutes(5)));
         List<RetrievalIndexingQueueEntry> pending =
                 queueRepository.findTop10ByStatusOrderByQueuedAtAsc("PENDING");
         if (pending.isEmpty()) {

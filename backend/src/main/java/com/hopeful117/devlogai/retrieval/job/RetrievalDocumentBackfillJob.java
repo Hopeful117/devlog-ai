@@ -83,6 +83,7 @@ public class RetrievalDocumentBackfillJob {
                         case INDEXED -> indexed++;
                         case SKIPPED -> skipped++;
                         case EMBEDDING_FAILED -> failed++;
+                        case STALE -> failed++;
                     }
                 } catch (Exception e) {
                     log.warn("Failed to index document sourceType={} projectId={}", doc.sourceType(), projectId, e);

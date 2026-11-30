@@ -53,10 +53,12 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
         TermModel guidanceTerms = termModel(guidanceQuery, evidence,
                 request.contextPlan().precisionPolicy().maximumCommonTermPercentage());
         List<RepositoryEvidence> semanticCandidates = evidence.stream()
-                .filter(e -> "SEMANTIC_RETRIEVAL".equals(e.provenance().sourceType()))
+                .filter(e -> "SEMANTIC_RETRIEVAL".equals(e.provenance().sourceType())
+                        && !hasAdrHybridScore(e))
                 .toList();
         List<RepositoryEvidence> lexicalRanked = evidence.stream()
-                .filter(e -> !"SEMANTIC_RETRIEVAL".equals(e.provenance().sourceType()))
+                .filter(e -> !"SEMANTIC_RETRIEVAL".equals(e.provenance().sourceType())
+                        && !hasAdrHybridScore(e))
                 .sorted(Comparator.comparingInt(
                         (RepositoryEvidence e) -> semanticTerms.score(e)).reversed())
                 .toList();
@@ -116,6 +118,15 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
             TermModel terms,
             Map<String, Integer> compositeScores
     ) {
+        String adrHybridScore = evidence.extractionMetadata() == null
+                ? null : evidence.extractionMetadata().get("adrHybridRrfScore");
+        if (adrHybridScore != null) {
+            try {
+                return Math.max(0, Math.min(100, Integer.parseInt(adrHybridScore)));
+            } catch (NumberFormatException ignored) {
+                // Fall through to the existing deterministic term model.
+            }
+        }
         int score = compositeScores.getOrDefault(evidence.reference(), terms.score(evidence));
         if (evidence.layer() == RepositoryContextLayer.CURRENT_ANALYSIS && score < 90)
             score = 90;
@@ -132,6 +143,11 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
             }
         }
         return score;
+    }
+
+    private boolean hasAdrHybridScore(RepositoryEvidence evidence) {
+        return evidence.extractionMetadata() != null
+                && evidence.extractionMetadata().containsKey("adrHybridRrfScore");
     }
 
     private int architecturalRelevance(RepositoryEvidence evidence) {
