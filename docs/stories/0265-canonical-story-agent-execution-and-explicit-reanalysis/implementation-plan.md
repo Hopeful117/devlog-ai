@@ -572,3 +572,39 @@ ADR-067 D5 is preserved. The Story is implemented and technically accepted,
 but deployment, the single authorized functional observation, and human
 operational acceptance remain pending. The Agent Response Reliability Epic and
 Story 0264 remain open.
+
+### Maven packaging correction — 2026-12-01
+
+The MCP test module's `DevLogStoryAgentCoreHttpIntegrationTest` imports Backend
+classes from its test-scoped `devlog-ai-backend` dependency. The default Spring
+Boot repackage goal previously replaced the Backend's main Maven artifact with
+an executable archive, placing those classes under `BOOT-INF/classes` and
+making them unavailable to the MCP test compiler.
+
+The Backend now keeps its standard JAR as the main Maven artifact and attaches
+the executable Spring Boot archive with the `exec` classifier. The Backend
+Dockerfile consumes that explicit executable artifact. This preserves the
+existing runtime contract while making the standard reactor artifact
+class-loadable by MCP tests.
+
+Validation from a clean Maven reactor build using an isolated Maven repository:
+
+- `./backend/mvnw -B -Dmaven.repo.local=<isolated-repository> -pl
+  backend,mcp-server -am clean package -DskipTests` succeeded. Backend and MCP
+  production sources and all Backend/MCP test sources compiled; test execution
+  was skipped only for this packaging command.
+- The MCP-focused run selected
+  `DevLogStoryAgentCoreHttpIntegrationTest`, `DevLogStoryAgentToolTest`,
+  `StoryContextAgentProtocolToolTest`, and `StoryContextAnalysisToolTest`:
+  **35 tests passed, 0 failed, 0 errors, 0 skipped**. The real MCP-to-Core
+  integration test used isolated PostgreSQL and simulated provider clients.
+  Its assertions verified 1 auxiliary / 1 final generation after first
+  operation plus replay, 2 / 2 after an identical-content distinct operation
+  plus replay, and no additional consumption for conflict or interrupted
+  replay.
+- The standard Backend JAR contains Backend classes at their normal classpath
+  paths; the attached `-exec.jar` contains the Spring Boot launcher and classes
+  under `BOOT-INF/classes`.
+- `docker build --check -f backend/Dockerfile .` passed without warnings, and
+  its explicit `*-exec.jar` copy pattern matches exactly one produced artifact.
+- The deployed Backend and database were not rebuilt, restarted, or migrated.
