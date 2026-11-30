@@ -9,6 +9,7 @@ import com.hopeful117.devlogai.ai.engine.dto.AiInteractionTraceRequest;
 import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingResponse;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
+import com.hopeful117.devlogai.ai.task.entity.AiTaskType;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
 import com.hopeful117.devlogai.ai.task.repository.AiTaskRepository;
 import com.hopeful117.devlogai.aicredentialbinding.entity.AiCredentialBinding;
@@ -19,6 +20,7 @@ import com.hopeful117.devlogai.analysis.entity.Analysis;
 import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
 import com.hopeful117.devlogai.analysis.entity.AnalysisType;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.authorization.ProjectMembership;
 import com.hopeful117.devlogai.authorization.ProjectMembershipRepository;
@@ -62,11 +64,13 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.http.MediaType;
+import org.springframework.web.client.RestClient;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -137,16 +141,18 @@ class StoryContextCoreIntegrationTest {
     @Autowired private WorkspaceManager workspaceManager;
     @Autowired private AiTaskExecutionAuthorizationService taskAuthorizationService;
     @Autowired private ObjectMapper objectMapper;
+    @Autowired private JdbcTemplate jdbc;
     @LocalServerPort private int localServerPort;
 
     @BeforeEach
     void resetCapture() {
         aiEngineClient.lastRequest = null;
         aiEngineClient.submitCount = 0;
+        aiEngineClient.queryUnderstandingCount = 0;
+        aiEngineClient.externalCallInsideTransaction = false;
     }
 
     @Test
-    @Transactional
     void queryUnderstandingProviderAndFinalTaskAreReplayedExactlyOnce(@TempDir Path workspace) throws Exception {
         Fixture fixture = fixture(workspace, false);
         ReflectionTestUtils.setField(queryUnderstanding, "enabled", true);
@@ -171,8 +177,10 @@ class StoryContextCoreIntegrationTest {
         assertThat(first.aiTaskId()).isEqualTo(replay.aiTaskId());
         assertThat(aiEngineClient.queryUnderstandingCount).isEqualTo(1);
         assertThat(aiEngineClient.submitCount).isEqualTo(1);
+        assertThat(aiEngineClient.externalCallInsideTransaction).isFalse();
         assertThat(queryUnderstandingRepository.findAll().stream()
-                .filter(value -> value.getOriginalQuestion().contains("authorization boundary"))
+                .filter(value -> fixture.projectId.equals(value.getProject().getId())
+                        && value.getOriginalQuestion().contains("authorization boundary"))
                 .count()).isEqualTo(1);
         assertThat(aiTaskRepository.findAll().stream()
                 .filter(value -> {
@@ -181,6 +189,178 @@ class StoryContextCoreIntegrationTest {
                             && fixture.projectSlug.equals(map.get("projectSlug"));
                 })
                 .count()).isEqualTo(1);
+    }
+
+    @Test
+    void identicalContentUnderDistinctOperationKeysCreatesIndependentAuxiliaryAndFinalTasks(
+            @TempDir Path workspace) throws Exception {
+        Fixture fixture = fixture(workspace, false);
+        ReflectionTestUtils.setField(queryUnderstanding, "enabled", true);
+        UUID auxiliaryBindingId = UUID.randomUUID();
+        when(taskAuthorizationService.authorizeAuxiliaryAndIssue(any(), any(), any())).thenReturn(
+                new AiTaskExecutionAuthorizationService.AuthorizedExecution(
+                        AiCredentialBinding.builder().id(auxiliaryBindingId).build(),
+                        PROVIDER, MODEL, Map.of("maxOutputTokens", 256)));
+        aiEngineClient.queryUnderstandingResponse = new QueryUnderstandingResponse(
+                "Where is the authorization boundary enforced?",
+                List.of("credential binding", "Core authorization"));
+        String question = "Where is the authorization boundary enforced?";
+        DevLogStoryAgentRequest firstOperation = new DevLogStoryAgentRequest(
+                fixture.projectSlug, fixture.story.getId(),
+                "engineering-story-context-analysis", question,
+                List.of("docs/q1.md"), Map.of(), "independent-operation-one", null);
+        DevLogStoryAgentRequest secondOperation = new DevLogStoryAgentRequest(
+                fixture.projectSlug, fixture.story.getId(),
+                "engineering-story-context-analysis", question,
+                List.of("docs/q1.md"), Map.of(), "independent-operation-two", null);
+
+        var first = storyAgentService.execute(firstOperation, fixture.principal);
+        var firstReplay = storyAgentService.execute(firstOperation, fixture.principal);
+        var second = storyAgentService.execute(secondOperation, fixture.principal);
+        var secondReplay = storyAgentService.execute(secondOperation, fixture.principal);
+
+        assertThat(first.aiTaskId()).isEqualTo(firstReplay.aiTaskId());
+        assertThat(second.aiTaskId()).isEqualTo(secondReplay.aiTaskId());
+        assertThat(second.aiTaskId()).isNotEqualTo(first.aiTaskId());
+        assertThat(aiEngineClient.queryUnderstandingCount).isEqualTo(2);
+        assertThat(aiEngineClient.submitCount).isEqualTo(2);
+        assertThat(aiEngineClient.externalCallInsideTransaction).isFalse();
+        assertThat(queryUnderstandingRepository.findAll().stream()
+                .filter(value -> fixture.projectId.equals(value.getProject().getId())
+                        && value.getOriginalQuestion().equals(question))
+                .count()).isEqualTo(2);
+        assertThat(aiTaskRepository.findAll().stream()
+                .filter(value -> value.getTaskType() == AiTaskType.STORY_CONTEXT_ANALYSIS
+                        && value.getUserGuidanceSnapshot() != null
+                        && value.getContextSnapshot().get("scope") instanceof Map<?, ?> scope
+                        && fixture.projectSlug.equals(scope.get("projectSlug"))
+                        && question.equals(value.getUserGuidanceSnapshot().get("focus")))
+                .count()).isEqualTo(2);
+    }
+
+    @Test
+    void canonicalRestEndpointReplaysAndSeparatesIdenticalOperationsOverHttp(
+            @TempDir Path workspace) throws Exception {
+        Fixture fixture = fixture(workspace, false);
+        ReflectionTestUtils.setField(queryUnderstanding, "enabled", false);
+        RestClient rest = RestClient.builder()
+                .baseUrl("http://localhost:" + localServerPort)
+                .build();
+        String path = "/api/v1/story-context-agent/projects/" + fixture.projectSlug
+                + "/tasks?storyId=" + fixture.story.getId();
+
+        Map<?, ?> first = submitRest(rest, path, fixture.projectId, "rest-operation-one");
+        Map<?, ?> replay = submitRest(rest, path, fixture.projectId, "rest-operation-one");
+        Map<?, ?> second = submitRest(rest, path, fixture.projectId, "rest-operation-two");
+        Map<?, ?> secondReplay = submitRest(rest, path, fixture.projectId, "rest-operation-two");
+
+        assertThat(first.get("aiTaskId")).isEqualTo(replay.get("aiTaskId"));
+        assertThat(second.get("aiTaskId")).isEqualTo(secondReplay.get("aiTaskId"));
+        assertThat(second.get("aiTaskId")).isNotEqualTo(first.get("aiTaskId"));
+        assertThat(first.get("operationId")).isNotEqualTo(second.get("operationId"));
+        assertThat(aiEngineClient.queryUnderstandingCount).isZero();
+        assertThat(aiEngineClient.submitCount).isEqualTo(2);
+        assertThat(aiTaskRepository.findAll().stream()
+                .filter(task -> task.getTaskType() == AiTaskType.STORY_CONTEXT_ANALYSIS
+                        && task.getContextSnapshot() != null
+                        && task.getContextSnapshot().get("scope") instanceof Map<?, ?> scope
+                        && fixture.projectSlug.equals(scope.get("projectSlug")))
+                .count()).isEqualTo(2);
+    }
+
+    @Test
+    void canonicalRestEndpointRejectsIncompatibleReplayWithoutAnotherProviderConsumption(
+            @TempDir Path workspace) throws Exception {
+        Fixture fixture = fixture(workspace, false);
+        ReflectionTestUtils.setField(queryUnderstanding, "enabled", false);
+        RestClient rest = RestClient.builder().baseUrl("http://localhost:" + localServerPort).build();
+        String path = "/api/v1/story-context-agent/projects/" + fixture.projectSlug
+                + "/tasks?storyId=" + fixture.story.getId();
+        Map<?, ?> first = submitRest(rest, path, fixture.projectId, "rest-conflicting-key");
+        Map<String, Object> incompatible = new LinkedHashMap<>();
+        incompatible.put("intent", "engineering-story-context-analysis");
+        incompatible.put("files", List.of("docs/q1.md"));
+        incompatible.put("guidance", Map.of("focus", "A different request must conflict"));
+
+        assertThatThrownBy(() -> rest.post().uri(path)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", "rest-conflicting-key")
+                .header("X-Test-Project-Id", fixture.projectId.toString())
+                .body(incompatible)
+                .retrieve().body(Map.class))
+                .isInstanceOf(org.springframework.web.client.HttpClientErrorException.Conflict.class);
+
+        Map<?, ?> replay = submitRest(rest, path, fixture.projectId, "rest-conflicting-key");
+        assertThat(replay.get("operationId")).isEqualTo(first.get("operationId"));
+        assertThat(replay.get("aiTaskId")).isEqualTo(first.get("aiTaskId"));
+        assertThat(aiEngineClient.queryUnderstandingCount).isZero();
+        assertThat(aiEngineClient.submitCount).isEqualTo(1);
+    }
+
+    @Test
+    void restReplayOfUnknownRemoteOutcomeRequiresExactConfirmationAndDoesNotRedispatch(
+            @TempDir Path workspace) throws Exception {
+        Fixture fixture = fixture(workspace, false);
+        ReflectionTestUtils.setField(queryUnderstanding, "enabled", false);
+        RestClient rest = RestClient.builder()
+                .baseUrl("http://localhost:" + localServerPort)
+                .build();
+        String path = "/api/v1/story-context-agent/projects/" + fixture.projectSlug
+                + "/tasks?storyId=" + fixture.story.getId();
+
+        Map<?, ?> first = submitRest(rest, path, fixture.projectId, "rest-ambiguous-operation", null);
+        UUID ambiguousOperationId = UUID.fromString(first.get("operationId").toString());
+        jdbc.update("""
+                update story_context_operations
+                set status = 'REMOTE_OUTCOME_UNKNOWN', dispatch_state = 'UNKNOWN',
+                    terminal_reason = 'TEST_REMOTE_OUTCOME_UNKNOWN',
+                    lease_owner_id = null, lease_expires_at = null,
+                    fencing_token = fencing_token + 1
+                where operation_id = ?
+                """, ambiguousOperationId);
+
+        Map<?, ?> replay = submitRest(rest, path, fixture.projectId, "rest-ambiguous-operation", null);
+        Map<?, ?> requiresConfirmation = submitRest(
+                rest, path, fixture.projectId, "rest-confirmed-operation", null);
+        UUID confirmationOperationId = UUID.fromString(
+                requiresConfirmation.get("operationId").toString());
+        Map<?, ?> confirmed = submitRest(rest, path, fixture.projectId,
+                "rest-confirmed-operation", ambiguousOperationId);
+        Map<?, ?> confirmedReplay = submitRest(rest, path, fixture.projectId,
+                "rest-confirmed-operation", ambiguousOperationId);
+
+        assertThat(replay.get("operationStatus")).isEqualTo("REMOTE_OUTCOME_UNKNOWN");
+        assertThat(replay.get("aiTaskId")).isEqualTo(first.get("aiTaskId"));
+        assertThat(requiresConfirmation.get("confirmationRequired")).isEqualTo(true);
+        assertThat(requiresConfirmation.get("aiTaskId")).isNull();
+        assertThat(confirmationOperationId).isEqualTo(ambiguousOperationId);
+        assertThat(confirmed.get("confirmationRequired")).isEqualTo(false);
+        assertThat(confirmed.get("aiTaskId")).isNotNull().isNotEqualTo(first.get("aiTaskId"));
+        assertThat(confirmedReplay.get("aiTaskId")).isEqualTo(confirmed.get("aiTaskId"));
+        assertThat(aiEngineClient.queryUnderstandingCount).isZero();
+        assertThat(aiEngineClient.submitCount).isEqualTo(2);
+    }
+
+    private Map<?, ?> submitRest(RestClient rest, String path, UUID projectId, String idempotencyKey) {
+        return submitRest(rest, path, projectId, idempotencyKey, null);
+    }
+
+    private Map<?, ?> submitRest(
+            RestClient rest, String path, UUID projectId, String idempotencyKey,
+            UUID confirmedAmbiguousOperationId) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("intent", "engineering-story-context-analysis");
+        body.put("files", List.of("docs/q1.md"));
+        body.put("guidance", Map.of("focus", "Where is the authorization boundary enforced?"));
+        if (confirmedAmbiguousOperationId != null) {
+            body.put("confirmedAmbiguousOperationId", confirmedAmbiguousOperationId);
+        }
+        return rest.post().uri(path)
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", idempotencyKey)
+                .header("X-Test-Project-Id", projectId.toString())
+                .body(body)
+                .retrieve().body(Map.class);
     }
 
     @Test
@@ -1310,13 +1490,27 @@ class StoryContextCoreIntegrationTest {
         SecurityFilterChain q1HttpSecurity(HttpSecurity http) throws Exception {
             return http
                     .csrf(csrf -> csrf.ignoringRequestMatchers(
+                            "/api/v1/story-context-agent/projects/*/tasks",
                             "/api/v1/story-context-agent/tasks/*/callback",
                             "/api/v1/story-context-agent/tasks/*/investigation/actions"))
                     .authorizeHttpRequests(auth -> auth
+                            .requestMatchers("/api/v1/story-context-agent/projects/*/tasks").permitAll()
                             .requestMatchers("/api/v1/story-context-agent/tasks/*/callback",
                                     "/api/v1/story-context-agent/tasks/*/investigation/actions").permitAll()
                             .anyRequest().authenticated())
                     .build();
+        }
+
+        @Bean
+        @Primary
+        AuthenticatedPrincipalResolver integrationPrincipalResolver() {
+            return request -> {
+                String projectId = request.getHeader("X-Test-Project-Id");
+                if (projectId == null || projectId.isBlank()) return Optional.empty();
+                return Optional.of(new AuthenticatedPrincipal(
+                        PRINCIPAL_ID, PrincipalKind.HUMAN, "integration-test",
+                        "q1-test-agent", "q1-test-grant", projectId, "MCP_STORY_AGENT_EXECUTE"));
+            };
         }
     }
 
@@ -1324,17 +1518,24 @@ class StoryContextCoreIntegrationTest {
         private PromptRequest lastRequest;
         private int submitCount;
         private int queryUnderstandingCount;
+        private boolean externalCallInsideTransaction;
         private QueryUnderstandingResponse queryUnderstandingResponse;
 
         @Override
         public QueryUnderstandingResponse understandQuery(
                 com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingRequest request) {
+            externalCallInsideTransaction |=
+                    org.springframework.transaction.support.TransactionSynchronizationManager
+                            .isActualTransactionActive();
             queryUnderstandingCount++;
             return queryUnderstandingResponse;
         }
 
         @Override
         public AiTaskSubmissionResponse submit(PromptRequest request) {
+            externalCallInsideTransaction |=
+                    org.springframework.transaction.support.TransactionSynchronizationManager
+                            .isActualTransactionActive();
             lastRequest = request;
             submitCount++;
             return new AiTaskSubmissionResponse(request.correlationId(), true,

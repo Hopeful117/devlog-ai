@@ -86,6 +86,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -191,7 +192,8 @@ class AnalyzeStoryContextUseCaseTest {
                 .build();
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent);
         when(engineeringContextFacade.getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of("src/main/java/Canonical.java"), storyId))
@@ -362,7 +364,8 @@ class AnalyzeStoryContextUseCaseTest {
                 List.of(new EvidenceRef(DOCUMENT_REFERENCE, "document://story-0119")));
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(engineeringContextFacade.getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId, "Which component owns polling?"))
                 .thenReturn(canonical);
@@ -400,7 +403,8 @@ class AnalyzeStoryContextUseCaseTest {
         IntentDefinition intent = intent();
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent);
         when(engineeringContextFacade.getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId)).thenReturn(null);
@@ -420,7 +424,8 @@ class AnalyzeStoryContextUseCaseTest {
         EngineeringStory story = story(storyId, project);
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         IllegalStateException error = assertThrows(
                 IllegalStateException.class,
@@ -446,7 +451,8 @@ class AnalyzeStoryContextUseCaseTest {
                 .build();
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -472,7 +478,7 @@ class AnalyzeStoryContextUseCaseTest {
     }
 
     @Test
-    void equivalentRequestWithNewIdempotencyKeyReusesSubmissionDigest() {
+    void identicalContentWithNewIdempotencyKeyStartsNewOperation() {
         UUID projectId = UUID.randomUUID();
         UUID storyId = UUID.randomUUID();
         UUID existingTaskId = UUID.randomUUID();
@@ -486,7 +492,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -494,19 +501,20 @@ class AnalyzeStoryContextUseCaseTest {
                 .thenReturn(Optional.empty());
         when(aiTaskRepository.findByIdempotencyKeyHashAndIdempotencyScopeHashIsNull(any()))
                 .thenReturn(Optional.empty());
-        when(aiTaskRepository.findBySubmissionDigest(any())).thenReturn(Optional.of(existing));
+        when(engineeringContextFacade.getCanonicalEngineeringContext(any(), any(), any(), any()))
+                .thenReturn(null);
 
-        UUID result = useCase.execute(PROJECT_SLUG, storyId, INTENT_ID, List.of(), null,
-                "new-runtime-key", principal, "chatgpt");
-
-        assertEquals(existingTaskId, result);
-        verify(engineeringContextFacade, never()).getCanonicalEngineeringContext(
-                any(), any(), any(), any());
+        assertThrows(IllegalStateException.class,
+                () -> useCase.execute(PROJECT_SLUG, storyId, INTENT_ID, List.of(), null,
+                        "new-runtime-key", principal, "chatgpt"));
+        verify(aiTaskRepository, never()).findBySubmissionDigest(any());
+        verify(engineeringContextFacade).getCanonicalEngineeringContext(
+                PROJECT_SLUG, INTENT_ID, List.of(), storyId);
         verify(analysisRepository, never()).save(any(Analysis.class));
     }
 
     @Test
-    void equivalentFailedTaskIsRetiredInsteadOfReusedUnderNewKey() {
+    void failedTaskWithIdenticalContentDoesNotAffectNewOperation() {
         UUID projectId = UUID.randomUUID();
         UUID storyId = UUID.randomUUID();
         Project project = project(projectId);
@@ -522,7 +530,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -530,7 +539,6 @@ class AnalyzeStoryContextUseCaseTest {
                 .thenReturn(Optional.empty());
         when(aiTaskRepository.findByIdempotencyKeyHashAndIdempotencyScopeHashIsNull(any()))
                 .thenReturn(Optional.empty());
-        when(aiTaskRepository.findBySubmissionDigest(any())).thenReturn(Optional.of(failed));
         when(engineeringContextFacade.getCanonicalEngineeringContext(any(), any(), any(), any()))
                 .thenReturn(null);
 
@@ -538,16 +546,16 @@ class AnalyzeStoryContextUseCaseTest {
         assertThrows(IllegalStateException.class,
                 () -> useCase.execute(PROJECT_SLUG, storyId, INTENT_ID, List.of(), null,
                         "new-runtime-key", principal, "chatgpt"));
-        verify(aiTaskRepository).save(failed);
-        assertNull(failed.getSubmissionDigest());
-        assertNull(failed.getIdempotencyKeyHash());
-        assertNull(failed.getIdempotencyScopeHash());
+        verify(aiTaskRepository, never()).findBySubmissionDigest(any());
+        assertEquals("same-request", failed.getSubmissionDigest());
+        assertEquals("old-key", failed.getIdempotencyKeyHash());
+        assertEquals("old-scope", failed.getIdempotencyScopeHash());
         verify(engineeringContextFacade).getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId);
     }
 
     @Test
-    void equivalentReservationWithExpiredBindingIsRetired() {
+    void expiredTaskWithIdenticalContentDoesNotAffectNewOperation() {
         UUID projectId = UUID.randomUUID();
         UUID storyId = UUID.randomUUID();
         UUID bindingId = UUID.randomUUID();
@@ -567,7 +575,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -575,16 +584,14 @@ class AnalyzeStoryContextUseCaseTest {
                 .thenReturn(Optional.empty());
         when(aiTaskRepository.findByIdempotencyKeyHashAndIdempotencyScopeHashIsNull(any()))
                 .thenReturn(Optional.empty());
-        when(aiTaskRepository.findBySubmissionDigest(any())).thenReturn(Optional.of(reservation));
-        when(credentialBindingRepository.findById(bindingId)).thenReturn(Optional.of(expired));
         when(engineeringContextFacade.getCanonicalEngineeringContext(any(), any(), any(), any()))
                 .thenReturn(null);
 
         assertThrows(IllegalStateException.class,
                 () -> useCase.reserveCredentialBinding(PROJECT_SLUG, storyId, INTENT_ID, List.of(),
                         Map.of(), "new-binding-key", principal, "chatgpt"));
-        verify(aiTaskRepository).save(reservation);
-        assertNull(reservation.getSubmissionDigest());
+        verify(aiTaskRepository, never()).findBySubmissionDigest(any());
+        assertEquals("same-request", reservation.getSubmissionDigest());
     }
 
     @Test
@@ -602,7 +609,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -632,7 +640,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -674,7 +683,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -747,7 +757,8 @@ class AnalyzeStoryContextUseCaseTest {
 
         when(aiTaskRepository.findByCorrelationIdForUpdate(correlationId))
                 .thenReturn(Optional.of(task));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
 
         useCase.handleCallback(correlationId, request);
 
@@ -846,7 +857,8 @@ class AnalyzeStoryContextUseCaseTest {
     void nonRelationshipFindingsMayOmitRelationType() {
         Project project = project(UUID.randomUUID());
         EngineeringStory story = story(UUID.randomUUID(), project);
-        when(storyRepository.findById(any())).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(any())).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(any())).thenReturn(Optional.of(story));
 
         List<StoryContextAnalysisResult> results = List.of(
                 resultWithSections(List.of(), List.of(), List.of(), List.of(),

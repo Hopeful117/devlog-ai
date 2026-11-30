@@ -47,7 +47,7 @@ public class StoryContextPreparationService {
                                         List<String> queryTerms) {
         Project project = projectRepository.findBySlug(projectSlug)
                 .orElseThrow(() -> new EntityNotFoundException("Project", projectSlug));
-        EngineeringStory story = storyId == null ? null : storyRepository.findById(storyId)
+        EngineeringStory story = storyId == null ? null : storyRepository.findDetailedById(storyId)
                 .orElseThrow(() -> new EntityNotFoundException("EngineeringStory", storyId));
         if (story != null && !story.getProject().getId().equals(project.getId())) {
             throw new IllegalArgumentException("Story does not belong to project");
@@ -83,7 +83,7 @@ public class StoryContextPreparationService {
                                         List<String> files, String question, String revision) {
         Project project = projectRepository.findBySlug(projectSlug)
                 .orElseThrow(() -> new EntityNotFoundException("Project", projectSlug));
-        EngineeringStory story = storyId == null ? null : storyRepository.findById(storyId)
+        EngineeringStory story = storyId == null ? null : storyRepository.findDetailedById(storyId)
                 .orElseThrow(() -> new EntityNotFoundException("EngineeringStory", storyId));
         if (story != null && !story.getProject().getId().equals(project.getId())) {
             throw new IllegalArgumentException("Story does not belong to project");

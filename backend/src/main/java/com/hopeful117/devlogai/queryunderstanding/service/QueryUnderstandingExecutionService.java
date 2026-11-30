@@ -12,6 +12,7 @@ import com.hopeful117.devlogai.queryunderstanding.entity.QueryUnderstandingExecu
 import com.hopeful117.devlogai.queryunderstanding.entity.QueryUnderstandingStatus;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextOperationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -50,14 +51,37 @@ public class QueryUnderstandingExecutionService {
             String idempotencyScopeHash,
             AuthenticatedPrincipal principal
     ) {
+        return execute(project, story, sourceId, resolvedRevision, revisionSource, question,
+                questionDigest, requestDigest, idempotencyKeyHash, idempotencyScopeHash, principal, null);
+    }
+
+    public QueryUnderstandingOutcome execute(
+            Project project,
+            EngineeringStory story,
+            java.util.UUID sourceId,
+            String resolvedRevision,
+            String revisionSource,
+            String question,
+            String questionDigest,
+            String requestDigest,
+            String idempotencyKeyHash,
+            String idempotencyScopeHash,
+            AuthenticatedPrincipal principal,
+            StoryContextOperationService.Lease operationLease
+    ) {
         if (!enabled || question == null || question.isBlank()) {
             return QueryUnderstandingOutcome.fallback("QUERY_UNDERSTANDING_DISABLED");
         }
-        QueryUnderstandingExecution execution = reservations.reserve(
-                project, story, sourceId == null ? null : sourceRepository.findById(sourceId).orElse(null),
-                resolvedRevision, revisionSource, question, questionDigest,
-                requestDigest, idempotencyKeyHash, idempotencyScopeHash,
-                Duration.ofSeconds(Math.max(1, timeoutSeconds)));
+        var source = sourceId == null ? null : sourceRepository.findById(sourceId).orElse(null);
+        Duration timeout = Duration.ofSeconds(Math.max(1, timeoutSeconds));
+        QueryUnderstandingExecution execution = operationLease == null
+                ? reservations.reserve(project, story, source, resolvedRevision, revisionSource,
+                        question, questionDigest, requestDigest, idempotencyKeyHash,
+                        idempotencyScopeHash, timeout)
+                : reservations.reserve(project, story, source, resolvedRevision, revisionSource,
+                        question, questionDigest, requestDigest, idempotencyKeyHash,
+                        idempotencyScopeHash, timeout, operationLease.operationId(),
+                        operationLease.fencingToken());
         if (execution.getStatus() == QueryUnderstandingStatus.COMPLETED) {
             return QueryUnderstandingOutcome.completed(execution.getResultSnapshot());
         }

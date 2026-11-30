@@ -7,6 +7,7 @@ import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResponse;
 import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAnalysisQueryService;
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextOperationService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -16,6 +17,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.time.Instant;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +34,10 @@ class DevLogStoryAgentServiceTest {
     private AiTaskService aiTaskService;
     @Mock
     private StoryContextAnalysisQueryService analysisQueryService;
+    @Mock
+    private StoryContextOperationService operationService;
+    @Mock
+    private StoryContextDigestService digestService;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -43,20 +49,49 @@ class DevLogStoryAgentServiceTest {
                 "engineering-story-context-analysis", List.of("README.md"), "question"))
                 .thenReturn(mock(PreparedStoryContext.class));
         when(analyzeStoryContextUseCase.executePrepared(any(),
-                eq(Map.of("focus", "question")), eq("key"), any()))
+                eq(Map.of("focus", "question")), eq("key"), any(), eq(null), any()))
                 .thenReturn(taskId);
         when(aiTaskService.getById(taskId)).thenReturn(task(taskId, AiTaskStatus.PROCESSING));
+        when(digestService.canonicalJson(any())).thenReturn("canonical");
+        when(digestService.sha256(any())).thenReturn("hash");
+        StoryContextOperationService.Operation operation = operation("RESERVED", null, "NOT_STARTED");
+        when(operationService.acquire(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new StoryContextOperationService.AcquireResult("OWNED", operation, null));
+        when(operationService.read(operation.operationId()))
+                .thenReturn(operation("SUBMITTED", taskId, "ACCEPTED", operation.operationId()));
 
-        DevLogStoryAgentExecution execution = service().execute(request, principal());
+        DevLogStoryAgentExecution execution = serviceWithOperation().execute(request, principal());
 
         assertEquals(AiTaskStatus.PROCESSING, execution.status());
         assertEquals(Map.of(), execution.result());
-        assertEquals(Map.of("status", "PROCESSING"), execution.diagnostics());
+        assertEquals("PROCESSING", execution.diagnostics().get("status"));
+        assertEquals(operation.operationId().toString(), execution.diagnostics().get("operationId"));
         verify(analyzeStoryContextUseCase).prepare("project", null,
                 "engineering-story-context-analysis", List.of("README.md"), "question");
         verify(analyzeStoryContextUseCase).executePrepared(any(),
-                eq(Map.of("focus", "question")), eq("key"), eq(principal()));
+                eq(Map.of("focus", "question")), eq("key"), eq(principal()), eq(null), any());
+        verify(operationService).acquire(any(), any(), any(), any(), any(), any(), any());
         verifyNoInteractions(analysisQueryService);
+    }
+
+    @Test
+    void sameOperationReplayReturnsExistingTaskBeforeQueryUnderstandingOrSubmission() {
+        UUID taskId = UUID.randomUUID();
+        when(digestService.canonicalJson(any())).thenReturn("canonical");
+        when(digestService.sha256(any())).thenReturn("hash");
+        StoryContextOperationService.Operation operation = operation("SUBMITTED", taskId, "ACCEPTED");
+        when(operationService.acquire(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new StoryContextOperationService.AcquireResult("REPLAY", operation, null));
+        when(aiTaskService.getById(taskId)).thenReturn(task(taskId, AiTaskStatus.PROCESSING));
+
+        DevLogStoryAgentExecution execution = serviceWithOperation().execute(request(), principal());
+
+        assertEquals(taskId, execution.aiTaskId());
+        assertEquals(operation.operationId().toString(), execution.diagnostics().get("operationId"));
+        verify(analyzeStoryContextUseCase, never()).prepare(any(), any(), any(), any(), any());
+        verify(analyzeStoryContextUseCase, never()).executePrepared(
+                any(), any(), any(), any(), any(), any());
+        verify(operationService, never()).dispatchAccepted(any());
     }
 
     @Test
@@ -67,7 +102,7 @@ class DevLogStoryAgentServiceTest {
                 eq("engineering-story-context-analysis"), any(), eq("question")))
                 .thenReturn(mock(PreparedStoryContext.class));
         when(analyzeStoryContextUseCase.executePrepared(any(),
-                eq(Map.of("focus", "question")), any(), any())).thenReturn(taskId);
+                eq(Map.of("focus", "question")), any(), any(), eq(null), any())).thenReturn(taskId);
         when(aiTaskService.getById(taskId)).thenReturn(task);
         when(analysisQueryService.findResponseByAiTaskId(taskId))
                 .thenReturn(java.util.Optional.of(new StoryContextAnalysisResponse(null, Map.of())));
@@ -82,6 +117,23 @@ class DevLogStoryAgentServiceTest {
     private DevLogStoryAgentService service() {
         return new DevLogStoryAgentService(analyzeStoryContextUseCase, aiTaskService,
                 analysisQueryService, objectMapper);
+    }
+
+    private DevLogStoryAgentService serviceWithOperation() {
+        return new DevLogStoryAgentService(analyzeStoryContextUseCase, aiTaskService,
+                analysisQueryService, objectMapper, null, digestService, operationService);
+    }
+
+    private static StoryContextOperationService.Operation operation(
+            String status, UUID taskId, String dispatchState) {
+        return operation(status, taskId, dispatchState, UUID.randomUUID());
+    }
+
+    private static StoryContextOperationService.Operation operation(
+            String status, UUID taskId, String dispatchState, UUID id) {
+        return new StoryContextOperationService.Operation(
+                id, "scope", "hash", status, taskId, null, dispatchState,
+                UUID.randomUUID(), Instant.now().plusSeconds(600), 1, null, null);
     }
 
     private static DevLogStoryAgentRequest request() {

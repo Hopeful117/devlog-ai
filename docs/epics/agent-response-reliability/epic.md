@@ -91,6 +91,7 @@ verification ou insuffisante.
 19. [Story 0260 - Question-Driven Bounded ADR Documentary Discovery](../../stories/0260-question-driven-bounded-adr-discovery/story.md) — bounded documentary-discovery increment under ADR-084; implementation acceptance and Epic completion remain pending.
 20. [Story 0262 - Independent Embedding Provider Configuration](../../stories/0262-independent-embedding-provider-configuration/story.md) — separate embedding provider/credentials from generation while preserving the Backend embedding contract.
 21. [Story 0263 - Source-Scoped Non-Mutating ADR Indexing](../../stories/0263-source-scoped-non-mutating-adr-indexing/story.md) — index one authorized source at its ingested commit without mutating shared workspaces or using global startup backfill.
+22. [Story 0265 — Canonical Story Agent Execution and Explicit Reanalysis](../../stories/0265-canonical-story-agent-execution-and-explicit-reanalysis/story.md) — implemented and technically accepted; corrective deployment and one functional observation remain pending.
 
 Les Stories 0158, 0173, 0176, 0178 et 0209 sont des dependances ou travaux a
 reconcilier. Elles ne sont pas dupliquees par cette epic.

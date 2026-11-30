@@ -32,14 +32,23 @@ public record DevLogStoryAgentRequest(
     String idempotencyKey,
 
     @Nullable
-    String revision
+    String revision,
+
+    @Nullable
+    UUID confirmedAmbiguousOperationId
 ) {
     private static final java.util.regex.Pattern COMMIT = java.util.regex.Pattern.compile("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}");
 
     /** Story 0242: a request without a pinned revision. */
     public DevLogStoryAgentRequest(String projectSlug, UUID storyId, String intent, String question,
                                    List<String> files, Map<String, Object> guidance, String idempotencyKey) {
-        this(projectSlug, storyId, intent, question, files, guidance, idempotencyKey, null);
+        this(projectSlug, storyId, intent, question, files, guidance, idempotencyKey, null, null);
+    }
+
+    public DevLogStoryAgentRequest(String projectSlug, UUID storyId, String intent, String question,
+                                   List<String> files, Map<String, Object> guidance,
+                                   String idempotencyKey, String revision) {
+        this(projectSlug, storyId, intent, question, files, guidance, idempotencyKey, revision, null);
     }
 
     public DevLogStoryAgentRequest {

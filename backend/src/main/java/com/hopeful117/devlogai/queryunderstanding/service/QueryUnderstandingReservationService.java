@@ -7,6 +7,7 @@ import com.hopeful117.devlogai.queryunderstanding.repository.QueryUnderstandingE
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.source.entity.Source;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,17 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class QueryUnderstandingReservationService {
     private final QueryUnderstandingExecutionRepository repository;
+    private final JdbcTemplate jdbc;
+
+    @Transactional
+    public QueryUnderstandingExecution reserve(
+            Project project, EngineeringStory story, Source source, String resolvedRevision,
+            String revisionSource, String question, String questionDigest, String requestDigest,
+            String idempotencyKeyHash, String idempotencyScopeHash, Duration timeout) {
+        return reserve(project, story, source, resolvedRevision, revisionSource, question,
+                questionDigest, requestDigest, idempotencyKeyHash, idempotencyScopeHash,
+                timeout, null, null);
+    }
 
     @Transactional
     public QueryUnderstandingExecution reserve(
@@ -35,18 +47,25 @@ public class QueryUnderstandingReservationService {
             String requestDigest,
             String idempotencyKeyHash,
             String idempotencyScopeHash,
-            Duration timeout
+            Duration timeout,
+            UUID storyContextOperationId,
+            Long storyContextFencingToken
     ) {
-        String lockKey = idempotencyKeyHash == null ? requestDigest : idempotencyKeyHash;
-        repository.acquireSubmissionLock(lockKey);
+        if (idempotencyKeyHash != null) {
+            repository.acquireSubmissionLock(idempotencyKeyHash + ":" + idempotencyScopeHash);
+        }
         Optional<QueryUnderstandingExecution> existing = idempotencyKeyHash == null
-                ? repository.findByRequestDigest(requestDigest)
+                ? Optional.empty()
                 : repository.findByIdempotencyKeyHashAndIdempotencyScopeHash(
                         idempotencyKeyHash, idempotencyScopeHash);
         if (existing.isPresent()) {
             QueryUnderstandingExecution execution = existing.get();
             if (!requestDigest.equals(execution.getRequestDigest())) {
                 throw new IllegalStateException("Query Understanding idempotency key conflict");
+            }
+            if (storyContextOperationId != null
+                    && !storyContextOperationId.equals(execution.getStoryContextOperationId())) {
+                throw new IllegalStateException("Query Understanding execution belongs to another operation");
             }
             return execution;
         }
@@ -62,11 +81,29 @@ public class QueryUnderstandingReservationService {
                 .requestDigest(requestDigest)
                 .idempotencyKeyHash(idempotencyKeyHash)
                 .idempotencyScopeHash(idempotencyScopeHash)
+                .storyContextOperationId(storyContextOperationId)
+                .storyContextFencingToken(storyContextFencingToken)
                 .correlationId(UUID.randomUUID())
                 .status(QueryUnderstandingStatus.RESERVED)
                 .deadlineAt(Instant.now().plus(timeout))
                 .build();
-        return repository.saveAndFlush(execution);
+        QueryUnderstandingExecution saved = repository.saveAndFlush(execution);
+        if (storyContextOperationId != null) {
+            int linked = jdbc.update("""
+                    update story_context_operations
+                    set query_understanding_execution_id = ?, status = 'AUXILIARY_IN_PROGRESS',
+                        updated_at = ?
+                    where operation_id = ? and lease_owner_id is not null
+                      and fencing_token = ? and lease_expires_at > ?
+                      and query_understanding_execution_id is null
+                    """, saved.getId(), java.sql.Timestamp.from(Instant.now()),
+                    storyContextOperationId, storyContextFencingToken,
+                    java.sql.Timestamp.from(Instant.now()));
+            if (linked != 1) {
+                throw new IllegalStateException("Story Context operation lease was lost before auxiliary reservation");
+            }
+        }
+        return saved;
     }
 
     @Transactional

@@ -58,6 +58,12 @@ public class QueryUnderstandingExecution {
     @Column(name = "idempotency_scope_hash", length = 64, updatable = false)
     private String idempotencyScopeHash;
 
+    @Column(name = "story_context_operation_id", updatable = false)
+    private UUID storyContextOperationId;
+
+    @Column(name = "story_context_fencing_token", updatable = false)
+    private Long storyContextFencingToken;
+
     @Column(name = "correlation_id", nullable = false, updatable = false, unique = true)
     private UUID correlationId;
 
