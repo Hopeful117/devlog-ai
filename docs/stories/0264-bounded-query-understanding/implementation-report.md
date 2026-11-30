@@ -2,7 +2,7 @@
 
 ## Status
 
-**TECHNICALLY FINALIZED — functional acceptance pending.**
+**TECHNICAL IMPLEMENTATION COMPLETE — functional acceptance pending.**
 
 The human project owner approved the Repository Analysis, Implementation Plan,
 auxiliary persistence, additive migration V99, balanced fusion, and
@@ -49,16 +49,43 @@ are not attributable to this Story.
 
 - No real provider, OAuth call, embedding, live AI task, migration against a
   shared database, deployment, or runtime configuration change was performed.
-- The 30-second Core deadline is persisted and recovered, but the shared
-  AI Engine HTTP client has a 100-second configured read timeout in Compose.
-  The request path does not independently enforce the 30-second deadline while
-  blocked in the synchronous HTTP call. This remains a timeout-boundary
-  limitation to resolve before enabling the feature.
 - The three-question bounded materialization evidence for all fusion
   acceptance assertions was not completed as a live/provider exercise; no
   claim of qualitative retrieval improvement is made.
 - Full functional acceptance, deployment readiness, and Epic closure remain
   pending human review.
+
+## Bounded Transport Deadline Correction
+
+The reservation's persisted `deadlineAt` is the single source of truth. It is
+created when the auxiliary reservation is persisted and includes subsequent
+Core authorization, binding registration, and AI Engine generation. Core
+passes that same absolute deadline to the AI Engine; each outbound binding or
+query-understanding HTTP request gets a client-local connect timeout and total
+request/response timeout calculated from the remaining budget. The shared
+`aiEngineRestClient` and the other AI Engine operation timeouts are unchanged.
+The AI Engine rejects an already expired request and wraps the provider call in
+an async timeout using the remaining budget. No retry is introduced.
+
+The database reservation/claim/terminalization calls are separate transactions;
+the synchronous network calls run between them, not within a transaction.
+Expired processing executions terminalize as timed out. Completion rechecks
+the persisted deadline and returns the persisted terminal state, so a late
+provider response cannot replace timeout/fallback or enter enriched retrieval.
+Idempotent replay of a terminal execution returns its stored result/fallback
+without a second provider call.
+
+The HTTP timeout cancels/abandons the local request and the AI Engine timeout
+cancels its local provider coroutine. Neither action proves that the remote
+OAuth/provider service stopped generating or stopped metering the request.
+The original lexical retrieval remains the fallback. The feature flag remains
+disabled by default.
+
+The existing Compose `AI_ENGINE_READ_TIMEOUT=100s` continues to apply to other
+AI Engine operations. Query Understanding uses a per-call JDK HTTP client whose
+total request/response timeout and connect timeout are derived from the
+reservation's remaining deadline; there is no connection-pool acquisition
+wait on this per-call client.
 
 ## Git / Delivery Boundary
 

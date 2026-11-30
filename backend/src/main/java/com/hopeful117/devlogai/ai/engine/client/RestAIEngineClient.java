@@ -16,6 +16,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import java.time.Duration;
+import java.time.Instant;
 
 import static com.hopeful117.devlogai.shared.logging.CorrelationIdFilter.HEADER_NAME;
 import static com.hopeful117.devlogai.shared.logging.CorrelationIdFilter.MDC_KEY;
@@ -90,8 +92,16 @@ public class RestAIEngineClient implements AIEngineClient {
 
     @Override
     public QueryUnderstandingResponse understandQuery(QueryUnderstandingRequest request) {
+        return understandQuery(request, request.deadlineAt());
+    }
+
+    @Override
+    public QueryUnderstandingResponse understandQuery(
+            QueryUnderstandingRequest request, Instant deadlineAt) {
         try {
-            QueryUnderstandingResponse response = restClient.post()
+            Duration remaining = Duration.between(Instant.now(), deadlineAt);
+            QueryUnderstandingResponse response =
+                    DeadlineBoundRestClient.withTimeout(restClient, remaining).post()
                     .uri("/api/v1/query-understanding")
                     .header(HEADER_NAME, request.executionId().toString())
                     .body(request)

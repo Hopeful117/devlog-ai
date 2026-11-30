@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.*;
 
 @Service
@@ -68,6 +69,10 @@ public class QueryUnderstandingExecutionService {
         // writer allowed to publish its result; the replay observes a bounded
         // in-progress outcome instead.
         if (execution.getStatus() == QueryUnderstandingStatus.PROCESSING) {
+            if (!Instant.now().isBefore(execution.getDeadlineAt())) {
+                reservations.timeout(execution.getId());
+                return QueryUnderstandingOutcome.fallback("QUERY_UNDERSTANDING_TIMEOUT");
+            }
             return QueryUnderstandingOutcome.fallback("QUERY_UNDERSTANDING_IN_PROGRESS");
         }
         try {
@@ -78,13 +83,18 @@ public class QueryUnderstandingExecutionService {
             }
             var authorization = authorizationService.authorizeAuxiliaryAndIssue(
                     principal, execution.getId(), execution.getProject());
-            bindingClient.register(authorization.binding());
+            Instant deadlineAt = execution.getDeadlineAt();
+            if (!Instant.now().isBefore(deadlineAt)) {
+                reservations.timeout(execution.getId());
+                return QueryUnderstandingOutcome.fallback("QUERY_UNDERSTANDING_TIMEOUT");
+            }
+            bindingClient.register(authorization.binding(), deadlineAt);
             QueryUnderstandingResponse response = aiEngineClient.understandQuery(
                     new QueryUnderstandingRequest(
                             execution.getId(), authorization.binding().getId(),
                             authorization.provider(), authorization.model(),
                             authorization.allowedParameters(), question, questionDigest,
-                            "query-understanding/v1"));
+                            "query-understanding/v1", deadlineAt), deadlineAt);
             if (response == null || response.reformulation() == null
                     || response.reformulation().isBlank() || response.concepts() == null
                     || response.concepts().isEmpty() || response.concepts().size() > 8
@@ -97,12 +107,22 @@ public class QueryUnderstandingExecutionService {
             Map<String, Object> result = Map.of(
                     "reformulation", response.reformulation().trim(),
                     "concepts", response.concepts().stream().map(String::trim).toList());
-            reservations.complete(execution.getId(), result, sha256(result.toString()));
-            return QueryUnderstandingOutcome.completed(result);
+            QueryUnderstandingExecution terminal =
+                    reservations.complete(execution.getId(), result, sha256(result.toString()));
+            if (terminal.getStatus() != QueryUnderstandingStatus.COMPLETED) {
+                return QueryUnderstandingOutcome.fallback(
+                        terminal.getFailureCode() == null
+                                ? "QUERY_UNDERSTANDING_TIMEOUT" : terminal.getFailureCode());
+            }
+            return QueryUnderstandingOutcome.completed(terminal.getResultSnapshot());
         } catch (RuntimeException exception) {
-            reservations.fallback(execution.getId(), "QUERY_UNDERSTANDING_PROVIDER_FAILURE",
-                    exception.getMessage());
-            return QueryUnderstandingOutcome.fallback("QUERY_UNDERSTANDING_PROVIDER_FAILURE");
+            QueryUnderstandingExecution terminal = Instant.now().isBefore(execution.getDeadlineAt())
+                    ? reservations.fallback(execution.getId(),
+                            "QUERY_UNDERSTANDING_PROVIDER_FAILURE", exception.getMessage())
+                    : reservations.timeout(execution.getId());
+            return QueryUnderstandingOutcome.fallback(
+                    terminal.getStatus() == QueryUnderstandingStatus.TIMED_OUT
+                            ? terminal.getFailureCode() : "QUERY_UNDERSTANDING_PROVIDER_FAILURE");
         }
     }
 

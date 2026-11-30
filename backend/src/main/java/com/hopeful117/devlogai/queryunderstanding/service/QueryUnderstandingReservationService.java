@@ -91,7 +91,19 @@ public class QueryUnderstandingReservationService {
             UUID executionId, java.util.Map<String, Object> result, String resultDigest) {
         QueryUnderstandingExecution execution = repository.findForUpdate(executionId)
                 .orElseThrow(() -> new IllegalStateException("Query Understanding execution not found"));
+        if (!Instant.now().isBefore(execution.getDeadlineAt())) {
+            execution.timeout(Instant.now());
+            return execution;
+        }
         execution.complete(result, resultDigest, Instant.now());
+        return execution;
+    }
+
+    @Transactional
+    public QueryUnderstandingExecution timeout(UUID executionId) {
+        QueryUnderstandingExecution execution = repository.findForUpdate(executionId)
+                .orElseThrow(() -> new IllegalStateException("Query Understanding execution not found"));
+        execution.timeout(Instant.now());
         return execution;
     }
 

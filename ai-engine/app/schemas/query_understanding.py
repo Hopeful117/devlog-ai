@@ -1,3 +1,4 @@
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import Field, StrictInt, field_validator
@@ -14,6 +15,7 @@ class QueryUnderstandingRequest(ContractModel):
     question: str = Field(min_length=1, max_length=2000)
     question_digest: str = Field(alias="questionDigest", min_length=64, max_length=64)
     contract_version: str = Field(alias="contractVersion", pattern=r"^query-understanding/v1$")
+    deadline_at: datetime = Field(alias="deadlineAt")
 
 
 class QueryUnderstandingResult(ContractModel):

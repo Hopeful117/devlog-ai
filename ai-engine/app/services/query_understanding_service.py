@@ -1,6 +1,8 @@
+import asyncio
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from uuid import UUID
 
 from app.providers.base import GenerationPolicy, LlmProvider, Prompt, PromptTraceability
@@ -15,6 +17,10 @@ SYSTEM_MESSAGE = (
     "digests, identifiers, provenance, evidence, citations, scope, or metadata. "
     "Do not answer the question and do not invent project facts."
 )
+
+
+class QueryUnderstandingDeadlineExceeded(TimeoutError):
+    """The Core-owned auxiliary deadline elapsed before generation completed."""
 
 
 @dataclass
@@ -65,4 +71,13 @@ class QueryUnderstandingService:
         )
         if request.provider not in {"openai_chatgpt", "chatgpt"}:
             raise ValueError("Query Understanding requires the ChatGPT OAuth provider")
-        return await self.provider.generate_structured(prompt, QueryUnderstandingResult)
+        remaining = (request.deadline_at - datetime.now(timezone.utc)).total_seconds()
+        if remaining <= 0:
+            raise QueryUnderstandingDeadlineExceeded("Query Understanding deadline expired")
+        try:
+            async with asyncio.timeout(remaining):
+                return await self.provider.generate_structured(prompt, QueryUnderstandingResult)
+        except TimeoutError as exc:
+            raise QueryUnderstandingDeadlineExceeded(
+                "Query Understanding deadline expired during provider generation"
+            ) from exc

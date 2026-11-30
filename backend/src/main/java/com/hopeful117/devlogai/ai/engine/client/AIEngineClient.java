@@ -7,6 +7,7 @@ import com.hopeful117.devlogai.ai.engine.dto.DeliverableGenerationRequest;
 import com.hopeful117.devlogai.ai.engine.dto.DeliverableGenerationResponse;
 import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingRequest;
 import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingResponse;
+import java.time.Instant;
 
 public interface AIEngineClient {
 
@@ -16,6 +17,11 @@ public interface AIEngineClient {
 
     default QueryUnderstandingResponse understandQuery(QueryUnderstandingRequest request) {
         throw new UnsupportedOperationException("Query Understanding is not supported by this client");
+    }
+
+    default QueryUnderstandingResponse understandQuery(
+            QueryUnderstandingRequest request, Instant deadlineAt) {
+        return understandQuery(request);
     }
 
     /**

@@ -23,6 +23,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.time.Instant;
 import java.util.UUID;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -53,6 +54,7 @@ class QueryUnderstandingExecutionPostgresTest {
     @Autowired private ProjectRepository projectRepository;
     @Autowired private QueryUnderstandingExecutionRepository executionRepository;
     @Autowired private QueryUnderstandingExecutionService queryUnderstanding;
+    @Autowired private QueryUnderstandingReservationService reservations;
     @Autowired private PlatformTransactionManager transactionManager;
 
     @Test
@@ -113,6 +115,31 @@ class QueryUnderstandingExecutionPostgresTest {
             releaseFirst.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void lateResultAfterDeadlineRemainsTimedOutAndImmutable() {
+        Project project = projectRepository.save(Project.builder()
+                .name("Query Understanding Late Result " + UUID.randomUUID())
+                .slug("query-understanding-late-" + UUID.randomUUID())
+                .status(ProjectStatus.ACTIVE)
+                .createdAt(Instant.now())
+                .updatedAt(Instant.now())
+                .build());
+        QueryUnderstandingExecution processing = execution(
+                project, UUID.randomUUID(), "l", "t");
+        processing.markProcessing(Instant.now().minusSeconds(1));
+        processing.timeout(Instant.now().minusMillis(1));
+        executionRepository.saveAndFlush(processing);
+
+        QueryUnderstandingExecution lateCompletion = reservations.complete(
+                processing.getId(),
+                Map.of("reformulation", "late result", "concepts", java.util.List.of("late")),
+                "late-result-digest");
+
+        assertThat(lateCompletion.getStatus()).isEqualTo(QueryUnderstandingStatus.TIMED_OUT);
+        assertThat(lateCompletion.getResultSnapshot()).isNull();
+        assertThat(lateCompletion.getFailureCode()).isEqualTo("QUERY_UNDERSTANDING_TIMEOUT");
     }
 
     private void await(CountDownLatch latch) {

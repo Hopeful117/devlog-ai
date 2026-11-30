@@ -178,6 +178,35 @@ class RepositoryContextAdapterTest {
     }
 
     @Test
+    void emptyQueryUnderstandingResultContinuesWithTheOriginalQuestionSearch() {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        String originalQuestion = "Where is authorization enforced?";
+        Source source = Source.builder().id(sourceId).build();
+        RepositoryContext expected = mock(RepositoryContext.class);
+        when(insightRepository.findByProjectIdAndStatusInOrderByCreatedAtDescIdDesc(
+                projectId, List.of(InsightStatus.ACTIVE))).thenReturn(List.of());
+        when(sourceRepository.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId))
+                .thenReturn(List.of(source));
+        when(workspaceManager.synchronize(source, null)).thenReturn(
+                new SynchronizedWorkspace(sourceId, Path.of("/tmp/original-query-workspace"),
+                        "b".repeat(40)));
+        when(repositoryContextService.build(
+                any(), any(), any(), any(), anyList(), any(), eq(originalQuestion)))
+                .thenReturn(expected);
+
+        RepositoryContext result = adapter.buildRepositoryContext(
+                projectId, "Prepare the story", snapshot(projectId),
+                List.of("README.md"), null, originalQuestion, List.of());
+
+        assertEquals(expected, result);
+        verify(repositoryContextService).build(
+                any(), any(), any(), any(), anyList(), any(), eq(originalQuestion));
+        verify(repositoryContextService, never()).buildQueryUnderstanding(
+                any(), any(), any(), any(), any(), any(), anyList(), any());
+    }
+
+    @Test
     void shouldBuildRepositoryContextWithNullDescription() {
         UUID projectId = UUID.randomUUID();
         RepositoryContext expected = mock(RepositoryContext.class);

@@ -1,5 +1,6 @@
 from uuid import uuid4
 from datetime import datetime, timedelta, timezone
+import asyncio
 
 import pytest
 from pydantic import ValidationError
@@ -11,7 +12,10 @@ from app.schemas.query_understanding import (
     QueryUnderstandingResult,
 )
 from app.services.binding_registry import BindingRegistry
-from app.services.query_understanding_service import QueryUnderstandingService
+from app.services.query_understanding_service import (
+    QueryUnderstandingDeadlineExceeded,
+    QueryUnderstandingService,
+)
 
 
 def request(**overrides):
@@ -24,6 +28,7 @@ def request(**overrides):
         "question": "Where is authorization enforced?",
         "questionDigest": "a" * 64,
         "contractVersion": "query-understanding/v1",
+        "deadlineAt": datetime.now(timezone.utc) + timedelta(seconds=1),
     }
     values.update(overrides)
     return values
@@ -102,3 +107,80 @@ async def test_query_understanding_rejects_a_mismatched_binding_before_generatio
         )))
 
     assert provider.requests == []
+
+
+@pytest.mark.asyncio
+async def test_query_understanding_provider_call_is_cancelled_at_core_deadline(tmp_path):
+    execution_id = uuid4()
+    binding_id = uuid4()
+    registry = BindingRegistry(str(tmp_path / "bindings.sqlite3"))
+    registry.register(BindingRegistrationRequest(
+        bindingId=binding_id,
+        taskId=execution_id,
+        provider="chatgpt",
+        credentialHandle="opaque-handle",
+        expiresAt=datetime.now(timezone.utc) + timedelta(minutes=5),
+    ))
+
+    class SlowProvider:
+        provider_name = "chatgpt"
+        model_identifier = "test"
+
+        def __init__(self):
+            self.calls = 0
+            self.cancelled = False
+
+        async def generate_structured(self, prompt, response_model):
+            self.calls += 1
+            try:
+                await asyncio.sleep(0.5)
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+
+    provider = SlowProvider()
+    service = QueryUnderstandingService(provider=provider, binding_registry=registry)
+    started = asyncio.get_running_loop().time()
+
+    with pytest.raises(QueryUnderstandingDeadlineExceeded):
+        await service.understand(QueryUnderstandingRequest(**request(
+            executionId=execution_id,
+            credentialBindingId=binding_id,
+            provider="openai_chatgpt",
+            deadlineAt=datetime.now(timezone.utc) + timedelta(milliseconds=100),
+        )))
+
+    elapsed = asyncio.get_running_loop().time() - started
+    assert 0.07 <= elapsed < 0.35
+    assert provider.calls == 1
+    assert provider.cancelled
+
+
+@pytest.mark.asyncio
+async def test_expired_core_deadline_does_not_invoke_provider(tmp_path):
+    execution_id = uuid4()
+    binding_id = uuid4()
+    registry = BindingRegistry(str(tmp_path / "bindings.sqlite3"))
+    registry.register(BindingRegistrationRequest(
+        bindingId=binding_id,
+        taskId=execution_id,
+        provider="chatgpt",
+        credentialHandle="opaque-handle",
+        expiresAt=datetime.now(timezone.utc) + timedelta(minutes=5),
+    ))
+
+    class MustNotRunProvider:
+        provider_name = "chatgpt"
+        model_identifier = "test"
+
+        async def generate_structured(self, prompt, response_model):
+            pytest.fail("provider must not run after the Core deadline")
+
+    service = QueryUnderstandingService(provider=MustNotRunProvider(), binding_registry=registry)
+    with pytest.raises(QueryUnderstandingDeadlineExceeded):
+        await service.understand(QueryUnderstandingRequest(**request(
+            executionId=execution_id,
+            credentialBindingId=binding_id,
+            provider="openai_chatgpt",
+            deadlineAt=datetime.now(timezone.utc) - timedelta(milliseconds=1),
+        )))
