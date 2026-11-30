@@ -12,6 +12,16 @@ human mission dated 2026-11-29. Story acceptance remains pending that product
 observation; embeddings, vector retrieval, general project ingestion, and
 knowledge refresh remain outside scope.
 
+### Authorized follow-up — deterministic discovery side effects
+
+On 2026-11-30, the human approved a targeted follow-up preserving the lexical
+index, document admission limit, budgets, ranking, and selection policies.
+Question-only discovered ADRs no longer emit the retrieval-indexing event;
+relationship-eligible ADR events remain unchanged. This prevents embeddings
+caused solely by question-driven document discovery. It is not a global
+provider-free guarantee for relationship or mixed-discovery paths. Product
+acceptance of Story 0260 remains pending.
+
 The Story is linked to the open
 [Agent Response Reliability Epic](../../epics/agent-response-reliability/epic.md).
 It does not accept or close that Epic.

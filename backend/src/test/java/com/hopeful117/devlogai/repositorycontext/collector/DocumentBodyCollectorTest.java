@@ -19,6 +19,13 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.intelligence.ContextPlan;
+import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
+import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
+import com.hopeful117.devlogai.retrieval.event.AdrDocumentProcessedEvent;
+import com.hopeful117.devlogai.retrieval.listener.RetrievalIndexingEventListener;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
+import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingServiceImpl;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
@@ -30,6 +37,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,10 +54,13 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -124,6 +135,44 @@ class DocumentBodyCollectorTest {
         assertEquals("950", result.getFirst().extractionMetadata().get("questionDiscoveryRelevance"));
         assertEquals(REVISION, result.getFirst().content().revision());
         verify(contentReader).read(workspace, adrPath(67), 4000);
+        verify(eventPublisher, never()).publishEvent(any(AdrDocumentProcessedEvent.class));
+    }
+
+    @Test
+    void questionOnlyDiscoveryDoesNotReachEmbeddingClientThroughDocumentEvent() {
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(67), acceptedAdr(67)), Set.of(),
+                references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("How are proposals promoted?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 950)),
+                        true, null, true, 2));
+
+        EmbeddingClient embeddingClient = org.mockito.Mockito.mock(EmbeddingClient.class);
+        RetrievalDocumentRepository retrievalDocumentRepository =
+                org.mockito.Mockito.mock(RetrievalDocumentRepository.class);
+        RetrievalIndexingEventListener listener = new RetrievalIndexingEventListener(
+                org.mockito.Mockito.mock(RetrievalIndexingQueueRepository.class),
+                new RetrievalDocumentIndexingServiceImpl(
+                        retrievalDocumentRepository, embeddingClient,
+                        new EmbeddingClientProperties(Duration.ofSeconds(1), "test-model")));
+        lenient().doAnswer(invocation -> {
+            listener.onAdrDocumentProcessed(invocation.getArgument(0));
+            return null;
+        }).when(eventPublisher).publishEvent(any(Object.class));
+
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of()), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "How are proposals promoted?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+
+        assertEquals(List.of(adrPath(67)), paths(result));
+        verify(eventPublisher, never()).publishEvent(any(AdrDocumentProcessedEvent.class));
+        verifyNoInteractions(embeddingClient, retrievalDocumentRepository);
     }
 
     @Test
@@ -151,6 +200,7 @@ class DocumentBodyCollectorTest {
                 .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(67)))
                 .count());
         assertEquals("RELATION,QUESTION", adr.extractionMetadata().get("discoveryModes"));
+        verify(eventPublisher, times(1)).publishEvent(any(AdrDocumentProcessedEvent.class));
     }
 
     @Test
@@ -165,6 +215,7 @@ class DocumentBodyCollectorTest {
 
         assertEquals(List.of(STORY_PATH, adrPath(67)), paths(result));
         verify(priorityComparator, atLeastOnce()).compare(any(), any());
+        verify(eventPublisher).publishEvent(any(AdrDocumentProcessedEvent.class));
     }
 
     @Test

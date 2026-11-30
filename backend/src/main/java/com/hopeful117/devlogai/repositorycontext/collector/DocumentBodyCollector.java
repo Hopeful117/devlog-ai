@@ -363,8 +363,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 UUID adrSourceId = UUID.nameUUIDFromBytes(
                         (scope.projectId().toString() + ":" + candidate.path())
                                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                eventPublisher.publishEvent(new AdrDocumentProcessedEvent(
-                        scope.projectId(), adrSourceId, candidate.path(), candidate.label(), contentText));
+                if (candidate.relationshipDiscovered()) {
+                    eventPublisher.publishEvent(new AdrDocumentProcessedEvent(
+                            scope.projectId(), adrSourceId, candidate.path(), candidate.label(), contentText));
+                }
             }
 
             Map<String, String> extractionMeta = buildExtractionMeta(scope, candidate.path(), candidate.kind(),
