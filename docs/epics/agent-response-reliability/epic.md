@@ -89,6 +89,8 @@ verification ou insuffisante.
 17. [Story 0238 - Core Project Freshness Aggregation](../../stories/0238-core-project-freshness-aggregation/story.md)
 18. [Story 0239 - Core Multi-Case Live Evaluation Campaign Contract](../../stories/0239-core-multi-case-live-evaluation-campaign/story.md)
 19. [Story 0260 - Question-Driven Bounded ADR Documentary Discovery](../../stories/0260-question-driven-bounded-adr-discovery/story.md) — bounded documentary-discovery increment under ADR-084; implementation acceptance and Epic completion remain pending.
+20. [Story 0262 - Independent Embedding Provider Configuration](../../stories/0262-independent-embedding-provider-configuration/story.md) — separate embedding provider/credentials from generation while preserving the Backend embedding contract.
+21. [Story 0263 - Source-Scoped Non-Mutating ADR Indexing](../../stories/0263-source-scoped-non-mutating-adr-indexing/story.md) — index one authorized source at its ingested commit without mutating shared workspaces or using global startup backfill.
 
 Les Stories 0158, 0173, 0176, 0178 et 0209 sont des dependances ou travaux a
 reconcilier. Elles ne sont pas dupliquees par cette epic.

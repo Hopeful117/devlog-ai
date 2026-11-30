@@ -52,6 +52,14 @@ public class CoreProjectAuthorizationService {
                 .orElse(false);
     }
 
+    public boolean isProjectOwner(AuthenticatedPrincipal principal, UUID projectId) {
+        return principal != null
+                && principal.kind() == PrincipalKind.HUMAN
+                && projectRepository.existsById(projectId)
+                && membershipRepository.existsByPrincipalIdAndProjectIdAndRole(
+                        principal.principalId(), projectId, ProjectRole.PROJECT_OWNER);
+    }
+
     private boolean hasMembership(AuthenticatedPrincipal principal, UUID projectId) {
         return membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 principal.principalId(), projectId,

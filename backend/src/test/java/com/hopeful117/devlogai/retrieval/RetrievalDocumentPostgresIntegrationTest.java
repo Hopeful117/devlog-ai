@@ -4,8 +4,8 @@ import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.AdrGitObjectReader;
 import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
-import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,7 +21,6 @@ import java.time.OffsetDateTime;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -255,7 +254,7 @@ class RetrievalDocumentPostgresIntegrationTest {
                 .status("PROCESSING")
                 .build();
         var inventory = new AdrRepositoryDocumentInventory.Inventory(
-                new SynchronizedWorkspace(repositoryId, Path.of("/tmp"), revision),
+                new AdrGitObjectReader.Commit(repositoryId, java.nio.file.Path.of("/tmp"), revision),
                 List.of(), "a".repeat(64), 0);
 
         boolean accepted = adrIndexingRunService.acceptInventory(

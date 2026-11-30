@@ -94,8 +94,8 @@ public class AdrIndexingRunService {
                 || !revision.equalsIgnoreCase(coverage.getTargetRevision())
                 || !revision.equalsIgnoreCase(ingested)
                 || !configuredModel.equals(coverage.getEmbeddingModel())
-                || !sourceId.equals(inventory.workspace().sourceId())
-                || !revision.equalsIgnoreCase(inventory.workspace().resolvedRevision())) {
+                || !sourceId.equals(inventory.commit().sourceId())
+                || !revision.equalsIgnoreCase(inventory.commit().objectId())) {
             inventoryJob.setStatus("STALE");
             inventoryJob.setLastError("Inventory generation or revision is no longer authoritative");
             inventoryJob.setClaimedAt(null);
