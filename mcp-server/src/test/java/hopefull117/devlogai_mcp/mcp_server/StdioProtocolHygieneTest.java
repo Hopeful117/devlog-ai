@@ -171,6 +171,10 @@ class StdioProtocolHygieneTest {
         ProcessBuilder processBuilder = new ProcessBuilder(
                 List.of(
                         "java",
+                        "-Dspring.autoconfigure.exclude="
+                                + "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration,"
+                                + "org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration,"
+                                + "org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration",
                         "-cp",
                         classpath,
                         McpServerApplication.class.getName()

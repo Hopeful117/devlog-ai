@@ -12,7 +12,10 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.autoconfigure.exclude="
+        + "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration,"
+        + "org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration,"
+        + "org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration")
 class ServerInfoResourceTest {
 
     @Autowired
@@ -54,7 +57,8 @@ class ServerInfoResourceTest {
                  "story_context_agent_follow_up_authenticated",
                  "story_context_agent_get_investigation_trace_authenticated",
                   "story_context_agent_get_projection",
-                  "story_context_agent_get_snapshot_authenticated",
+                  "story_context_agent_get_result_authenticated",
+                   "story_context_agent_get_snapshot_authenticated",
                 "story_context_agent_prepare_task_binding",
                 "story_context_agent_submit_task",
                 "sync_project_history",
