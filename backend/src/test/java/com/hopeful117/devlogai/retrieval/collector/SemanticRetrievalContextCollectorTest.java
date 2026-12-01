@@ -18,6 +18,8 @@ import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
+import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
+import com.hopeful117.devlogai.retrieval.space.VectorSpaceProperties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -43,15 +45,20 @@ class SemanticRetrievalContextCollectorTest {
     private static final UUID PROJECT_ID = UUID.randomUUID();
     private static final UUID ANALYSIS_ID = UUID.randomUUID();
     private static final float[] QUERY_VECTOR = new float[]{0.1f, 0.2f, 0.3f};
+    private static final VectorSpaceProperties SPACE = new VectorSpaceProperties(
+            "legacy", "text-embedding-3-small", "default-v1");
+    private static final String SPACE_KEY = "vs1:legacy:text-embedding-3-small:1536:cosine:default-v1";
+    private EmbeddingClientProperties properties;
 
     @BeforeEach
     void setUp() {
         embeddingClient = mock(EmbeddingClient.class);
         repository = mock(RetrievalDocumentRepository.class);
-        EmbeddingClientProperties properties = new EmbeddingClientProperties(
+        properties = new EmbeddingClientProperties(
                 Duration.ofSeconds(30), "text-embedding-3-small");
         collector = new SemanticRetrievalContextCollector(
-                embeddingClient, properties, repository, new EvidenceFactory());
+                embeddingClient, properties, repository, new EvidenceFactory(),
+                new VectorSpaceIdentityResolver(SPACE));
         ReflectionTestUtils.setField(collector, "enabled", true);
         ReflectionTestUtils.setField(collector, "maxResults", 10);
         ReflectionTestUtils.setField(collector, "maxDistance", 0.4f);
@@ -94,7 +101,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void nullGuidance_usesIntentObjectiveWithoutThrowing() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of());
 
         assertThatCode(() -> collector.collect(requestWithNullGuidance("test query")))
@@ -107,7 +114,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void insightSourceType_mapsToValidatedInsightLayer() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("INSIGHT", UUID.randomUUID(), "TRUSTED")));
 
         List<RepositoryEvidence> results = collector.collect(requestWith("architectural isolation"));
@@ -122,7 +129,7 @@ class SemanticRetrievalContextCollectorTest {
     void storySourceType_mapsToRoadmapLayer() {
         stubEmbedding();
         UUID sourceId = UUID.randomUUID();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("STORY", sourceId, "HUMAN_AUTHORED")));
 
         List<RepositoryEvidence> results = collector.collect(requestWith("test"));
@@ -135,7 +142,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void adrSourceType_mapsToAdrLayer() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("ADR", UUID.randomUUID(), "TRUSTED")));
 
         List<RepositoryEvidence> results = collector.collect(requestWith("test"));
@@ -147,7 +154,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void decisionSourceType_mapsToAdrLayer() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("DECISION", UUID.randomUUID(), "TRUSTED")));
 
         List<RepositoryEvidence> results = collector.collect(requestWith("test"));
@@ -161,7 +168,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void provenance_sourceTypeIsSemanticRetrieval() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("INSIGHT", UUID.randomUUID(), "TRUSTED")));
 
         RepositoryEvidence evidence = collector.collect(requestWith("test")).get(0);
@@ -174,7 +181,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void trustTier_inheritedFromRetrievalDocument() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("INSIGHT", UUID.randomUUID(), "TRUSTED"),
                         documentOf("STORY", UUID.randomUUID(), "HUMAN_AUTHORED")));
 
@@ -190,7 +197,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void semanticDocument_contentPopulatedFromRetrievalDocumentContent() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("INSIGHT", UUID.randomUUID(), "TRUSTED")));
 
         RepositoryEvidence evidence = collector.collect(requestWith("test")).get(0);
@@ -206,7 +213,7 @@ class SemanticRetrievalContextCollectorTest {
     @Test
     void summary_includesTitleAndContent() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(documentOf("ADR", UUID.randomUUID(), "TRUSTED")));
 
         RepositoryEvidence evidence = collector.collect(requestWith("test")).get(0);
@@ -225,7 +232,7 @@ class SemanticRetrievalContextCollectorTest {
                 .title("Title only").content(null)
                 .contentHash("hash").indexedAt(Instant.now()).metadata(Map.of())
                 .build();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenReturn(List.of(doc));
 
         RepositoryEvidence evidence = collector.collect(requestWith("test")).get(0);
@@ -233,12 +240,62 @@ class SemanticRetrievalContextCollectorTest {
         assertThat(evidence.summary()).isEqualTo("Title only");
     }
 
+    // --- Story 0268: vector-space isolation ---
+
+    @Test
+    void unconfiguredVectorSpace_returnsEmptyWithoutEmbeddingOrQuery() {
+        collector = new SemanticRetrievalContextCollector(
+                embeddingClient, properties, repository, new EvidenceFactory(),
+                new VectorSpaceIdentityResolver(new VectorSpaceProperties("legacy", null, "default-v1")));
+        ReflectionTestUtils.setField(collector, "enabled", true);
+
+        assertThat(collector.collect(requestWith("isolation"))).isEmpty();
+        verifyNoInteractions(embeddingClient);
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void queryEmbeddingFromAnotherProvider_returnsEmptyWithoutVectorQuery() {
+        stubEmbedding("gemini", "text-embedding-3-small", "default-v1");
+
+        assertThat(collector.collect(requestWith("isolation"))).isEmpty();
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void queryEmbeddingFromAnotherProfile_returnsEmptyWithoutVectorQuery() {
+        stubEmbedding("legacy", "text-embedding-3-small", "asymmetric-search-text-v1");
+
+        assertThat(collector.collect(requestWith("isolation"))).isEmpty();
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void queryEmbeddingFromAnotherResolvedModel_returnsEmptyWithoutVectorQuery() {
+        stubEmbedding("legacy", "text-embedding-3-large", "default-v1");
+
+        assertThat(collector.collect(requestWith("isolation"))).isEmpty();
+        verifyNoInteractions(repository);
+    }
+
+    @Test
+    void compatibleQuery_filtersByCoreDerivedVectorSpaceKey() {
+        stubEmbedding();
+        when(repository.findByProjectIdAndSimilarity(any(), anyString(), any(), anyInt(), anyFloat()))
+                .thenReturn(List.of());
+
+        collector.collect(requestWith("isolation"));
+
+        verify(repository).findByProjectIdAndSimilarity(
+                eq(PROJECT_ID), eq(SPACE_KEY), any(), eq(10), eq(0.4f));
+    }
+
     // --- pgvector failure ---
 
     @Test
     void pgvectorQueryThrows_returnsEmptyList_noExceptionPropagated() {
         stubEmbedding();
-        when(repository.findByProjectIdAndSimilarity(any(), any(), anyInt(), anyFloat()))
+        when(repository.findByProjectIdAndSimilarity(any(), eq(SPACE_KEY), any(), anyInt(), anyFloat()))
                 .thenThrow(new RuntimeException("pgvector error"));
 
         assertThatCode(() -> collector.collect(requestWith("test"))).doesNotThrowAnyException();
@@ -248,8 +305,14 @@ class SemanticRetrievalContextCollectorTest {
     // --- helpers ---
 
     private void stubEmbedding() {
+        stubEmbedding("legacy", "text-embedding-3-small", "default-v1");
+    }
+
+    private void stubEmbedding(String provider, String resolvedModel, String profile) {
         when(embeddingClient.embed(anyList(), anyString(), any()))
-                .thenReturn(Optional.of(new EmbeddingResponse(List.of(QUERY_VECTOR), "text-embedding-3-small", 3)));
+                .thenReturn(Optional.of(new EmbeddingResponse(List.of(QUERY_VECTOR),
+                        "text-embedding-3-small", 1536, provider, "text-embedding-3-small",
+                        resolvedModel, null, "REQUEST_TARGET", "diagnostic-only", profile)));
     }
 
     private RetrievalDocument documentOf(String sourceType, UUID sourceId, String trustTier) {

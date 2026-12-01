@@ -121,6 +121,7 @@ class AdrIndexingAdminServiceTest {
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5)))
                 .thenReturn(new AdrGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test"), REVISION));
         when(runs.schedule(PROJECT_ID, SOURCE_ID, REVISION, false)).thenReturn(null);
+        when(runs.vectorSpaceConfigured()).thenReturn(true);
         AdrIndexingAdminService service = new AdrIndexingAdminService(
                 authorization, sources, freshness, runs,
                 new AdrIndexingTriggerProperties(true, true), gitReader);
@@ -128,6 +129,12 @@ class AdrIndexingAdminServiceTest {
         assertThatThrownBy(() -> service.schedule(OWNER, PROJECT_ID, SOURCE_ID))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("revision changed");
+
+        // Story 0268: an unconfigured vector space is reported as such, not as a revision race.
+        when(runs.vectorSpaceConfigured()).thenReturn(false);
+        assertThatThrownBy(() -> service.schedule(OWNER, PROJECT_ID, SOURCE_ID))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("vector space is not configured");
     }
 
     @Test

@@ -96,6 +96,32 @@ async def test_gemini_document_and_query_roles_use_distinct_rest_format_and_vect
     assert documents.vector_space_id == (
         "gemini:models/gemini-embedding-2:1536:asymmetric-search-text-v1"
     )
+    assert documents.vector_space_profile == "asymmetric-search-text-v1"
+    assert query.vector_space_profile == documents.vector_space_profile
+    assert query.configured_provider == documents.configured_provider
+    assert query.resolved_model == documents.resolved_model
+
+
+# Golden pin (Story 0268, D2): the role transformations below define the
+# vector-space profile. Changing a transformation without bumping
+# GEMINI_VECTOR_SPACE_PROFILE silently mixes incompatible vectors; update the
+# expected profile and the transformations together, never one alone.
+_GOLDEN_PROFILE_TRANSFORMATIONS = {
+    "asymmetric-search-text-v1": {
+        EmbeddingRole.DOCUMENT: "title: none | text: {text}",
+        EmbeddingRole.QUERY: "task: search result | query: {text}",
+    },
+}
+
+
+def test_gemini_role_transformations_are_pinned_to_vector_space_profile() -> None:
+    from app.providers.gemini_embeddings import GEMINI_VECTOR_SPACE_PROFILE, _prepare_text
+
+    assert GEMINI_VECTOR_SPACE_PROFILE in _GOLDEN_PROFILE_TRANSFORMATIONS
+    expected = _GOLDEN_PROFILE_TRANSFORMATIONS[GEMINI_VECTOR_SPACE_PROFILE]
+    assert set(expected) == set(EmbeddingRole)
+    for role, template in expected.items():
+        assert _prepare_text("sample", role) == template.format(text="sample")
 
 
 @pytest.mark.asyncio

@@ -26,7 +26,11 @@ import java.util.List;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "devlog.retrieval.embedding.space.provider=openai",
+        "devlog.retrieval.embedding.space.resolved-model=text-embedding-3-small",
+        "devlog.retrieval.embedding.space.profile=default-v1"
+})
 @Testcontainers
 class RetrievalDocumentPostgresIntegrationTest {
 
@@ -42,6 +46,17 @@ class RetrievalDocumentPostgresIntegrationTest {
 
     @Autowired
     private AdrIndexingRunService adrIndexingRunService;
+
+    @Autowired
+    private com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation vectorQueryIsolation;
+
+    @Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    /** Core-derived key of the configured space above. */
+    private static final String SPACE = "vs1:openai:text-embedding-3-small:1536:cosine:default-v1";
+    /** Same requested-model string and dimensions, different provider: incompatible. */
+    private static final String OTHER_SPACE = "vs1:gemini:text-embedding-3-small:1536:cosine:default-v1";
 
     // --- persistence ---
 
@@ -188,26 +203,26 @@ class RetrievalDocumentPostgresIntegrationTest {
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
                     (project_id, source_repository_id, generation_id, target_revision,
-                     embedding_model, status, expected_documents, indexed_documents,
+                     embedding_model, vector_space_id, status, expected_documents, indexed_documents,
                      failed_documents, started_at, completed_at)
-                VALUES (?, ?, ?, ?, ?, 'COMPLETE', 1, 1, 0, now(), now())
-                """, projectId, repositoryId, generationId, revision, model);
+                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', 1, 1, 0, now(), now())
+                """, projectId, repositoryId, generationId, revision, model, SPACE);
         insertAdrVector(projectId, repositoryId, generationId, adrId, revision, model,
                 "docs/decisions/ADR-123.md", 1.0f);
         insertLegacyAdrWithoutRepositoryProvenance(
                 projectId, UUID.randomUUID(), model, "docs/decisions/ADR-124.md");
 
         var results = repository.findAdrCandidates(
-                projectId, repositoryId, revision, generationId, model,
+                projectId, repositoryId, revision, generationId, model, SPACE,
                 vector(1.0f), 10, 0.4);
         assertThat(results).hasSize(1);
         assertThat(results.getFirst().getSourceId()).isEqualTo(adrId);
 
         assertThat(repository.findAdrCandidates(
-                projectId, otherRepositoryId, revision, generationId, model,
+                projectId, otherRepositoryId, revision, generationId, model, SPACE,
                 vector(1.0f), 10, 0.4)).isEmpty();
         assertThat(repository.findAdrCandidates(
-                projectId, repositoryId, "b".repeat(40), generationId, model,
+                projectId, repositoryId, "b".repeat(40), generationId, model, SPACE,
                 vector(1.0f), 10, 0.4)).isEmpty();
     }
 
@@ -229,9 +244,9 @@ class RetrievalDocumentPostgresIntegrationTest {
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
                     (project_id, source_repository_id, generation_id, target_revision,
-                     embedding_model, status, started_at)
-                VALUES (?, ?, ?, ?, ?, 'PENDING', now())
-                """, projectId, repositoryId, currentGeneration, revision, model);
+                     embedding_model, vector_space_id, status, started_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'PENDING', now())
+                """, projectId, repositoryId, currentGeneration, revision, model, SPACE);
         jdbc.update("""
                 INSERT INTO retrieval_indexing_queue
                     (project_id, source_repository_id, source_type, source_id,
@@ -291,9 +306,9 @@ class RetrievalDocumentPostgresIntegrationTest {
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
                     (project_id, source_repository_id, generation_id, target_revision,
-                     embedding_model, status, expected_documents, started_at)
-                VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', 0, now())
-                """, projectId, repositoryId, generationId, revision, model);
+                     embedding_model, vector_space_id, status, expected_documents, started_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 0, now())
+                """, projectId, repositoryId, generationId, revision, model, SPACE);
         insertAdrVector(projectId, repositoryId, UUID.randomUUID(), UUID.randomUUID(),
                 revision, model, "docs/decisions/ADR-001.md", 1.0f);
 
@@ -325,10 +340,10 @@ class RetrievalDocumentPostgresIntegrationTest {
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
                     (project_id, source_repository_id, generation_id, target_revision,
-                     embedding_model, status, expected_documents, started_at)
-                VALUES (?, ?, ?, ?, ?, 'IN_PROGRESS', 1, now())
+                     embedding_model, vector_space_id, status, expected_documents, started_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 1, now())
                 """, projectId, repositoryId, generationId, revision,
-                adrIndexingRunService.configuredModel());
+                adrIndexingRunService.configuredModel(), SPACE);
         jdbc.update("""
                 INSERT INTO retrieval_indexing_queue
                     (project_id, source_repository_id, source_type, source_id,
@@ -367,10 +382,10 @@ class RetrievalDocumentPostgresIntegrationTest {
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
                     (project_id, source_repository_id, generation_id, target_revision,
-                     embedding_model, status, started_at)
-                VALUES (?, ?, ?, ?, ?, 'INCOMPLETE', now())
+                     embedding_model, vector_space_id, status, started_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'INCOMPLETE', now())
                 """, projectId, repositoryId, oldGeneration, revision,
-                adrIndexingRunService.configuredModel());
+                adrIndexingRunService.configuredModel(), SPACE);
         jdbc.update("""
                 INSERT INTO retrieval_indexing_queue
                     (project_id, source_repository_id, source_type, source_id,
@@ -392,27 +407,52 @@ class RetrievalDocumentPostgresIntegrationTest {
 
     private void insertAdrVector(UUID projectId, UUID repositoryId, UUID generationId,
             UUID adrId, String revision, String model, String path, float vectorValue) {
-        jdbc.update("""
+        insertAdrVector(projectId, repositoryId, generationId, adrId, revision, model, SPACE,
+                path, vector(vectorValue));
+    }
+
+    private void insertAdrVector(UUID projectId, UUID repositoryId, UUID generationId,
+            UUID adrId, String revision, String model, String space, String path, String vector) {
+        Runnable insert = () -> jdbc.update("""
                 INSERT INTO retrieval_documents
                     (project_id, source_repository_id, index_generation_id, source_type,
                      source_id, source_revision, trust_tier, status, title, content,
-                     content_hash, embedding, embedding_model, indexed_at, metadata)
+                     content_hash, embedding, embedding_model, vector_space_id, indexed_at, metadata)
                 VALUES (?, ?, ?, 'ADR_DOCUMENT', ?, ?, 'HUMAN_AUTHORED', 'CURRENT',
-                        'ADR test', 'body', ?, CAST(? AS vector), ?, now(),
+                        'ADR test', 'body', ?, CAST(? AS vector), ?, ?, now(),
                         jsonb_build_object('path', ?))
                 """, projectId, repositoryId, generationId, adrId, revision,
-                UUID.randomUUID().toString(), vector(vectorValue), model, path);
+                UUID.randomUUID().toString(), vector, model, space, path);
+        if (space == null) asPreV104LegacyRow(insert); else insert.run();
+    }
+
+    /**
+     * Simulates a vector written before V104 (no Core-verified identity). The
+     * NOT VALID check rejects such writes today, so it is lifted only for the
+     * insert and restored exactly as V104 defines it.
+     */
+    private void asPreV104LegacyRow(Runnable insert) {
+        jdbc.execute("ALTER TABLE retrieval_documents DROP CONSTRAINT ck_retrieval_documents_embedding_space");
+        try {
+            insert.run();
+        } finally {
+            jdbc.execute("""
+                    ALTER TABLE retrieval_documents
+                        ADD CONSTRAINT ck_retrieval_documents_embedding_space
+                            CHECK (embedding IS NULL OR vector_space_id IS NOT NULL) NOT VALID
+                    """);
+        }
     }
 
     private void insertLegacyAdrWithoutRepositoryProvenance(
             UUID projectId, UUID adrId, String model, String path) {
-        jdbc.update("""
+        asPreV104LegacyRow(() -> jdbc.update("""
                 INSERT INTO retrieval_documents
                     (project_id, source_type, source_id, trust_tier, status, title, content,
                      content_hash, embedding, embedding_model, indexed_at, metadata)
                 VALUES (?, 'ADR_DOCUMENT', ?, 'TECHNICAL_EVIDENCE', 'CURRENT', 'legacy',
                         'legacy body', ?, CAST(? AS vector), ?, now(), jsonb_build_object('path', ?))
-                """, projectId, adrId, UUID.randomUUID().toString(), vector(1.0f), model, path);
+                """, projectId, adrId, UUID.randomUUID().toString(), vector(1.0f), model, path));
     }
 
     private String vector(float value) {
@@ -492,7 +532,7 @@ class RetrievalDocumentPostgresIntegrationTest {
         float[] queryVector = new float[1536];
         queryVector[0] = 1.0f;
 
-        var results = repository.findByProjectIdAndSimilarity(projectId, queryVector, 10, 0.5f);
+        var results = repository.findByProjectIdAndSimilarity(projectId, SPACE, queryVector, 10, 0.5f);
 
         assertThat(results).hasSize(1);
         assertThat(results.get(0).getSourceId()).isEqualTo(sourceId);
@@ -511,7 +551,7 @@ class RetrievalDocumentPostgresIntegrationTest {
         float[] queryVector = new float[1536];
         queryVector[1] = 1.0f;
 
-        var results = repository.findByProjectIdAndSimilarity(projectId, queryVector, 10, 0.5f);
+        var results = repository.findByProjectIdAndSimilarity(projectId, SPACE, queryVector, 10, 0.5f);
 
         assertThat(results).isEmpty();
     }
@@ -528,7 +568,7 @@ class RetrievalDocumentPostgresIntegrationTest {
         float[] queryVector = new float[1536];
         queryVector[0] = 1.0f;
 
-        var fromB = repository.findByProjectIdAndSimilarity(projectB, queryVector, 10, 0.5f);
+        var fromB = repository.findByProjectIdAndSimilarity(projectB, SPACE, queryVector, 10, 0.5f);
 
         assertThat(fromB).isEmpty();
     }
@@ -554,7 +594,7 @@ class RetrievalDocumentPostgresIntegrationTest {
         float[] queryVector = new float[1536];
         queryVector[0] = 1.0f;
 
-        var results = repository.findByProjectIdAndSimilarity(projectId, queryVector, 10, 0.5f);
+        var results = repository.findByProjectIdAndSimilarity(projectId, SPACE, queryVector, 10, 0.5f);
 
         assertThat(results).isEmpty();
     }
@@ -572,7 +612,7 @@ class RetrievalDocumentPostgresIntegrationTest {
         float[] queryVector = new float[1536];
         queryVector[0] = 1.0f;
 
-        var results = repository.findByProjectIdAndSimilarity(projectId, queryVector, 10, 0.5f);
+        var results = repository.findByProjectIdAndSimilarity(projectId, SPACE, queryVector, 10, 0.5f);
 
         assertThat(results).isEmpty();
     }
@@ -596,6 +636,11 @@ class RetrievalDocumentPostgresIntegrationTest {
 
     private void insertDocumentWithEmbeddingAndStatus(UUID projectId, UUID sourceId,
             String sourceType, String title, float[] vector, String status) {
+        insertDocumentInSpace(projectId, sourceId, sourceType, title, vector, status, SPACE);
+    }
+
+    private void insertDocumentInSpace(UUID projectId, UUID sourceId,
+            String sourceType, String title, float[] vector, String status, String space) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < vector.length; i++) {
             if (i > 0) sb.append(",");
@@ -605,14 +650,206 @@ class RetrievalDocumentPostgresIntegrationTest {
         String vectorStr = sb.toString();
 
         OffsetDateTime now = OffsetDateTime.now();
-        jdbc.update("""
+        Runnable insert = () -> jdbc.update("""
                 INSERT INTO retrieval_documents
                     (id, project_id, source_type, source_id, trust_tier, status,
-                     title, content, content_hash, embedding, embedding_model, indexed_at, metadata)
+                     title, content, content_hash, embedding, embedding_model, vector_space_id,
+                     indexed_at, metadata)
                 VALUES (gen_random_uuid(), ?, ?, ?, 'TRUSTED', ?,
-                        ?, 'Content', ?, CAST(? AS vector), 'text-embedding-3-small', ?, '{}'::jsonb)
+                        ?, 'Content', ?, CAST(? AS vector), 'text-embedding-3-small', ?, ?,
+                        CAST(? AS jsonb))
                 """,
                 projectId, sourceType, sourceId, status,
-                title, "hash-" + sourceId, vectorStr, now);
+                title, "hash-" + sourceId, vectorStr, space, now,
+                space == null
+                        ? "{\"embeddingIdentity\":{\"vectorSpaceId\":\"" + SPACE.substring(4) + "\"}}"
+                        : "{}");
+        if (space == null) asPreV104LegacyRow(insert); else insert.run();
+    }
+
+    private static float[] direction(float x, float y) {
+        float[] vector = new float[1536];
+        vector[0] = x;
+        vector[1] = y;
+        return vector;
+    }
+
+    // --- Story 0268: vector-space isolation ---
+
+    @Test
+    void similaritySearch_returnsOnlyRowsOfTheExpectedSpaceDespiteSameModelStringAndDimensions() {
+        UUID projectId = insertProject();
+        UUID compatible = UUID.randomUUID();
+        insertDocumentInSpace(projectId, compatible, "INSIGHT", "compatible", direction(1f, 0.2f), "CURRENT", SPACE);
+        insertDocumentInSpace(projectId, UUID.randomUUID(), "INSIGHT", "other provider",
+                direction(1f, 0f), "CURRENT", OTHER_SPACE);
+
+        var results = repository.findByProjectIdAndSimilarity(projectId, SPACE, direction(1f, 0f), 10, 0.5f);
+
+        assertThat(results).extracting(RetrievalDocument::getSourceId).containsExactly(compatible);
+        assertThat(results).allMatch(document -> SPACE.equals(document.getVectorSpaceId()));
+    }
+
+    @Test
+    void similaritySearch_excludesLegacyVectorsWithoutCoreVerifiedIdentityButKeepsThem() {
+        UUID projectId = insertProject();
+        UUID legacy = UUID.randomUUID();
+        // Legacy row carries 0266 JSONB identity metadata; it is deliberately not trusted.
+        insertDocumentInSpace(projectId, legacy, "INSIGHT", "legacy", direction(1f, 0f), "CURRENT", null);
+
+        assertThat(repository.findByProjectIdAndSimilarity(projectId, SPACE, direction(1f, 0f), 10, 0.5f))
+                .isEmpty();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM retrieval_documents
+                 WHERE project_id = ? AND source_id = ? AND embedding IS NOT NULL
+                   AND vector_space_id IS NULL
+                """, Integer.class, projectId, legacy)).isEqualTo(1);
+    }
+
+    @Test
+    void newVectorWithoutIdentityIsRejectedByV104Constraint() {
+        UUID projectId = insertProject();
+
+        assertThatThrownBy(() -> jdbc.update("""
+                INSERT INTO retrieval_documents
+                    (project_id, source_type, source_id, trust_tier, status, title, content,
+                     content_hash, embedding, embedding_model, indexed_at, metadata)
+                VALUES (?, 'INSIGHT', ?, 'TRUSTED', 'CURRENT', 't', 'c', 'h',
+                        CAST(? AS vector), 'text-embedding-3-small', now(), '{}'::jsonb)
+                """, projectId, UUID.randomUUID(), vector(1.0f)))
+                .isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    /**
+     * Acceptance criterion 2: with N >= K incompatible vectors nearer to the query
+     * than K compatible ones, LIMIT K returns exactly the K compatible vectors,
+     * even when the planner is forced onto the HNSW index.
+     */
+    @Test
+    void topK_isNotConsumedByNearerIncompatibleVectors() {
+        UUID projectId = insertProject();
+        int k = 3;
+        for (int index = 1; index <= 80; index++) {
+            insertDocumentInSpace(projectId, UUID.randomUUID(), "INSIGHT", "incompatible " + index,
+                    direction(1f, 0.001f * index), "CURRENT", OTHER_SPACE);
+        }
+        List<UUID> compatible = new java.util.ArrayList<>();
+        for (int index = 0; index < k; index++) {
+            UUID id = UUID.randomUUID();
+            compatible.add(id);
+            insertDocumentInSpace(projectId, id, "INSIGHT", "compatible " + index,
+                    direction(1f, 0.5f + 0.01f * index), "CURRENT", SPACE);
+        }
+        jdbc.execute("ANALYZE retrieval_documents");
+
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        List<RetrievalDocument> results = transaction.execute(status -> {
+            jdbc.execute("SET LOCAL enable_seqscan = off");
+            return vectorQueryIsolation.query(() -> repository.findByProjectIdAndSimilarity(
+                    projectId, SPACE, direction(1f, 0f), k, 0.4f));
+        });
+
+        assertThat(results).extracting(RetrievalDocument::getSourceId)
+                .containsExactlyElementsOf(compatible);
+        assertThat(vectorQueryIsolation.strategy())
+                .isNotEqualTo(com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation.Strategy.NONE);
+        System.out.println("[Story 0268] pgvector extversion=" + jdbc.queryForObject(
+                "SELECT extversion FROM pg_extension WHERE extname = 'vector'", String.class)
+                + " strategy=" + vectorQueryIsolation.strategy());
+    }
+
+    @Test
+    void adrCandidatesRequireMatchingSpaceOnDocumentAndCoverage() {
+        UUID projectId = insertProject();
+        UUID repositoryId = insertRepositorySource(projectId);
+        UUID generationId = UUID.randomUUID();
+        String revision = "c".repeat(40);
+        String model = "text-embedding-3-small";
+        jdbc.update("""
+                INSERT INTO project_source_freshness
+                    (id, project_id, source_id, status, guidance, requested_revision,
+                     current_revision, checked_at, ingested_revision)
+                VALUES (?, ?, ?, 'CURRENT', 'REFRESH_NOT_NEEDED', 'origin/main',
+                        ?, now(), ?)
+                """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
+        jdbc.update("""
+                INSERT INTO retrieval_adr_index_coverage
+                    (project_id, source_repository_id, generation_id, target_revision,
+                     embedding_model, vector_space_id, status, expected_documents,
+                     indexed_documents, failed_documents, started_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', 3, 3, 0, now(), now())
+                """, projectId, repositoryId, generationId, revision, model, SPACE);
+        UUID compatible = UUID.randomUUID();
+        insertAdrVector(projectId, repositoryId, generationId, compatible, revision, model, SPACE,
+                "docs/decisions/ADR-201.md", vector(1.0f));
+        insertAdrVector(projectId, repositoryId, generationId, UUID.randomUUID(), revision, model,
+                OTHER_SPACE, "docs/decisions/ADR-202.md", vector(1.0f));
+        insertAdrVector(projectId, repositoryId, generationId, UUID.randomUUID(), revision, model,
+                null, "docs/decisions/ADR-203.md", vector(1.0f));
+
+        assertThat(repository.findAdrCandidates(projectId, repositoryId, revision, generationId,
+                model, SPACE, vector(1.0f), 10, 0.4))
+                .extracting(RetrievalDocumentRepository.AdrVectorHit::getSourceId)
+                .containsExactly(compatible);
+        // Coverage of another space never authorizes these vectors.
+        assertThat(repository.findAdrCandidates(projectId, repositoryId, revision, generationId,
+                model, OTHER_SPACE, vector(1.0f), 10, 0.4)).isEmpty();
+    }
+
+    @Test
+    void changedVectorSpaceForcesNewAdrGeneration() {
+        UUID projectId = insertProject();
+        UUID repositoryId = insertRepositorySource(projectId);
+        String revision = "8".repeat(40);
+        UUID previousGeneration = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO project_source_freshness
+                    (id, project_id, source_id, status, guidance, requested_revision,
+                     current_revision, checked_at, ingested_revision)
+                VALUES (?, ?, ?, 'CURRENT', 'REFRESH_NOT_NEEDED', 'origin/main',
+                        ?, now(), ?)
+                """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
+        jdbc.update("""
+                INSERT INTO retrieval_adr_index_coverage
+                    (project_id, source_repository_id, generation_id, target_revision,
+                     embedding_model, vector_space_id, status, started_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', now(), now())
+                """, projectId, repositoryId, previousGeneration, revision,
+                adrIndexingRunService.configuredModel(), OTHER_SPACE);
+
+        UUID generation = adrIndexingRunService.schedule(projectId, repositoryId, revision, false);
+
+        assertThat(generation).isNotNull().isNotEqualTo(previousGeneration);
+        assertThat(jdbc.queryForMap("""
+                SELECT status, vector_space_id FROM retrieval_adr_index_coverage
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, projectId, repositoryId))
+                .containsEntry("status", "PENDING")
+                .containsEntry("vector_space_id", SPACE);
+    }
+
+    @Test
+    void unchangedVectorSpaceReusesCurrentAdrGeneration() {
+        UUID projectId = insertProject();
+        UUID repositoryId = insertRepositorySource(projectId);
+        String revision = "7".repeat(40);
+        UUID currentGeneration = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO project_source_freshness
+                    (id, project_id, source_id, status, guidance, requested_revision,
+                     current_revision, checked_at, ingested_revision)
+                VALUES (?, ?, ?, 'CURRENT', 'REFRESH_NOT_NEEDED', 'origin/main',
+                        ?, now(), ?)
+                """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
+        jdbc.update("""
+                INSERT INTO retrieval_adr_index_coverage
+                    (project_id, source_repository_id, generation_id, target_revision,
+                     embedding_model, vector_space_id, status, started_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', now(), now())
+                """, projectId, repositoryId, currentGeneration, revision,
+                adrIndexingRunService.configuredModel(), SPACE);
+
+        assertThat(adrIndexingRunService.schedule(projectId, repositoryId, revision, false))
+                .isEqualTo(currentGeneration);
     }
 }

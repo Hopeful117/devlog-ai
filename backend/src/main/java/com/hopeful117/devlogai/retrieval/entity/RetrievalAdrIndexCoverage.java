@@ -42,6 +42,10 @@ public class RetrievalAdrIndexCoverage {
     @Column(name = "embedding_model", nullable = false, length = 100)
     private String embeddingModel;
 
+    /** Core-derived vector-space key of this generation (Story 0268); NULL for legacy rows. */
+    @Column(name = "vector_space_id", length = 255)
+    private String vectorSpaceId;
+
     @Column(name = "status", nullable = false, length = 20)
     private String status;
 

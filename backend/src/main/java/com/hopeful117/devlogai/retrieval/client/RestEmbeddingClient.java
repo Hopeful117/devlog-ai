@@ -51,7 +51,8 @@ public class RestEmbeddingClient implements EmbeddingClient {
             if (response == null || response.embeddings() == null || response.embeddings().size() != texts.size()
                     || response.configuredProvider() == null || response.requestedModel() == null
                     || response.resolvedModel() == null || response.identityProvenance() == null
-                    || response.vectorSpaceId() == null || response.dimensions() != 1536
+                    || response.vectorSpaceId() == null || response.vectorSpaceProfile() == null
+                    || response.dimensions() != 1536
                     || !model.equals(response.requestedModel())
                     || response.embeddings().stream().anyMatch(vector -> vector == null || vector.length != 1536
                     || java.util.Arrays.stream(toDoubleArray(vector)).anyMatch(value -> !Double.isFinite(value)))) {

@@ -111,4 +111,5 @@ class EmbeddingService:
             provider_declared_model=result.provider_declared_model,
             identity_provenance=result.identity_provenance,
             vector_space_id=vector_space_id,
+            vector_space_profile=result.vector_space_format,
         )

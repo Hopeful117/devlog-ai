@@ -31,3 +31,6 @@ class EmbeddingResponse(BaseModel):
     provider_declared_model: str | None = None
     identity_provenance: str
     vector_space_id: str
+    # Versioned role-transformation profile; Java Core derives the authoritative
+    # vector-space identity from this and the other reported facts (Story 0268).
+    vector_space_profile: str

@@ -13,6 +13,9 @@ from app.services.embedding_service import EmbeddingProviderError
 GEMINI_EMBEDDING_MODEL = "gemini-embedding-2"
 GEMINI_RESOLVED_MODEL = "models/gemini-embedding-2"
 GEMINI_DIMENSIONS = 1536
+# Names the DOCUMENT/QUERY input transformations in _prepare_text. Any change
+# to those transformations must bump this version (Story 0268, D2).
+GEMINI_VECTOR_SPACE_PROFILE = "asymmetric-search-text-v1"
 GEMINI_MAX_INPUT_TOKENS = 8192
 MAX_PROVIDER_RESPONSE_BYTES = 256 * 1024
 GEMINI_EMBED_CONTENT_URL = (
@@ -85,7 +88,7 @@ class GeminiEmbeddingProvider:
             resolved_model=GEMINI_RESOLVED_MODEL,
             provider_declared_model=None,
             identity_provenance="REQUEST_TARGET",
-            vector_space_format="asymmetric-search-text-v1",
+            vector_space_format=GEMINI_VECTOR_SPACE_PROFILE,
         )
 
     async def _embed_all(

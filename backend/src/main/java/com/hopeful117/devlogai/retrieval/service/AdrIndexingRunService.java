@@ -5,6 +5,7 @@ import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
+import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,6 +23,7 @@ public class AdrIndexingRunService {
     private final RetrievalAdrIndexCoverageRepository coverageRepository;
     private final RetrievalIndexingQueueRepository queueRepository;
     private final RetrievalDocumentRepository documentRepository;
+    private final VectorSpaceIdentityResolver vectorSpaceResolver;
 
     @Value("${devlog.retrieval.embedding.default-model:text-embedding-3-small}")
     private String configuredModel;
@@ -33,6 +35,11 @@ public class AdrIndexingRunService {
      */
     @Transactional
     public UUID schedule(UUID projectId, UUID sourceId, String targetRevision, boolean retryFailed) {
+        // Story 0268 D1: without a Core-configured vector space no generation may exist.
+        String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
+        if (vectorSpaceId == null) {
+            return null;
+        }
         String ingested = jdbc.query("""
                         SELECT ingested_revision
                         FROM project_source_freshness
@@ -48,8 +55,10 @@ public class AdrIndexingRunService {
         var existing = coverageRepository.lockByScope(projectId, sourceId);
         if (existing.isPresent()) {
             RetrievalAdrIndexCoverage current = existing.get();
+            // D3: an incompatible vector-space change requires a new generation.
             boolean sameRun = current.getTargetRevision().equalsIgnoreCase(targetRevision)
-                    && current.getEmbeddingModel().equals(configuredModel);
+                    && current.getEmbeddingModel().equals(configuredModel)
+                    && vectorSpaceId.equals(current.getVectorSpaceId());
             if (sameRun && (!retryFailed || !"INCOMPLETE".equals(current.getStatus()))) {
                 return current.getGenerationId();
             }
@@ -62,6 +71,7 @@ public class AdrIndexingRunService {
                 .generationId(generation)
                 .targetRevision(targetRevision)
                 .embeddingModel(configuredModel)
+                .vectorSpaceId(vectorSpaceId)
                 .status("PENDING")
                 .expectedDocuments(0)
                 .indexedDocuments(0)
@@ -94,6 +104,7 @@ public class AdrIndexingRunService {
                 || !revision.equalsIgnoreCase(coverage.getTargetRevision())
                 || !revision.equalsIgnoreCase(ingested)
                 || !configuredModel.equals(coverage.getEmbeddingModel())
+                || !currentVectorSpace(coverage)
                 || !sourceId.equals(inventory.commit().sourceId())
                 || !revision.equalsIgnoreCase(inventory.commit().objectId())) {
             inventoryJob.setStatus("STALE");
@@ -140,6 +151,7 @@ public class AdrIndexingRunService {
         if (coverage == null || !generation.equals(coverage.getGenerationId())
                 || !coverage.getTargetRevision().equalsIgnoreCase(ingested)
                 || !coverage.getEmbeddingModel().equals(configuredModel)
+                || !currentVectorSpace(coverage)
                 || !"IN_PROGRESS".equals(coverage.getStatus())) {
             return;
         }
@@ -214,5 +226,15 @@ public class AdrIndexingRunService {
 
     public String configuredModel() {
         return configuredModel;
+    }
+
+    public boolean vectorSpaceConfigured() {
+        return vectorSpaceResolver.expectedKey().isPresent();
+    }
+
+    private boolean currentVectorSpace(RetrievalAdrIndexCoverage coverage) {
+        return vectorSpaceResolver.expectedKey()
+                .map(expected -> expected.equals(coverage.getVectorSpaceId()))
+                .orElse(false);
     }
 }

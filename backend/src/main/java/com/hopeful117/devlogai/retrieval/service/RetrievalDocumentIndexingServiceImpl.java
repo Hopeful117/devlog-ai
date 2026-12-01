@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.contract.IndexableDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
+import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -26,9 +27,17 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
     private final EmbeddingClient embeddingClient;
     private final EmbeddingClientProperties properties;
     private final RetrievalDocumentPersistenceService persistenceService;
+    private final VectorSpaceIdentityResolver vectorSpaceResolver;
 
     @Override
     public IndexingResult index(IndexableDocument document) {
+        var expectedSpace = vectorSpaceResolver.expectedKey();
+        if (expectedSpace.isEmpty()) {
+            log.warn("Embedding vector space is not configured; not indexing sourceType={} sourceId={}",
+                    document.sourceType(), document.sourceId());
+            return IndexingResult.EMBEDDING_FAILED;
+        }
+        String vectorSpaceId = expectedSpace.get();
         String contentHash = sha256(document.content());
 
         var existing = repository.findExistingIndexState(
@@ -38,8 +47,10 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
         if (existing != null
                 && contentHash.equals(existing.getContentHash())
                 && requestedModel.equals(existing.getEmbeddingModel())
+                && vectorSpaceId.equals(existing.getVectorSpaceId())
                 && existing.getHasEmbedding()) {
-            boolean persisted = persistenceService.persist(document, contentHash, requestedModel, null);
+            boolean persisted = persistenceService.persist(
+                    document, contentHash, requestedModel, vectorSpaceId, null, null);
             return persisted ? IndexingResult.SKIPPED : IndexingResult.STALE;
         }
 
@@ -63,13 +74,21 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
                     document.sourceType(), document.sourceId());
             return IndexingResult.EMBEDDING_FAILED;
         }
+        // Story 0268 D1/D6: identity mismatch is a contract error handled above
+        // the client, so the quota gate is unaffected and nothing is persisted.
+        if (!vectorSpaceResolver.compatible(embedding)) {
+            log.warn("Embedding vector space mismatch for sourceType={} sourceId={}; not persisted",
+                    document.sourceType(), document.sourceId());
+            return IndexingResult.EMBEDDING_FAILED;
+        }
         float[] vector = embedding.embeddings().get(0);
 
         boolean persisted = persistenceService.persist(
-                document, contentHash, embedding.model(), vector, embeddingIdentity(embedding));
+                document, contentHash, embedding.model(), vectorSpaceId, vector,
+                embeddingIdentity(embedding));
         if (!persisted) return IndexingResult.STALE;
-        log.debug("Indexed document sourceType={} sourceId={} model={}",
-                document.sourceType(), document.sourceId(), embedding.model());
+        log.debug("Indexed document sourceType={} sourceId={} model={} vectorSpace={}",
+                document.sourceType(), document.sourceId(), embedding.model(), vectorSpaceId);
         return IndexingResult.INDEXED;
     }
 
@@ -81,7 +100,9 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
         metadata.put("providerDeclaredModel", response.providerDeclaredModel());
         metadata.put("dimensions", response.dimensions());
         metadata.put("identityProvenance", response.identityProvenance());
-        metadata.put("vectorSpaceId", response.vectorSpaceId());
+        // Diagnostic only: the AI Engine's claim, never used for compatibility.
+        metadata.put("reportedVectorSpaceId", response.vectorSpaceId());
+        metadata.put("vectorSpaceProfile", response.vectorSpaceProfile());
         return metadata;
     }
 
