@@ -1,4 +1,4 @@
-# Proposed Story 0256 — DevLog Companion Stabilization and Installation
+# Story 0256 — DevLog Companion Stabilization and Installation
 
 ## Status
 
