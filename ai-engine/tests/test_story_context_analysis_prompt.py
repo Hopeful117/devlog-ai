@@ -366,14 +366,123 @@ def test_investigation_prompt_and_retry_carry_citable_references() -> None:
     })
     builder = StoryContextAnalysisPromptBuilder()
 
-    prompt = builder.build_investigation(request, [], final_required=True)
+    prompt = builder.build_investigation(request, [{
+        "actionId": "action-1",
+        "kind": "SEARCH_EVIDENCE",
+        "outcome": "RESULTS",
+        "projectSlug": "devlog",
+        "revision": "revision-1",
+        "evidence": [{
+            "reference": "file:s:docs/A.md@r",
+            "path": "docs/A.md",
+            "revision": "revision-1",
+            "summary": "Grounded evidence",
+            "citable": True,
+        }],
+        "groundingContract": {"allowedGroundingReferences": [{"ref": "file:s:docs/A.md@r"}]},
+        "groundingDigest": "a" * 64,
+    }], final_required=True)
     retry = builder.investigation_corrective_retry(
         prompt, ValueError("Finding references unknown evidence: ['file:s:docs/B.md@r']"))
 
     assert "CITABLE REFERENCES (EXACT, EXHAUSTIVE, AUTHORITATIVE)" in prompt.user_message
     assert "- R1 = file:s:docs/A.md@r" in prompt.user_message
+    assert '"reference":"R1"' in prompt.user_message
+    assert "groundingDigest" not in prompt.user_message
     assert "UNKNOWN REFERENCE CORRECTION" in retry.user_message
     assert "- file:s:docs/B.md@r" in retry.user_message
+
+
+def test_investigation_reasoning_view_keeps_evidence_but_omits_validation_envelopes() -> None:
+    import json
+
+    from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
+
+    request = load_scenario(SCENARIO_ID).prompt_request
+    projection = request.selected_knowledge
+    builder = StoryContextAnalysisPromptBuilder()
+    compact = builder._reasoning_projection(projection)
+    serialized = json.dumps(compact, ensure_ascii=False)
+
+    assert compact["request"]["intent"] == projection["request"]["intent"]
+    assert compact["context"]["repositoryEvidence"] == projection["context"]["repositoryEvidence"]
+    assert compact["freshness"]["sourceRevision"] == projection["freshness"]["sourceRevision"]
+    assert compact["contextLimitations"]["truncated"] == projection["accounting"]["truncated"]
+    assert "groundingCandidates" not in serialized
+    assert "requestEcho" not in serialized
+    assert "projectionDigest" not in serialized
+    assert "usedTokens" not in serialized
+    repository_context = compact["context"].get("repositoryContext")
+    if repository_context:
+        assert "evidence" not in repository_context
+
+
+def test_investigation_action_reasoning_view_omits_grounding_contract_only() -> None:
+    from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
+
+    reference = "retrieved:docs/architecture.md@revision-1"
+    result = {
+        "protocolVersion": "story-context-agent-protocol/v2",
+        "executionId": "00000000-0000-0000-0000-000000000001",
+        "parentTaskId": "00000000-0000-0000-0000-000000000002",
+        "actionId": "search-1",
+        "kind": "SEARCH_EVIDENCE",
+        "projectSlug": "devlog",
+        "revision": "revision-1",
+        "outcome": "RESULTS",
+        "evidence": [{
+            "reference": reference, "revision": "revision-1", "path": "docs/architecture.md",
+            "summary": "Relevant architecture", "content": "The cited source text.",
+            "citable": True,
+        }],
+        "groundingContract": {
+            "groundingContractVersion": "story-context-grounding/v1",
+            "allowedGroundingReferences": [{"ref": reference, "provenance": {"large": "validation-only"}}],
+        },
+        "groundingDigest": "a" * 64,
+        "argumentCapture": "QUERY_OMITTED_HASHED",
+        "querySha256": "b" * 64,
+    }
+
+    compact = StoryContextAnalysisPromptBuilder()._reasoning_action_results(
+        [result],
+        {"allowedGroundingReferences": [{"ref": reference}]},
+    )
+
+    assert compact == [{
+        "actionId": "search-1", "kind": "SEARCH_EVIDENCE", "outcome": "RESULTS",
+        "projectSlug": "devlog", "revision": "revision-1",
+        "evidence": [{**result["evidence"][0], "reference": "R1"}],
+    }]
+
+
+def test_investigation_prompt_uses_provider_schema_without_textual_schema_copy() -> None:
+    request = load_scenario(SCENARIO_ID).prompt_request
+    request = request.model_copy(update={
+        "metadata": {
+            **request.metadata,
+            "investigation": {
+                "initialized": True,
+                "protocolVersion": "story-context-agent-protocol/v2",
+                "executionId": str(request.ai_task_id),
+                "parentTaskId": str(request.ai_task_id),
+                "scope": {"projectSlug": "devlog", "revision": "revision-1"},
+                "budget": {
+                    "maximumSteps": 1, "maximumRetrievalCalls": 1, "maximumEvidenceItems": 1,
+                    "maximumBytes": 1000, "maximumTokens": 100, "maximumElapsedMillis": 1000,
+                    "maximumProviderOutputTokens": 1000,
+                },
+            },
+        }
+    })
+
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+
+    assert "provider's attached structured-output schema" in prompt.user_message
+    assert "EXPECTED OUTPUT SCHEMA" not in prompt.user_message
+    assert prompt.expected_output_schema
+
+
 
 
 def test_unknown_alias_is_quoted_in_retry() -> None:

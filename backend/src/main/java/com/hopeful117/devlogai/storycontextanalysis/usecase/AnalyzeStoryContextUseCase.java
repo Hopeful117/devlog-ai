@@ -89,10 +89,29 @@ public class AnalyzeStoryContextUseCase {
         return preparationService.prepare(projectSlug, storyId, intent, files, question);
     }
 
+    public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
+                                        List<String> files, String question, List<String> queryTerms) {
+        return preparationService.prepare(projectSlug, storyId, intent, files, question, queryTerms);
+    }
+
+    public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
+                                        List<String> files, String question, String revision,
+                                        List<String> queryTerms) {
+        return preparationService.prepare(
+                projectSlug, storyId, intent, files, question, revision, queryTerms);
+    }
+
     /** Story 0242: prepare an execution pinned to an exact source revision. */
     public PreparedStoryContext prepare(String projectSlug, UUID storyId, String intent,
                                         List<String> files, String question, String revision) {
         return preparationService.prepare(projectSlug, storyId, intent, files, question, revision);
+    }
+
+    /** Enforce project authorization before repository preparation or provider consumption. */
+    public void authorizeAgentExecution(String projectSlug, AuthenticatedPrincipal principal) {
+        Project project = projectRepository.findBySlug(projectSlug)
+                .orElseThrow(() -> new EntityNotFoundException("Project", projectSlug));
+        authorizePrincipal(principal, project, "MCP_STORY_AGENT_EXECUTE");
     }
 
     public UUID execute(
@@ -190,6 +209,13 @@ public class AnalyzeStoryContextUseCase {
     public UUID executePrepared(
             PreparedStoryContext prepared, Map<String, Object> guidance, String idempotencyKey,
             AuthenticatedPrincipal principal, String provider) {
+        return executePrepared(prepared, guidance, idempotencyKey, principal, provider, null);
+    }
+
+    public UUID executePrepared(
+            PreparedStoryContext prepared, Map<String, Object> guidance, String idempotencyKey,
+            AuthenticatedPrincipal principal, String provider,
+            com.hopeful117.devlogai.storycontextanalysis.service.StoryContextOperationService.Lease operationLease) {
         Project project = projectRepository.findBySlug(prepared.projectSlug())
                 .orElseThrow(() -> new EntityNotFoundException("Project", prepared.projectSlug()));
         authorizePrincipal(principal, project, "MCP_STORY_AGENT_EXECUTE");
@@ -201,7 +227,7 @@ public class AnalyzeStoryContextUseCase {
             return existingSubmission.get();
         }
 
-        return submitPrepared(prepared, guidance, identity, principal, provider);
+        return submitPrepared(prepared, guidance, identity, principal, provider, operationLease);
     }
 
     /** Reserves a user-bound task and credential binding without dispatching provider work. */
@@ -254,6 +280,18 @@ public class AnalyzeStoryContextUseCase {
     private UUID submitPrepared(
             PreparedStoryContext prepared, Map<String, Object> guidance, SubmissionIdentity identity,
             AuthenticatedPrincipal principal, String provider) {
+        return submitPrepared(prepared, guidance, identity, principal, provider, null);
+    }
+
+    private UUID submitPrepared(
+            PreparedStoryContext prepared, Map<String, Object> guidance, SubmissionIdentity identity,
+            AuthenticatedPrincipal principal, String provider,
+            com.hopeful117.devlogai.storycontextanalysis.service.StoryContextOperationService.Lease operationLease) {
+        if (operationLease != null) {
+            return submissionService.submit(
+                    prepared, guidance, identity.submissionDigest(), identity.idempotencyKeyHash(),
+                    identity.idempotencyScopeHash(), principal, provider, operationLease);
+        }
         return submissionService.submit(
                 prepared, guidance, identity.submissionDigest(), identity.idempotencyKeyHash(),
                 identity.idempotencyScopeHash(), principal, provider);
@@ -332,24 +370,11 @@ public class AnalyzeStoryContextUseCase {
                 throw new com.hopeful117.devlogai.shared.exception.ConflictException(
                         "Idempotency-Key is already bound to a legacy unscoped request");
             }
-            // The submission digest is also unique. A retried equivalent request
-            // with a new runtime idempotency key must reuse that task instead of
-            // reaching the database unique constraint.
-            return reusableEquivalent(identity.submissionDigest());
-        }
-        return reusableEquivalent(identity.submissionDigest());
-    }
-
-    private Optional<UUID> reusableEquivalent(String submissionDigest) {
-        Optional<AiTask> equivalent = aiTaskRepository.findBySubmissionDigest(submissionDigest);
-        if (equivalent == null || equivalent.isEmpty()) {
+            // submissionDigest describes request content only. A different
+            // operation key is a distinct Story Context execution.
             return Optional.empty();
         }
-        if (isRetired(equivalent.get())) {
-            retire(equivalent.get());
-            return Optional.empty();
-        }
-        return equivalent.map(AiTask::getId);
+        return Optional.empty();
     }
 
     // A failed, timed-out, or credential-expired reservation must never be served as an

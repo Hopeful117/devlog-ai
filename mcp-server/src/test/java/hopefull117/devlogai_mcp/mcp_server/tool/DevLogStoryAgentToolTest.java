@@ -498,6 +498,30 @@ class DevLogStoryAgentToolTest {
         verify(client, never()).submitStoryContextAgentTask(any(), any(), any(), any(), any(), any());
     }
 
+    @Test
+    void returnsUnknownRemoteOperationWithoutPollingOrResubmitting() throws Exception {
+        DevlogProjectContextClient client = mock(DevlogProjectContextClient.class);
+        UUID taskId = UUID.randomUUID();
+        UUID operationId = UUID.randomUUID();
+        when(client.submitStoryContextAgentTask(any(), any(), any(), any(), any(), any()))
+                .thenReturn(Map.of(
+                        "status", "FAILED",
+                        "aiTaskId", taskId.toString(),
+                        "operationId", operationId.toString(),
+                        "operationStatus", "REMOTE_OUTCOME_UNKNOWN",
+                        "diagnostics", Map.of("remoteOutcomeUnknown", true)));
+        DevLogStoryAgentTool tool = new DevLogStoryAgentTool(
+                client, new ObjectMapper(), 25_000, 2_000, principalProvider());
+
+        String response = tool.execute("devlog-ai", null, "intent", null, null, "unknown-key");
+
+        assertThat(new ObjectMapper().readTree(response).get("operationStatus").asText())
+                .isEqualTo("REMOTE_OUTCOME_UNKNOWN");
+        verify(client).submitStoryContextAgentTask(any(), any(), any(), any(), any(), any());
+        verify(client, never()).getAiTaskStatusAuthenticated(any(), any());
+        verify(client, never()).getStoryContextAgentResultAuthenticated(any(), any(), any());
+    }
+
     private static McpAuthenticatedPrincipalProvider principalProvider() {
         return () -> java.util.Optional.of(new McpAuthenticatedPrincipalProvider.McpPrincipal(
                 "test-principal", McpAuthenticatedPrincipalProvider.PrincipalKind.HUMAN,

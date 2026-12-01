@@ -118,7 +118,8 @@ public class DevLogStoryAgentTool {
         requireIdempotencyKey(idempotencyKey);
         var principal = principalProvider.currentPrincipal()
                 .orElseThrow(() -> ResourceSupport.unauthenticated("Authentication is required"));
-        return execute(projectSlug, storyId, intent, null, files, guidance, idempotencyKey, principal);
+        return execute(projectSlug, storyId, intent, null, files, guidance, idempotencyKey,
+                null, null, principal);
     }
 
     @McpTool(
@@ -133,9 +134,11 @@ public class DevLogStoryAgentTool {
             @McpArg(description = "Optional repository file paths", required = false) @Nullable List<String> files,
             @McpArg(description = "Optional human guidance", required = false) @Nullable Map<String, Object> guidance,
             @McpArg(description = "Caller-provided idempotency key required for safe resumption", required = true) String idempotencyKey,
-            @McpArg(description = "Optional full commit SHA pinning the repository revision of this execution", required = false)
-            @Nullable String revision,
-            McpSyncRequestContext requestContext) {
+             @McpArg(description = "Optional full commit SHA pinning the repository revision of this execution", required = false)
+             @Nullable String revision,
+             @McpArg(description = "Exact ambiguous operation UUID being confirmed before a new execution", required = false)
+             @Nullable UUID confirmedAmbiguousOperationId,
+             McpSyncRequestContext requestContext) {
         requireIdempotencyKey(idempotencyKey);
         var principal = principalProvider.currentPrincipal(requestContext)
                 .orElseThrow(() -> ResourceSupport.unauthenticated("Authentication is required"));
@@ -143,7 +146,7 @@ public class DevLogStoryAgentTool {
         Instant startedAt = Instant.now();
         try {
             String result = execute(projectSlug, storyId, intent, question, files, guidance, idempotencyKey,
-                    revision, principal);
+                    revision, confirmedAmbiguousOperationId, principal);
             if (observability != null && operationId != null) {
                 observability.recordCompletion(projectSlug, operationId, "devlog_story_agent", startedAt,
                         result, principal);
@@ -158,6 +161,16 @@ public class DevLogStoryAgentTool {
         }
     }
 
+    /** Compatibility entry point for callers that do not confirm an ambiguous operation. */
+    public String execute(
+            String projectSlug, @Nullable UUID storyId, String intent, @Nullable String question,
+            @Nullable List<String> files, @Nullable Map<String, Object> guidance,
+            @Nullable String idempotencyKey, @Nullable String revision,
+            McpSyncRequestContext requestContext) {
+        return execute(projectSlug, storyId, intent, question, files, guidance,
+                idempotencyKey, revision, null, requestContext);
+    }
+
     private String execute(
             String projectSlug,
             @Nullable UUID storyId,
@@ -167,7 +180,17 @@ public class DevLogStoryAgentTool {
             @Nullable Map<String, Object> guidance,
             @Nullable String idempotencyKey,
             McpAuthenticatedPrincipalProvider.McpPrincipal principal) {
-        return execute(projectSlug, storyId, intent, question, files, guidance, idempotencyKey, null, principal);
+        return execute(projectSlug, storyId, intent, question, files, guidance, idempotencyKey,
+                null, null, principal);
+    }
+
+    private String execute(
+            String projectSlug, @Nullable UUID storyId, String intent, @Nullable String question,
+            @Nullable List<String> files, @Nullable Map<String, Object> guidance,
+            @Nullable String idempotencyKey, @Nullable String revision,
+            McpAuthenticatedPrincipalProvider.McpPrincipal principal) {
+        return execute(projectSlug, storyId, intent, question, files, guidance,
+                idempotencyKey, revision, null, principal);
     }
 
     private String execute(
@@ -179,6 +202,7 @@ public class DevLogStoryAgentTool {
             @Nullable Map<String, Object> guidance,
             @Nullable String idempotencyKey,
             @Nullable String revision,
+            @Nullable UUID confirmedAmbiguousOperationId,
             McpAuthenticatedPrincipalProvider.McpPrincipal principal) {
         String bearerToken = principal.bearerToken();
         if (bearerToken == null || bearerToken.isBlank()) {
@@ -199,12 +223,18 @@ public class DevLogStoryAgentTool {
             DevlogProjectContextClient.SubmitRequest request =
                     new DevlogProjectContextClient.SubmitRequest(
                             STORY_CONTEXT_ANALYSIS_INTENT, files, effectiveGuidance,
-                            revision == null || revision.isBlank() ? null : revision.strip());
+                             revision == null || revision.isBlank() ? null : revision.strip(),
+                             confirmedAmbiguousOperationId);
             execution = submitWithBoundedResume(
                     projectSlug, storyId, bearerToken, principal.delegationToken(), idempotencyKey, request,
                     operationDeadline);
             if (execution == null) {
                 execution = submissionTimeoutExecution(idempotencyKey, 2);
+            }
+            if (Boolean.TRUE.equals(execution.get("confirmationRequired"))
+                    || "REMOTE_OUTCOME_UNKNOWN".equals(execution.get("operationStatus"))
+                    || "INTERRUPTED".equals(execution.get("operationStatus"))) {
+                return objectMapper.writeValueAsString(execution);
             }
         } catch (RuntimeException exception) {
             log.error("Story Agent backend submission failed projectSlug={} storyId={} hasQuestion={} fileCount={} hasGuidance={} hasIdempotencyKey={}",

@@ -77,7 +77,7 @@
         "promptVersion": "story-context-analysis-prompt-v1",
         "provider": "mock",
         "modelIdentifier": "deterministic-v1",
-        "promptContentDigest": "4030ee98d73349b90f65e4e6c9a49449ee06183ae9204e72ab2014764a54122d",
+        "promptContentDigest": "cf4afb2805d7cccde709e75d5250c0dc0e8dd94b552d52901294e0173b0815a8",
         "intentId": "engineering-story-context-analysis",
         "intentVersion": "v1",
         "guidanceKeys": [],
@@ -113,7 +113,7 @@
     "provider": "mock",
     "model": "deterministic-v1",
     "promptVersion": "story-context-analysis-prompt-v1",
-    "promptContentDigest": "4030ee98d73349b90f65e4e6c9a49449ee06183ae9204e72ab2014764a54122d",
+    "promptContentDigest": "cf4afb2805d7cccde709e75d5250c0dc0e8dd94b552d52901294e0173b0815a8",
     "schemaDigest": "08d139d65a411e1cf545ded1073188b049fa29047fe9a142d5c516fda8898e06"
   },
   "qualitativeGrounding": {

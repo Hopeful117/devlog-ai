@@ -169,7 +169,8 @@ class RepositoryContextAdapterStoryAwareCandidateTest {
                 .thenReturn(List.of(source));
         when(workspaceManager.synchronize(source, pinned)).thenReturn(
                 new SynchronizedWorkspace(sourceId, java.nio.file.Path.of("/tmp/workspace"), pinned));
-        when(repositoryContextService.build(any(), any(), any(), anyList(), anyList(), any()))
+        when(repositoryContextService.build(
+                any(), any(), any(), anyList(), anyList(), any(), eq("question?")))
                 .thenReturn(emptyRepositoryContext());
 
         adapter.buildRepositoryContext(PROJECT_ID, "Question", storylessSnapshot(),
@@ -177,7 +178,8 @@ class RepositoryContextAdapterStoryAwareCandidateTest {
 
         ArgumentCaptor<RepositoryRevisionScope> captor =
                 ArgumentCaptor.forClass(RepositoryRevisionScope.class);
-        verify(repositoryContextService).build(any(), any(), any(), anyList(), anyList(), captor.capture());
+        verify(repositoryContextService).build(
+                any(), any(), any(), anyList(), anyList(), captor.capture(), eq("question?"));
         assertEquals(pinned, captor.getValue().resolvedRevision());
         assertEquals(RepositoryRevisionScope.SOURCE_REQUESTED, captor.getValue().revisionSource());
         verify(analysisRepository, org.mockito.Mockito.never()).findById(any());

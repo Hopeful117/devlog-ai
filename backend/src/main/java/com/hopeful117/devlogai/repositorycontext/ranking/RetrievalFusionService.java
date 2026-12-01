@@ -34,14 +34,23 @@ public class RetrievalFusionService {
             List<RepositoryEvidence> lexicalRanked,
             List<RepositoryEvidence> semanticRanked,
             int k) {
+        return fuseReferences(
+                lexicalRanked.stream().map(RepositoryEvidence::reference).toList(),
+                semanticRanked.stream().map(RepositoryEvidence::reference).toList(), k);
+    }
+
+    public Map<String, Integer> fuseReferences(
+            List<String> lexicalRanked,
+            List<String> semanticRanked,
+            int k) {
         if (semanticRanked.isEmpty()) return Map.of();
 
-        Map<String, Integer> lexicalRanks = indexByRank(lexicalRanked);
-        Map<String, Integer> semanticRanks = indexByRank(semanticRanked);
+        Map<String, Integer> lexicalRanks = indexReferences(lexicalRanked);
+        Map<String, Integer> semanticRanks = indexReferences(semanticRanked);
 
         Set<String> refs = new LinkedHashSet<>();
-        lexicalRanked.forEach(e -> refs.add(e.reference()));
-        semanticRanked.forEach(e -> refs.add(e.reference()));
+        refs.addAll(lexicalRanked);
+        refs.addAll(semanticRanked);
 
         double maxPossible = (lexicalWeight + semanticWeight) / (k + 1);
 
@@ -57,10 +66,10 @@ public class RetrievalFusionService {
         return Collections.unmodifiableMap(result);
     }
 
-    private Map<String, Integer> indexByRank(List<RepositoryEvidence> ranked) {
+    private Map<String, Integer> indexReferences(List<String> ranked) {
         Map<String, Integer> map = new LinkedHashMap<>();
         for (int i = 0; i < ranked.size(); i++)
-            map.put(ranked.get(i).reference(), i + 1);
+            map.putIfAbsent(ranked.get(i), i + 1);
         return map;
     }
 }

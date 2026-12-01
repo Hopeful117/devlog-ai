@@ -44,6 +44,10 @@ class IntegrationSimulationAdapter:
                 repository_root=self.repository_root,
                 output_path=self.output_root / "observations" / observation_id / "core" / "core.json",
                 repository_revision=current_head(self.repository_root),
+                technical_budgets=manifest.get("technicalBudgets"),
+                budget_contract=manifest.get("budgetContract", {}).get(
+                    "contract", "devlog-ai-q1-technical-budgets-v1"
+                ),
             )
         core_artifact = deepcopy(self._scenario_artifact)
         payload = deepcopy(fixture_for(self.condition))
@@ -52,6 +56,18 @@ class IntegrationSimulationAdapter:
         payload["integrationStatus"] = "PASS"
         payload["boundaryDouble"] = self.core_boundary
         payload["coreIntegration"] = core_artifact
+        if self.condition == "C_DEVLOG_ENGINEERING_ANALYST":
+            # Story 0258: C's trace is read from the actual Core-persisted
+            # projection produced by the integration boundary, never a fixture.
+            payload["investigationTrace"] = core_artifact.get("investigationTrace", {
+                "traceStatus": "INCOMPLETE",
+                "traceError": "CORE_TRACE_PROJECTION_MISSING",
+            })
+        elif self.condition == "A_DEVLOG_CURRENT":
+            payload["investigationTrace"] = core_artifact.get("investigationTrace", {
+                "traceStatus": "INCOMPLETE",
+                "traceError": "CORE_TRACE_PROJECTION_MISSING",
+            })
         payload["providerType"] = "SIMULATED_PROVIDER"
         payload["simulatedProviderCalls"] = core_artifact.get("simulatedProviderCalls", 1)
         payload["externalProviderCalls"] = 0
@@ -75,9 +91,13 @@ class BDirectRuntimeSimulationAdapter:
         self.repository_root = repository_root
 
     def execute(self, observation: Mapping[str, Any], manifest: Mapping[str, Any]) -> dict[str, Any]:
-        result = run_q1_b_binding(self.repository_root)
+        config_path = manifest.get("runtimeIdentities", {}).get("B", {}).get("configuration")
+        if not isinstance(config_path, str):
+            raise RuntimeError("Q1 manifest is missing its B binding identity")
+        result = run_q1_b_binding(self.repository_root, Path(config_path))
         result["observationId"] = observation["observationId"]
         result["manifestRepositoryRevision"] = manifest["repositoryRevision"]
+        result["executionMode"] = "INTEGRATION_SIMULATION"
         return result
 
 

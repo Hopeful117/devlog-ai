@@ -36,7 +36,7 @@ RUN mkdir -p /var/lib/devlog-ai/workspaces \
     && chown -R devlog:devlog /var/lib/devlog-ai
 
 COPY --from=build --chown=devlog:devlog \
-    /workspace/backend/target/devlog-ai-backend-*.jar app.jar
+    /workspace/backend/target/devlog-ai-backend-*-exec.jar app.jar
 
 USER devlog
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .pricing import PricingContractError, validate_pricing_contract
-from .provenance import Q1_RUNTIME_IDENTITIES, assert_reproducible_worktree, current_head, execution_identity
+from .provenance import assert_reproducible_worktree, current_head, execution_identity, runtime_identities_for_manifest
 from .runner import sha256_json
 
 
@@ -70,7 +70,11 @@ def validate_prepared_plan(
         raise PreparedPlanError("preparation operational limits mismatch")
     if plan.get("provider") != manifest.get("provider") or plan.get("model") != manifest.get("model"):
         raise PreparedPlanError("preparation provider/model mismatch")
-    if plan.get("runtimeIdentities") != Q1_RUNTIME_IDENTITIES:
+    try:
+        expected_runtime_identities = runtime_identities_for_manifest(dict(manifest))
+    except ValueError as error:
+        raise PreparedPlanError("preparation experiment identity is unsupported") from error
+    if plan.get("runtimeIdentities") != expected_runtime_identities:
         raise PreparedPlanError("preparation runtime identities mismatch")
     plan_pricing = plan.get("pricingContract")
     pricing_artifact = pricing_contract or plan_pricing

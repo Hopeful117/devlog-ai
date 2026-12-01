@@ -1,6 +1,12 @@
 import copy
 import hashlib
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +16,7 @@ from evaluations.comparative_baseline.infrastructure import assignment_matrix, l
 from evaluations.comparative_baseline.testing import ScriptedProvider
 from evaluations.comparative_baseline_v4.protocol import (
     ExecutionStatus,
+    EvaluationBudget,
     EvidenceItem,
     ResourceAccounting,
     SafetyCeilings,
@@ -34,6 +41,16 @@ from evaluations.comparative_baseline_v4.protocol import (
 )
 from evaluations.comparative_baseline_v4.runtime import V4CollectionOrchestrator, V4CollectionRuntime
 from evaluations.comparative_baseline_v4.runtime import _contract_error, _tool_schema
+from evaluations.comparative_baseline_v4.runtime import ObservationDeadlineExpired
+
+
+def _short_deadline_budget(seconds=0.12):
+    from dataclasses import replace
+
+    return replace(
+        EvaluationBudget.from_q1_manifest(_q1_v2_manifest()),
+        max_wall_clock_seconds=seconds,
+    )
 
 
 REVISION = load_manifest()["repositoryRevision"]
@@ -67,6 +84,16 @@ def _tools(files=None):
 def _ceilings(**overrides):
     assert not overrides
     return SafetyCeilings()
+
+
+def _q1_manifest():
+    path = Path(__file__).resolve().parents[2] / "docs/evaluation/devlog-ai-abc-first-test-manifest-v1.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _q1_v2_manifest():
+    path = Path(__file__).resolve().parents[2] / "docs/evaluation/devlog-ai-abc-first-test-manifest-v2.json"
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def test_v4_identity_and_open_condition_are_frozen_without_v3_budget():
@@ -143,6 +170,178 @@ def test_runtime_accepts_unbounded_direct_configuration():
     provider = ScriptedProvider([])
     runtime = V4CollectionRuntime(provider, ceilings=_ceilings(), tool_factory=lambda _: _tools())
     assert runtime.manifest["safetyCeilings"]["status"] == "NO_EXPERIMENT_LIMITS"
+
+
+def test_q1_budget_is_separate_from_frozen_v4_safety_identity():
+    budget = EvaluationBudget.from_q1_manifest(_q1_manifest())
+    assert budget.as_dict() == {
+        "maxModelTurns": 8,
+        "maxProviderCalls": 8,
+        "maxToolOrActionOperations": 8,
+        "maxReadBytesPerOperation": 64_000,
+        "maxReadTokensPerOperation": 8_000,
+        "maxWallClockSeconds": 120,
+        "maxOutputTokensPerResponse": 32_768,
+    }
+    assert SafetyCeilings().as_dict()["maxProviderCallsPerObservation"] is None
+
+
+@pytest.mark.parametrize("field", [
+    "maxModelTurns", "maxProviderCalls", "maxToolOrActionOperations",
+    "maxReadBytesPerOperation", "maxReadTokensPerOperation",
+    "maxWallClockSeconds", "maxOutputTokensPerResponse",
+])
+def test_q1_budget_rejects_missing_or_invalid_dimensions(field):
+    manifest = _q1_manifest()
+    manifest["technicalBudgets"][field] = None
+    with pytest.raises(ValueError, match=field):
+        EvaluationBudget.from_q1_manifest(manifest)
+
+
+def test_q1_provider_ceiling_stops_next_model_turn_before_transport():
+    budget = EvaluationBudget.from_q1_manifest(_q1_manifest())
+    budget = EvaluationBudget(**{**budget.__dict__, "max_provider_calls": 1, "max_model_turns": 8})
+    provider = ScriptedProvider([
+        ProviderResponse("TOOL_CALL", {"operation": "read_file", "arguments": {
+            "path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1,
+        }}, {}),
+        ProviderResponse("FINAL", _answer(), {}),
+    ])
+    result = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=budget,
+        tool_factory=lambda _: _tools(), test_only=True,
+    ).run_assignment(_assignment())
+    assert len(provider.requests) == 1
+    assert result["executionStatus"] == ExecutionStatus.CENSORED
+    assert result["resources"]["providerCallInvocations"] == 1
+    assert result["resources"]["providerTransportAttempts"] == 1
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_status", "expected_delivered", "expected_bound"),
+    [
+        ("x" * 8_000, ExecutionStatus.COMPLETED, True, 8_000),
+        ("é" * 4_001, ExecutionStatus.CENSORED, False, 8_002),
+    ],
+)
+def test_q1_read_token_upper_bound_is_enforced_before_model_delivery(
+    content, expected_status, expected_delivered, expected_bound
+):
+    class ReadResultTools:
+        def execute(self, operation, arguments):
+            assert operation == "read_file"
+            return {"operation": operation, "reference": AUTHORIZED_CASE03, "content": content}
+
+    provider = ScriptedProvider([
+        ProviderResponse("TOOL_CALL", {"operation": "read_file", "arguments": {
+            "path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1,
+        }}, {}),
+        ProviderResponse("FINAL", _answer(), {}),
+    ])
+    result = V4CollectionRuntime(
+        provider,
+        ceilings=_ceilings(),
+        evaluation_budget=EvaluationBudget.from_q1_manifest(_q1_manifest()),
+        tool_factory=lambda _: ReadResultTools(),
+        test_only=True,
+    ).run_assignment(_assignment())
+
+    read_trace = result["rawOutput"]["toolTrace"][0]
+    assert read_trace["delivered"] is expected_delivered
+    assert read_trace["readTokenUpperBound"] == expected_bound
+    assert read_trace["readTokenMeasurement"] == "UTF8_BYTE_UPPER_BOUND"
+    assert len(provider.requests) == (2 if expected_delivered else 1)
+    assert result["executionStatus"] == expected_status
+
+
+def test_q1_v2_read_contract_enforces_exact_serialized_byte_boundary():
+    from evaluations.comparative_baseline_v4.runtime import _canonical_bytes
+
+    base_result = {"operation": "read_file", "reference": AUTHORIZED_CASE03, "content": ""}
+    content = "x" * (64_000 - _canonical_bytes(base_result))
+    assert _canonical_bytes({**base_result, "content": content}) == 64_000
+
+    class ReadResultTools:
+        def execute(self, operation, arguments):
+            return {**base_result, "content": content}
+
+    provider = ScriptedProvider([
+        ProviderResponse("TOOL_CALL", {"operation": "read_file", "arguments": {
+            "path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1,
+        }}, {}),
+        ProviderResponse("FINAL", _answer(), {}),
+    ])
+    result = V4CollectionRuntime(
+        provider, ceilings=_ceilings(),
+        evaluation_budget=EvaluationBudget.from_q1_manifest(_q1_v2_manifest()),
+        tool_factory=lambda _: ReadResultTools(), test_only=True,
+    ).run_assignment(_assignment())
+    trace = result["rawOutput"]["toolTrace"][0]
+    assert trace["delivered"] is True
+    assert trace["serializedResultBytes"] == 64_000
+    assert trace["contentUtf8Bytes"] == len(content.encode("utf-8"))
+    assert trace["estimatedTokens"] is None
+    assert trace["estimatedTokensMeasurement"] == "NOT_ESTIMATED"
+    assert trace["providerTokenMeasurement"] == "NOT_MEASURED"
+    assert "readTokenUpperBound" not in trace
+    assert len(provider.requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("content", "expected_content_bytes"),
+    [("é" * 31_900, 63_800), ("x" * 63_800, 63_800)],
+)
+def test_q1_v2_byte_metrics_keep_content_and_serialized_result_distinct(
+    content, expected_content_bytes
+):
+    class ReadResultTools:
+        def execute(self, operation, arguments):
+            return {"operation": operation, "reference": AUTHORIZED_CASE03, "content": content}
+
+    provider = ScriptedProvider([
+        ProviderResponse("TOOL_CALL", {"operation": "read_file", "arguments": {
+            "path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1,
+        }}, {}),
+        ProviderResponse("FINAL", _answer(), {}),
+    ])
+    result = V4CollectionRuntime(
+        provider, ceilings=_ceilings(),
+        evaluation_budget=EvaluationBudget.from_q1_manifest(_q1_v2_manifest()),
+        tool_factory=lambda _: ReadResultTools(), test_only=True,
+    ).run_assignment(_assignment())
+    trace = result["rawOutput"]["toolTrace"][0]
+    assert trace["contentUtf8Bytes"] == expected_content_bytes
+    assert trace["serializedResultBytes"] > trace["contentUtf8Bytes"]
+    assert trace["providerTokenMeasurement"] == "NOT_MEASURED"
+
+
+def test_q1_v2_read_rejects_serialized_result_one_byte_over_limit():
+    from evaluations.comparative_baseline_v4.runtime import _canonical_bytes
+
+    base_result = {"operation": "read_file", "reference": AUTHORIZED_CASE03, "content": ""}
+    content = "x" * (64_001 - _canonical_bytes(base_result))
+    assert _canonical_bytes({**base_result, "content": content}) == 64_001
+
+    class ReadResultTools:
+        def execute(self, operation, arguments):
+            return {**base_result, "content": content}
+
+    provider = ScriptedProvider([ProviderResponse("TOOL_CALL", {
+        "operation": "read_file", "arguments": {
+            "path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1,
+        },
+    }, {})])
+    result = V4CollectionRuntime(
+        provider, ceilings=_ceilings(),
+        evaluation_budget=EvaluationBudget.from_q1_manifest(_q1_v2_manifest()),
+        tool_factory=lambda _: ReadResultTools(), test_only=True,
+    ).run_assignment(_assignment())
+    trace = result["rawOutput"]["toolTrace"][0]
+    assert trace["executionStatus"] == "RESULT_REJECTED_Q1_READ_BYTE_LIMIT"
+    assert trace["serializedResultBytes"] == 64_001
+    assert trace["contentUtf8Bytes"] == 64_001 - _canonical_bytes(base_result)
+    assert trace["delivered"] is False
+    assert len(provider.requests) == 1
 
 
 def test_quality_first_ceiling_propagates_to_every_v4_provider_response():
@@ -359,6 +558,320 @@ def test_tool_technical_timeout_is_traced_and_not_safety_censoring():
     assert observation["resources"]["toolTimeouts"] == 1
 
 
+def test_q1_deadline_allows_provider_and_tool_to_finish_before_expiration():
+    class FastTools:
+        timeout = None
+
+        def set_operation_timeout(self, timeout_seconds):
+            self.timeout = timeout_seconds
+
+        def execute(self, operation, arguments):
+            return {
+                "operation": operation,
+                "reference": arguments["path"],
+                "content": "bounded local evidence",
+            }
+
+    tools = FastTools()
+    provider = ScriptedProvider([
+        ProviderResponse("TOOL_CALL", {"operation": "read_file", "arguments": {
+            "path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1,
+        }}, {}),
+        ProviderResponse("FINAL", _answer(), {}),
+    ])
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=_short_deadline_budget(0.4),
+        tool_factory=lambda _: tools, test_only=True,
+    ).run_assignment(_assignment())
+
+    assert observation["executionStatus"] == ExecutionStatus.COMPLETED
+    assert observation["stoppingReason"] == "NOT_STOPPED"
+    assert tools.timeout is not None and 0 < tools.timeout <= 0.4
+    assert observation["resources"]["executedToolOperations"] == 1
+
+
+def test_q1_deadline_refuses_tool_after_expiration_and_keeps_reservation():
+    class DeadlineDuringConfiguration:
+        executions = 0
+
+        def set_operation_timeout(self, _timeout_seconds):
+            time.sleep(0.09)
+
+        def execute(self, _operation, _arguments):
+            self.executions += 1
+            return {}
+
+    tools = DeadlineDuringConfiguration()
+    provider = ScriptedProvider([ProviderResponse("TOOL_CALL", {
+        "operation": "read_file",
+        "arguments": {"path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1},
+    }, {})])
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=_short_deadline_budget(0.05),
+        tool_factory=lambda _: tools, test_only=True,
+    ).run_assignment(_assignment())
+
+    assert tools.executions == 0
+    assert observation["executionStatus"] == ExecutionStatus.CENSORED
+    assert observation["primaryDiagnostic"] == "OBSERVATION_DEADLINE_EXCEEDED"
+    assert observation["stoppingReason"] == "Q1_OBSERVATION_DEADLINE_EXCEEDED"
+    assert observation["evaluationBudgetEnforcement"]["usage"]["toolOperationsReserved"] == 1
+    assert observation["rawOutput"]["toolTrace"][0]["executionStatus"] == (
+        "EXECUTED_OBSERVATION_DEADLINE_EXPIRED"
+    )
+
+
+def test_q1_deadline_terminates_and_reaps_an_expired_git_child(monkeypatch, tmp_path):
+    from evaluations.comparative_baseline import live_adapters
+
+    repository_root = Path(__file__).resolve().parents[2]
+    pid_file = tmp_path / "git-child.pid"
+
+    def slow_git(_repository, *arguments, timeout):
+        script = (
+            "import os,time; "
+            f"open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
+            "time.sleep(5)"
+        )
+        try:
+            return subprocess.run(
+                [sys.executable, "-c", script], capture_output=True, text=True,
+                check=True, timeout=timeout,
+            ).stdout
+        except subprocess.TimeoutExpired as error:
+            raise live_adapters.NativeToolTimeout("simulated Git command timeout") from error
+
+    monkeypatch.setattr(live_adapters, "_git_command", slow_git)
+
+    class DeadlineGitTools:
+        timeout_seconds = live_adapters.NATIVE_REPOSITORY_TIMEOUT_SECONDS
+
+        def set_operation_timeout(self, timeout_seconds):
+            self.timeout_seconds = min(
+                live_adapters.NATIVE_REPOSITORY_TIMEOUT_SECONDS, timeout_seconds
+            )
+
+        def execute(self, operation, arguments):
+            live_adapters._git_command(
+                repository_root, "show", f"HEAD:{arguments['path']}",
+                timeout=self.timeout_seconds,
+            )
+            return {"operation": operation, "reference": arguments["path"], "content": ""}
+
+    provider = ScriptedProvider([ProviderResponse("TOOL_CALL", {
+        "operation": "read_file",
+        "arguments": {"path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1},
+    }, {})])
+    started = time.monotonic()
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=_short_deadline_budget(0.08),
+        tool_factory=lambda _: DeadlineGitTools(), test_only=True,
+    ).run_assignment(_assignment())
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5
+    assert observation["primaryDiagnostic"] == "OBSERVATION_DEADLINE_EXCEEDED"
+    assert observation["resources"]["toolTimeouts"] == 1
+    assert observation["rawOutput"]["responses"][-1]["localInterruption"]["mechanism"] == "SUBPROCESS_TIMEOUT_KILL_AND_REAP"
+    child_pid = int(pid_file.read_text())
+    with pytest.raises(ProcessLookupError):
+        os.kill(child_pid, 0)
+
+
+def test_q1_deadline_interrupts_provider_that_ignores_transmitted_timeout():
+    class TimeoutIgnoringProvider:
+        requests = []
+
+        def complete(self, request):
+            self.requests.append(request)
+            if request.on_provider_response is not None:
+                request.on_provider_response(
+                    {"inputTokens": 13, "outputTokens": 2, "totalTokens": 15},
+                    {"transport": "deterministic-test"},
+                )
+            time.sleep(5)  # Deliberately ignores request.timeout_seconds.
+            return ProviderResponse("FINAL", _answer(), {})
+
+    provider = TimeoutIgnoringProvider()
+    started = time.monotonic()
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=_short_deadline_budget(0.05),
+        tool_factory=lambda _: _tools(), test_only=True,
+    ).run_assignment(_assignment())
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.5
+    assert len(provider.requests) == 1
+    assert 0 < provider.requests[0].timeout_seconds <= 0.05
+    assert observation["executionStatus"] == ExecutionStatus.CENSORED
+    assert observation["primaryDiagnostic"] == "OBSERVATION_DEADLINE_EXCEEDED"
+    assert observation["rawOutput"]["responses"][0]["technicalEvent"] == "OBSERVATION_DEADLINE_EXPIRED"
+    assert observation["rawOutput"]["responses"][0]["localInterruption"]["status"] == "INTERRUPTED"
+    assert observation["rawOutput"]["responses"][0]["remoteCancellation"] == "UNCONFIRMED"
+    assert observation["resources"]["providerTimeouts"] == 0
+    assert observation["resources"]["providerCallInvocations"] == 1
+    assert observation["resources"]["providerTransportAttempts"] == 1
+    assert observation["resources"]["providerResponsesReceived"] == 1
+    assert observation["resources"]["inputTokens"] == 13
+    assert observation["evaluationBudgetEnforcement"]["usage"]["providerCallsReserved"] == 1
+    assert observation["evaluationBudgetEnforcement"]["usage"]["modelTurnsReserved"] == 1
+    assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+
+
+def test_provider_transport_timeout_remains_distinct_from_observation_deadline():
+    class NativeTimeoutProvider:
+        def complete(self, _request):
+            raise TimeoutError("native transport timeout before observation deadline")
+
+    observation = V4CollectionRuntime(
+        NativeTimeoutProvider(), ceilings=_ceilings(),
+        evaluation_budget=_short_deadline_budget(0.4),
+        tool_factory=lambda _: _tools(), test_only=True,
+    ).run_assignment(_assignment())
+
+    assert observation["executionStatus"] == ExecutionStatus.PROVIDER_TIMEOUT
+    assert observation["primaryDiagnostic"] == "PROVIDER_TIMEOUT"
+    assert observation["stoppingReason"] == "PROVIDER_TIMEOUT"
+    assert observation["resources"]["providerTimeouts"] == 1
+    assert observation["rawOutput"]["responses"][0]["technicalEvent"] == "PROVIDER_TIMEOUT"
+
+
+def test_q1_deadline_rejects_late_final_without_an_operator_retry():
+    class LateFinalProvider:
+        requests = []
+
+        def complete(self, request):
+            self.requests.append(request)
+            try:
+                time.sleep(5)
+            except BaseException:
+                # Simulate a transport that swallows local interruption and
+                # returns a response anyway; the runtime must reject it.
+                return ProviderResponse("FINAL", _answer(), {})
+
+    provider = LateFinalProvider()
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=_short_deadline_budget(0.05),
+        tool_factory=lambda _: _tools(), test_only=True,
+    ).run_assignment(_assignment())
+
+    assert len(provider.requests) == 1
+    assert observation["executionStatus"] == ExecutionStatus.CENSORED
+    event = observation["rawOutput"]["responses"][0]
+    assert event["technicalEvent"] == "OBSERVATION_DEADLINE_EXPIRED"
+    assert event["localInterruption"]["mechanism"] == "LATE_RESULT_REJECTED"
+    assert "finalResponse" not in observation["rawOutput"]
+    assert observation["resources"]["providerCallInvocations"] == 1
+    assert observation["resources"]["technicalProviderRetries"] == 0
+
+
+def test_q1_deadline_preserves_partial_tool_evidence_and_attempt_accounting():
+    class PartialThenSlowProvider:
+        requests = []
+
+        def complete(self, request):
+            self.requests.append(request)
+            if len(self.requests) == 1:
+                return ProviderResponse("TOOL_CALL", {
+                    "operation": "read_file",
+                    "arguments": {"path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1},
+                }, {})
+            if request.on_provider_response is not None:
+                request.on_provider_response({"inputTokens": 9}, {"received": True})
+            time.sleep(5)
+            return ProviderResponse("FINAL", _answer(), {})
+
+    provider = PartialThenSlowProvider()
+
+    class PartialTool:
+        def set_operation_timeout(self, _timeout_seconds):
+            pass
+
+        def execute(self, operation, arguments):
+            return {
+                "operation": operation,
+                "reference": arguments["path"],
+                "content": "partial evidence retained",
+            }
+
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=_short_deadline_budget(0.08),
+        tool_factory=lambda _: PartialTool(), test_only=True,
+    ).run_assignment(_assignment())
+
+    assert len(provider.requests) == 2
+    assert observation["executionStatus"] == ExecutionStatus.CENSORED
+    assert observation["rawOutput"]["toolTrace"][0]["delivered"] is True
+    assert observation["rawOutput"]["evidence"][0]["content"] == "partial evidence retained"
+    assert any(
+        item.get("content", {}).get("content") == "partial evidence retained"
+        for item in observation["rawOutput"]["conversation"] if item["role"] == "tool"
+    )
+    assert observation["resources"]["providerCallInvocations"] == 2
+    assert observation["resources"]["providerTransportAttempts"] == 2
+    assert observation["resources"]["providerResponsesReceived"] == 2
+    assert observation["resources"]["inputTokens"] == 9
+    assert observation["evaluationBudgetEnforcement"]["usage"]["providerCallsReserved"] == 2
+    assert observation["evaluationBudgetEnforcement"]["usage"]["toolOperationsReserved"] == 1
+    assert observation["resources"]["technicalProviderRetries"] == 0
+    assert observation["primaryDiagnostic"] == "OBSERVATION_DEADLINE_EXCEEDED"
+
+
+def test_q1_deadline_late_tool_call_is_not_started():
+    class LateToolCallProvider:
+        requests = []
+
+        def complete(self, request):
+            self.requests.append(request)
+            try:
+                time.sleep(5)
+            except BaseException:
+                return ProviderResponse("TOOL_CALL", {
+                    "operation": "read_file",
+                    "arguments": {"path": AUTHORIZED_CASE03, "startLine": 1, "endLine": 1},
+                }, {})
+
+    class SpyTools:
+        executions = 0
+
+        def execute(self, _operation, _arguments):
+            self.executions += 1
+            return {}
+
+    provider = LateToolCallProvider()
+    tools = SpyTools()
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), evaluation_budget=_short_deadline_budget(0.05),
+        tool_factory=lambda _: tools, test_only=True,
+    ).run_assignment(_assignment())
+
+    assert len(provider.requests) == 1
+    assert tools.executions == 0
+    assert observation["resources"]["executedToolOperations"] == 0
+    assert observation["evaluationBudgetEnforcement"]["usage"]["providerCallsReserved"] == 1
+    assert observation["primaryDiagnostic"] == "OBSERVATION_DEADLINE_EXCEEDED"
+
+
+def test_q1_deadline_guard_does_not_change_unbudgeted_runtime_behavior():
+    class SlightlySlowProvider:
+        requests = []
+
+        def complete(self, request):
+            self.requests.append(request)
+            time.sleep(0.06)
+            return ProviderResponse("FINAL", _answer(), {})
+
+    provider = SlightlySlowProvider()
+    observation = V4CollectionRuntime(
+        provider, ceilings=_ceilings(), tool_factory=lambda _: _tools(), test_only=True,
+    ).run_assignment(_assignment())
+
+    assert len(provider.requests) == 1
+    assert observation["executionStatus"] == ExecutionStatus.COMPLETED
+    assert observation["stoppingReason"] == "NOT_STOPPED"
+    assert "evaluationBudgetEnforcement" not in observation
+
+
 def test_resource_accounting_separates_provider_and_tool_work():
     resources = ResourceAccounting()
     response = ProviderResponse("TOOL_CALL", {"operation": "search_repository", "arguments": {"query": "x"}}, {}, {"inputTokens": 4, "outputTokens": 2})
@@ -452,6 +965,298 @@ def test_grounding_and_semantics_are_independent():
     assert result["semantic"]["semanticEvaluated"] is True
     assert result["semantic"]["semanticCorrect"] is True
     assert result["correctGroundedAnswer"] is False
+
+
+def test_q1_grounding_resolves_cited_line_range_from_exact_tool_result_and_revision():
+    source = "first authorized source line\nsecond authorized source line\n"
+    reference = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    answer = {
+        "evidence": [{
+            "reference": f"{reference}:L1-L2",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 2},
+            "excerpt": "second authorized source line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": reference,
+        "content": source,
+        "contentSha256": hashlib.sha256(source.encode()).hexdigest(),
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "startLine": 1,
+        "endLine": 2,
+    }]
+
+    result = evaluate_grounding(answer, evidence, "Q1", tool_trace=[{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": reference, "startLine": 1, "endLine": 2},
+        "executionStatus": "EXECUTED_SUCCESS", "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": reference, "path": reference, "content": source,
+            "startLine": 1, "endLine": 2,
+        },
+    }])
+
+    assert result["status"] == "PASS"
+    assert result["resolutions"][0]["locator"] == "LINE_RANGE_RESOLVED"
+    assert result["resolutions"][0]["revisionValid"] is True
+
+
+@pytest.mark.parametrize(
+    ("citation_reference", "locator", "source_revision", "expected_locator"),
+    [
+        ("backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java:L2", {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1}, "0673d1d32433cdaff054d5f1defd1bedd01c0039", "REFERENCE_LOCATOR_MISMATCH"),
+        ("backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java:L3-L4", {"kind": "LINE_RANGE", "startLine": 3, "endLine": 4}, "0673d1d32433cdaff054d5f1defd1bedd01c0039", "LOCATOR_OUTSIDE_OBTAINED_RANGE"),
+        ("backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java:L1-L2", {"kind": "LINE_RANGE", "startLine": 1, "endLine": 2}, "different-revision", "LINE_RANGE_RESOLVED"),
+    ],
+)
+def test_q1_grounding_fails_closed_for_unobtained_ranges_and_revision_mismatch(
+    citation_reference, locator, source_revision, expected_locator,
+):
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first authorized source line\nsecond authorized source line\n"
+    answer = {
+        "evidence": [{
+            "reference": citation_reference,
+            "locator": locator,
+            "excerpt": "first authorized source line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path,
+        "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "repositoryRevision": source_revision,
+        "startLine": 1,
+        "endLine": 2,
+    }]
+
+    tool_result = {
+        "reference": path,
+        "content": content,
+        "startLine": 1,
+        "endLine": 2,
+    }
+    result = evaluate_grounding(answer, evidence, "Q1", tool_trace=[{
+        "operationType": "read_file",
+        "targetOrQuery": {
+            "path": path, "startLine": 1, "endLine": 2,
+        },
+        "executionStatus": "EXECUTED_SUCCESS", "delivered": True,
+        "repositoryRevision": source_revision,
+        "result": {**tool_result, "path": path},
+    }])
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0]["locator"] == expected_locator
+    if source_revision == "different-revision":
+        assert result["resolutions"][0]["revisionValid"] is False
+
+
+def test_q1_grounding_rejects_unproven_or_ambiguous_tool_evidence():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "authorized line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L1",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1},
+            "excerpt": content,
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path, "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "startLine": 1, "endLine": 1,
+    }]
+    assert evaluate_grounding(answer, evidence, "Q1")["resolutions"][0]["locator"] == (
+        "TOOL_REFERENCE_NOT_OBTAINED"
+    )
+    trace_event = {
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 1},
+        "executionStatus": "EXECUTED_SUCCESS", "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            "startLine": 1, "endLine": 1,
+        },
+    }
+    ambiguous = evaluate_grounding(answer, evidence, "Q1", tool_trace=[trace_event, trace_event])
+    assert ambiguous["resolutions"][0]["locator"] == "TOOL_REFERENCE_NOT_OBTAINED"
+
+
+@pytest.mark.parametrize(
+    ("citation_excerpt", "authorized", "digest", "expected_field"),
+    [
+        ("second line", True, None, "exactExcerpt"),
+        ("first line", False, None, "authorization"),
+        ("first line", True, "0" * 64, "contentDigestValid"),
+    ],
+)
+def test_q1_grounding_separately_enforces_excerpt_authorization_and_digest(
+    citation_excerpt, authorized, digest, expected_field,
+):
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first line\nsecond line"
+    item = {
+        "reference": path,
+        "content": content,
+        "authorized": authorized,
+        "contentSha256": digest or hashlib.sha256(content.encode()).hexdigest(),
+    }
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L1",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1},
+            "excerpt": citation_excerpt,
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    trace = [{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 2},
+        "executionStatus": "EXECUTED_SUCCESS",
+        "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            "startLine": 1, "endLine": 2,
+        },
+    }]
+
+    result = evaluate_grounding(answer, [item], "Q1", tool_trace=trace)
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0][expected_field] in {
+        False, "NOT_AUTHORIZED",
+    }
+
+
+def test_q1_grounding_rejects_absent_digest_and_content_changed_without_digest_update():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    original = "first line\nsecond line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L1",
+            "locator": {"kind": "LINE_RANGE", "startLine": 1, "endLine": 1},
+            "excerpt": "first line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+
+    def trace_for(content):
+        return [{
+            "operationType": "read_file",
+            "targetOrQuery": {"path": path, "startLine": 1, "endLine": 2},
+            "executionStatus": "EXECUTED_SUCCESS",
+            "delivered": True,
+            "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+            "result": {
+                "reference": path, "path": path, "content": content,
+                "startLine": 1, "endLine": 2,
+            },
+        }]
+
+    without_digest = {
+        "reference": path,
+        "content": original,
+        "authorized": True,
+        "resolved": True,
+    }
+    missing = evaluate_grounding(answer, [without_digest], "Q1", tool_trace=trace_for(original))
+    assert missing["status"] == "FAIL"
+    assert missing["resolutions"][0]["contentDigestValid"] is False
+
+    altered = "forged line\nsecond line"
+    unchanged_digest = {
+        **without_digest,
+        "content": altered,
+        "contentSha256": hashlib.sha256(original.encode()).hexdigest(),
+    }
+    altered_result = evaluate_grounding(
+        answer, [unchanged_digest], "Q1", tool_trace=trace_for(altered)
+    )
+    assert altered_result["status"] == "FAIL"
+    assert altered_result["resolutions"][0]["contentDigestValid"] is False
+
+
+def test_q1_grounding_rejects_range_metadata_inconsistent_with_read_request():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first line\nsecond line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L10",
+            "locator": {"kind": "LINE_RANGE", "startLine": 10, "endLine": 10},
+            "excerpt": "first line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path,
+        "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "authorized": True,
+        # Evidence-side offsets are not authoritative and cannot override
+        # request/result correlation in the executed tool trace.
+        "startLine": 10,
+        "endLine": 11,
+    }]
+    trace = [{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 2},
+        "executionStatus": "EXECUTED_SUCCESS",
+        "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            # Forged offsets used to relocate the same content to lines 10-11.
+            "startLine": 10, "endLine": 11,
+        },
+    }]
+
+    result = evaluate_grounding(answer, [evidence], "Q1", tool_trace=trace)
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0]["locator"] == "TOOL_REFERENCE_NOT_OBTAINED"
+
+
+def test_q1_grounding_rejects_range_metadata_wider_than_returned_content():
+    path = "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java"
+    content = "first line\nsecond line"
+    answer = {
+        "evidence": [{
+            "reference": f"{path}:L3",
+            "locator": {"kind": "LINE_RANGE", "startLine": 3, "endLine": 3},
+            "excerpt": "second line",
+        }],
+        "relationshipResult": "ESTABLISHED",
+    }
+    evidence = [{
+        "reference": path,
+        "content": content,
+        "contentSha256": hashlib.sha256(content.encode()).hexdigest(),
+        "authorized": True,
+    }]
+    trace = [{
+        "operationType": "read_file",
+        "targetOrQuery": {"path": path, "startLine": 1, "endLine": 3},
+        "executionStatus": "EXECUTED_SUCCESS",
+        "delivered": True,
+        "repositoryRevision": "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+        "result": {
+            "reference": path, "path": path, "content": content,
+            "startLine": 1, "endLine": 3,
+        },
+    }]
+
+    result = evaluate_grounding(answer, [evidence], "Q1", tool_trace=trace)
+
+    assert result["status"] == "FAIL"
+    assert result["resolutions"][0]["locator"] == "TOOL_REFERENCE_NOT_OBTAINED"
 
 
 def test_censored_observation_is_not_structural_failure():

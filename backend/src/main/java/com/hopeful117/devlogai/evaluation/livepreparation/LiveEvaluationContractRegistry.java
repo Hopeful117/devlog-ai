@@ -33,6 +33,13 @@ public class LiveEvaluationContractRegistry {
             "maxReadTokensPerOperation", 8000,
             "maxWallClockSeconds", 120,
             "maxOutputTokensPerResponse", 32768);
+    static final Map<String, Object> Q1_V2_OPERATIONAL_LIMITS = Map.of(
+            "maxModelTurns", 8,
+            "maxProviderCalls", 8,
+            "maxToolOrActionOperations", 8,
+            "maxReadBytesPerOperation", 64000,
+            "maxWallClockSeconds", 120,
+            "maxOutputTokensPerResponse", 32768);
     static final Map<String, Object> ABC_RUNTIME_IDENTITIES = Map.of(
             "A", Map.of("runtime", "java-core-story-context-one-shot", "entrypoint",
                     "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java",
@@ -44,6 +51,13 @@ public class LiveEvaluationContractRegistry {
             "C", Map.of("runtime", "python-core-bounded-investigation", "entrypoint",
                     "ai-engine/app/services/story_context_analysis_generation_service.py", "promptVersion",
                     "story-context-agent-protocol/v2", "answerContract", "story-context-analysis-result-v1"));
+    static final Map<String, Object> Q1_V2_RUNTIME_IDENTITIES = Map.of(
+            "A", ABC_RUNTIME_IDENTITIES.get("A"),
+            "B", Map.of("runtime", "comparative-v4-direct-investigator", "entrypoint",
+                    "ai-engine/evaluations/comparative_baseline_v4/runtime.py", "configuration",
+                    "docs/evaluation/devlog-ai-q1-b-direct-config-v2.json", "promptVersion",
+                    "comparative-v4-common-answer-1.0.0", "answerContract", "comparative-v4-common-answer-1.0.0"),
+            "C", ABC_RUNTIME_IDENTITIES.get("C"));
     static final List<String> ABC_CONDITIONS = List.of(
             "A_DEVLOG_CURRENT", "B_DIRECT_INVESTIGATOR", "C_DEVLOG_ENGINEERING_ANALYST");
 
@@ -57,6 +71,19 @@ public class LiveEvaluationContractRegistry {
             "q1-chatgpt-oauth-pricing-v1",
             "0b48079816061d0660476bf2bb5d08572ff5f3378be7d5f3ba77d4013c229fbd",
             ABC_OPERATIONAL_LIMITS, ABC_RUNTIME_IDENTITIES, ABC_CONDITIONS,
+            orderedCases("Q1", "2127d4ce224b1f39f5d8f113bb0b24b3dab7e9443fcb101600a774341c8d6d4e"),
+            1, false, null, null);
+
+    static final LiveEvaluationContract Q1_FIRST_TEST_V2 = new LiveEvaluationContract(
+            "devlog-ai-abc-first-test-v2",
+            "devlog-ai-abc", "1.0.0",
+            "devlog-ai-abc-first-test-v2", "2.0.0",
+            "220b0c475f5456607c4a07150b1c8075037f0e822193d9e8218b325f51e733cf",
+            "0673d1d32433cdaff054d5f1defd1bedd01c0039",
+            "openai_chatgpt", "gpt-5.6-luna",
+            "q1-chatgpt-oauth-pricing-v1",
+            "0b48079816061d0660476bf2bb5d08572ff5f3378be7d5f3ba77d4013c229fbd",
+            Q1_V2_OPERATIONAL_LIMITS, Q1_V2_RUNTIME_IDENTITIES, ABC_CONDITIONS,
             orderedCases("Q1", "2127d4ce224b1f39f5d8f113bb0b24b3dab7e9443fcb101600a774341c8d6d4e"),
             1, false, null, null);
 
@@ -91,7 +118,7 @@ public class LiveEvaluationContractRegistry {
     private final List<LiveEvaluationContract> contracts;
 
     public LiveEvaluationContractRegistry() {
-        this(List.of(Q1_FIRST_TEST, ABC_CAMPAIGN));
+        this(List.of(Q1_FIRST_TEST, Q1_FIRST_TEST_V2, ABC_CAMPAIGN));
     }
 
     public LiveEvaluationContractRegistry(List<LiveEvaluationContract> contracts) {

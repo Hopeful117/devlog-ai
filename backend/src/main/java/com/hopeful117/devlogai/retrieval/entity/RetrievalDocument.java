@@ -27,6 +27,12 @@ public class RetrievalDocument {
     @Column(name = "source_id", nullable = false, updatable = false)
     private UUID sourceId;
 
+    @Column(name = "source_repository_id")
+    private UUID sourceRepositoryId;
+
+    @Column(name = "index_generation_id")
+    private UUID indexGenerationId;
+
     @Column(name = "source_revision")
     private String sourceRevision;
 

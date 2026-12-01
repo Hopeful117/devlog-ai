@@ -25,7 +25,8 @@ _SAFE_OBSERVATION = re.compile(r"^Q1-[AC]-[A-Z-]+-r1$")
 
 
 def run_core_harness(
-    *, observation_id: str, repository_root: Path, output_path: Path, repository_revision: str
+    *, observation_id: str, repository_root: Path, output_path: Path, repository_revision: str,
+    technical_budgets: Any, budget_contract: str = "devlog-ai-q1-technical-budgets-v1",
 ) -> dict[str, Any]:
     """Run exactly one Core integration scenario without a shell or retries."""
 
@@ -44,12 +45,16 @@ def run_core_harness(
     output.parent.mkdir(parents=True, exist_ok=True)
     if current_head(root) != repository_revision:
         raise CoreHarnessError("Core harness worktree HEAD does not match the recorded runtime revision")
+    if not isinstance(technical_budgets, dict) or not technical_budgets:
+        raise CoreHarnessError("Q1 technical budgets are missing from the integration manifest")
 
     command = [
-        str(wrapper), "-pl", "backend", "-am",
+        str(wrapper), "-o", "-pl", "backend", "-am",
         "-Dtest=StoryContextCoreIntegrationTest",
         "-Dsurefire.failIfNoSpecifiedTests=false",
         f"-Dq1.core.observationId={observation_id}",
+        f"-Dq1.core.technicalBudgets={json.dumps(technical_budgets, separators=(',', ':'))}",
+        f"-Dq1.core.budgetContract={budget_contract}",
         f"-Dq1.core.output={output}", "test", "-B",
     ]
     if observation_id in {"Q1-A-DEVLOG-CURRENT-r1", "Q1-C-DEVLOG-ENGINEERING-ANALYST-r1"}:

@@ -343,7 +343,7 @@
   "reproducibility": {
     "repositoryRevision": "6f0d2da87cc4dc77427c701c3ec1443bb843216d",
     "promptVersion": "story-context-analysis-prompt-v1",
-    "promptContentDigest": "d78290704f68906926e04ed891376a99f6f6325a90262ce50a095a8ca484f353",
+    "promptContentDigest": "cf4afb2805d7cccde709e75d5250c0dc0e8dd94b552d52901294e0173b0815a8",
     "schemaDigest": "08d139d65a411e1cf545ded1073188b049fa29047fe9a142d5c516fda8898e06"
   }
 }

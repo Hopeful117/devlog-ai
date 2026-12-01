@@ -5,6 +5,7 @@ import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.projectcontext.ProjectContextSnapshot.EngineeringStorySnapshot;
 import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
+import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
@@ -16,16 +17,18 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
-import com.hopeful117.devlogai.retrieval.event.AdrDocumentProcessedEvent;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
+import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -68,7 +71,38 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     private final DocumentBudgetPolicy budgetPolicy;
     private final DocumentPriorityComparator priorityComparator;
     private final EvidenceFactory evidenceFactory;
-    private final ApplicationEventPublisher eventPublisher;
+    private final AdrDocumentDiscoveryIndex adrDiscoveryIndex;
+    private final SemanticRetrievalContextCollector semanticRetrievalCollector;
+    private final RetrievalFusionService retrievalFusionService;
+
+    @Autowired
+    public DocumentBodyCollector(
+            SecureRepositoryContentReader contentReader,
+            SourceRepository sourceRepository,
+            WorkspaceManager workspaceManager,
+            EngineeringStoryRepository storyRepository,
+            DocumentReferenceExtractor referenceExtractor,
+            AdrStatusParser adrStatusParser,
+            DocumentBudgetPolicy budgetPolicy,
+            DocumentPriorityComparator priorityComparator,
+            EvidenceFactory evidenceFactory,
+            AdrDocumentDiscoveryIndex adrDiscoveryIndex,
+            SemanticRetrievalContextCollector semanticRetrievalCollector,
+            RetrievalFusionService retrievalFusionService
+    ) {
+        this.contentReader = contentReader;
+        this.sourceRepository = sourceRepository;
+        this.workspaceManager = workspaceManager;
+        this.storyRepository = storyRepository;
+        this.referenceExtractor = referenceExtractor;
+        this.adrStatusParser = adrStatusParser;
+        this.budgetPolicy = budgetPolicy;
+        this.priorityComparator = priorityComparator;
+        this.evidenceFactory = evidenceFactory;
+        this.adrDiscoveryIndex = adrDiscoveryIndex;
+        this.semanticRetrievalCollector = semanticRetrievalCollector;
+        this.retrievalFusionService = retrievalFusionService;
+    }
 
     public DocumentBodyCollector(
             SecureRepositoryContentReader contentReader,
@@ -80,18 +114,12 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             DocumentBudgetPolicy budgetPolicy,
             DocumentPriorityComparator priorityComparator,
             EvidenceFactory evidenceFactory,
-            ApplicationEventPublisher eventPublisher
+            org.springframework.context.ApplicationEventPublisher ignoredPublisher,
+            AdrDocumentDiscoveryIndex adrDiscoveryIndex
     ) {
-        this.contentReader = contentReader;
-        this.sourceRepository = sourceRepository;
-        this.workspaceManager = workspaceManager;
-        this.storyRepository = storyRepository;
-        this.referenceExtractor = referenceExtractor;
-        this.adrStatusParser = adrStatusParser;
-        this.budgetPolicy = budgetPolicy;
-        this.priorityComparator = priorityComparator;
-        this.evidenceFactory = evidenceFactory;
-        this.eventPublisher = eventPublisher;
+        this(contentReader, sourceRepository, workspaceManager, storyRepository, referenceExtractor,
+                adrStatusParser, budgetPolicy, priorityComparator, evidenceFactory, adrDiscoveryIndex,
+                null, new RetrievalFusionService(1.0, 1.0));
     }
 
     @Override
@@ -107,10 +135,11 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             return List.of();
         }
         var stories = request.analysisContext().engineeringStories();
-        if (stories.isEmpty()) {
+        boolean questionDriven = request.question() != null && !request.question().isBlank();
+        if (stories.isEmpty() && !questionDriven) {
             return List.of();
         }
-        var currentStory = stories.getFirst();
+        EngineeringStorySnapshot currentStory = stories.isEmpty() ? null : stories.getFirst();
 
         ResolvedWorkspace resolved = resolveWorkspace(scope);
         if (resolved == null) {
@@ -124,9 +153,13 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         // Build all document candidates with metadata for prioritization
         List<DocumentCandidate> docCandidates = new ArrayList<>();
         Set<String> seenReferences = new LinkedHashSet<>();
+        // AdrDocumentDiscoveryIndex returns hits ordered by its bounded lexical
+        // relevance score; preserve that order as the lexical RRF ranking.
+        List<String> lexicalRankedAdrReferences = new ArrayList<>();
+        List<String> semanticAdrReferences = new ArrayList<>();
 
         // Build main story document candidate and extract references
-        String storyPath = currentStory.storyPath();
+        String storyPath = currentStory == null ? null : currentStory.storyPath();
         String storyContent = null;
         SecureRepositoryContentReader.ReadResult storyDiscoveryResult = null;
         DocumentReferenceExtractor.ExtractedReferences refs = null;
@@ -151,7 +184,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         normalizedPath,
                         null,
                         0,
-                        true
+                        true,
+                        0,
+                        true,
+                        false
                 ));
             }
         }
@@ -182,6 +218,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             normalizedPath,
                             adrNumber,
                             0,
+                            false,
+                            0,
+                            true,
                             false
                     ));
                 }
@@ -224,6 +263,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         normalizedPath,
                         null,
                         num,
+                        false,
+                        0,
+                        true,
                         false
                 ));
             }
@@ -246,8 +288,91 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         normalizedPath,
                         null,
                         0,
+                        false,
+                        0,
+                        true,
                         false
                 ));
+            }
+        }
+
+        if (questionDriven) {
+            AdrDocumentDiscoveryIndex.SearchResult discovery =
+                    adrDiscoveryIndex.search(scope, resolved.workspace, request.question());
+            if (!discovery.complete()) {
+                log.warn("Question-driven ADR discovery omitted for project/source/revision {} / {} / {}: {}",
+                        scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
+                        discovery.omissionReason());
+            } else {
+                for (AdrDocumentDiscoveryIndex.Hit hit : discovery.hits()) {
+                    String normalizedPath = normalizePath(hit.path());
+                    DocumentReference docRef =
+                            new DocumentReference(scope.sourceId(), normalizedPath, scope.resolvedRevision());
+                    String evidenceRef = docRef.toEvidenceReference();
+                    lexicalRankedAdrReferences.add(evidenceRef);
+                    int existing = indexOfReference(docCandidates, evidenceRef);
+                    if (existing >= 0) {
+                        docCandidates.set(existing,
+                                docCandidates.get(existing).withQuestionDiscovery(hit.relevance()));
+                    } else if (seenReferences.add(evidenceRef)) {
+                        docCandidates.add(new DocumentCandidate(
+                                "ADR_DOCUMENT",
+                                normalizedPath,
+                                "ADR-" + hit.adrNumber(),
+                                RepositoryContextLayer.ADR,
+                                evidenceRef,
+                                occurredAt,
+                                scope.sourceId().toString(),
+                                normalizedPath,
+                                hit.adrNumber(),
+                                0,
+                                false,
+                                hit.relevance(),
+                                false,
+                                true));
+                    }
+                }
+            }
+
+            for (SemanticRetrievalContextCollector.AdrCandidate hit
+                    : semanticRetrievalCollector == null
+                    ? List.<SemanticRetrievalContextCollector.AdrCandidate>of()
+                    : semanticRetrievalCollector.discoverAdrCandidates(request)) {
+                String normalizedPath = normalizePath(hit.path());
+                if (!normalizedPath.startsWith("docs/decisions/ADR-")
+                        || !normalizedPath.endsWith(".md")) {
+                    continue;
+                }
+                UUID expectedId = AdrRepositoryDocumentInventory.canonicalSourceId(
+                        scope.projectId(), scope.sourceId(), normalizedPath);
+                if (!expectedId.equals(hit.sourceId())) continue;
+                DocumentReference docRef =
+                        new DocumentReference(scope.sourceId(), normalizedPath, scope.resolvedRevision());
+                String evidenceRef = docRef.toEvidenceReference();
+                semanticAdrReferences.add(evidenceRef);
+                int existing = indexOfReference(docCandidates, evidenceRef);
+                if (existing >= 0) {
+                    docCandidates.set(existing, docCandidates.get(existing).withQuestionDiscovery(0));
+                } else if (seenReferences.add(evidenceRef)) {
+                    String fileName = normalizedPath.substring(normalizedPath.lastIndexOf('/') + 1);
+                    String adrNumber = fileName.substring("ADR-".length(), fileName.length() - ".md".length());
+                    docCandidates.add(new DocumentCandidate(
+                            "ADR_DOCUMENT", normalizedPath, "ADR-" + adrNumber,
+                            RepositoryContextLayer.ADR, evidenceRef, occurredAt,
+                            scope.sourceId().toString(), normalizedPath, adrNumber,
+                            0, false, 0, false, true));
+                }
+            }
+            Map<String, Integer> fusedAdrScores = retrievalFusionService.fuseReferences(
+                    lexicalRankedAdrReferences, semanticAdrReferences, 60);
+            if (!fusedAdrScores.isEmpty()) {
+                for (int index = 0; index < docCandidates.size(); index++) {
+                    DocumentCandidate candidate = docCandidates.get(index);
+                    Integer fusedScore = fusedAdrScores.get(candidate.evidenceRef());
+                    if (candidate.kind().equals("ADR_DOCUMENT") && fusedScore != null) {
+                        docCandidates.set(index, candidate.withHybridRrfScore(fusedScore));
+                    }
+                }
             }
         }
 
@@ -305,15 +430,18 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 AdrStatusParser.AdrStatusResult parsed = adrStatusParser.parse(contentText);
                 docStatus = parsed.status();
                 supersededBy = parsed.supersededBy();
-                UUID adrSourceId = UUID.nameUUIDFromBytes(
-                        (scope.projectId().toString() + ":" + candidate.path())
-                                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                eventPublisher.publishEvent(new AdrDocumentProcessedEvent(
-                        scope.projectId(), adrSourceId, candidate.path(), candidate.label(), contentText));
             }
 
             Map<String, String> extractionMeta = buildExtractionMeta(scope, candidate.path(), candidate.kind(),
                     docStatus, supersededBy);
+            extractionMeta.put("discoveryModes", discoveryModes(candidate));
+            if (candidate.questionDiscovered()) {
+                extractionMeta.put("questionDiscoveryRelevance",
+                        Integer.toString(candidate.discoveryRelevance()));
+            }
+            if (candidate.hybridRrfScore() > 0) {
+                extractionMeta.put("adrHybridRrfScore", Integer.toString(candidate.hybridRrfScore()));
+            }
 
             RepositoryEvidence evidence = evidenceFactory.create(
                     metadata(),
@@ -338,6 +466,20 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
 
         return List.copyOf(selected);
+    }
+
+    private int indexOfReference(List<DocumentCandidate> candidates, String reference) {
+        for (int index = 0; index < candidates.size(); index++) {
+            if (candidates.get(index).evidenceRef().equals(reference)) return index;
+        }
+        return -1;
+    }
+
+    private String discoveryModes(DocumentCandidate candidate) {
+        if (candidate.relationshipDiscovered() && candidate.questionDiscovered()) return "RELATION,QUESTION";
+        if (candidate.relationshipDiscovered()) return "RELATION";
+        if (candidate.questionDiscovered()) return "QUESTION";
+        return "UNKNOWN";
     }
 
     private static class ResolvedWorkspace {

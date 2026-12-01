@@ -31,6 +31,7 @@ class ScriptedStoryContextProvider(LlmProvider):
     """Return one valid native Story Context result without external transport."""
 
     provider_name = "mock"
+    evaluation_execution_mode = "IN_PROCESS_TEST_DOUBLE"
     model_identifier = "q1-a-scripted-v1"
 
     def __init__(self, submission: PromptRequest) -> None:

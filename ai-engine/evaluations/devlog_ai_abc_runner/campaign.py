@@ -127,9 +127,10 @@ def load_case_oracle(path: str | Path, case_id: str, *, expected_revision: str,
 def assignment_matrix(manifest: Mapping[str, Any], statuses: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Explicit Story 0223 assignment states for every manifest cell.
 
-    ``statuses`` maps observation ids to their recorded ``status.json`` plus the
-    normalized ``semanticEligibility``. A cell without a record stays MISSING;
-    it is never converted into a semantic failure.
+    ``statuses`` maps observation ids to their recorded status, normalized
+    ``semanticEligibility``, and independently derived ``comparativeEligibility``.
+    A cell without a record stays MISSING; it is never converted into a
+    semantic failure.
     """
 
     cells: list[dict[str, Any]] = []
@@ -141,7 +142,10 @@ def assignment_matrix(manifest: Mapping[str, Any], statuses: Mapping[str, Mappin
             states.append(MISSING)
         elif record.get("technicalStatus") == "COMPLETED":
             states.append(EXECUTED)
-            if record.get("semanticEligibility") == "SEMANTICALLY_ELIGIBLE":
+            if (
+                record.get("semanticEligibility") == "SEMANTICALLY_ELIGIBLE"
+                and record.get("comparativeEligibility", {}).get("status") == "ELIGIBLE"
+            ):
                 states.append(SEMANTIC_ELIGIBLE)
         else:
             states.append(INVALID)
@@ -154,12 +158,19 @@ def assignment_matrix(manifest: Mapping[str, Any], statuses: Mapping[str, Mappin
             "repetition": observation.get("repetition", 1),
             "states": states,
             "technicalStatus": None if record is None else record.get("technicalStatus"),
+            "comparativeEligibility": (
+                None if record is None else record.get("comparativeEligibility")
+            ),
             "runRoot": None if record is None else record.get("runRoot"),
         })
     return {"assigned": len(cells), "counts": counts, "cells": cells}
 
 
-def collect_statuses(run_roots: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
+def collect_statuses(
+    run_roots: Iterable[str | Path],
+    *,
+    expected_revision: str,
+) -> dict[str, dict[str, Any]]:
     """Read recorded statuses from batch runs; a duplicated cell fails closed."""
 
     statuses: dict[str, dict[str, Any]] = {}
@@ -169,19 +180,124 @@ def collect_statuses(run_roots: Iterable[str | Path]) -> dict[str, dict[str, Any
             status = json.loads(status_path.read_text(encoding="utf-8"))
             derived_path = status_path.parent / "derived" / "normalized.json"
             derived = json.loads(derived_path.read_text(encoding="utf-8")) if derived_path.is_file() else {}
+            raw_path = status_path.parent / "raw" / "answer.json"
+            raw = json.loads(raw_path.read_text(encoding="utf-8")) if raw_path.is_file() else None
             observation = status["observationId"]
             if observation in statuses:
                 raise CampaignError(f"observation {observation} is recorded by more than one run")
             statuses[observation] = {
                 **status,
                 "semanticEligibility": derived.get("semanticEligibility"),
+                "comparativeEligibility": comparative_eligibility(raw, expected_revision),
                 "runRoot": str(root),
             }
     return statuses
 
 
+def comparative_eligibility(raw: Mapping[str, Any] | None, expected_revision: str) -> dict[str, str]:
+    """Validate comparison provenance without changing native or semantic outcomes.
+
+    A/C use Core's task-owned freshness and revision-consistency projection.
+    B uses its pinned source snapshot and per-operation repository revisions.
+    Runtime revision is deliberately not compared with the frozen source revision.
+    """
+
+    def blocked(reason: str) -> dict[str, str]:
+        return {"status": "INELIGIBLE", "reason": reason}
+
+    if not isinstance(raw, Mapping):
+        return blocked("RAW_OBSERVATION_MISSING")
+    payload = raw.get("rawOutput")
+    if not isinstance(payload, Mapping):
+        return blocked("RAW_PAYLOAD_MISSING")
+    if raw.get("repositoryRevision") != expected_revision:
+        return blocked("ENVELOPE_SOURCE_REVISION_MISMATCH")
+
+    treatment = raw.get("treatment")
+    if treatment in {"A", "A_DEVLOG_CURRENT", "C", "C_DEVLOG_ENGINEERING_ANALYST"}:
+        execution = payload.get("mcpExecution")
+        if not isinstance(execution, Mapping):
+            return blocked("CORE_EXECUTION_METADATA_MISSING")
+        freshness = execution.get("freshness")
+        if not isinstance(freshness, Mapping):
+            return blocked("CORE_FRESHNESS_MISSING")
+        if freshness.get("state") != "FRESH":
+            return blocked("CORE_FRESHNESS_NOT_FRESH")
+        if freshness.get("revisionConsistency") == "MISMATCH":
+            return blocked("CORE_REVISION_MISMATCH")
+        if freshness.get("revisionConsistency") != "CONSISTENT":
+            return blocked("CORE_REVISION_CONSISTENCY_UNKNOWN")
+        scope = execution.get("scope")
+        if not isinstance(scope, Mapping):
+            result = execution.get("result")
+            scope = result.get("scope") if isinstance(result, Mapping) else None
+        if not isinstance(scope, Mapping) or not scope.get("resolvedRevision"):
+            return blocked("CORE_RESOLVED_REVISION_UNKNOWN")
+        if scope.get("resolvedRevision") != expected_revision:
+            return blocked("CORE_RESOLVED_REVISION_MISMATCH")
+        investigation_trace = payload.get("investigationTrace")
+        if not isinstance(investigation_trace, Mapping):
+            return blocked("CORE_TRACE_UNKNOWN")
+        trace_status = investigation_trace.get("traceStatus")
+        if trace_status not in {"COMPLETE", "NO_INVESTIGATION"}:
+            return blocked("CORE_TRACE_INCOMPLETE")
+        if treatment in {"C", "C_DEVLOG_ENGINEERING_ANALYST"} and trace_status != "COMPLETE":
+            return blocked("C_INVESTIGATION_TRACE_MISSING")
+        return {"status": "ELIGIBLE", "reason": "CORE_FRESH_AND_REVISION_CONSISTENT"}
+
+    if treatment in {"B", "B_DIRECT_INVESTIGATOR"}:
+        source = payload.get("sourceSnapshot")
+        if not isinstance(source, Mapping) or not source.get("revision"):
+            return blocked("B_SOURCE_REVISION_UNKNOWN")
+        if source.get("revision") != expected_revision:
+            return blocked("B_SOURCE_REVISION_MISMATCH")
+        native = payload.get("nativeOutput")
+        native_v4 = native.get("nativeV4Output") if isinstance(native, Mapping) else None
+        native_raw = (
+            native_v4.get("rawOutput") if isinstance(native_v4, Mapping)
+            else native.get("rawOutput") if isinstance(native, Mapping)
+            else None
+        )
+        trace = (
+            native_raw.get("toolTrace") if isinstance(native_raw, Mapping)
+            else native.get("toolTrace") if isinstance(native, Mapping)
+            else None
+        )
+        if not isinstance(trace, list):
+            return blocked("B_TOOL_TRACE_UNKNOWN")
+        answer = (
+            native_raw.get("finalResponse") if isinstance(native_raw, Mapping)
+            else native.get("finalResponse") if isinstance(native, Mapping)
+            else native.get("answer") if isinstance(native, Mapping)
+            else None
+        )
+        if answer is None and isinstance(native, Mapping):
+            answer = native.get("answer")
+        if not trace:
+            # A no-tool response is comparable only when the investigator
+            # explicitly abstained and made no evidence-backed claims.
+            if not isinstance(answer, Mapping) or answer.get("abstention") is not True:
+                return blocked("B_EMPTY_TRACE_WITHOUT_ABSTENTION")
+            if answer.get("evidence") or answer.get("claims"):
+                return blocked("B_EMPTY_TRACE_WITH_CLAIMS")
+        for event in trace:
+            if not isinstance(event, Mapping):
+                return blocked("B_TOOL_TRACE_INVALID")
+            revision = event.get("repositoryRevision")
+            if not isinstance(revision, str) or not revision:
+                return blocked("B_TOOL_REVISION_UNKNOWN")
+            if revision != expected_revision:
+                return blocked("B_TOOL_REVISION_MISMATCH")
+        return {"status": "ELIGIBLE", "reason": "B_SOURCE_AND_TOOLS_PINNED"}
+
+    return blocked("TREATMENT_IDENTITY_UNKNOWN")
+
+
 def campaign_report(manifest: Mapping[str, Any], run_roots: Iterable[str | Path]) -> dict[str, Any]:
-    statuses = collect_statuses(run_roots)
+    expected_revision = manifest.get("repositoryRevision")
+    if not isinstance(expected_revision, str) or not expected_revision:
+        raise CampaignError("campaign manifest repository revision is missing")
+    statuses = collect_statuses(run_roots, expected_revision=expected_revision)
     unknown = sorted(set(statuses) - {item["observationId"] for item in manifest["observations"]})
     if unknown:
         raise CampaignError(f"runs contain observations outside the campaign: {', '.join(unknown)}")

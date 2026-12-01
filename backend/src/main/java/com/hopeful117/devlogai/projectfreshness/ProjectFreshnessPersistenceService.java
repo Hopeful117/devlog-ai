@@ -5,14 +5,16 @@ import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
 import com.hopeful117.devlogai.profile.entity.ProjectProfileSnapshot;
 import com.hopeful117.devlogai.profile.repository.ProjectProfileSnapshotRepository;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.projectfreshness.RepositoryRevisionIngestedEvent;
 import com.hopeful117.devlogai.proposal.entity.ProposalStatus;
 import com.hopeful117.devlogai.proposal.repository.ValidatableProposalRepository;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
-import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,7 +23,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Service
-@RequiredArgsConstructor
 class ProjectFreshnessPersistenceService {
     private final ProjectRepository projects;
     private final SourceRepository sources;
@@ -29,6 +30,27 @@ class ProjectFreshnessPersistenceService {
     private final ValidatableProposalRepository proposals;
     private final ProjectSourceFreshnessRepository freshness;
     private final ProjectFreshnessClassifier classifier;
+    private final ApplicationEventPublisher eventPublisher;
+
+    @Autowired
+    ProjectFreshnessPersistenceService(ProjectRepository projects, SourceRepository sources,
+            ProjectProfileSnapshotRepository profiles, ValidatableProposalRepository proposals,
+            ProjectSourceFreshnessRepository freshness, ProjectFreshnessClassifier classifier,
+            ApplicationEventPublisher eventPublisher) {
+        this.projects = projects;
+        this.sources = sources;
+        this.profiles = profiles;
+        this.proposals = proposals;
+        this.freshness = freshness;
+        this.classifier = classifier;
+        this.eventPublisher = eventPublisher;
+    }
+
+    ProjectFreshnessPersistenceService(ProjectRepository projects, SourceRepository sources,
+            ProjectProfileSnapshotRepository profiles, ValidatableProposalRepository proposals,
+            ProjectSourceFreshnessRepository freshness, ProjectFreshnessClassifier classifier) {
+        this(projects, sources, profiles, proposals, freshness, classifier, event -> { });
+    }
 
     @Transactional
     ProjectFreshnessResponse save(UUID projectId, UUID sourceId, String requestedRevision,
@@ -93,7 +115,11 @@ class ProjectFreshnessPersistenceService {
         entity.setGuidance(classification.guidance());
         entity.setIngestedRevision(normalizedIngested);
         entity.setCheckedAt(checkedAt);
-        return response(freshness.save(entity));
+        ProjectFreshnessResponse saved = response(freshness.save(entity));
+        freshness.flush();
+        eventPublisher.publishEvent(new RepositoryRevisionIngestedEvent(
+                projectId, sourceId, normalizedIngested));
+        return saved;
     }
 
     @Transactional

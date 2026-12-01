@@ -14,7 +14,14 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
+import com.hopeful117.devlogai.repositorycontext.ContextProfile;
+import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
+import com.hopeful117.devlogai.repositorycontext.intelligence.ContextPlan;
+import com.hopeful117.devlogai.repositorycontext.intelligence.ContextProfileDefinition;
+import com.hopeful117.devlogai.repositorycontext.intelligence.EvidencePrecisionPolicy;
 import com.hopeful117.devlogai.repositorycontext.intelligence.EvidenceScore;
+import com.hopeful117.devlogai.intent.model.IntentDefinition;
+import com.hopeful117.devlogai.intent.model.UserGuidance;
 import com.hopeful117.devlogai.repositorycontext.selection.EvidenceSelector;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
@@ -274,6 +281,137 @@ class SelectedFileContentEnricherTest {
                 "CONTENT_ALLOCATION_METADATA_BUDGET_EXHAUSTED"));
     }
 
+    @Test
+    void truncatesRelevantFileAtConfiguredPerFileLimitEvenWhenTokenBudgetHasRoom()
+            throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        Files.createDirectories(workspacePath.resolve("src"));
+        String sentinel = "ANSWER_CRITICAL_CALLBACK_PERSISTENCE_BODY";
+        Files.writeString(workspacePath.resolve("src/Flow.java"),
+                "x".repeat(4_500) + "\n" + sentinel);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        Source source = source(projectId, sourceId);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, "abc123")).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, "abc123"));
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                new RepositoryContentPolicy(), new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        RepositoryEvidence selected = evidence(sourceId, "SOURCE_FILE", "src/Flow.java");
+
+        var result = enricher.enrich(request(projectId, 20_000),
+                selection(List.of(selected)));
+
+        RepositoryEvidence returned = result.selection().selected().getFirst();
+        assertEquals(RepositoryEvidenceContent.Status.TRUNCATED,
+                returned.content().status());
+        assertEquals(4_000, returned.content().text().length());
+        assertTrue(!returned.content().text().contains(sentinel));
+        assertTrue(result.selection().usedTokens() < 20_000);
+    }
+
+    @Test
+    void questionAwareAllocationPrefersComplementaryFixtureEvidenceWithinTheSameBudget()
+            throws IOException {
+        UUID sourceId = UUID.randomUUID();
+        UUID projectId = UUID.randomUUID();
+        String revision = "pinned-fixture-revision";
+        Map<String, String> fixtureContents = Map.of(
+                "src/test/java/EngineeringStoryContext/DevlogResourceUriFactoryTest.java",
+                "URI_TEST",
+                "src/test/java/EngineeringStoryContext/EngineeringStoryContextControllerWebMvcTest.java",
+                "LEGACY_CONTEXT_TEST",
+                "src/main/java/StoryContextInvestigationActionService.java",
+                "INVESTIGATION_SERVICE",
+                "src/main/java/StoryContextInvestigationActionController.java",
+                "INVESTIGATION_ENDPOINT",
+                "src/main/java/InvestigationActionRequest.java",
+                "ACTION_CONTRACT",
+                "src/test/java/InvestigationActionFlowIntegrationTest.java",
+                "RELEVANT_INTEGRATION_TEST");
+        for (Map.Entry<String, String> entry : fixtureContents.entrySet()) {
+            Path file = workspacePath.resolve(entry.getKey());
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, entry.getValue()
+                    + "x".repeat(4_000 - entry.getValue().length()));
+        }
+
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, revision)).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, revision));
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                new RepositoryContentPolicy(), new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+
+        List<RepositoryEvidence> selected = List.of(
+                scoredEvidence(sourceId, "TEST_FILE",
+                        "src/test/java/EngineeringStoryContext/DevlogResourceUriFactoryTest.java",
+                        "EngineeringStoryContext DevlogResourceUriFactoryTest", 90),
+                scoredEvidence(sourceId, "TEST_FILE",
+                        "src/test/java/EngineeringStoryContext/EngineeringStoryContextControllerWebMvcTest.java",
+                        "EngineeringStoryContextControllerWebMvcTest", 90),
+                scoredEvidence(sourceId, "SOURCE_FILE",
+                        "src/main/java/StoryContextInvestigationActionService.java",
+                        "StoryContextInvestigationActionService orchestration", 65),
+                scoredEvidence(sourceId, "SOURCE_FILE",
+                        "src/main/java/StoryContextInvestigationActionController.java",
+                        "StoryContextInvestigationActionController endpoint", 62),
+                scoredEvidence(sourceId, "SOURCE_FILE",
+                        "src/main/java/InvestigationActionRequest.java",
+                        "InvestigationActionRequest request", 60),
+                scoredEvidence(sourceId, "TEST_FILE",
+                        "src/test/java/InvestigationActionFlowIntegrationTest.java",
+                        "InvestigationActionFlowIntegrationTest integration", 58));
+
+        // Fixture baseline: the previous comparator had no query/coverage input.
+        var before = enricher.enrich(request(projectId, 12_000),
+                selection(selected));
+        var after = enricher.enrich(questionRequest(projectId, sourceId, revision),
+                selection(selected));
+
+        List<RepositoryEvidence> beforeWithContent = before.selection().selected().stream()
+                .filter(value -> value.content() != null && value.content().text() != null)
+                .toList();
+        List<RepositoryEvidence> afterWithContent = after.selection().selected().stream()
+                .filter(value -> value.content() != null && value.content().text() != null)
+                .toList();
+        java.util.Comparator<RepositoryEvidence> allocationOrder =
+                java.util.Comparator.comparingInt(value ->
+                        value.content().allocationRank());
+        assertEquals(List.of(
+                        "src/test/java/EngineeringStoryContext/DevlogResourceUriFactoryTest.java",
+                        "src/test/java/EngineeringStoryContext/EngineeringStoryContextControllerWebMvcTest.java",
+                        "src/main/java/StoryContextInvestigationActionService.java"),
+                beforeWithContent.stream().sorted(allocationOrder).map(value ->
+                        value.provenance().originatingFile()).toList());
+        assertEquals(List.of(
+                        "src/main/java/StoryContextInvestigationActionService.java",
+                        "src/main/java/StoryContextInvestigationActionController.java",
+                        "src/main/java/InvestigationActionRequest.java"),
+                afterWithContent.stream().sorted(allocationOrder).map(value ->
+                        value.provenance().originatingFile()).toList());
+        assertEquals(12_000, beforeWithContent.stream()
+                .mapToInt(value -> value.content().text().length()).sum());
+        assertEquals(12_000, afterWithContent.stream()
+                .mapToInt(value -> value.content().text().length()).sum());
+        assertTrue(afterWithContent.stream().allMatch(value ->
+                revision.equals(value.content().revision())));
+        assertEquals(selected.stream().map(RepositoryEvidence::reference).toList(),
+                after.selection().selected().stream()
+                        .map(RepositoryEvidence::reference).toList());
+        assertTrue(after.selection().usedTokens() <= 12_000);
+        verify(workspaces, org.mockito.Mockito.times(2)).synchronize(source, revision);
+    }
+
     private Source source(UUID projectId, UUID sourceId) {
         return Source.builder().id(sourceId).active(true)
                 .type(SourceType.GIT_REPOSITORY)
@@ -327,5 +465,41 @@ class SelectedFileContentEnricherTest {
                         "collectorVersion", "v2", "resolvedRevision", "abc123"),
                 Math.max(1, (path.length() * 2 + 3) / 4),
                 List.of("COLLECTED_NOT_RANKED"));
+    }
+
+    private RepositoryEvidence scoredEvidence(
+            UUID sourceId, String kind, String path, String summary, int score) {
+        EvidenceScore evidenceScore = new EvidenceScore("fixture", Map.of(), Map.of(),
+                score, List.of(), new EvidenceScore.MatchStrength(score, 0));
+        return new RepositoryEvidence(RepositoryContextLayer.RELATED_SOURCE_CODE,
+                kind, "file:" + path, summary, Instant.EPOCH, evidenceScore, List.of(),
+                new RepositoryEvidence.EvidenceProvenance("REPOSITORY_STRUCTURE",
+                        sourceId.toString(), path, "fixture:" + path),
+                Map.of("collectorId", "repository-structure",
+                        "collectorVersion", "v2", "resolvedRevision",
+                        "pinned-fixture-revision"),
+                Math.max(1, (path.length() * 2 + 3) / 4),
+                List.of("FIXTURE_EVIDENCE"));
+    }
+
+    private ContextRequest questionRequest(UUID projectId, UUID sourceId, String revision) {
+        ContextRequest base = request(projectId, 12_000);
+        String question = "engineering story context investigation action orchestration "
+                + "endpoint request integration";
+        EvidencePrecisionPolicy precision = new EvidencePrecisionPolicy(
+                "fixture-precision", "v1", 30, 0, 100, 100, 101);
+        var profile = new ContextProfileDefinition("technical-question-fixture",
+                ContextProfile.ENGINEERING_STORY, "v1", Map.of(),
+                List.of(RepositoryContextLayer.RELATED_SOURCE_CODE), 1, 100, precision);
+        var plan = new ContextPlan("fixture-plan", List.of(profile), Map.of(),
+                List.of(RepositoryContextLayer.RELATED_SOURCE_CODE), 1,
+                precision, List.of());
+        var intent = new IntentDefinition("fixture-intent", "v1", question,
+                List.of(), List.of(), Map.of(), "fixture-prompt");
+        return new ContextRequest(base.analysisContext(), intent,
+                new UserGuidance(question, null, null, null, null, List.of()),
+                List.of(), plan, base.budget(),
+                new RepositoryRevisionScope(projectId, sourceId, revision,
+                        workspacePath, RepositoryRevisionScope.SOURCE_REQUESTED));
     }
 }

@@ -77,7 +77,8 @@ async def test_stream_requires_completed_event(monkeypatch):
         client_id=None, resource=None, max_output_tokens=2000,
     )
 
-    assert await provider._stream("fixture-token", {"store": False}) == '{"ok":true}'
+    request = InsightPromptBuilder().build(prompt_request())
+    assert await provider._stream("fixture-token", {"store": False}, request) == '{"ok":true}'
     assert FakeClient.last_headers["Authorization"] == "Bearer fixture-token"
 
 
@@ -108,7 +109,8 @@ async def test_stream_records_completed_usage(monkeypatch):
         client_id=None, resource=None, max_output_tokens=2000,
     )
 
-    assert await provider._stream("fixture-token", {"store": False}) == '{"ok":true}'
+    request = InsightPromptBuilder().build(prompt_request())
+    assert await provider._stream("fixture-token", {"store": False}, request) == '{"ok":true}'
     assert provider._last_usage == {
         "input_tokens": 12,
         "output_tokens": 7,
@@ -153,7 +155,8 @@ async def test_stream_reports_bounded_incomplete_reason(monkeypatch):
     )
 
     with pytest.raises(ChatGptProviderError, match="reason=max_output_tokens") as captured:
-        await provider._stream("fixture-token", {"store": False})
+        request = InsightPromptBuilder().build(prompt_request())
+        await provider._stream("fixture-token", {"store": False}, request)
 
     assert captured.value.failure_category == "PROVIDER_INCOMPLETE"
     assert captured.value.failure_code == "PROVIDER_INCOMPLETE_RESPONSE"
@@ -189,7 +192,7 @@ async def test_provider_uses_core_authorized_model_and_output_limit(monkeypatch,
         client_id=None, resource=None, max_output_tokens=2000,
     )
 
-    async def fake_stream(access_token, body):
+    async def fake_stream(access_token, body, request, timeout_seconds=None):
         captured.update(body)
         return '{"proposals": []}'
 
@@ -212,6 +215,44 @@ async def test_provider_uses_core_authorized_model_and_output_limit(monkeypatch,
     assert allowance_events
     assert allowance_events[-1].taskId == request.traceability.ai_task_id
     assert allowance_events[-1].effectiveOutputTokens == 4096
+
+
+@pytest.mark.asyncio
+async def test_story_context_provider_applies_investigation_remaining_output_cap(monkeypatch):
+    captured: dict[str, object] = {}
+
+    class Resolver:
+        def resolve_for_task(self, task_id, provider):
+            return SimpleNamespace(
+                access_token="fixture-token",
+                access_token_expires_at=None,
+                scopes=["openid", "profile", "email"],
+            )
+
+    provider = OpenAiChatGptProvider(
+        resolver=Resolver(), endpoint="https://api.openai.com/v1/responses",
+        model="configured-model", timeout_seconds=1, token_endpoint=None,
+        client_id=None, resource=None, max_output_tokens=2000,
+    )
+
+    async def fake_stream(access_token, body, request, timeout_seconds=None):
+        captured.update(body)
+        return '{"proposals": []}'
+
+    monkeypatch.setattr("app.providers.chatgpt.required_scopes_granted", lambda scopes: True)
+    monkeypatch.setattr(provider, "_stream", fake_stream)
+    request = replace(
+        InsightPromptBuilder().build(prompt_request()),
+        intent_id="engineering-story-context-analysis",
+        generation_parameters={
+            "maxOutputTokens": 8192,
+            "investigationRemainingOutputTokens": 900,
+        },
+    )
+
+    await provider.generate_structured(request, InsightGenerationOutput)
+
+    assert captured["max_output_tokens"] == 900
 
 
 @pytest.mark.asyncio

@@ -116,6 +116,18 @@ public class ResourceSupport {
         }
     }
 
+    /** Maps failures from an authorized, read-only Story Context result lookup. */
+    public String getAuthorizedStoryContextResult(Supplier<String> call, String notFoundMessage) {
+        try {
+            return call.get();
+        } catch (McpError error) {
+            throw error;
+        } catch (Exception exception) {
+            throw CoreCallPolicy.map(exception, notFoundMessage, true,
+                    "reading the Story Context result");
+        }
+    }
+
     /** Maps follow-up submission errors without exposing backend diagnostics. */
     public String submitAuthorizedSnapshot(Supplier<String> call, String notFoundMessage) {
         try {

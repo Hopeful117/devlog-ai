@@ -42,6 +42,26 @@ class LiveEvaluationContractTest {
     }
 
     @Test
+    void q1BudgetV2HasDistinctAuthorizationIdentityAndRemovesOnlyTokenProxy() {
+        LiveEvaluationContract v1 = LiveEvaluationContractRegistry.Q1_FIRST_TEST;
+        LiveEvaluationContract v2 = LiveEvaluationContractRegistry.Q1_FIRST_TEST_V2;
+        LiveEvaluationContractRegistry registry = new LiveEvaluationContractRegistry(
+                List.of(v1, v2));
+
+        assertEquals("1.1.0", v1.manifestVersion());
+        assertEquals("2.0.0", v2.manifestVersion());
+        assertTrue(registry.find(v2.manifestId(), v2.manifestVersion(), v2.manifestDigest()).isPresent());
+        assertTrue(registry.find(v2.manifestId(), v1.manifestVersion(), v1.manifestDigest()).isEmpty());
+        assertTrue(registry.find(v1.manifestId(), v2.manifestVersion(), v2.manifestDigest()).isEmpty());
+        assertTrue(v1.operationalLimits().containsKey("maxReadTokensPerOperation"));
+        assertFalse(v2.operationalLimits().containsKey("maxReadTokensPerOperation"));
+        assertEquals(64_000, v2.operationalLimits().get("maxReadBytesPerOperation"));
+        assertEquals(v1.sourceRevision(), v2.sourceRevision());
+        assertEquals(v1.provider(), v2.provider());
+        assertEquals(v1.model(), v2.model());
+    }
+
+    @Test
     void campaignBatchIsAllConditionsTimesRepetitionsOfOneCase() {
         LiveEvaluationContract contract = campaign();
 

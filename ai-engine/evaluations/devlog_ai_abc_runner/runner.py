@@ -27,7 +27,7 @@ from .campaign import (
 )
 from .fixtures import fixture_for
 from .provenance import (
-    Q1_RUNTIME_IDENTITIES,
+    runtime_identities_for_manifest,
     Q1_SOURCE_REVISION,
     ProvenanceError,
     execution_identity,
@@ -108,7 +108,7 @@ def _write_json_exclusive(path: Path, value: Any) -> str:
     return sha256_bytes(encoded)
 
 
-def load_manifest(path: Path) -> dict[str, Any]:
+def load_manifest(path: Path, *, repository_root: Path | None = None) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
@@ -137,17 +137,64 @@ def load_manifest(path: Path) -> dict[str, Any]:
     if any(item.get("status") != "PREPARED_NOT_EXECUTED" for item in observations):
         raise ManifestValidationError("observations must be PREPARED_NOT_EXECUTED")
     budgets = value.get("technicalBudgets")
-    if not isinstance(budgets, dict) or any(not isinstance(item, int) or item <= 0 for item in budgets.values()):
+    if not isinstance(budgets, dict) or any(type(item) is not int or item <= 0 for item in budgets.values()):
         raise ManifestValidationError("technical budgets must be positive integers")
+    budget_contract = value.get("budgetContract")
+    expected_budget_keys = {
+        "maxModelTurns", "maxProviderCalls", "maxToolOrActionOperations",
+        "maxReadBytesPerOperation", "maxWallClockSeconds",
+        "maxOutputTokensPerResponse",
+    }
+    if budget_contract is not None:
+        if (
+            not isinstance(budget_contract, dict)
+            or
+            value.get("manifestId") != "devlog-ai-abc-first-test-v2"
+            or value.get("version") != "2.0.0"
+            or budget_contract.get("contract") != "devlog-ai-q1-technical-budgets-v2"
+            or budget_contract.get("version") != "2.0.0"
+            or "maxReadTokensPerOperation" in budgets
+        ):
+            raise ManifestValidationError("Q1 v2 manifest identity or read-budget contract is inconsistent")
+        if set(budgets) != expected_budget_keys:
+            raise ManifestValidationError("Q1 v2 technical budget dimensions do not match contract")
+        if repository_root is None:
+            try:
+                repository_root = path.resolve().parents[2]
+            except IndexError as error:
+                raise ManifestValidationError("Q1 v2 manifest path has no repository root") from error
+        contract_path = repository_root / budget_contract.get("path", "")
+        try:
+            contract_bytes = contract_path.read_bytes()
+        except OSError as error:
+            raise ManifestValidationError("Q1 v2 budget contract artifact is unavailable") from error
+        if sha256_bytes(contract_bytes) != budget_contract.get("sha256"):
+            raise ManifestValidationError("Q1 v2 budget contract digest mismatch")
+        contract_value = json.loads(contract_bytes.decode("utf-8"))
+        if not isinstance(contract_value, dict) or contract_value.get("contract") != budget_contract.get("contract"):
+            raise ManifestValidationError("Q1 v2 budget contract identity mismatch")
+    elif "maxReadTokensPerOperation" not in budgets:
+        raise ManifestValidationError("historical Q1 v1 manifest requires its token-proxy budget")
+    elif set(budgets) != expected_budget_keys | {"maxReadTokensPerOperation"}:
+        raise ManifestValidationError("historical Q1 v1 technical budget dimensions do not match contract")
     if value.get("evaluationNormalization", {}).get("scope") != "evaluation_only":
         raise ManifestValidationError("normalization must remain evaluation-only")
     source_snapshot = value.get("sourceSnapshot")
     if not isinstance(source_snapshot, dict) or source_snapshot.get("revision") != value.get("repositoryRevision"):
         raise ManifestValidationError("source snapshot identity must match repositoryRevision")
-    if value.get("runtimeIdentities") != Q1_RUNTIME_IDENTITIES:
+    try:
+        expected_runtime_identities = runtime_identities_for_manifest(value)
+    except ProvenanceError as error:
+        raise ManifestValidationError(str(error)) from error
+    if value.get("runtimeIdentities") != expected_runtime_identities:
         raise ManifestValidationError("runtime identities do not match the frozen Q1 treatment set")
+    expected_harness_version = (
+        "devlog-ai-q1-harness-identity-v2"
+        if value.get("experimentIdentity") == "devlog-ai-abc-q1-budget-v2"
+        else "devlog-ai-q1-harness-identity-v1"
+    )
     harness = value.get("harnessIdentity")
-    if not isinstance(harness, dict) or harness.get("identityVersion") != "devlog-ai-q1-harness-identity-v1":
+    if not isinstance(harness, dict) or harness.get("identityVersion") != expected_harness_version:
         raise ManifestValidationError("harness identity is missing")
     if _contains_oracle_payload(value):
         raise ManifestValidationError("oracle material must not be embedded in the treatment manifest")
@@ -264,7 +311,9 @@ def run_dry_run(*, manifest_path: str | Path, output_root: str | Path, repositor
     run_root.mkdir(parents=True)
     (run_root / "observations").mkdir()
     manifest_file_hash = _write_json_exclusive(run_root / "manifest.json", manifest)
-    provenance = execution_identity(repository_root, runtime_revision=actual_revision)
+    provenance = execution_identity(
+        repository_root, runtime_revision=actual_revision, manifest=manifest
+    )
     selected = dict(adapters or _default_adapters())
     observations = [
         item for item in manifest["observations"]

@@ -6,6 +6,8 @@ import com.hopeful117.devlogai.ai.engine.dto.AiTaskSubmissionResponse;
 import com.hopeful117.devlogai.ai.engine.exception.AIEngineCommunicationException;
 import com.hopeful117.devlogai.ai.engine.dto.DeliverableGenerationRequest;
 import com.hopeful117.devlogai.ai.engine.dto.DeliverableGenerationResponse;
+import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingRequest;
+import com.hopeful117.devlogai.ai.engine.dto.QueryUnderstandingResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -14,6 +16,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import java.time.Duration;
+import java.time.Instant;
 
 import static com.hopeful117.devlogai.shared.logging.CorrelationIdFilter.HEADER_NAME;
 import static com.hopeful117.devlogai.shared.logging.CorrelationIdFilter.MDC_KEY;
@@ -83,6 +87,34 @@ public class RestAIEngineClient implements AIEngineClient {
             throw exception;
         } catch (RestClientException exception) {
             throw new AIEngineCommunicationException("AI Engine deliverable generation failed", exception);
+        }
+    }
+
+    @Override
+    public QueryUnderstandingResponse understandQuery(QueryUnderstandingRequest request) {
+        return understandQuery(request, request.deadlineAt());
+    }
+
+    @Override
+    public QueryUnderstandingResponse understandQuery(
+            QueryUnderstandingRequest request, Instant deadlineAt) {
+        try {
+            Duration remaining = Duration.between(Instant.now(), deadlineAt);
+            QueryUnderstandingResponse response =
+                    DeadlineBoundRestClient.withTimeout(restClient, remaining).post()
+                    .uri("/api/v1/query-understanding")
+                    .header(HEADER_NAME, request.executionId().toString())
+                    .body(request)
+                    .retrieve()
+                    .body(QueryUnderstandingResponse.class);
+            if (response == null) {
+                throw new AIEngineCommunicationException("AI Engine returned an empty query understanding response");
+            }
+            return response;
+        } catch (AIEngineCommunicationException exception) {
+            throw exception;
+        } catch (RestClientException exception) {
+            throw new AIEngineCommunicationException("AI Engine query understanding failed", exception);
         }
     }
 

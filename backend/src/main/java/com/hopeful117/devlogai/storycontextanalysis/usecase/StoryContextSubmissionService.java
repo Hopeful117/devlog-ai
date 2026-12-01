@@ -28,6 +28,7 @@ import com.hopeful117.devlogai.aicatalog.service.AiProviderCatalogService;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.storycontextanalysis.policy.StoryContextCompletionPolicyResolver;
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextOperationService;
 import com.hopeful117.devlogai.shared.evidence.EvidencePathValidator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -38,11 +39,16 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Creates the immutable Core snapshot and submits the prepared task to the AI engine. */
 @Service
 public class StoryContextSubmissionService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private StoryContextOperationService operationService;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
     private static final String INTENT_VERSION = "v1";
     private static final String INVESTIGATION_PROTOCOL_VERSION = "story-context-agent-protocol/v2";
     private static final int MAX_INVESTIGATION_STEPS = 100;
@@ -124,39 +130,50 @@ public class StoryContextSubmissionService {
                 taskAuthorizationService, new AiProviderCatalogService(), completionPolicyResolver);
     }
 
-    @Transactional
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
     public UUID submit(PreparedStoryContext prepared, Map<String, Object> guidance,
                        String submissionDigest, String idempotencyKeyHash) {
-        return submit(prepared, guidance, submissionDigest, idempotencyKeyHash, null, null, null, true);
+        return submit(prepared, guidance, submissionDigest, idempotencyKeyHash, null, null, null, true, null);
     }
 
-    @Transactional
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
     public UUID submit(PreparedStoryContext prepared, Map<String, Object> guidance,
                        String submissionDigest, String idempotencyKeyHash,
                        AuthenticatedPrincipal principal, String provider) {
-        return submit(prepared, guidance, submissionDigest, idempotencyKeyHash, null, principal, provider, true);
+        return submit(prepared, guidance, submissionDigest, idempotencyKeyHash, null, principal, provider, true, null);
     }
 
-    @Transactional
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
     public UUID submit(PreparedStoryContext prepared, Map<String, Object> guidance,
                        String submissionDigest, String idempotencyKeyHash, String idempotencyScopeHash,
                        AuthenticatedPrincipal principal, String provider) {
         return submit(prepared, guidance, submissionDigest, idempotencyKeyHash, idempotencyScopeHash,
-                principal, provider, true);
+                principal, provider, true, null);
     }
 
-    @Transactional
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    public UUID submit(PreparedStoryContext prepared, Map<String, Object> guidance,
+                       String submissionDigest, String idempotencyKeyHash, String idempotencyScopeHash,
+                       AuthenticatedPrincipal principal, String provider,
+                       StoryContextOperationService.Lease operationLease) {
+        return submit(prepared, guidance, submissionDigest, idempotencyKeyHash, idempotencyScopeHash,
+                principal, provider, true, operationLease);
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
     public UUID reserveCredentialBinding(PreparedStoryContext prepared, Map<String, Object> guidance,
                                          String submissionDigest, String idempotencyKeyHash,
                                          String idempotencyScopeHash, AuthenticatedPrincipal principal,
                                          String provider) {
         return submit(prepared, guidance, submissionDigest, idempotencyKeyHash, idempotencyScopeHash,
-                principal, provider, false);
+                principal, provider, false, null);
     }
 
     private UUID submit(PreparedStoryContext prepared, Map<String, Object> guidance,
                         String submissionDigest, String idempotencyKeyHash, String idempotencyScopeHash,
-                        AuthenticatedPrincipal principal, String provider, boolean dispatch) {
+                        AuthenticatedPrincipal principal, String provider, boolean dispatch,
+                        StoryContextOperationService.Lease operationLease) {
+        UUID operationId = operationLease == null ? null : operationLease.operationId();
         String projectSlug = prepared.projectSlug();
         UUID storyId = prepared.storyId();
         String requestedIntent = prepared.intent();
@@ -173,31 +190,11 @@ public class StoryContextSubmissionService {
         }
 
         Map<String, Object> groundingContract = buildGroundingContract(canonicalContext, projectSlug, guidance);
-        Analysis executionAnalysis = analysisRepository.save(Analysis.builder()
-                .project(prepared.project())
-                .type(AnalysisType.STORY_CONTEXT_ANALYSIS)
-                .intentId(requestedIntent)
-                .intentVersion(INTENT_VERSION)
-                .status(AnalysisStatus.IN_PROGRESS)
-                .startedAt(Instant.now())
-                .build());
-
-        AiTask task = aiTaskService.createForStoryContextAnalysisEntity(
-                executionAnalysis.getId(), AiTaskType.STORY_CONTEXT_ANALYSIS, requestedIntent,
-                INTENT_VERSION, intent.promptTemplate(), projection, contextDigest, groundingContract,
-                guidance, AiReferenceRegistryFactory.createForStoryContext(canonicalContext.authorizedReferences()));
-        task.setSelectionDigest(null);
-        task.setContextDigest(contextDigest);
-        task.setProjectionDigest(projectionDigest);
-        task.setSubmissionDigest(submissionDigest);
-        task.setIdempotencyKeyHash(idempotencyKeyHash);
-        task.setIdempotencyScopeHash(idempotencyScopeHash);
-        Map<String, Object> snapshot = buildExecutionSnapshot(
-                task, canonicalContext, projection, projectionDigest, projectSlug, storyId,
-                requestedIntent, files, prepared.question(), guidance, groundingContract, submissionDigest);
-        task.setContextSnapshot(snapshot);
-        aiTaskRepository.save(task);
-        aiTaskRepository.flush();
+        AiTask task = persistTaskAndSnapshot(
+                prepared, guidance, submissionDigest, idempotencyKeyHash, idempotencyScopeHash,
+                requestedIntent, intent, projection, canonicalContext, projectionDigest,
+                contextDigest, groundingContract, projectSlug, storyId, files, operationLease);
+        Map<String, Object> snapshot = task.getContextSnapshot();
         UUID bindingId = null;
         String authorizedProvider = null;
         String authorizedModel = null;
@@ -234,6 +231,10 @@ public class StoryContextSubmissionService {
         metadata.put("freshness", projection.get("freshness"));
         metadata.put("groundingDigest", digestService.sha256(digestService.canonicalJson(groundingContract)));
         metadata.put("storyAgentContractVersion", projection.get("contractVersion"));
+        addQ1EvaluationBudget(metadata, guidance);
+        if (metadata.containsKey("q1Evaluation")) {
+            snapshot.put("q1Evaluation", metadata.get("q1Evaluation"));
+        }
         Object investigation = snapshot.get("investigation");
         if (investigation instanceof Map<?, ?> initialized
                 && Boolean.TRUE.equals(initialized.get("initialized"))) {
@@ -268,23 +269,126 @@ public class StoryContextSubmissionService {
             throw new IllegalStateException(budget.message());
         }
         if (dispatch) {
+            if (operationLease != null) {
+                operationService.beginDispatch(operationLease);
+            }
             aiTaskService.submit(task.getId(), new SubmitAiTaskRequest(null));
             long dispatchStartedAt = System.nanoTime();
             try {
                 var submission = aiEngineClient.submit(prompt);
-                task.setExternalJobId(submission.externalJobId());
-                task.setAiEngineAcceptedAt(submission.acceptedAt());
-                task.setAiEngineSubmissionDurationMs(elapsedMillis(dispatchStartedAt));
-                task.setAiEngineSubmissionError(null);
-                aiTaskRepository.save(task);
+                AiTask submittedTask = aiTaskRepository.findById(task.getId())
+                        .orElseThrow(() -> new IllegalStateException("Submitted AI task disappeared"));
+                submittedTask.setExternalJobId(submission.externalJobId());
+                submittedTask.setAiEngineAcceptedAt(submission.acceptedAt());
+                submittedTask.setAiEngineSubmissionDurationMs(elapsedMillis(dispatchStartedAt));
+                submittedTask.setAiEngineSubmissionError(null);
+                aiTaskRepository.save(submittedTask);
             } catch (RuntimeException exception) {
-                task.setAiEngineSubmissionDurationMs(elapsedMillis(dispatchStartedAt));
-                task.setAiEngineSubmissionError(boundedMessage(exception.getMessage()));
-                aiTaskRepository.save(task);
+                AiTask latestTask = aiTaskRepository.findById(task.getId())
+                        .orElseThrow(() -> new IllegalStateException("Submitted AI task disappeared"));
+                latestTask.setAiEngineSubmissionDurationMs(elapsedMillis(dispatchStartedAt));
+                latestTask.setAiEngineSubmissionError(boundedMessage(exception.getMessage()));
+                aiTaskRepository.save(latestTask);
                 throw exception;
             }
+            if (operationLease != null) operationService.dispatchAccepted(operationLease);
         }
         return task.getId();
+    }
+
+    /**
+     * Keeps the Core-owned Analysis, AiTask, immutable initial snapshot and
+     * operation-to-task link in one short database transaction. No provider or
+     * binding-client I/O is performed in this boundary.
+     */
+    private AiTask persistTaskAndSnapshot(
+            PreparedStoryContext prepared, Map<String, Object> guidance, String submissionDigest,
+            String idempotencyKeyHash, String idempotencyScopeHash, String requestedIntent,
+            IntentDefinition intent, Map<String, Object> projection,
+            CanonicalEngineeringContext canonicalContext, String projectionDigest,
+            String contextDigest, Map<String, Object> groundingContract, String projectSlug,
+            UUID storyId, List<String> files, StoryContextOperationService.Lease operationLease) {
+        java.util.function.Supplier<AiTask> persistence = () -> {
+            Analysis analysis = analysisRepository.save(Analysis.builder()
+                    .project(prepared.project())
+                    .type(AnalysisType.STORY_CONTEXT_ANALYSIS)
+                    .intentId(requestedIntent)
+                    .intentVersion(INTENT_VERSION)
+                    .status(AnalysisStatus.IN_PROGRESS)
+                    .startedAt(Instant.now())
+                    .build());
+            AiTask task = aiTaskService.createForStoryContextAnalysisEntity(
+                    analysis.getId(), AiTaskType.STORY_CONTEXT_ANALYSIS, requestedIntent,
+                    INTENT_VERSION, intent.promptTemplate(), projection, contextDigest, groundingContract,
+                    guidance, AiReferenceRegistryFactory.createForStoryContext(canonicalContext.authorizedReferences()));
+            task.setSelectionDigest(null);
+            task.setContextDigest(contextDigest);
+            task.setProjectionDigest(projectionDigest);
+            task.setSubmissionDigest(submissionDigest);
+            task.setIdempotencyKeyHash(idempotencyKeyHash);
+            task.setIdempotencyScopeHash(idempotencyScopeHash);
+            Map<String, Object> snapshot = buildExecutionSnapshot(
+                    task, canonicalContext, projection, projectionDigest, projectSlug, storyId,
+                    requestedIntent, files, prepared.question(), guidance, groundingContract, submissionDigest);
+            task.setContextSnapshot(snapshot);
+            aiTaskRepository.save(task);
+            aiTaskRepository.flush();
+            if (operationLease != null) {
+                if (operationService == null) {
+                    throw new IllegalStateException("Story Context operation persistence is not configured");
+                }
+                operationService.taskCreated(operationLease, task.getId());
+            }
+            return task;
+        };
+        if (transactionManager == null) return persistence.get();
+        org.springframework.transaction.support.TransactionTemplate transaction =
+                new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        transaction.setPropagationBehavior(
+                org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        return transaction.execute(status -> persistence.get());
+    }
+
+    private static void addQ1EvaluationBudget(Map<String, Object> metadata, Map<String, Object> guidance) {
+        Object evaluationValue = guidance == null ? null : guidance.get("evaluation");
+        if (!(evaluationValue instanceof Map<?, ?> evaluation)) {
+            return;
+        }
+        Object q1Value = evaluation.get("q1Evaluation");
+        if (!(q1Value instanceof Map<?, ?> q1)) {
+            return;
+        }
+        Object contractValue = q1.get("contract");
+        if (!(contractValue instanceof String contract)
+                || !Set.of("devlog-ai-q1-technical-budgets-v1",
+                "devlog-ai-q1-technical-budgets-v2").contains(contract)
+                || !(q1.get("technicalBudgets") instanceof Map<?, ?> budgets)) {
+            throw new IllegalArgumentException("Q1 technical budget contract is unsupported or malformed");
+        }
+        Map<String, Object> accepted = new LinkedHashMap<>();
+        List<String> budgetKeys = new java.util.ArrayList<>(List.of(
+                "maxModelTurns", "maxProviderCalls", "maxToolOrActionOperations",
+                "maxReadBytesPerOperation", "maxWallClockSeconds",
+                "maxOutputTokensPerResponse"));
+        if ("devlog-ai-q1-technical-budgets-v1".equals(contract)) {
+            budgetKeys.add(4, "maxReadTokensPerOperation");
+        }
+        if (budgets.size() != budgetKeys.size()) {
+            throw new IllegalArgumentException("Q1 technical budget dimensions do not match contract");
+        }
+        for (String key : budgetKeys) {
+            Object value = budgets.get(key);
+            if (!(value instanceof Integer number) || number <= 0) {
+                throw new IllegalArgumentException("Q1 technical budget is invalid: " + key);
+            }
+            accepted.put(key, number);
+        }
+        metadata.put("q1Evaluation", Map.of(
+                "contract", contract,
+                "technicalBudgets", accepted,
+                "deadlineAt", Instant.now().plusSeconds(
+                        (Integer) accepted.get("maxWallClockSeconds")).toString()
+        ));
     }
 
     private long elapsedMillis(long startedAt) {

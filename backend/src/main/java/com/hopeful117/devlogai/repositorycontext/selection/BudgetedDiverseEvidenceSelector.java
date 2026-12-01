@@ -41,6 +41,7 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
         selectDiverseEvidence(candidates, request, policy, state);
         selectCoreKnowledgeFloor(candidates, request, state);
         selectKnowledgeFloor(candidates, request, policy, state);
+        selectRelevantTechnicalFiles(candidates, request, policy, state);
         for (RepositoryEvidence candidate : candidates)
             if (!state.selectedReferences.contains(candidate.reference()))
                 selectOrdinary(candidate, request, policy, state);
@@ -149,6 +150,36 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
                     > request.budget().maximumTokens()) return;
             add(candidate, "SELECTED_BY_CATEGORY_FLOOR", state);
             reserved++;
+        }
+    }
+
+    /**
+     * In profiles that prefer repository source ahead of history, admit the
+     * relevant direct files before the ordinary rank pass can exhaust the item
+     * budget on summaries. This is candidate-driven, not a fixed quota: every
+     * file must clear the existing relevance, kind/category concentration,
+     * item and token gates. Historical-first profiles retain the ordinary
+     * ranking order.
+     */
+    private void selectRelevantTechnicalFiles(List<RepositoryEvidence> candidates,
+            ContextRequest request, EvidencePrecisionPolicy policy, SelectionState state) {
+        if (candidates.size() <= request.budget().maximumEvidenceItems()) return;
+        List<RepositoryContextLayer> preferred = request.contextPlan().preferredLayers();
+        int sourcePosition = preferred.indexOf(RepositoryContextLayer.RELATED_SOURCE_CODE);
+        if (sourcePosition < 0 || !preferred.stream()
+                .filter(layer -> layer == RepositoryContextLayer.GIT_HISTORY
+                        || layer == RepositoryContextLayer.COMMIT_DIFF)
+                .allMatch(layer -> sourcePosition < preferred.indexOf(layer))) return;
+
+        for (RepositoryEvidence candidate : candidates) {
+            if (candidate.layer() != RepositoryContextLayer.RELATED_SOURCE_CODE
+                    || !Set.of("SOURCE_FILE", "TEST_FILE").contains(candidate.kind())
+                    || state.selectedReferences.contains(candidate.reference())
+                    || candidate.relevanceScore() < policy.minimumRelevanceScore()
+                    || !categoryEligible(candidate, policy, state)
+                    || categoryCeilingReached(candidate, state)
+                    || !fits(candidate, state, request)) continue;
+            add(candidate, "SELECTED_BY_RELEVANT_TECHNICAL_EVIDENCE", state);
         }
     }
 

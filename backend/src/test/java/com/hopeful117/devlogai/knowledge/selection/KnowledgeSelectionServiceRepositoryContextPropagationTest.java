@@ -94,7 +94,9 @@ class KnowledgeSelectionServiceRepositoryContextPropagationTest {
                 new DocumentBudgetPolicy(5, 4000, 12000),
                 new DocumentPriorityComparator(),
                 new EvidenceFactory(),
-                mock(ApplicationEventPublisher.class));
+                mock(ApplicationEventPublisher.class),
+                new com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex(
+                        new SecureRepositoryContentReader(new CollectorLimits())));
 
         ContextPlan contextPlan = new ContextPlan(
                 "context-plan-v1",

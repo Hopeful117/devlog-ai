@@ -143,6 +143,27 @@ def test_missing_provider_output_measurement_fails_closed():
         collector.provider_accounting_delta()
 
 
+@pytest.mark.parametrize(
+    ("kind", "requested", "expected"),
+    [
+        ("SEARCH_EVIDENCE", {"resultLimit": 25, "maximumBytes": 90_000, "maximumTokens": 9_000},
+         {"resultLimit": 10, "maximumBytes": 30_000, "maximumTokens": 7_500}),
+        ("READ_EVIDENCE_RANGE", {"resultLimit": 10, "maximumBytes": 90_000, "maximumTokens": 9_000},
+         {"resultLimit": 1, "maximumBytes": 30_000, "maximumTokens": 7_500}),
+    ],
+)
+def test_action_limits_clamp_to_remaining_budget_and_core_capability(kind, requested, expected):
+    from app.services.story_context_analysis_generation_service import StoryContextAnalysisGenerationService
+
+    budget_values = {
+        "maximumRetrievalCalls": 5, "maximumEvidenceItems": 10,
+        "maximumBytes": 30_000, "maximumTokens": 7_500,
+    }
+    payload = {"kind": kind, "limits": dict(requested)}
+    StoryContextAnalysisGenerationService._clamp_action_limits(payload, budget_values, [])
+    assert payload["limits"] == expected
+
+
 def test_completed_investigation_requires_citable_evidence_from_the_scoped_revision():
     from app.services.story_context_analysis_generation_service import StoryContextAnalysisGenerationService
 

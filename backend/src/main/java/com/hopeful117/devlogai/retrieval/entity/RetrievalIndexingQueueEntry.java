@@ -24,6 +24,24 @@ public class RetrievalIndexingQueueEntry {
     @Column(name = "source_id", nullable = false)
     private UUID sourceId;
 
+    @Column(name = "source_repository_id")
+    private UUID sourceRepositoryId;
+
+    @Column(name = "target_revision", length = 64)
+    private String targetRevision;
+
+    @Column(name = "generation_id")
+    private UUID generationId;
+
+    @Column(name = "source_path", length = 1024)
+    private String sourcePath;
+
+    @Column(name = "content_hash", length = 64)
+    private String contentHash;
+
+    @Column(name = "claimed_at")
+    private Instant claimedAt;
+
     @Column(name = "queued_at", nullable = false)
     private Instant queuedAt;
 

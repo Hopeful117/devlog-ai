@@ -188,6 +188,14 @@ class InvestigationCapabilityResult(ContractModel):
     grounding_digest: str | None = Field(default=None, alias="groundingDigest")
     rejection_code: str | None = Field(default=None, alias="rejectionCode", max_length=100)
     rejection_message: str | None = Field(default=None, alias="rejectionMessage", max_length=500)
+    argument_capture: Literal["QUERY_OMITTED_HASHED", "BOUNDED_RANGE"] | None = Field(
+        default=None, alias="argumentCapture"
+    )
+    query_sha256: str | None = Field(default=None, alias="querySha256", pattern=r"^[a-f0-9]{64}$")
+    query_utf8_bytes: StrictInt | None = Field(default=None, alias="queryUtf8Bytes", ge=0)
+    path: str | None = Field(default=None, max_length=500)
+    start_line: StrictInt | None = Field(default=None, alias="startLine", ge=1)
+    end_line: StrictInt | None = Field(default=None, alias="endLine", ge=1)
 
     @field_validator("revision")
     @classmethod

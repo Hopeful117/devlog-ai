@@ -284,7 +284,7 @@ class StoryContextAnalysisPromptBuilder:
              "The first sentence of objectiveUnderstanding.summary must directly answer the QUESTION. For change or evolution questions, describe the concrete changed components, decisions, files, or commits before listing stable project technologies.\n"
              "When files are explicitly scoped in the request, use them to answer the question, but cite only evidence references actually present in the authorized context.\n"
               "For an actionable question about a component, configuration, or decision, include at least one implementationQuestions item describing the evidence-backed next investigation step. For insufficient or truncated evidence, use missingInformation and implementationQuestions to state what must be checked next; do not turn a plausible background fact into an exact answer.\n"
-               "Populate implementationPreparation with only evidence-backed affectedFiles, constraints, and testPlan items. Each item must cite authorized evidenceReferences. Use empty arrays when the context does not establish the item; never infer a file, constraint, or test solely from a component name.\n"
+                "implementationPreparation is implementation-planning context, not a required deliverable for every analysis. For a purely explanatory question, return it with empty affectedFiles, constraints, and testPlan unless the question asks for implementation preparation and the evidence supports it. Distinguish files studied to explain behavior from files actually expected to change; list only the latter in affectedFiles, and require at least one cited authorized reference whose resource identifies that exact file. A path mentioned by evidence or a related component is not sufficient. Each nonempty item must cite authorized evidenceReferences; never infer a file, constraint, or test solely from a component name.\n"
               "If the authorized context does not contain enough question-specific evidence, state NOT_ESTABLISHED or identify missing information instead of guessing.\n"
              "When the exact answer is not established, the first sentence of objectiveUnderstanding.summary must say NOT_ESTABLISHED and name the missing evidence; do not bury abstention after a generic project summary.\n"
              "If a section has no grounded findings, return an empty array for that section.\n"
@@ -372,9 +372,13 @@ class StoryContextAnalysisPromptBuilder:
         if initialized.parent_task_id != request.ai_task_id:
             raise PromptConstructionError("Investigation parentTaskId does not match aiTaskId")
         knowledge_json = self._canonical(
-            projection.model_dump(by_alias=True, mode="json", exclude_none=True)
+            self._reasoning_projection(
+                projection.model_dump(by_alias=True, mode="json", exclude_none=True)
+            )
         )
-        results_json = self._canonical(capability_results or [])
+        results_json = self._canonical(
+            self._reasoning_action_results(capability_results, request.grounding_contract)
+        )
         decision_schema = TypeAdapter(InvestigationDecision).json_schema()
         user_message = (
             "BOUNDED INVESTIGATION PROTOCOL v2\n"
@@ -383,13 +387,21 @@ class StoryContextAnalysisPromptBuilder:
             f"QUESTION\n{projection.request.get('question', projection.request.get('intent', ''))}\n\n"
              f"INVESTIGATION STATE\n{self._canonical(investigation)}\n\n"
              f"AUTHORIZED PROJECTION\n{knowledge_json}\n\n"
-             "AUTHORIZED PATHS\n"
-             f"Use only these exact authorized paths for actions: {self._canonical(investigation.get('scope', {}).get('allowedPathPrefixes', []))}. "
-             "Do not invent filenames or substitute plausible paths. Every ACTION must use a new unique actionId; never reuse an earlier actionId.\n\n"
+              "AUTHORIZED PATHS\n"
+              f"Use only these exact authorized paths for actions: {self._canonical(investigation.get('scope', {}).get('allowedPathPrefixes', []))}. "
+              "Each prefix is a directory boundary: a path must equal a listed prefix or be below it; an ancestor is out of scope. "
+              "When this list is non-empty, never omit SEARCH_EVIDENCE pathPrefix to broaden a search.\n"
+              "Do not invent filenames or substitute plausible paths. Every ACTION must use a new unique actionId; never reuse an earlier actionId.\n\n"
              f"PRIOR CAPABILITY RESULTS\n{results_json}\n\n"
               "DECISION RULES\n"
               "Use PLAN only on the first turn when no capability result exists. After any capability result, never return PLAN; use ACTION for one additional bounded action "
-              "or FINAL when the supplied evidence is sufficient. If Core rejects an action, do not invent a result; stop. "
+              "or FINAL when the supplied evidence is sufficient. A Core refusal is final for that action and never means its evidence exists. "
+              "Only PATH_OUT_OF_SCOPE, INVALID_LOCATOR, and CAPABILITY_LIMIT_EXCEEDED may be followed by a different ACTION, "
+              "and only when recoveryFeedback is present and budget remains. Respect the exact authorized paths, pinned project/revision, "
+              "and locator/line limits below; never repeat a rejected locator. For any other rejection, Core terminates the task; "
+              "do not retry the refused action or infer evidence. "
+              "Action limits are also bounded: SEARCH_EVIDENCE resultLimit <= 20, READ_EVIDENCE_RANGE resultLimit <= 1, "
+              "maximumBytes <= 64000, and maximumTokens <= 8000, as well as the remaining investigation budget. "
               "READ_EVIDENCE_RANGE requires an exact authorized relative file path plus integer startLine and endLine; "
               "the range must be bounded, startLine >= 1, endLine >= startLine, and contain at most 500 lines. "
               "Never use READ_EVIDENCE_RANGE to request a whole document or omit its locator fields; use SEARCH_EVIDENCE "
@@ -397,7 +409,7 @@ class StoryContextAnalysisPromptBuilder:
               "do not claim an evidence-grounded objective understanding: leave its summary empty and its grounding null, "
               "leave grounded finding arrays empty, and express remaining work only as ungrounded recommendations or "
               "missing information.\n"
-               + ("No further action is allowed: the action budget is exhausted or Core refused an action. "
+               + ("No further action is allowed: the action budget is exhausted or recovery is unavailable. "
                   "Return FINAL now from the prior capability results; do not return PLAN or ACTION.\n"
                   if final_required else "")
               + "Final findings must cite only evidence references authorized in the Core grounding contract. "
@@ -407,8 +419,7 @@ class StoryContextAnalysisPromptBuilder:
              "In FINAL, outputClassification must include exactly one matching entry for objectiveUnderstanding whenever "
              "the result contains objectiveUnderstanding.grounding, including when all finding arrays are empty.\n"
               + OUTPUT_CLASSIFICATION_RULE + REFERENCE_VERBATIM_RULE + "\n"
-            "EXPECTED OUTPUT SCHEMA\n"
-            f"{self._canonical(decision_schema)}"
+              "Return the strict decision envelope defined by the provider's attached structured-output schema."
         )
         content = f"{SYSTEM_MESSAGE}\n\n{user_message}"
         content_digest = hashlib.sha256(content.encode()).hexdigest()
@@ -445,6 +456,97 @@ class StoryContextAnalysisPromptBuilder:
 
     def _canonical(self, value: object) -> str:
         return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    @staticmethod
+    def _reasoning_projection(projection: dict[str, Any]) -> dict[str, Any]:
+        """Render only reasoning material; retain the validated source untouched."""
+        request = projection.get("request")
+        request = request if isinstance(request, dict) else {}
+        freshness = projection.get("freshness")
+        freshness = freshness if isinstance(freshness, dict) else {}
+        context = projection.get("context")
+        context = dict(context) if isinstance(context, dict) else {}
+
+        # Some compatible snapshots carry the same evidence both directly and
+        # under repositoryContext. Keep the richer copy only once when identical.
+        direct_evidence = context.get("repositoryEvidence")
+        repository_context = context.get("repositoryContext")
+        if isinstance(repository_context, dict):
+            nested_evidence = repository_context.get("evidence")
+            if isinstance(direct_evidence, list) and nested_evidence == direct_evidence:
+                repository_context = dict(repository_context)
+                repository_context.pop("evidence", None)
+                if repository_context:
+                    context["repositoryContext"] = repository_context
+                else:
+                    context.pop("repositoryContext", None)
+
+        result: dict[str, Any] = {
+            "request": {
+                key: request[key]
+                for key in ("projectSlug", "storyId", "intent", "question", "files")
+                if key in request
+            },
+            "freshness": {
+                key: freshness[key]
+                for key in (
+                    "sourceRevision", "state", "status", "revisionConsistency",
+                    "revisionMismatch", "warnings", "truncated",
+                )
+                if key in freshness
+            },
+            "context": context,
+        }
+        accounting = projection.get("accounting")
+        if isinstance(accounting, dict):
+            # Counts/budget/digests are Core validation metadata. Truncation and
+            # warnings affect what conclusions the model may safely draw.
+            safety = {
+                key: accounting[key]
+                for key in ("truncated", "warnings")
+                if key in accounting
+            }
+            if safety:
+                result["contextLimitations"] = safety
+        return result
+
+    def _reasoning_action_results(
+        self, capability_results: list[dict[str, Any]] | None,
+        grounding_contract: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Omit Core validation envelopes while preserving evidence/action linkage."""
+        compact: list[dict[str, Any]] = []
+        aliases = alias_for(grounding_contract or {})
+        for result in capability_results or []:
+            if not isinstance(result, dict):
+                continue
+            item = {
+                key: result[key]
+                for key in (
+                    "actionId", "kind", "outcome", "projectSlug", "revision",
+                    "evidence", "stopReason", "rejectionCode", "rejectionMessage",
+                    "path", "startLine", "endLine", "recoveryFeedback",
+                )
+                if key in result
+            }
+            evidence = result.get("evidence")
+            if isinstance(evidence, list):
+                item["evidence"] = [
+                    {
+                        **entry,
+                        **(
+                            {"reference": aliases[entry["reference"]]}
+                            if isinstance(entry, dict)
+                            and isinstance(entry.get("reference"), str)
+                            and entry["reference"] in aliases
+                            else {}
+                        ),
+                    }
+                    for entry in evidence
+                    if isinstance(entry, dict)
+                ]
+            compact.append(item)
+        return compact
 
     def _citable_references_block(self, grounding_contract: dict[str, object] | None) -> str:
         """Story 0243: the exact, exhaustive list of references the answer may cite."""
@@ -548,8 +650,12 @@ class StoryContextAnalysisPromptBuilder:
 
     def investigation_corrective_retry(self, original_prompt: Prompt, error: Exception) -> Prompt:
         error_message = str(error)
+        # A retry starts from the original evidence/contract view, not a stale
+        # generation-budget notice from the failed turn.
+        budget_marker = "\n\nINVESTIGATION GENERATION BUDGET\n"
+        original_message = original_prompt.user_message.split(budget_marker, 1)[0]
         corrective_user_message = (
-            original_prompt.user_message
+            original_message
             + "\n\nCORRECTIVE RETRY\n"
             "The previous FINAL result failed Core's deterministic output validation.\n"
             f"Validation error: {error_message}\n"
@@ -557,6 +663,7 @@ class StoryContextAnalysisPromptBuilder:
             "but make every outputClassification.findingReference match an item that is actually "
             "present in the corresponding output array. Remove stale classification entries instead "
             "of inventing identifiers. Do not add evidence or references outside the authorized contract.\n"
+            + _missing_evidence_retry_rule(error_message)
             + _classification_retry_rule(error_message)
             + _unknown_reference_retry_rule(error_message)
         )
@@ -576,3 +683,31 @@ class StoryContextAnalysisPromptBuilder:
             generation_parameters=original_prompt.generation_parameters,
             model_identifier=original_prompt.model_identifier,
         )
+
+
+def _missing_evidence_retry_rule(error_message: str) -> str:
+    """Give a precise, fail-closed correction for missing-evidence findings."""
+    labels = re.findall(
+        r"Finding (.+?) requires at least one evidence reference",
+        error_message,
+        flags=re.IGNORECASE,
+    )
+    if "GROUNDING_MISSING_EVIDENCE" not in error_message and not labels:
+        return ""
+    named = ""
+    if labels:
+        named = " Rejected finding(s): " + ", ".join(
+            f"`{label.strip()}`" for label in labels[:8]
+        ) + "."
+    return (
+        "\nGROUNDING MISSING-EVIDENCE CORRECTION\n"
+        "A factual or interpretative finding was rejected because it had no evidence reference."
+        + named
+        + " Re-check the exact exhaustive CITABLE REFERENCES list and prior Core capability "
+        "results, including dynamically retrieved evidence. Cite an exact listed alias (R1, R2, …) "
+        "only when that evidence directly supports the finding. If no listed evidence supports it, "
+        "remove the finding and its outputClassification entry; do not mark it grounded with an "
+        "empty reference list. For an unsupported objective summary, return an empty summary and null "
+        "grounding. Keep a recommendation only when it is genuinely advisory, and do not use it to "
+        "state an unsupported fact. Never invent or infer a reference.\n"
+    )

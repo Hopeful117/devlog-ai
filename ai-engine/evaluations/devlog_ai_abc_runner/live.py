@@ -274,7 +274,9 @@ def live_preflight(
     actual_revision = repository_revision(root)
     oracle = load_q1_oracle(oracle_path, expected_revision=manifest["repositoryRevision"])
     try:
-        identity = execution_identity(root, runtime_revision=actual_revision)
+        identity = execution_identity(
+            root, runtime_revision=actual_revision, manifest=manifest
+        )
     except ProvenanceError as error:
         identity = {"error": str(error)}
         blockers = ["effective Q1 provenance cannot be established"]

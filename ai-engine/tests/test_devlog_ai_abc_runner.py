@@ -17,7 +17,7 @@ from evaluations.devlog_ai_abc_runner import (
     replay_run,
     run,
 )
-from evaluations.devlog_ai_abc_runner.runner import FixtureTreatmentAdapter, RunResult, _result_payload
+from evaluations.devlog_ai_abc_runner.runner import FixtureTreatmentAdapter, RunResult, _result_payload, load_manifest
 from evaluations.devlog_ai_abc_runner.provenance import current_head
 
 
@@ -29,14 +29,6 @@ OBSERVATIONS = (
     "Q1-B-DIRECT-INVESTIGATOR-r1",
     "Q1-C-DEVLOG-ENGINEERING-ANALYST-r1",
 )
-FROZEN_REVISION = "0673d1d32433cdaff054d5f1defd1bedd01c0039"
-
-
-def _require_frozen_revision() -> None:
-    if current_head(REPOSITORY) != FROZEN_REVISION:
-        pytest.skip("Q1 Core integration simulation requires the frozen manifest revision")
-
-
 def test_dry_run_executes_three_isolated_observations_and_replays(tmp_path: Path) -> None:
     result = run(
         mode=DRY_RUN,
@@ -62,6 +54,35 @@ def test_dry_run_executes_three_isolated_observations_and_replays(tmp_path: Path
         assert derived["observationId"] == observation_id
         assert derived["semanticEligibility"] == "NOT_EVALUATED"
         assert derived["acceptability"]["status"] == "NOT_EVALUATED"
+
+
+def test_v2_manifest_identity_and_budget_contract_are_validated() -> None:
+    manifest = load_manifest(
+        ROOT / "docs/evaluation/devlog-ai-abc-first-test-manifest-v2.json"
+    )
+    assert manifest["manifestId"] == "devlog-ai-abc-first-test-v2"
+    assert manifest["version"] == "2.0.0"
+    assert manifest["experimentIdentity"] == "devlog-ai-abc-q1-budget-v2"
+    assert manifest["budgetContract"]["contract"] == "devlog-ai-q1-technical-budgets-v2"
+    assert manifest["technicalBudgets"]["maxReadBytesPerOperation"] == 64_000
+    assert "maxReadTokensPerOperation" not in manifest["technicalBudgets"]
+
+
+def test_v2_manifest_rejects_incoherent_budget_contract_identity(tmp_path: Path) -> None:
+    manifest = json.loads(
+        (ROOT / "docs/evaluation/devlog-ai-abc-first-test-manifest-v2.json").read_text()
+    )
+    manifest["budgetContract"]["contract"] = "devlog-ai-q1-technical-budgets-v1"
+    candidate = tmp_path / "manifest.json"
+    candidate.write_text(json.dumps(manifest))
+    with pytest.raises(ManifestValidationError, match="inconsistent"):
+        load_manifest(candidate, repository_root=ROOT)
+
+
+def test_historical_v1_manifest_remains_loadable_with_its_original_budget() -> None:
+    historical = load_manifest(MANIFEST)
+    assert historical["version"] == "1.1.0"
+    assert historical["technicalBudgets"]["maxReadTokensPerOperation"] == 8_000
 
 
 def test_result_payload_extracts_json_safe_summary_from_run_result(tmp_path: Path) -> None:
@@ -139,7 +160,6 @@ def test_live_is_rejected_before_loading_or_constructing_any_transport(tmp_path:
 
 
 def test_integration_simulation_exercises_all_three_boundaries_without_external_calls(tmp_path: Path) -> None:
-    _require_frozen_revision()
     result = run(
         mode=INTEGRATION_SIMULATION,
         manifest_path=MANIFEST,
@@ -157,9 +177,12 @@ def test_integration_simulation_exercises_all_three_boundaries_without_external_
     assert statuses["C_DEVLOG_ENGINEERING_ANALYST"]["integrationStatus"] == "PASS"
     b_raw = json.loads((result.run_root / "observations" / "Q1-B-DIRECT-INVESTIGATOR-r1" / "raw" / "answer.json").read_text())["rawOutput"]
     assert b_raw["bindingStatus"] == "Q1_B_RUNTIME_INTEGRATION_PASS"
-    assert b_raw["sourceSnapshot"]["revision"] == "0673d1d32433cdaff054d5f1defd1bedd01c0039"
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    assert b_raw["sourceSnapshot"]["revision"] == manifest["repositoryRevision"]
+    assert result.summary["provenance"]["runtimeRevision"] == current_head(REPOSITORY)
+    assert result.summary["provenance"]["runtimeRevision"] != b_raw["sourceSnapshot"]["revision"]
     assert b_raw["toolTrace"][0]["executionStatus"] == "EXECUTED_SUCCESS"
-    assert b_raw["toolTrace"][0]["repositoryRevision"] == "0673d1d32433cdaff054d5f1defd1bedd01c0039"
+    assert b_raw["toolTrace"][0]["repositoryRevision"] == manifest["repositoryRevision"]
     assert b_raw["externalProviderCalls"] == 0
     assert b_raw["externalNetworkCalls"] == 0
     assert (result.run_root / "observations" / "Q1-B-DIRECT-INVESTIGATOR-r1" / "trace" / "events.json").read_text() != "[]"
@@ -167,7 +190,6 @@ def test_integration_simulation_exercises_all_three_boundaries_without_external_
 
 
 def test_integration_simulation_artifacts_identify_boundary_doubles(tmp_path: Path) -> None:
-    _require_frozen_revision()
     result = run(
         mode=INTEGRATION_SIMULATION,
         manifest_path=MANIFEST,

@@ -39,9 +39,9 @@ class DevLogStoryAgentExecutionTest {
 
         assertThrows(NullPointerException.class,
                 () -> new DevLogStoryAgentExecution(null, taskId, taskId, Map.of(), Map.of()));
-        assertThrows(NullPointerException.class,
+        assertThrows(IllegalArgumentException.class,
                 () -> new DevLogStoryAgentExecution(AiTaskStatus.COMPLETED, null, taskId, Map.of(), Map.of()));
-        assertThrows(NullPointerException.class,
+        assertThrows(IllegalArgumentException.class,
                 () -> new DevLogStoryAgentExecution(AiTaskStatus.COMPLETED, taskId, null, Map.of(), Map.of()));
     }
 

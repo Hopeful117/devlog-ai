@@ -111,7 +111,7 @@ public class RepositoryContextAdapter {
             List<String> files,
             UUID storyId
     ) {
-        return buildRepositoryContext(projectId, storyDescription, snapshot, files, storyId, null);
+        return buildRepositoryContext(projectId, storyDescription, snapshot, files, storyId, null, (String) null);
     }
 
     public RepositoryContext buildRepositoryContext(
@@ -122,7 +122,7 @@ public class RepositoryContextAdapter {
             UUID storyId,
             String question
     ) {
-        return buildRepositoryContext(projectId, storyDescription, snapshot, files, storyId, question, null);
+        return buildRepositoryContext(projectId, storyDescription, snapshot, files, storyId, question, (String) null);
     }
 
     /**
@@ -136,31 +136,68 @@ public class RepositoryContextAdapter {
             List<String> files,
             UUID storyId,
             String question,
-            String requestedRevision
+            Object revisionOrQueryTerms
+    ) {
+        String requestedRevision = revisionOrQueryTerms instanceof String value ? value : null;
+        List<String> queryTerms = revisionOrQueryTerms instanceof List<?> values
+                ? values.stream().filter(String.class::isInstance).map(String.class::cast).toList()
+                : List.of();
+        return buildRepositoryContext(projectId, storyDescription, snapshot, files, storyId,
+                question, requestedRevision, queryTerms);
+    }
+
+    public RepositoryContext buildRepositoryContext(
+            UUID projectId,
+            String storyDescription,
+            ProjectContextSnapshot snapshot,
+            List<String> files,
+            UUID storyId,
+            String question,
+            String requestedRevision,
+            List<String> queryTerms
     ) {
         var currentStory = resolveStory(snapshot, storyId);
+        List<String> terms = queryTerms == null ? List.of() : List.copyOf(queryTerms);
         String selectionText = selectionText(storyDescription, question, currentStory, files);
+        String enrichedSelectionText = selectionText(storyDescription, question, currentStory, files, terms);
         BoundedKnowledge boundedKnowledge = boundedKnowledge(
                 snapshot, selectionText, currentStory, files);
         AnalysisContext syntheticContext =
                 synthesizeAnalysisContext(projectId, snapshot, boundedKnowledge, currentStory);
 
-        IntentDefinition intent = createIntentDefinition(selectionText);
+        String contextObjective = selectionText(storyDescription, null, currentStory, files);
+        IntentDefinition intent = createIntentDefinition(contextObjective);
 
         List<Insight> validatedInsights =
                 insightRepository.findByProjectIdAndStatusInOrderByCreatedAtDescIdDesc(
                         projectId, List.of(InsightStatus.ACTIVE));
 
-        UserGuidance guidance = createGuidance(selectionText, files);
+        UserGuidance guidance = createGuidance(
+                terms.isEmpty() ? contextObjective : selectionText, files);
+        UserGuidance enrichedGuidance = createGuidance(enrichedSelectionText, files);
 
         RepositoryRevisionScope revisionScope = resolveRevisionScope(
-                projectId, currentStory, snapshot, requestedRevision);
-        RepositoryContext context = revisionScope == null
-                ? repositoryContextService.build(
-                        syntheticContext, intent, guidance, validatedInsights)
-                : repositoryContextService.build(
-                        syntheticContext, intent, guidance, validatedInsights,
-                        List.of(), revisionScope);
+                projectId, currentStory, snapshot, requestedRevision,
+                terms.isEmpty() && question != null && !question.isBlank());
+        RepositoryContext context;
+        if (terms.isEmpty() && (question == null || question.isBlank())) {
+            context = revisionScope == null
+                    ? repositoryContextService.build(
+                            syntheticContext, intent, guidance, validatedInsights)
+                    : repositoryContextService.build(
+                            syntheticContext, intent, guidance, validatedInsights,
+                            List.of(), revisionScope);
+        } else if (terms.isEmpty()) {
+            context = repositoryContextService.build(
+                    syntheticContext, intent, guidance, validatedInsights,
+                    List.of(), revisionScope, question);
+        } else {
+            IntentDefinition enrichedIntent = createIntentDefinition(enrichedSelectionText);
+            context = repositoryContextService.buildQueryUnderstanding(
+                    syntheticContext, intent, guidance,
+                    syntheticContext, enrichedIntent, enrichedGuidance,
+                    validatedInsights, revisionScope);
+        }
 
         if (storyId != null) {
             context = filterByStoryScope(context, projectId, snapshot, storyId,
@@ -172,9 +209,9 @@ public class RepositoryContextAdapter {
 
     private RepositoryRevisionScope resolveRevisionScope(
             UUID projectId, ProjectContextSnapshot.EngineeringStorySnapshot story,
-            ProjectContextSnapshot snapshot, String pinnedRevision) {
+            ProjectContextSnapshot snapshot, String pinnedRevision, boolean questionDriven) {
         boolean pinned = pinnedRevision != null && !pinnedRevision.isBlank();
-        if (story == null && !pinned) return null;
+        if (story == null && !pinned && !questionDriven) return null;
 
         List<Source> sources = sourceRepository
                 .findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId);
@@ -201,10 +238,11 @@ public class RepositoryContextAdapter {
             return new RepositoryRevisionScope(projectId, source.getId(), revision,
                     workspace.path(), RepositoryRevisionScope.SOURCE_REQUESTED);
         }
-        String requestedRevision = firstNonBlank(story.targetCommit(), analysisTargetRevision(snapshot));
+        String requestedRevision = firstNonBlank(
+                story == null ? null : story.targetCommit(), analysisTargetRevision(snapshot));
         SynchronizedWorkspace workspace = workspaceManager.synchronize(source, requestedRevision);
         String revision = workspace.resolvedRevision();
-        String revisionSource = story.targetCommit() != null && !story.targetCommit().isBlank()
+        String revisionSource = story != null && story.targetCommit() != null && !story.targetCommit().isBlank()
                 ? RepositoryRevisionScope.SOURCE_STORY_TARGET
                 : requestedRevision != null
                         ? RepositoryRevisionScope.SOURCE_ANALYSIS_TARGET
@@ -304,6 +342,20 @@ public class RepositoryContextAdapter {
         if (files != null) {
             files.forEach(file -> addIfPresent(parts, file));
         }
+        return String.join(" ", parts);
+    }
+
+    private String selectionText(
+            String storyDescription,
+            String question,
+            ProjectContextSnapshot.EngineeringStorySnapshot currentStory,
+            List<String> files,
+            List<String> queryTerms
+    ) {
+        List<String> parts = new ArrayList<>();
+        String base = selectionText(storyDescription, question, currentStory, files);
+        addIfPresent(parts, base);
+        if (queryTerms != null) queryTerms.forEach(term -> addIfPresent(parts, term));
         return String.join(" ", parts);
     }
 

@@ -89,6 +89,7 @@ class StoryContextSubmissionServiceTest {
         when(aiTaskService.createForStoryContextAnalysisEntity(any(), eq(AiTaskType.STORY_CONTEXT_ANALYSIS),
                 any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(task);
         when(aiTaskRepository.save(any(AiTask.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(aiTaskRepository.findById(taskId)).thenReturn(java.util.Optional.of(task));
         when(authorizationService.authorizeAndIssue(any(), eq(task))).thenReturn(
                 new AiTaskExecutionAuthorizationService.AuthorizedExecution(
                          AiCredentialBinding.builder().id(bindingId).build(), "anthropic", "claude-opus-5-5",
@@ -264,6 +265,7 @@ class StoryContextSubmissionServiceTest {
         lenient().when(aiTaskService.createForStoryContextAnalysisEntity(any(), eq(AiTaskType.STORY_CONTEXT_ANALYSIS),
                 any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(task);
         lenient().when(aiTaskRepository.save(any(AiTask.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        lenient().when(aiTaskRepository.findById(task.getId())).thenReturn(java.util.Optional.of(task));
         lenient().when(aiEngineClient.submit(any(PromptRequest.class))).thenReturn(
                 new AiTaskSubmissionResponse(task.getCorrelationId(), true, "external-job-1", Instant.now()));
         lenient().when(authorizationService.authorizeAndIssue(any(), eq(task))).thenReturn(

@@ -124,6 +124,12 @@ public interface DevlogProjectContextClient {
             @RequestHeader("Authorization") String authorization,
             @RequestHeader("X-DevLog-Delegation") String delegation);
 
+    @GetExchange("/story-context-agent/tasks/{aiTaskId}/investigation-trace")
+    Map<String, Object> getStoryContextAgentInvestigationTraceAuthenticated(
+            @PathVariable UUID aiTaskId,
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader("X-DevLog-Delegation") String delegation);
+
     @GetExchange("/story-context-agent/tasks/{aiTaskId}/result")
     StoryContextAnalysisResponse getStoryContextAgentResultAuthenticated(
             @PathVariable UUID aiTaskId,
@@ -201,9 +207,13 @@ public interface DevlogProjectContextClient {
     record AnalyzeContextRequest(List<String> files, Map<String, Object> guidance) {}
 
     /** Story 0242: {@code revision} optionally pins the execution to an exact source commit. */
-    record SubmitRequest(String intent, List<String> files, Map<String, Object> guidance, String revision) {
+    record SubmitRequest(String intent, List<String> files, Map<String, Object> guidance,
+                         String revision, UUID confirmedAmbiguousOperationId) {
         public SubmitRequest(String intent, List<String> files, Map<String, Object> guidance) {
-            this(intent, files, guidance, null);
+            this(intent, files, guidance, null, null);
+        }
+        public SubmitRequest(String intent, List<String> files, Map<String, Object> guidance, String revision) {
+            this(intent, files, guidance, revision, null);
         }
     }
 

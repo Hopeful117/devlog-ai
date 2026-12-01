@@ -28,7 +28,7 @@ import httpx
 from evaluations.comparative_baseline.collection_runtime import ProviderResponse
 from evaluations.comparative_baseline.collection_runtime import TransportFailure, provider_failure_attribution
 from evaluations.comparative_baseline.live_adapters import common_answer_schema, serialize_v4_conversation
-from evaluations.comparative_baseline_v4.protocol import SafetyCeilings, V4Assignment
+from evaluations.comparative_baseline_v4.protocol import EvaluationBudget, SafetyCeilings, V4Assignment
 from evaluations.comparative_baseline_v4.runtime import V4CollectionRuntime
 
 from .benchmark import (
@@ -338,9 +338,12 @@ class CoreLiveTreatmentAdapter:
                         "maximumEvidenceItems": 15,
                         "maximumBytes": 30_000,
                         "maximumTokens": 7_500,
-                        # Story 0244 (human decision): room for one FINAL synthesis
-                        # plus one corrective retry at measured provider latency.
-                        "maximumElapsedMillis": 300_000,
+                        # The evaluation contract is stricter than this treatment's
+                        # existing 300s ceiling; pass the effective Q1 deadline to Core.
+                        "maximumElapsedMillis": min(
+                            300_000,
+                            int(manifest["technicalBudgets"]["maxWallClockSeconds"]) * 1000,
+                        ),
                         "maximumProviderOutputTokens": 24_000,
                     },
                 }
@@ -352,10 +355,16 @@ class CoreLiveTreatmentAdapter:
             idempotency_key = f"{idempotency_key}-{self._execution_scope}"
         # Core keeps evaluation out of the prompt but includes it in the submission digest,
         # so each authorization yields its own execution instead of reusing an earlier one.
-        guidance = {
-            **guidance,
-            "evaluation": {"executionIdentity": idempotency_key},
-        }
+        evaluation_guidance: dict[str, Any] = {"executionIdentity": idempotency_key}
+        technical_budgets = manifest.get("technicalBudgets")
+        if isinstance(technical_budgets, Mapping):
+            evaluation_guidance["q1Evaluation"] = {
+                "contract": manifest.get("budgetContract", {}).get(
+                    "contract", "devlog-ai-q1-technical-budgets-v1"
+                ),
+                "technicalBudgets": dict(technical_budgets),
+            }
+        guidance = {**guidance, "evaluation": evaluation_guidance}
         started = time.perf_counter()
         request = {
             "projectSlug": self._config.project_slug,
@@ -474,15 +483,121 @@ class CoreLiveTreatmentAdapter:
                     "mcpResponse": response_diagnostic,
                 }
         completed = execution_status == "COMPLETED"
+        investigation_trace: dict[str, Any] = {
+            "contractVersion": "core-investigation-trace/v1",
+            "aiTaskId": task_id,
+            "traceStatus": "UNAVAILABLE",
+            "coreActions": [],
+            "protocolEvents": [],
+        }
+        if completed:
+            try:
+                candidate = self._mcp.tool(
+                    "story_context_agent_get_investigation_trace_authenticated",
+                    {"aiTaskId": task_id},
+                )
+                if (
+                    isinstance(candidate, dict)
+                    and candidate.get("contractVersion") == "core-investigation-trace/v1"
+                    and candidate.get("aiTaskId") == task_id
+                    and candidate.get("traceStatus") in {
+                        "COMPLETE", "INCOMPLETE", "NO_INVESTIGATION",
+                    }
+                    and isinstance(candidate.get("coreActions"), list)
+                    and isinstance(candidate.get("protocolEvents"), list)
+                ):
+                    investigation_trace = candidate
+                else:
+                    investigation_trace["traceStatus"] = "INCOMPLETE"
+                    investigation_trace["traceError"] = "TRACE_RESPONSE_CONTRACT_INVALID"
+            except (OSError, RuntimeError, TimeoutError):
+                investigation_trace["traceStatus"] = "INCOMPLETE"
+                investigation_trace["traceError"] = "TRACE_READ_FAILED"
+        evaluation_accounting = investigation_trace.get("evaluationAccounting")
+        budget_contract_id = manifest.get("budgetContract", {}).get(
+            "contract", "devlog-ai-q1-technical-budgets-v1"
+        )
+        accounting_valid = (
+            isinstance(evaluation_accounting, dict)
+            and evaluation_accounting.get("contract") == budget_contract_id
+            and all(
+                isinstance(evaluation_accounting.get(key), int)
+                and not isinstance(evaluation_accounting.get(key), bool)
+                and evaluation_accounting[key] >= 0
+                for key in (
+                    "modelTurns", "generations", "providerCalls", "providerRetries",
+                    "networkAttempts", "toolOrActionOperations", "elapsedMillis",
+                )
+            )
+        )
+        expected_budgets = manifest.get("technicalBudgets")
+        if accounting_valid:
+            required_budget_dimensions = [
+                "maxModelTurns", "maxProviderCalls", "maxToolOrActionOperations",
+                "maxReadBytesPerOperation", "maxWallClockSeconds",
+                "maxOutputTokensPerResponse",
+            ]
+            if budget_contract_id == "devlog-ai-q1-technical-budgets-v1":
+                required_budget_dimensions.insert(4, "maxReadTokensPerOperation")
+            accounting_valid = (
+                isinstance(expected_budgets, Mapping)
+                and all(
+                    isinstance(expected_budgets.get(key), int)
+                    and not isinstance(expected_budgets.get(key), bool)
+                    and expected_budgets[key] > 0
+                    for key in required_budget_dimensions
+                )
+            )
+        if accounting_valid:
+            accounting_valid = (
+                evaluation_accounting.get("budget") == dict(expected_budgets)
+                and evaluation_accounting["modelTurns"] == evaluation_accounting["generations"]
+                and evaluation_accounting["modelTurns"] <= expected_budgets["maxModelTurns"]
+                and evaluation_accounting["providerCalls"] <= expected_budgets["maxProviderCalls"]
+                and evaluation_accounting["providerRetries"]
+                    == evaluation_accounting["providerCalls"] - evaluation_accounting["modelTurns"]
+                and evaluation_accounting["networkAttempts"]
+                    <= evaluation_accounting["providerCalls"] * 2
+                and evaluation_accounting["toolOrActionOperations"]
+                    <= expected_budgets["maxToolOrActionOperations"]
+                and evaluation_accounting["elapsedMillis"]
+                    <= expected_budgets["maxWallClockSeconds"] * 1000
+                and evaluation_accounting.get("providerOutputTokenMeasurement")
+                    in {"MEASURED", "UNKNOWN", "DETERMINISTIC_TEST_FIXTURE"}
+                and evaluation_accounting.get("providerExecutionMode")
+                    in {"NETWORK_PROVIDER", "IN_PROCESS_TEST_DOUBLE"}
+                and (
+                    evaluation_accounting["networkAttempts"] == 0
+                    if evaluation_accounting["providerExecutionMode"] == "IN_PROCESS_TEST_DOUBLE"
+                    else evaluation_accounting["networkAttempts"]
+                        >= evaluation_accounting["providerCalls"]
+                )
+            )
+        accounting = evaluation_accounting if accounting_valid else None
         return {
             "executionMode": "LIVE",
             "executionStatus": execution_status,
             "integrationStatus": "LIVE_CORE_CALLBACK_COMPLETED" if completed else "LIVE_CORE_FAILED",
             "providerType": "CORE_CONFIGURED_PROVIDER",
-            "providerCalls": 1,
-            "externalProviderCalls": 1,
-            "externalNetworkCalls": 1,
-            "networkCalls": 1,
+            "providerCalls": accounting.get("providerCalls") if accounting else None,
+            "providerRetries": accounting.get("providerRetries") if accounting else None,
+            "modelTurns": accounting.get("modelTurns") if accounting else None,
+            "generations": accounting.get("generations") if accounting else None,
+            "toolOrActionOperations": accounting.get("toolOrActionOperations") if accounting else None,
+            "networkCalls": accounting.get("networkAttempts") if accounting else None,
+            "externalProviderCalls": (
+                accounting.get("providerCalls")
+                if accounting and accounting.get("providerExecutionMode") == "NETWORK_PROVIDER"
+                else 0 if accounting else None
+            ),
+            "externalNetworkCalls": (
+                accounting.get("networkAttempts")
+                if accounting and accounting.get("providerExecutionMode") == "NETWORK_PROVIDER"
+                else 0 if accounting else None
+            ),
+            "evaluationAccounting": accounting,
+            "evaluationAccountingStatus": "MEASURED" if accounting else "UNKNOWN",
+            "budgetCompliance": "PASS" if accounting else "UNPROVEN",
             "latencyMs": round((time.perf_counter() - started) * 1000),
             "taskId": task_id,
             "storyReference": {
@@ -494,6 +609,7 @@ class CoreLiveTreatmentAdapter:
             "submission": {"status": "MCP_ACCEPTED", "aiTaskId": task_id},
             "finalResponse": result,
             "mcpExecution": execution,
+            "investigationTrace": investigation_trace,
             "mcpResponse": response_diagnostic,
         }
 
@@ -579,7 +695,7 @@ class ChatGptOAuthTransport:
             function_call: dict[str, Any] | None = None
             function_arguments: dict[str, str] = {}
             completed_payload: dict[str, Any] | None = None
-            with httpx.Client(timeout=self._settings.llm_timeout_seconds) as client:
+            with httpx.Client(timeout=request.timeout_seconds or self._settings.llm_timeout_seconds) as client:
                 if remote_provider:
                     return self._complete_remote(request, body, client)
                 with client.stream(
@@ -851,7 +967,15 @@ class DirectLiveTreatmentAdapter:
         self._case = case
 
     def execute(self, observation: Mapping[str, Any], manifest: Mapping[str, Any]) -> dict[str, Any]:
-        config = load_q1_b_config(self._repository_root, allow_live=True)
+        b_identity = manifest.get("runtimeIdentities", {}).get("B", {})
+        config_path = b_identity.get("configuration")
+        if not isinstance(config_path, str):
+            raise LiveConfigurationError("Q1 B configuration identity is missing from manifest")
+        config = load_q1_b_config(
+            self._repository_root, Path(config_path), allow_live=True
+        )
+        if manifest.get("experimentIdentity") != config.get("experimentIdentity"):
+            raise LiveConfigurationError("Q1 B configuration does not match experiment identity")
         case = self._case
         if config.get("questionId") == case.case_id:
             # The B configuration freezes the Q1 question; it must stay identical.
@@ -879,6 +1003,7 @@ class DirectLiveTreatmentAdapter:
         runtime = V4CollectionRuntime(
             provider,
             ceilings=SafetyCeilings(),
+            evaluation_budget=EvaluationBudget.from_q1_manifest(manifest),
             tool_factory=lambda _assignment: Q1PinnedRepositoryTools(self._repository_root),
             run_id=str(observation["observationId"]),
             test_only=False,
@@ -1008,7 +1133,9 @@ def prepare_live_evaluation(
             "LIVE_PREPARE requires DEVLOG_LIVE_PREPARATION_IDEMPOTENCY_KEY"
         )
     config = LiveConfiguration.from_environment(environment, require_task_id=False)
-    identity = execution_identity(root, runtime_revision=current_head(root))
+    identity = execution_identity(
+        root, runtime_revision=current_head(root), manifest=dict(manifest)
+    )
     namespace = values.get("DEVLOG_LIVE_ARTIFACT_NAMESPACE", f"{str(batch_case).lower()}/" + current_head(root)[:12]).strip()
     request = {
         "benchmarkId": "devlog-ai-abc",
@@ -1130,15 +1257,19 @@ def resolve_case_story(case: BenchmarkCase, config: LiveConfiguration, mcp: McpC
     return story_id
 
 
-FRESHNESS_BLOCKING_STATES = frozenset({"UNKNOWN", "NOT_ESTABLISHED", "NO_BASELINE"})
+FRESHNESS_BLOCKING_STATES = frozenset({
+    "UNKNOWN", "NOT_ESTABLISHED", "NO_BASELINE", "STALE", "PARTIALLY_FRESH",
+})
 
 
 def require_known_freshness(case: BenchmarkCase, config: LiveConfiguration, mcp: McpClient,
                             story_id: str | None) -> dict[str, Any]:
-    """Block a live run before authorization consumption when Core freshness is unknown.
+    """Block a live run before binding/authorization when context is not comparable.
 
     Freshness is read from the Core-owned projection, which creates no task and
-    performs no provider call. The harness never derives freshness itself.
+    performs no provider call. The harness never derives freshness or revision
+    consistency itself. Runtime/source revision differences are validated by
+    their own pinned-run contracts and are not compared here.
     """
 
     if story_id is None:
@@ -1154,12 +1285,28 @@ def require_known_freshness(case: BenchmarkCase, config: LiveConfiguration, mcp:
         raise LiveConfigurationError("Q1_FRESHNESS_GATE_UNAVAILABLE: Core projection could not be read") from error
     freshness = projection.get("freshness") if isinstance(projection, dict) else None
     state = freshness.get("state") if isinstance(freshness, dict) else None
-    if not isinstance(state, str) or state.upper() in FRESHNESS_BLOCKING_STATES:
+    normalized_state = state.upper() if isinstance(state, str) else None
+    if normalized_state in {"UNKNOWN", "NOT_ESTABLISHED", "NO_BASELINE"} or normalized_state is None:
         raise LiveConfigurationError(
-            f"Q1_FRESHNESS_UNKNOWN: Core reports freshness state {state!r}; refresh the project baseline "
-            "before live evaluation"
+            f"Q1_FRESHNESS_UNKNOWN: Core reports freshness state {state!r}; "
+            "refresh the project baseline before live evaluation"
         )
-    return {"state": state, "revisionConsistency": freshness.get("revisionConsistency")}
+    if normalized_state in FRESHNESS_BLOCKING_STATES or normalized_state != "FRESH":
+        raise LiveConfigurationError(
+            f"Q1_FRESHNESS_NOT_CURRENT: Core reports freshness state {state!r}; "
+            "a FRESH context is required for comparative evaluation"
+        )
+    revision_consistency = freshness.get("revisionConsistency")
+    if revision_consistency == "MISMATCH":
+        raise LiveConfigurationError(
+            "Q1_REVISION_MISMATCH: Core reports a critical mismatch between evidence and freshness revisions"
+        )
+    if revision_consistency != "CONSISTENT":
+        raise LiveConfigurationError(
+            f"Q1_REVISION_CONSISTENCY_UNKNOWN: Core reports revision consistency "
+            f"{revision_consistency!r}; a known consistent projection is required"
+        )
+    return {"state": state, "revisionConsistency": revision_consistency}
 
 
 def run_live_execution(*, manifest_path: str | Path, output_root: str | Path, repository_root: str | Path, manifest: Mapping[str, Any], authorization: Mapping[str, Any], prepared_plan: Mapping[str, Any] | None = None, oracle: Mapping[str, Any] | None = None, pricing_contract: Mapping[str, Any] | None = None, environment: Mapping[str, str] | None = None, observation_ids: tuple[str, ...] | None = None):

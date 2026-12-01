@@ -5,6 +5,16 @@
 **DESIGN APPROVED** — Requires Story 0202 (embedding pipeline) before
 implementation. Implementation authorization required.
 
+### Implementation reconciliation
+
+For the bounded pinned-revision ADR discovery implementation, ADR indexing is
+decoupled from context reads. A successful repository synchronization schedules
+an independently gated, generation-scoped ADR inventory; secure pinned reads,
+complete inventory coverage, and atomic revision/generation checks are required
+before retrieval can use those rows. The older collector-triggered ADR indexing
+description below is not the active trigger for this implementation. The
+original story status and acceptance record remain unchanged.
+
 ## Problem
 
 The backfill job from Story 0202 is a one-time operation. As Insights are

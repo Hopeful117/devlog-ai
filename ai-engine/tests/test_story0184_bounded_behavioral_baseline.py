@@ -53,6 +53,14 @@ def _provider_payload() -> dict:
 def _request(*, initialized: bool, maximum_steps: int = 2):
     request = load_scenario("engineering-story-context-analysis-v1").prompt_request
     metadata = {**request.metadata}
+    grounding_contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [],
+        "causalAnswerRequired": False,
+    }
+    metadata["groundingDigest"] = hashlib.sha256(
+        json.dumps(grounding_contract, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()
     if initialized:
         metadata["investigation"] = {
             "initialized": True,
@@ -71,11 +79,8 @@ def _request(*, initialized: bool, maximum_steps: int = 2):
         metadata["credentialBindingId"] = str(request.ai_task_id)
     return request.model_copy(update={
         "metadata": metadata,
-        "grounding_contract": {
-            "groundingContractVersion": "story-context-grounding/v1",
-            "allowedGroundingReferences": [],
-            "causalAnswerRequired": False,
-        },
+        "grounding_contract": grounding_contract,
+        "allowed_parameters": {"maxOutputTokens": 1000},
     })
 
 
@@ -218,10 +223,19 @@ async def test_story0184_compares_one_shot_v1_with_bounded_scenario(
     assert one_shot_callback.results[0].prompt_execution.protocol_version == "story-context-agent-protocol/v1"
 
     bounded_callback = _Callback(outcome)
+    request = _request(initialized=True, maximum_steps=1 if scenario == "budget-exhaustion" else 2)
+    plan = _plan(request.ai_task_id)
+    if scenario == "budget-exhaustion":
+        bounded_responses = [plan, {"phase": "ACTION", "action": plan["plan"]["actions"][0]}]
+    elif scenario in {"broad-truncated", "targeted-valid"}:
+        bounded_responses = [plan, _final()]
+    elif scenario == "empty-abstention":
+        bounded_responses = [plan, _final("NO_RELEVANT_EVIDENCE")]
+    else:
+        bounded_responses = [plan]
     bounded_traces = _Traces(bounded_responses)
-    maximum_steps = 1 if scenario == "budget-exhaustion" else 2
     await _service(monkeypatch, bounded_traces, bounded_callback).process(
-        _request(initialized=True, maximum_steps=maximum_steps), UUID(int=200)
+        request, UUID(int=200)
     )
 
     assert len(bounded_callback.actions) == expected_actions, scenario

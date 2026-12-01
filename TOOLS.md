@@ -53,6 +53,7 @@ Typical sequence: `register_engineering_story` → `start_story_implementation` 
 |------|-------------|
 | `open_devlog_companion` | Opens the DevLog Companion showing recent MCP tool activity for a project. |
 | `story_context_agent_get_snapshot_authenticated` | Returns the snapshot from a previous Story Context Agent execution. |
+| `story_context_agent_get_result_authenticated` | Returns the complete persisted Story Context Agent result for an authorized AI task. |
 | `story_context_agent_get_projection` | Returns the projection from a previous Story Context Agent execution. |
 
 ### Live evaluation
