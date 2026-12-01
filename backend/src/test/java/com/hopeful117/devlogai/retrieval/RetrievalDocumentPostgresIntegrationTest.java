@@ -56,6 +56,9 @@ class RetrievalDocumentPostgresIntegrationTest {
     @Autowired
     private com.hopeful117.devlogai.retrieval.job.RetrievalIndexingQueueProcessor queueProcessor;
 
+    @Autowired
+    private com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository queueRepository;
+
     /** Core-derived key of the configured space above. */
     private static final String SPACE = "vs1:openai:text-embedding-3-small:1536:cosine:default-v1";
     /** Same requested-model string and dimensions, different provider: incompatible. */
@@ -1134,5 +1137,29 @@ class RetrievalDocumentPostgresIntegrationTest {
                 .containsEntry("status", "PENDING").containsEntry("attempts", 0);
         assertThat(jdbc.queryForObject("SELECT attempts FROM retrieval_indexing_queue WHERE id = ?",
                 Integer.class, adrEntry)).isEqualTo(1);
+    }
+
+    /** Story 0270 A3-D3: native queue totals of one generation. */
+    @Test
+    void countsQueueEntriesOfOneGenerationByStatus() {
+        UUID projectId = insertProject();
+        UUID repositoryId = insertRepositorySource(projectId);
+        UUID generation = UUID.randomUUID();
+        for (String status : List.of("DONE", "DONE", "PENDING", "FAILED")) {
+            jdbc.update("""
+                    INSERT INTO retrieval_indexing_queue
+                        (project_id, source_repository_id, source_type, source_id, target_revision,
+                         generation_id, source_path, content_hash, queued_at, status, attempts)
+                    VALUES (?, ?, 'ADR_DOCUMENT', ?, ?, ?, 'docs/decisions/ADR-001.md', ?, now(), ?, 0)
+                    """, projectId, repositoryId, UUID.randomUUID(), "2".repeat(40), generation, "e".repeat(64), status);
+        }
+
+        var counts = queueRepository.countByGeneration(generation).stream()
+                .collect(java.util.stream.Collectors.toMap(
+                        com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository.StatusCount::getStatus,
+                        com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository.StatusCount::getCount));
+
+        assertThat(counts).containsExactlyInAnyOrderEntriesOf(Map.of("DONE", 2L, "PENDING", 1L, "FAILED", 1L));
+        assertThat(queueRepository.countByGeneration(UUID.randomUUID())).isEmpty();
     }
 }

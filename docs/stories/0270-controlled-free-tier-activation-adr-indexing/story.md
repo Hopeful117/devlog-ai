@@ -46,6 +46,8 @@ Supporting artifacts:
   by the human owner)
 - [Phase A2 — Project-Wide Indexing Gate](phase-a2-project-wide-indexing-gate.md)
   (accepted 2026-12-01; closes the gap found during the halted Phase B run)
+- [Phase A3 — Agent-Drivable ADR Activation](phase-a3-agent-drivable-activation.md)
+  (accepted 2026-12-01; MCP tools replace every owner-token and SQL step)
 - [Phase B Execution Plan](phase-b-execution-plan.md) (prepared 2026-12-01 from
   a read-only inspection of the operational stack; not executed)
 
