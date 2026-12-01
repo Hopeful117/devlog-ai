@@ -97,6 +97,7 @@ class BDirectRuntimeSimulationAdapter:
         result = run_q1_b_binding(self.repository_root, Path(config_path))
         result["observationId"] = observation["observationId"]
         result["manifestRepositoryRevision"] = manifest["repositoryRevision"]
+        result["executionMode"] = "INTEGRATION_SIMULATION"
         return result
 
 
