@@ -1,0 +1,130 @@
+# Epic — Semantic Retrieval Provider Integration
+
+## Status
+
+**PROPOSED — HUMAN REVIEW REQUIRED.**
+
+This Epic records the approved product direction and proposed delivery
+roadmap. It does not authorize implementation, operational provider
+activation, billing changes, indexing, deployment, or Epic acceptance.
+Each Engineering Story retains its own review and implementation gates.
+
+## Product goal
+
+Enable DevLog AI to use an explicitly configured embedding provider for
+semantic retrieval while keeping retrieval authority and provider-independent
+contracts in Java Core. The initial product scope is internal development and
+internal use of DevLog AI; distribution to third-party users is out of scope.
+
+The provider integration must be independently configurable from the
+generation provider. ChatGPT OAuth remains the generation provider and is not
+an embedding provider. No automatic provider fallback is permitted.
+
+## Scope
+
+- Add a provider-specific implementation behind the existing stateless AI
+  Engine embedding endpoint and provider-independent Core client contract.
+- Preserve Java Core authority over document/query role, corpus selection,
+  permissions, budgets, revisions, indexing, retrieval and context creation.
+- Initially index and retrieve ADR documents only, reusing the existing
+  source-scoped ADR indexing pipeline, pgvector projection and hybrid retrieval.
+- Keep lexical retrieval available and semantic/indexing flags disabled by
+  default.
+- Make provider/model identity and vector-space compatibility explicit before
+  any provider-backed indexing or retrieval is enabled.
+- Provide bounded quota/error behavior and deterministic document preparation
+  before controlled operational use.
+
+## Out of scope
+
+- Third-party distribution or offering a Gemini-backed API Client to users.
+- Enabling billing, accepting paid-tier use, or claiming that application
+  configuration guarantees zero charges.
+- Automatic fallback to OpenAI, paid Google service, or another provider.
+- Replacing ChatGPT OAuth for generation.
+- Python-side corpus access, retrieval, authorization, indexing or context
+  construction.
+- Indexing Stories, Insights, Decisions, commits, Facts or general repository
+  content in this Epic's initial scope.
+- Implementing or repairing residual findings from Stories 0264/0265.
+
+## Architectural invariants
+
+1. Java Core remains authoritative for corpus, role (`DOCUMENT` or `QUERY`),
+   source/project authorization, budgets, revisions, chunking, retrieval and
+   context construction.
+2. The AI Engine remains repository-blind and performs only provider
+   authentication, HTTP adaptation, response validation and provider-error
+   normalization.
+3. The internal embedding contract is provider-agnostic. Google request fields,
+   task names and text instructions are translated inside the AI Engine
+   adapter.
+4. Provider/model/vector-space identity is explicit. Vectors from incompatible
+   model spaces must never be compared or fused.
+5. Provider failures do not silently select another provider. Lexical retrieval
+   remains the safe fallback at the Core retrieval boundary.
+6. Every operational flag remains disabled by default; no Story in this Epic
+   alone authorizes a live call, actual indexing, deployment, or billing change.
+7. Google Free Tier operational activation is a separate approval gate. This
+   Epic does not assert that a no-billing configuration guarantees no charges
+   or settles Google terms/data-processing questions.
+
+## Proposed Engineering Stories
+
+1. [Story 0266 — Gemini Embedding Provider and Explicit Retrieval Role](../../stories/0266-gemini-embedding-provider-explicit-retrieval-role/story.md)
+2. [Story 0267 — Durable Embedding Quota Suspension](../../stories/0267-durable-embedding-quota-suspension/story.md)
+3. Story — Vector Space Identity and Retrieval Isolation.
+4. Story — Deterministic Document Chunking and Controlled ADR Indexing.
+5. Story — Controlled Free-Tier Activation and ADR Indexing.
+6. Story — Hybrid Retrieval Functional Evaluation.
+
+Stories 0266 and 0267 are materialized. Their implementation and current
+technical validation are recorded in their Story artifacts; both canonical
+Story statuses remain `IN_PROGRESS` pending human acceptance. Semantic indexing
+and retrieval remain disabled. The remaining titles are roadmap placeholders;
+their requirements, sequencing details and acceptance criteria are intentionally
+deferred until their dependencies and evidence are reviewed.
+
+## Dependencies and gates
+
+- Reuse ADR-080's additive semantic channel, Python stateless embedding
+  boundary, pgvector projection, provenance and RRF; this Epic does not replace
+  those decisions.
+- Reuse Story 0262's independent embedding-provider configuration and
+  `/api/v1/embeddings` endpoint.
+- Reuse Story 0263's source-scoped, non-mutating ADR inventory and durable
+  indexing pipeline.
+- Story 0266 establishes the provider/role/error contract but does not enable
+  indexing or retrieval.
+- Story 0267 establishes durable provider-scope quota suspension and bounded
+  recovery, but does not enable indexing or retrieval.
+- Later work must establish vector-space isolation and deterministic chunking
+  before controlled indexing.
+- Story 5 requires a separate human decision on operational Free Tier
+  activation, data handling/terms and the no-billing constraint. If those
+  constraints cannot be demonstrated, do not activate the provider.
+- Story 6 requires an authorized controlled evaluation after the prior gates;
+  it does not itself authorize provider activation.
+
+## Epic completion criteria — proposed
+
+- The first implementation and subsequent Stories are individually accepted
+  against their approved acceptance criteria.
+- ADR-only indexing and retrieval remain source-scoped, provenance-preserving,
+  model-isolated and disabled unless explicitly authorized.
+- Quota conditions cannot cause an automatic paid-provider fallback or retry
+  loop; durable quota suspension preserves queued work and the lexical path
+  remains usable.
+- Any operational Free Tier use has a distinct recorded approval and verified
+  terms/data-handling basis; no billing is enabled.
+- Hybrid retrieval quality is assessed through a controlled, reproducible
+  evaluation before any broader product claim.
+
+## References
+
+- [ADR-080 — Hybrid Retrieval Architecture](../../decisions/ADR-080.md)
+- [Story 0262 — Independent Embedding Provider Configuration](../../stories/0262-independent-embedding-provider-configuration/story.md)
+- [Story 0263 — Source-Scoped Non-Mutating ADR Indexing](../../stories/0263-source-scoped-non-mutating-adr-indexing/story.md)
+- [Google Gemini Embeddings](https://ai.google.dev/gemini-api/docs/embeddings)
+- [Google Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+- [Google Gemini API terms](https://ai.google.dev/gemini-api/terms)

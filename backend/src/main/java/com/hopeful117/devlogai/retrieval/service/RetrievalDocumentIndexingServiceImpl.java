@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.retrieval.service;
 
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
+import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.contract.IndexableDocument;
@@ -44,7 +45,8 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
 
         Optional<EmbeddingResponse> embeddingResponse = embeddingClient.embed(
                 List.of(document.content()),
-                requestedModel
+                requestedModel,
+                EmbeddingRole.DOCUMENT
         );
 
         if (embeddingResponse.isEmpty()) {
@@ -53,7 +55,7 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
         }
 
         EmbeddingResponse embedding = embeddingResponse.get();
-        if (!requestedModel.equals(embedding.model())
+        if (!requestedModel.equals(embedding.requestedModel())
                 || embedding.dimensions() != 1536
                 || embedding.embeddings().size() != 1
                 || embedding.embeddings().getFirst().length != 1536) {
@@ -63,11 +65,24 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
         }
         float[] vector = embedding.embeddings().get(0);
 
-        boolean persisted = persistenceService.persist(document, contentHash, embedding.model(), vector);
+        boolean persisted = persistenceService.persist(
+                document, contentHash, embedding.model(), vector, embeddingIdentity(embedding));
         if (!persisted) return IndexingResult.STALE;
         log.debug("Indexed document sourceType={} sourceId={} model={}",
                 document.sourceType(), document.sourceId(), embedding.model());
         return IndexingResult.INDEXED;
+    }
+
+    private static java.util.Map<String, Object> embeddingIdentity(EmbeddingResponse response) {
+        var metadata = new java.util.LinkedHashMap<String, Object>();
+        metadata.put("configuredProvider", response.configuredProvider());
+        metadata.put("requestedModel", response.requestedModel());
+        metadata.put("resolvedModel", response.resolvedModel());
+        metadata.put("providerDeclaredModel", response.providerDeclaredModel());
+        metadata.put("dimensions", response.dimensions());
+        metadata.put("identityProvenance", response.identityProvenance());
+        metadata.put("vectorSpaceId", response.vectorSpaceId());
+        return metadata;
     }
 
     private static String sha256(String content) {

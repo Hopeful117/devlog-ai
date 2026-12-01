@@ -74,7 +74,7 @@ class SemanticRetrievalContextCollectorTest {
 
     @Test
     void embeddingCallThrows_returnsEmptyList_noExceptionPropagated() {
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenThrow(new RuntimeException("connection refused"));
 
         assertThatCode(() -> collector.collect(requestWith("test query")))
@@ -85,7 +85,7 @@ class SemanticRetrievalContextCollectorTest {
 
     @Test
     void embeddingReturnsEmpty_returnsEmptyList() {
-        when(embeddingClient.embed(anyList(), anyString())).thenReturn(Optional.empty());
+        when(embeddingClient.embed(anyList(), anyString(), any())).thenReturn(Optional.empty());
 
         assertThat(collector.collect(requestWith("test query"))).isEmpty();
         verifyNoInteractions(repository);
@@ -99,7 +99,7 @@ class SemanticRetrievalContextCollectorTest {
 
         assertThatCode(() -> collector.collect(requestWithNullGuidance("test query")))
                 .doesNotThrowAnyException();
-        verify(embeddingClient).embed(eq(List.of("test query")), eq("text-embedding-3-small"));
+        verify(embeddingClient).embed(eq(List.of("test query")), eq("text-embedding-3-small"), eq(com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole.QUERY));
     }
 
     // --- layer and kind mapping ---
@@ -248,7 +248,7 @@ class SemanticRetrievalContextCollectorTest {
     // --- helpers ---
 
     private void stubEmbedding() {
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(QUERY_VECTOR), "text-embedding-3-small", 3)));
     }
 

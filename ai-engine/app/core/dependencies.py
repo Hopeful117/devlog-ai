@@ -8,6 +8,7 @@ from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
 from app.providers.base import LlmProvider
 from app.providers.mock import MockLlmProvider
 from app.providers.openai import OpenAiLlmProvider
+from app.providers.gemini_embeddings import GeminiEmbeddingProvider
 from app.providers.gemini import GeminiLlmProvider
 from app.providers.anthropic import AnthropicLlmProvider
 from app.providers.openrouter import OpenRouterLlmProvider
@@ -139,10 +140,17 @@ def get_credential_resolver() -> ProviderCredentialResolver:
 def get_embedding_service() -> EmbeddingService:
     settings = get_settings()
     if settings.embedding_provider is not None:
-        if settings.embedding_provider != "openai":
+        if settings.embedding_provider not in {"openai", "gemini"}:
             raise ValueError("Unsupported EMBEDDING_PROVIDER configuration")
         if not settings.embedding_api_key or not settings.embedding_api_key.strip():
-            raise ValueError("EMBEDDING_API_KEY is required when EMBEDDING_PROVIDER=openai")
+            raise ValueError("EMBEDDING_API_KEY is required when an independent embedding provider is configured")
+        if settings.embedding_provider == "gemini":
+            return EmbeddingService(
+                provider=GeminiEmbeddingProvider(
+                    api_key=settings.embedding_api_key,
+                    timeout_seconds=settings.llm_timeout_seconds,
+                )
+            )
         provider = OpenAiLlmProvider(
             api_key=settings.embedding_api_key,
             model=settings.llm_model,

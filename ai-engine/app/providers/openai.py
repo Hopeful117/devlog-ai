@@ -10,6 +10,8 @@ from app.providers.base import (
     Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens,
     record_provider_network_attempt, reserve_provider_attempt,
 )
+from app.providers.embedding_result import ProviderEmbeddingResult
+from app.schemas.embedding import EmbeddingRole
 
 logger = logging.getLogger(__name__)
 
@@ -144,8 +146,25 @@ class OpenAiLlmProvider:
         return self._model
 
     async def embed(self, texts: list[str], model: str) -> list[list[float]]:
+        return (await self.embed_with_metadata(texts, model, None)).embeddings
+
+    async def embed_with_metadata(
+        self, texts: list[str], model: str, role: EmbeddingRole | None
+    ) -> ProviderEmbeddingResult:
         response = await self._client.embeddings.create(input=texts, model=model)
-        return [item.embedding for item in response.data]
+        declared_model = getattr(response, "model", None)
+        if not isinstance(declared_model, str) or not declared_model:
+            declared_model = None
+        return ProviderEmbeddingResult(
+            embeddings=[item.embedding for item in response.data],
+            provider="openai",
+            requested_model=model,
+            resolved_model=declared_model or model,
+            provider_declared_model=declared_model,
+            identity_provenance=(
+                "PROVIDER_RESPONSE" if declared_model is not None else "REQUEST_TARGET"
+            ),
+        )
 
     @property
     def provider_name(self) -> str:

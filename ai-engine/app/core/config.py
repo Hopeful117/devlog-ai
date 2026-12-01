@@ -180,14 +180,14 @@ class Settings:
                 raise ValueError("AI_ENGINE_CORS_ORIGINS must contain absolute HTTP(S) origins")
         if self.llm_provider not in {"mock", "openai", "openai_chatgpt", "gemini", "anthropic", "openrouter"}:
             raise ValueError("LLM_PROVIDER must be 'mock', 'openai', 'openai_chatgpt', 'gemini', 'anthropic', or 'openrouter'")
-        if self.embedding_provider is not None and self.embedding_provider != "openai":
-            raise ValueError("EMBEDDING_PROVIDER must be 'openai' when configured")
+        if self.embedding_provider is not None and self.embedding_provider not in {"openai", "gemini"}:
+            raise ValueError("EMBEDDING_PROVIDER must be 'openai' or 'gemini' when configured")
         if self.embedding_provider is None and self.embedding_api_key is not None:
             raise ValueError("EMBEDDING_PROVIDER is required when EMBEDDING_API_KEY is configured")
-        if self.embedding_provider == "openai" and not (
+        if self.embedding_provider in {"openai", "gemini"} and not (
             self.embedding_api_key and self.embedding_api_key.strip()
         ):
-            raise ValueError("EMBEDDING_API_KEY is required when EMBEDDING_PROVIDER=openai")
+            raise ValueError("EMBEDDING_API_KEY is required when an independent embedding provider is configured")
         if self.llm_provider in {"openai", "gemini", "openrouter"} and not self.llm_api_key:
             raise ValueError(f"LLM_API_KEY is required when LLM_PROVIDER={self.llm_provider}")
         if self.llm_provider == "anthropic" and not self.llm_api_key and not self.anthropic_user_credentials:

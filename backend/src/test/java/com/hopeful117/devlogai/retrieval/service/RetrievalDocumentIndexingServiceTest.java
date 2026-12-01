@@ -55,7 +55,7 @@ class RetrievalDocumentIndexingServiceTest {
         UUID sourceId = UUID.randomUUID();
         float[] vector = new float[1536];
 
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(vector), "text-embedding-3-small", 1536)));
 
         IndexingResult result = indexingService.index(doc(projectId, sourceId, "Initial content"));
@@ -71,12 +71,12 @@ class RetrievalDocumentIndexingServiceTest {
         float[] vector = new float[1536];
         String content = "Stable content that doesn't change";
 
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(vector), "text-embedding-3-small", 1536)));
 
         IndexingResult first = indexingService.index(doc(projectId, sourceId, content));
         assertThat(first).isEqualTo(IndexingResult.INDEXED);
-        verify(embeddingClient, times(1)).embed(anyList(), anyString());
+        verify(embeddingClient, times(1)).embed(anyList(), anyString(), any());
 
         IndexingResult second = indexingService.index(doc(projectId, sourceId, content));
         assertThat(second).isEqualTo(IndexingResult.SKIPPED);
@@ -89,14 +89,14 @@ class RetrievalDocumentIndexingServiceTest {
         UUID sourceId = UUID.randomUUID();
         float[] vector = new float[1536];
 
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(vector), "text-embedding-3-small", 1536)));
 
         indexingService.index(doc(projectId, sourceId, "Version 1"));
         IndexingResult result = indexingService.index(doc(projectId, sourceId, "Version 2 — different content"));
 
         assertThat(result).isEqualTo(IndexingResult.INDEXED);
-        verify(embeddingClient, times(2)).embed(anyList(), anyString());
+        verify(embeddingClient, times(2)).embed(anyList(), anyString(), any());
     }
 
     @Test
@@ -104,7 +104,7 @@ class RetrievalDocumentIndexingServiceTest {
         UUID projectId = insertProject();
         UUID sourceId = UUID.randomUUID();
 
-        when(embeddingClient.embed(anyList(), anyString())).thenReturn(Optional.empty());
+        when(embeddingClient.embed(anyList(), anyString(), any())).thenReturn(Optional.empty());
 
         IndexingResult result = indexingService.index(doc(projectId, sourceId, "Some content"));
 
