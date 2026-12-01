@@ -11,7 +11,7 @@ authorization named in the [Activation Decision Record](activation-decision-reco
 | # | Prerequisite | Status on 2026-12-01 |
 |---|---|---|
 | R1 | Phase A merged | **Met.** PR #260 merged at `0a041de0`, CI green. |
-| R2 | Activation Decision Record completed and signed | **Not met.** The template is not filled in. |
+| R2 | Activation Decision Record completed and signed | **Met (2026-12-01).** The owner's answers were transcribed: no billing and Free tier verified; ADRs and queries accepted; quotas not shown, multi-day run accepted; internal use; migrations and reindex authorized after backup. The record is signed. |
 | R3 | Stories 0266/0267 acceptance and the 0266 status divergence settled (P7) | **Met (2026-12-01).** The owner accepted both; the Story records are updated; DevLog shows 0266 `COMPLETED` (`a836fb44`) and 0267 `COMPLETED` (`fd23afb2`). |
 | R4 | DevLog canonical base commit of Story 0270 corrected | **Not met.** Recorded `ddd1745f0cd2…`; the real one is `ddd1745fd65696df93202175631539bc72be220f`. |
 | R5 | Operational database collation mismatch decided | **Decided (2026-12-01): option (a).** `REINDEX` plus `REFRESH COLLATION VERSION` after the backup, executed only under the Phase B authorization. |
@@ -36,7 +36,8 @@ authorization named in the [Activation Decision Record](activation-decision-reco
 
 ## 3. Blocking items that need a human decision before the run
 
-- **B1 — Decision Record (R2).** Only the owner can answer Q1–Q5 and sign.
+- **B1 — Decision Record (R2).** **Resolved:** completed and signed on
+  2026-12-01.
 - **B2 — P7 reconciliation (R3).** **Resolved:** both Stories accepted on
   2026-12-01 (see §6).
 - **B3 — DevLog record (R4).** Correct the Story 0270 base commit in DevLog. The
@@ -134,9 +135,9 @@ connection.
    `RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED=true` in `phase-b-activation.yml`,
    then `up -d --no-deps backend`.
 2. **Dry run:** `GET …/retrieval/adr/plan`. Record the chunks, reusable chunks,
-   provider calls, digest and verdict. Stop if the provider calls exceed the
-   daily limit recorded in Decision Record Q3, unless a multi-day run was
-   accepted there.
+   provider calls, digest and verdict. The free-tier limits are unknown
+   (Decision Record Q3), and a multi-day run is accepted: quota suspensions are
+   waited out, never forced.
 3. **Index:** `POST …/retrieval/adr/backfill`.
 4. **Monitor (read-only SQL):**
    ```sql
