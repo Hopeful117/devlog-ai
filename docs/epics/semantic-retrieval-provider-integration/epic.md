@@ -84,10 +84,8 @@ an embedding provider. No automatic provider fallback is permitted.
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
-recorded in their Story artifacts. Neither has recorded human acceptance; the
-repository records both as `IN_PROGRESS`, while DevLog canonically records
-0266 as `COMPLETED` and 0267 as `IN_PROGRESS`, a divergence pending human
-reconciliation. Semantic indexing and retrieval remain disabled. Story 0268
+recorded in their Story artifacts. The human project owner accepted both on
+2026-12-01; the repository and DevLog both record them as accepted/completed. Semantic indexing and retrieval remain disabled. Story 0268
 found that the project-wide semantic query was not isolated by model or vector
 space; it implements Core-owned vector-space identity and pre-ranking
 isolation (ADR-080 D13) and is accepted. The remaining titles are roadmap placeholders;

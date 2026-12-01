@@ -12,10 +12,10 @@ authorization named in the [Activation Decision Record](activation-decision-reco
 |---|---|---|
 | R1 | Phase A merged | **Met.** PR #260 merged at `0a041de0`, CI green. |
 | R2 | Activation Decision Record completed and signed | **Not met.** The template is not filled in. |
-| R3 | Stories 0266/0267 acceptance and the 0266 status divergence settled (P7) | **Not met.** See §6. |
+| R3 | Stories 0266/0267 acceptance and the 0266 status divergence settled (P7) | **Met (2026-12-01).** The owner accepted both; the Story records are updated; DevLog shows 0266 `COMPLETED` (`a836fb44`) and 0267 `COMPLETED` (`fd23afb2`). |
 | R4 | DevLog canonical base commit of Story 0270 corrected | **Not met.** Recorded `ddd1745f0cd2…`; the real one is `ddd1745fd65696df93202175631539bc72be220f`. |
-| R5 | Operational database collation mismatch decided | **Open.** See B4. |
-| R6 | Durable location for deployment overrides | **Open.** See B5. |
+| R5 | Operational database collation mismatch decided | **Decided (2026-12-01): option (a).** `REINDEX` plus `REFRESH COLLATION VERSION` after the backup, executed only under the Phase B authorization. |
+| R6 | Durable location for deployment overrides | **Met (2026-12-01).** Copied unchanged to `~/.config/devlog-ai/compose/` (directory 700, files 600, SHA-256 verified against `/tmp/opencode`). Running containers are untouched. |
 | R7 | Explicit, separate Phase B authorization for one run | **Not given.** |
 
 ## 2. Operational baseline (observed read-only; no change made)
@@ -37,11 +37,11 @@ authorization named in the [Activation Decision Record](activation-decision-reco
 ## 3. Blocking items that need a human decision before the run
 
 - **B1 — Decision Record (R2).** Only the owner can answer Q1–Q5 and sign.
-- **B2 — P7 reconciliation (R3).** §6 prepares the exact transitions; they
-  need your acceptance decisions.
+- **B2 — P7 reconciliation (R3).** **Resolved:** both Stories accepted on
+  2026-12-01 (see §6).
 - **B3 — DevLog record (R4).** Correct the Story 0270 base commit in DevLog. The
   agent's tool cannot do it, because DevLog rejects a second transition.
-- **B4 — Collation mismatch (R5).** V103–V105 create B-tree indexes on
+- **B4 — Collation mismatch (R5).** **Decided: (a).** V103–V105 create B-tree indexes on
   `VARCHAR` columns (`vector_space_id`, `chunk_hash`, `chunker_version`, quota
   `provider`/`scope_id`), which depend on collation. Options:
   - **(a) Recommended.** After the backup, in the same maintenance window:
@@ -50,7 +50,8 @@ authorization named in the [Activation Decision Record](activation-decision-reco
     authorized maintenance step.
   - **(b)** Proceed without it, accepting the pre-existing risk on text
     indexes.
-- **B5 — Volatile overrides (R6).** The three override files live in `/tmp`
+- **B5 — Volatile overrides (R6).** **Resolved:** `<DURABLE>` =
+  `~/.config/devlog-ai/compose`. The three override files live in `/tmp`
   and carry live settings. Recommended: copy them unchanged to a durable,
   non-repository location (for example `~/.config/devlog-ai/compose/`), and
   reference them from there. Never commit them: one carries a principal
@@ -64,7 +65,7 @@ authorization named in the [Activation Decision Record](activation-decision-reco
 
 ## 4. Execution sequence (each stage stops on any deviation)
 
-The placeholders are `<DURABLE>` (the B5 directory), `<DEPLOY>` (a dedicated
+The placeholders are `<DURABLE>` (`~/.config/devlog-ai/compose`, per B5), `<DEPLOY>` (a dedicated
 checkout of `0a041de0`) and `<BACKUPS>`.
 
 ### Stage 0 — Freeze and back up (no service change)
@@ -77,7 +78,14 @@ pg_restore --list <BACKUPS>/devlog_ai-pre-v103.dump | wc -l
 ```
 
 Record the rollback images (`story0265-8c026450`, `story0264-4d69b083`) and
-the dump size and entry count. Then apply B4(a) if it was chosen.
+the dump size and entry count. Then apply B4(a), as decided, after checking the dump:
+
+```bash
+docker exec devlog-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "REINDEX DATABASE devlog_ai;" -c "ALTER DATABASE devlog_ai REFRESH COLLATION VERSION;"'
+```
+
+Check that the collation warning no longer appears on a fresh `psql`
+connection.
 
 ### Stage 1 — Deploy `0a041de0` with everything configured but indexing off
 
@@ -164,7 +172,7 @@ the dump size and entry count. Then apply B4(a) if it was chosen.
 - **Billing ever found linked:** soft rollback immediately, then
   investigate.
 
-## 6. P7 — prepared reconciliation of Stories 0266/0267 (needs your decisions)
+## 6. P7 — reconciliation of Stories 0266/0267 (resolved 2026-12-01: both accepted)
 
 | Story | Repository record | DevLog | Prepared action if you accept it |
 |---|---|---|---|
