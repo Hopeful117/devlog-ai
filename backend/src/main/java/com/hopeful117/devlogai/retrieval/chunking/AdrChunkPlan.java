@@ -17,9 +17,15 @@ public record AdrChunkPlan(
         int providerCalls,
         String digest,
         Verdict verdict,
-        String verdictReason) {
+        String verdictReason,
+        List<String> contentGuardFindings) {
 
-    public enum Verdict { WITHIN_BUDGET, CHUNK_BUDGET_EXCEEDED }
+    /** Story 0270 D6 adds CONTENT_GUARD_BLOCKED, evaluated before the budgets. */
+    public enum Verdict { WITHIN_BUDGET, CHUNK_BUDGET_EXCEEDED, CONTENT_GUARD_BLOCKED }
+
+    public AdrChunkPlan {
+        contentGuardFindings = List.copyOf(contentGuardFindings == null ? List.of() : contentGuardFindings);
+    }
 
     public boolean withinBudget() {
         return verdict == Verdict.WITHIN_BUDGET;

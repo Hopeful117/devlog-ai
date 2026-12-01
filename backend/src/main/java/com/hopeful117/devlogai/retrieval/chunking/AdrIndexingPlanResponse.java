@@ -18,5 +18,6 @@ public record AdrIndexingPlanResponse(
         int budgetMaxProviderCallsPerGeneration,
         String budgetVerdict,
         String budgetReason,
-        String digest) {
+        String digest,
+        java.util.List<String> contentGuardFindings) {
 }

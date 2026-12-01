@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.chunking;
 
+import com.hopeful117.devlogai.retrieval.guard.OutboundEmbeddingContentGuard;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -34,8 +35,20 @@ public class AdrChunkPlanner {
                 .filter(chunk -> reusable.contains(chunk.chunkHash())).count();
         int providerCalls = total - reusableChunks;
 
+        // Story 0270 D6: nothing leaves the system if any planned chunk trips the guard.
+        List<String> guardFindings = chunksBySource.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey())
+                .flatMap(entry -> entry.getValue().stream().flatMap(chunk ->
+                        OutboundEmbeddingContentGuard.scan(chunk.embeddedText()).stream()
+                                .map(finding -> adrLabel(chunk) + "#" + chunk.ordinal() + " " + finding.pattern())))
+                .toList();
+
         String reason = null;
-        if (maxPerDocument > budgets.maxChunksPerDocument()) {
+        AdrChunkPlan.Verdict verdict = AdrChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED;
+        if (!guardFindings.isEmpty()) {
+            verdict = AdrChunkPlan.Verdict.CONTENT_GUARD_BLOCKED;
+            reason = OutboundEmbeddingContentGuard.VERSION + " " + String.join(", ", guardFindings);
+        } else if (maxPerDocument > budgets.maxChunksPerDocument()) {
             reason = "max-chunks-per-document " + maxPerDocument + " > " + budgets.maxChunksPerDocument();
         } else if (total > budgets.maxChunksPerGeneration()) {
             reason = "max-chunks-per-generation " + total + " > " + budgets.maxChunksPerGeneration();
@@ -45,8 +58,15 @@ public class AdrChunkPlanner {
         }
         return new AdrChunkPlan(AdrMarkdownChunker.VERSION, chunksBySource.size(), total, maxPerDocument,
                 reusableChunks, providerCalls, AdrChunkPlan.digest(chunksBySource),
-                reason == null ? AdrChunkPlan.Verdict.WITHIN_BUDGET : AdrChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED,
-                reason);
+                reason == null ? AdrChunkPlan.Verdict.WITHIN_BUDGET : verdict,
+                reason, guardFindings);
+    }
+
+    /** Safe label: the ADR identifier from the breadcrumb, never chunk content. */
+    private static String adrLabel(AdrChunk chunk) {
+        String crumb = chunk.breadcrumb();
+        int end = crumb.indexOf(" — ");
+        return end > 0 ? crumb.substring(0, end) : "ADR";
     }
 
     public AdrIndexingBudgetProperties budgets() {
