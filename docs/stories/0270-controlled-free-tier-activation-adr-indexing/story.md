@@ -21,7 +21,17 @@ separate explicit authorization.
 `ddd1745f0cd2fc0bd6c6c1f8b6e4b36e6b0b2c7d`. That value was entered
 incorrectly by the agent and does not exist in the repository. The real base
 commit is `ddd1745fd65696df93202175631539bc72be220f`. DevLog rejected a
-correcting transition; human correction of the canonical record is required.
+correcting transition and exposes no correction API.
+
+**Corrected on 2026-12-01**, with the owner's explicit authorization (decision
+R4: "Direct SQL fix (1 row)"). A single guarded transaction ran on the
+operational `engineering_stories` table. It required `id`, story number 270,
+status `IN_PROGRESS` and the wrong value, and aborted unless exactly one row
+matched. The update changed only `base_commit`, from
+`ddd1745f0cd2fc0bd6c6c1f8b6e4b36e6b0b2c7d` to
+`ddd1745fd65696df93202175631539bc72be220f`; `updated_at` was not changed.
+`resolve_engineering_story` confirms the corrected value. To revert, run the
+same guarded statement with the values swapped.
 
 Linked to the
 [Semantic Retrieval Provider Integration Epic](../../epics/semantic-retrieval-provider-integration/epic.md)

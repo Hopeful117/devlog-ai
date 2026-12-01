@@ -13,10 +13,10 @@ authorization named in the [Activation Decision Record](activation-decision-reco
 | R1 | Phase A merged | **Met.** PR #260 merged at `0a041de0`, CI green. |
 | R2 | Activation Decision Record completed and signed | **Met (2026-12-01).** The owner's answers were transcribed: no billing and Free tier verified; ADRs and queries accepted; quotas not shown, multi-day run accepted; internal use; migrations and reindex authorized after backup. The record is signed. |
 | R3 | Stories 0266/0267 acceptance and the 0266 status divergence settled (P7) | **Met (2026-12-01).** The owner accepted both; the Story records are updated; DevLog shows 0266 `COMPLETED` (`a836fb44`) and 0267 `COMPLETED` (`fd23afb2`). |
-| R4 | DevLog canonical base commit of Story 0270 corrected | **Not met.** Recorded `ddd1745f0cd2…`; the real one is `ddd1745fd65696df93202175631539bc72be220f`. |
+| R4 | DevLog canonical base commit of Story 0270 corrected | **Met (2026-12-01).** A guarded one-row SQL fix, authorized by the owner, set it to `ddd1745fd65696df93202175631539bc72be220f`; DevLog confirms. See the Story status record. |
 | R5 | Operational database collation mismatch decided | **Decided (2026-12-01): option (a).** `REINDEX` plus `REFRESH COLLATION VERSION` after the backup, executed only under the Phase B authorization. |
 | R6 | Durable location for deployment overrides | **Met (2026-12-01).** Copied unchanged to `~/.config/devlog-ai/compose/` (directory 700, files 600, SHA-256 verified against `/tmp/opencode`). Running containers are untouched. |
-| R7 | Explicit, separate Phase B authorization for one run | **Not given.** |
+| R7 | Explicit, separate Phase B authorization for one run | **Not given.** The owner answered "Not now" on 2026-12-01. |
 
 ## 2. Operational baseline (observed read-only; no change made)
 
@@ -40,7 +40,8 @@ authorization named in the [Activation Decision Record](activation-decision-reco
   2026-12-01.
 - **B2 — P7 reconciliation (R3).** **Resolved:** both Stories accepted on
   2026-12-01 (see §6).
-- **B3 — DevLog record (R4).** Correct the Story 0270 base commit in DevLog. The
+- **B3 — DevLog record (R4).** **Resolved** by an owner-authorized SQL
+  correction (see R4). Correct the Story 0270 base commit in DevLog. The
   agent's tool cannot do it, because DevLog rejects a second transition.
 - **B4 — Collation mismatch (R5).** **Decided: (a).** V103–V105 create B-tree indexes on
   `VARCHAR` columns (`vector_space_id`, `chunk_hash`, `chunker_version`, quota
