@@ -50,6 +50,8 @@ Supporting artifacts:
   (accepted 2026-12-01; MCP tools replace every owner-token and SQL step)
 - [Phase A4 — Agent-Drivable MCP Server Deployment](phase-a4-mcp-hot-reload.md)
   (accepted 2026-12-01; jar hot reload, client refresh, rollback, deploy command)
+- [Phase A3b — Agent Authorization for ADR Activation](phase-a3b-agent-authorization.md)
+  (accepted 2026-12-02; the configured MCP agent may read and trigger; quota resume stays human, gap G5-b)
 - [Phase B Execution Plan](phase-b-execution-plan.md) (prepared 2026-12-01 from
   a read-only inspection of the operational stack; not executed)
 

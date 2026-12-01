@@ -118,7 +118,8 @@ public class AdrIndexingActivationTool {
             name = "resume_embedding_quota",
             description = "Authorizes one exclusive manual recovery probe for a suspended embedding quota scope "
                     + "(Story 0267). Requires human approval (tool-call confirmation); the backend additionally "
-                    + "requires a human principal with the embedding quota operator authority.")
+                    + "requires a human operator principal with the embedding quota operator authority, so the "
+                    + "configured MCP agent principal is refused (residual gap G5-b).")
     public String resumeEmbeddingQuota(
             @McpToolParam(description = "Reason: OPERATOR_REVIEWED, PROVIDER_STATUS_CONFIRMED or "
                     + "CREDENTIAL_CONFIGURATION_VERIFIED", required = true)

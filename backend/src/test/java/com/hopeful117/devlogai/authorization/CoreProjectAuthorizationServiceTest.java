@@ -51,6 +51,32 @@ class CoreProjectAuthorizationServiceTest {
         assertThat(service.isAuthorized(delegated, project, "MCP_STORY_AGENT_EXECUTE")).isFalse();
     }
 
+    /** Story 0270 A3b: only the configured, non-delegated agent on its projects. */
+    @Test
+    void configuredAgentCheckExcludesReadersOtherAgentsAndOtherProjects() {
+        ProjectRepository projects = mock(ProjectRepository.class);
+        ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);
+        Project allowed = project("devlog-ai");
+        Project denied = project("private-project");
+        when(projects.findById(allowed.getId())).thenReturn(java.util.Optional.of(allowed));
+        when(projects.findById(denied.getId())).thenReturn(java.util.Optional.of(denied));
+        when(memberships.existsByPrincipalIdAndProjectIdAndRoleIn(any(), any(), any())).thenReturn(true);
+        CoreProjectAuthorizationService service = new CoreProjectAuthorizationService(
+                projects, memberships, "opencode-agent", "devlog-ai");
+
+        assertThat(service.isConfiguredAgentFor(agent(), allowed.getId())).isTrue();
+        assertThat(service.isConfiguredAgentFor(agent(), denied.getId())).isFalse();
+        assertThat(service.isConfiguredAgentFor(
+                new AuthenticatedPrincipal("other-agent", PrincipalKind.AI_AGENT, "keycloak"), allowed.getId())).isFalse();
+        assertThat(service.isConfiguredAgentFor(
+                new AuthenticatedPrincipal("reader", PrincipalKind.HUMAN, "keycloak"), allowed.getId())).isFalse();
+        assertThat(service.isConfiguredAgentFor(new AuthenticatedPrincipal(
+                "opencode-agent", PrincipalKind.AI_AGENT, "keycloak", "actor", "grant",
+                allowed.getId().toString(), "x"), allowed.getId())).isFalse();
+        assertThat(new CoreProjectAuthorizationService(projects, memberships, "", "devlog-ai")
+                .isConfiguredAgentFor(agent(), allowed.getId())).isFalse();
+    }
+
     private static Project project(String slug) {
         return Project.builder()
                 .id(UUID.randomUUID())

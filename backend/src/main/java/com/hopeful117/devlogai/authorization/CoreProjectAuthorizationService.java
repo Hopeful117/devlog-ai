@@ -60,6 +60,21 @@ public class CoreProjectAuthorizationService {
                         principal.principalId(), projectId, ProjectRole.PROJECT_OWNER);
     }
 
+    /**
+     * Story 0270 A3b: true only for the configured MCP agent principal (non-delegated
+     * {@code AI_AGENT}) on a project listed in {@code devlog.security.mcp.agent-projects}.
+     * Unlike {@link #isAuthorized}, project readers and unknown agents never qualify.
+     */
+    public boolean isConfiguredAgentFor(AuthenticatedPrincipal principal, UUID projectId) {
+        if (principal == null || principal.isDelegated() || principal.kind() != PrincipalKind.AI_AGENT
+                || agentPrincipalId.isBlank() || !agentPrincipalId.equals(principal.principalId())) {
+            return false;
+        }
+        return projectRepository.findById(projectId)
+                .map(project -> agentProjectSlugs.contains(project.getSlug()))
+                .orElse(false);
+    }
+
     private boolean hasMembership(AuthenticatedPrincipal principal, UUID projectId) {
         return membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 principal.principalId(), projectId,

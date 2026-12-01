@@ -60,7 +60,8 @@ public class AdrActivationReadinessService {
     }
 
     public AdrActivationReadinessResponse check(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
-        var target = adminService.resolveTarget(principal, projectId, sourceId, false);
+        var target = adminService.resolveTarget(principal, projectId, sourceId, false,
+                AdrIndexingAdminService.Access.READ);
         List<Check> checks = new ArrayList<>();
 
         Optional<VectorSpaceIdentity> expected = vectorSpaceResolver.expected();

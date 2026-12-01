@@ -55,7 +55,8 @@ class AdrActivationReadinessServiceTest {
         plans = mock(AdrIndexingPlanService.class);
         configuration = mock(EmbeddingConfigurationClient.class);
         quota = mock(EmbeddingQuotaScopeService.class);
-        when(admin.resolveTarget(eq(OWNER), eq(PROJECT), eq(SOURCE), eq(false))).thenReturn(
+        when(admin.resolveTarget(eq(OWNER), eq(PROJECT), eq(SOURCE), eq(false),
+                eq(AdrIndexingAdminService.Access.READ))).thenReturn(
                 new AdrIndexingAdminService.Target(Source.builder().id(SOURCE).type(SourceType.GIT_REPOSITORY)
                         .active(true).build(), REVISION));
         when(admin.triggerProperties()).thenReturn(new AdrIndexingTriggerProperties(false, false));
