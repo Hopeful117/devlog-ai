@@ -24,6 +24,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
@@ -63,7 +64,7 @@ class RetrievalIndexingQueueProcessorTest {
 
         float[] vector = new float[1536];
         vector[0] = 1.0f;
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(vector), "text-embedding-3-small", 1536)));
 
         delegate.processEntry(entry);
@@ -94,7 +95,7 @@ class RetrievalIndexingQueueProcessorTest {
 
         RetrievalIndexingQueueEntry entry = insertPendingEntry(projectId, "INSIGHT", insightId);
 
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenThrow(new RuntimeException("Embedding service unreachable"));
 
         // 1st attempt
@@ -150,7 +151,7 @@ class RetrievalIndexingQueueProcessorTest {
         insertPendingEntry(projectId, "INSIGHT", insightId2);
 
         float[] vector = new float[1536];
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(vector), "text-embedding-3-small", 1536)));
 
         processor.process();

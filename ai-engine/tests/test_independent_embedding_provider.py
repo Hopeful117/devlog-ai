@@ -10,7 +10,7 @@ from app.services.embedding_service import EmbeddingProviderUnavailable
 @pytest.mark.parametrize(
     ("provider", "api_key", "message"),
     [
-        ("gemini", "secret-value", "EMBEDDING_PROVIDER"),
+        ("unsupported", "secret-value", "EMBEDDING_PROVIDER"),
         ("openai", None, "EMBEDDING_API_KEY"),
         (None, "secret-value", "EMBEDDING_PROVIDER"),
     ],
@@ -95,6 +95,37 @@ def test_independent_provider_never_falls_back_to_generation_provider(
 
     with pytest.raises(ValueError, match="EMBEDDING_API_KEY"):
         dependencies.get_embedding_service()
+
+
+def test_independent_gemini_embedding_uses_its_dedicated_key_without_generation_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(
+        llm_provider="openai_chatgpt",
+        llm_api_key=None,
+        embedding_provider="gemini",
+        embedding_api_key="dedicated-gemini-embedding-key",
+    )
+    monkeypatch.setattr(dependencies, "get_settings", lambda: settings)
+    captured: dict[str, object] = {}
+
+    class FakeGeminiEmbeddingProvider:
+        def __init__(self, **kwargs: object) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(dependencies, "GeminiEmbeddingProvider", FakeGeminiEmbeddingProvider)
+    monkeypatch.setattr(
+        dependencies,
+        "build_llm_provider",
+        lambda _settings: pytest.fail("generation provider must not be used for embeddings"),
+    )
+
+    service = dependencies.get_embedding_service()
+    assert isinstance(service, dependencies.EmbeddingService)
+    assert captured == {
+        "api_key": "dedicated-gemini-embedding-key",
+        "timeout_seconds": settings.llm_timeout_seconds,
+    }
 
 
 def test_unset_independent_configuration_preserves_chatgpt_embedding_unavailability(

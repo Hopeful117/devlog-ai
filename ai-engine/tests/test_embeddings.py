@@ -93,6 +93,26 @@ async def test_embeddings_endpoint_rejects_extra_fields() -> None:
 
 
 @pytest.mark.asyncio
+async def test_embeddings_endpoint_rejects_invalid_explicit_role() -> None:
+    app.dependency_overrides[get_embedding_service] = _make_mock_embedding_service
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/api/v1/embeddings",
+                json={
+                    "texts": ["hello"],
+                    "model": "text-embedding-3-small",
+                    "role": "CONTEXT",
+                },
+            )
+        assert response.status_code == 422
+    finally:
+        app.dependency_overrides.pop(get_embedding_service, None)
+
+
+@pytest.mark.asyncio
 async def test_embeddings_endpoint_reports_unavailable_provider() -> None:
     app.dependency_overrides[get_embedding_service] = _make_unavailable_embedding_service
     try:

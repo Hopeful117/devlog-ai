@@ -45,7 +45,7 @@ class RetrievalDocumentBackfillJobTest {
 
     @Test
     void shouldRunWithoutErrorOnEmptyDatabase() {
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(new float[1536]), "text-embedding-3-small", 1536)));
 
         backfillJob.runBackfill();
@@ -59,7 +59,7 @@ class RetrievalDocumentBackfillJobTest {
         UUID insightId = insertInsight(projectId);
         float[] vector = new float[1536];
 
-        when(embeddingClient.embed(anyList(), anyString()))
+        when(embeddingClient.embed(anyList(), anyString(), any()))
                 .thenReturn(Optional.of(new EmbeddingResponse(List.of(vector), "text-embedding-3-small", 1536)));
 
         backfillJob.runBackfill();

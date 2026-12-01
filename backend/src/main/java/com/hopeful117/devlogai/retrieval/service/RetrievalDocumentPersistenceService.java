@@ -27,6 +27,15 @@ public class RetrievalDocumentPersistenceService {
     @Transactional
     public boolean persist(IndexableDocument document, String contentHash,
             String model, float[] vector) {
+        return persist(document, contentHash, model, vector, Map.of());
+    }
+
+    @Transactional
+    public boolean persist(IndexableDocument document, String contentHash,
+            String model, float[] vector, Map<String, Object> embeddingIdentity) {
+        Map<String, Object> metadata = new java.util.HashMap<>();
+        if (document.metadata() != null) metadata.putAll(document.metadata());
+        metadata.put("embeddingIdentity", embeddingIdentity == null ? Map.of() : embeddingIdentity);
         if ("ADR_DOCUMENT".equals(document.sourceType())) {
             if (!isCurrentAdrGeneration(document, model)) return false;
         }
@@ -35,14 +44,14 @@ public class RetrievalDocumentPersistenceService {
                     document.projectId(), document.sourceRepositoryId(), document.generationId(),
                     document.sourceType(), document.sourceId(), document.sourceRevision(),
                     document.trustTier(), document.status(), document.title(), document.content(),
-                    contentHash, model, Instant.now(), toJson(document.metadata())) == 1;
+                    contentHash, model, Instant.now(), toJson(metadata)) == 1;
         }
         documentRepository.upsertWithEmbedding(
                 UUID.randomUUID(), document.projectId(), document.sourceRepositoryId(),
                 document.generationId(), document.sourceType(), document.sourceId(),
                 document.sourceRevision(), document.trustTier(), document.status(),
                 document.title(), document.content(), contentHash, floatArrayToString(vector),
-                model, Instant.now(), toJson(document.metadata()));
+                model, Instant.now(), toJson(metadata));
         return true;
     }
 

@@ -7,6 +7,7 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
 import com.hopeful117.devlogai.repositorycontext.collector.EvidenceFactory;
 import com.hopeful117.devlogai.repositorycontext.collector.RepositoryContextCollector;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
+import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
@@ -91,7 +92,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         float[] queryEmbedding;
         try {
             var response = embeddingClient.embed(
-                    List.of(queryText), embeddingClientProperties.defaultModel());
+                    List.of(queryText), embeddingClientProperties.defaultModel(), EmbeddingRole.QUERY);
             if (response.isEmpty() || response.get().embeddings().isEmpty()) {
                 log.warn("[{}] embedding returned empty response for project {}", collectorId(), projectId);
                 return List.of();
@@ -162,11 +163,11 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
 
         final float[] vector;
         try {
-            var response = embeddingClient.embed(List.of(request.question()), model);
+            var response = embeddingClient.embed(List.of(request.question()), model, EmbeddingRole.QUERY);
             if (response.isEmpty() || response.get().embeddings().size() != 1
                     || response.get().dimensions() != 1536
                     || response.get().embeddings().getFirst().length != 1536
-                    || !model.equals(response.get().model())) {
+                    || !model.equals(response.get().requestedModel())) {
                 log.warn("[{}] ADR query embedding unavailable or incompatible for project {}",
                         collectorId(), scope.projectId());
                 return List.of();
