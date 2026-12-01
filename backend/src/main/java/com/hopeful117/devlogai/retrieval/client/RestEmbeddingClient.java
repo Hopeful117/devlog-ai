@@ -5,6 +5,9 @@ import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaAdmission;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaScopeService;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
@@ -23,13 +26,21 @@ public class RestEmbeddingClient implements EmbeddingClient {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private final RestClient restClient;
+    private final EmbeddingQuotaScopeService quotaScopeService;
 
-    public RestEmbeddingClient(@Qualifier("embeddingRestClient") RestClient restClient) {
+    public RestEmbeddingClient(
+            @Qualifier("embeddingRestClient") RestClient restClient,
+            EmbeddingQuotaScopeService quotaScopeService) {
         this.restClient = restClient;
+        this.quotaScopeService = quotaScopeService;
     }
 
     @Override
     public Optional<EmbeddingResponse> embed(List<String> texts, String model, EmbeddingRole role) {
+        EmbeddingQuotaAdmission admission = quotaScopeService.admit();
+        if (!admission.admitted()) {
+            throw new EmbeddingQuotaSuspendedException(admission.provider(), admission.scopeId());
+        }
         long startedAt = System.nanoTime();
         try {
             EmbeddingResponse response = restClient.post()
@@ -44,22 +55,35 @@ public class RestEmbeddingClient implements EmbeddingClient {
                     || !model.equals(response.requestedModel())
                     || response.embeddings().stream().anyMatch(vector -> vector == null || vector.length != 1536
                     || java.util.Arrays.stream(toDoubleArray(vector)).anyMatch(value -> !Double.isFinite(value)))) {
+                quotaScopeService.recordProviderFailure(
+                        admission.leaseId(), "INVALID_PROVIDER_RESPONSE",
+                        "EMBEDDING_RESPONSE_INVALID", 502, null);
                 log.warn("Embedding response invalid: textCount={} responseSize={}",
                         texts.size(),
                         response == null ? "null" : (response.embeddings() == null ? "null-list" : response.embeddings().size()));
                 return Optional.empty();
             }
+            quotaScopeService.recordSuccess(admission.leaseId());
             log.debug("Embedding call succeeded textCount={} provider={} resolvedModel={} vectorSpace={} durationMs={}",
                     texts.size(), response.configuredProvider(), response.resolvedModel(),
                     response.vectorSpaceId(), elapsedMs(startedAt));
             return Optional.of(response);
         } catch (RestClientResponseException exception) {
-            throw parseProviderFailure(exception);
+            EmbeddingProviderFailure failure = parseProviderFailure(exception);
+            quotaScopeService.recordProviderFailure(admission.leaseId(), failure);
+            if ("QUOTA_RATE_LIMIT".equalsIgnoreCase(failure.category())) {
+                throw new EmbeddingQuotaSuspendedException(admission.provider(), admission.scopeId());
+            }
+            throw failure;
         } catch (ResourceAccessException exception) {
+            quotaScopeService.recordProviderFailure(
+                    admission.leaseId(), "TRANSIENT", "CORE_PROVIDER_NETWORK_ERROR", 503, null);
             log.warn("Embedding call timed out or connection refused textCount={} durationMs={}",
                     texts.size(), elapsedMs(startedAt));
             return Optional.empty();
         } catch (RestClientException exception) {
+            quotaScopeService.recordProviderFailure(
+                    admission.leaseId(), "TRANSIENT", "CORE_PROVIDER_CLIENT_ERROR", 503, null);
             log.warn("Embedding call failed textCount={} durationMs={} exceptionType={}",
                     texts.size(), elapsedMs(startedAt), exception.getClass().getSimpleName());
             return Optional.empty();
@@ -72,7 +96,7 @@ public class RestEmbeddingClient implements EmbeddingClient {
         return converted;
     }
 
-    private RuntimeException parseProviderFailure(RestClientResponseException exception) {
+    private EmbeddingProviderFailure parseProviderFailure(RestClientResponseException exception) {
         String category = "TRANSIENT";
         String code = "HTTP_" + exception.getStatusCode().value();
         Double retryAfter = null;

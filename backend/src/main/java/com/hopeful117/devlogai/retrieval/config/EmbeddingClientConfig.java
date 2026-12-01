@@ -6,10 +6,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaProperties;
 
 @Configuration
 @EnableConfigurationProperties({
         EmbeddingClientProperties.class,
+        EmbeddingQuotaProperties.class,
         BackfillProperties.class,
         AdrIndexingTriggerProperties.class
 })

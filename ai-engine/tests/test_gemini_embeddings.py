@@ -264,6 +264,30 @@ async def test_google_structured_errors_are_normalized_without_raw_body(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retry_after", ["-1", "86401", "NaN", "inf", "malformed"])
+async def test_invalid_retry_after_is_not_clamped_or_treated_as_provider_timing(
+    retry_after: str,
+) -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            429,
+            headers={"Retry-After": retry_after},
+            json={"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}},
+        )
+
+    provider, client = _provider(handler)
+    try:
+        with pytest.raises(EmbeddingProviderError) as error:
+            await provider.embed_with_metadata(
+                ["text"], "gemini-embedding-2", EmbeddingRole.QUERY
+            )
+    finally:
+        await client.aclose()
+    assert error.value.category == "QUOTA_RATE_LIMIT"
+    assert error.value.retry_after_seconds is None
+
+
+@pytest.mark.asyncio
 async def test_provider_timeout_is_normalized_as_transient() -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("timeout includes private text", request=request)

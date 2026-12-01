@@ -10,6 +10,7 @@ import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueReposi
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingService;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
 import java.time.Instant;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
 import lombok.RequiredArgsConstructor;
@@ -70,6 +71,12 @@ public class RetrievalIndexingQueueProcessorDelegate {
                 entry.setStatus("DONE");
             }
             queueRepository.save(entry);
+        } catch (EmbeddingQuotaSuspendedException suspended) {
+            entry.setStatus("PENDING");
+            entry.setLastError("EMBEDDING_QUOTA_SUSPENDED");
+            entry.setClaimedAt(null);
+            log.info("Embedding queue entry retained while provider quota is suspended sourceType={} sourceId={}",
+                    entry.getSourceType(), entry.getSourceId());
         } catch (Exception e) {
             int attempts = entry.getAttempts() + 1;
             entry.setAttempts(attempts);

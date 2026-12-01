@@ -3,6 +3,7 @@ package com.hopeful117.devlogai.retrieval.job;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import org.junit.jupiter.api.Test;
@@ -116,6 +117,26 @@ class RetrievalIndexingQueueProcessorTest {
         RetrievalIndexingQueueEntry after3 = queueRepository.findById(entry.getId()).orElseThrow();
         assertThat(after3.getStatus()).isEqualTo("FAILED");
         assertThat(after3.getAttempts()).isEqualTo(3);
+    }
+
+    @Test
+    void quotaSuspensionKeepsQueuePendingWithoutConsumingAttempts() {
+        UUID projectId = insertProject();
+        UUID insightId = insertInsight(projectId);
+        RetrievalIndexingQueueEntry entry = insertPendingEntry(projectId, "INSIGHT", insightId);
+
+        when(embeddingClient.embed(anyList(), anyString(), any()))
+                .thenThrow(new EmbeddingQuotaSuspendedException("gemini", "default"));
+
+        delegate.processEntry(entry);
+
+        RetrievalIndexingQueueEntry saved = queueRepository.findById(entry.getId()).orElseThrow();
+        assertThat(saved.getStatus()).isEqualTo("PENDING");
+        assertThat(saved.getAttempts()).isZero();
+        assertThat(saved.getClaimedAt()).isNull();
+        assertThat(saved.getLastError()).isEqualTo("EMBEDDING_QUOTA_SUSPENDED");
+        assertThat(documentRepository.findByProjectIdAndSourceTypeAndSourceId(
+                projectId, "INSIGHT", insightId)).isEmpty();
     }
 
     @Test

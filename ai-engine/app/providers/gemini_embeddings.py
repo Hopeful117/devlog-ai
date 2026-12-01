@@ -246,7 +246,9 @@ def _provider_http_error(
     raw_retry_after = headers.get("Retry-After")
     if raw_retry_after:
         try:
-            retry_after = max(0.0, min(float(raw_retry_after), 86_400.0))
+            parsed_retry_after = float(raw_retry_after)
+            if math.isfinite(parsed_retry_after) and 0 <= parsed_retry_after <= 86_400:
+                retry_after = parsed_retry_after
         except ValueError:
             retry_after = None
 

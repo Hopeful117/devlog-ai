@@ -72,13 +72,14 @@ an embedding provider. No automatic provider fallback is permitted.
 ## Proposed Engineering Stories
 
 1. [Story 0266 — Gemini Embedding Provider and Explicit Retrieval Role](../../stories/0266-gemini-embedding-provider-explicit-retrieval-role/story.md)
-2. Story — Durable Embedding Quota Suspension.
+2. [Story 0267 — Durable Embedding Quota Suspension](../../stories/0267-durable-embedding-quota-suspension/story.md)
 3. Story — Vector Space Identity and Retrieval Isolation.
 4. Story — Deterministic Document Chunking and Controlled ADR Indexing.
 5. Story — Controlled Free-Tier Activation and ADR Indexing.
 6. Story — Hybrid Retrieval Functional Evaluation.
 
-Only the first Story is materialized in this proposal. The remaining titles
+Stories 0266 and 0267 are materialized. Story 0267 implementation is in
+progress; semantic indexing and retrieval remain disabled. The remaining titles
 are roadmap placeholders; their requirements, sequencing details and
 acceptance criteria are intentionally deferred until their dependencies and
 evidence are reviewed.
@@ -94,8 +95,10 @@ evidence are reviewed.
   indexing pipeline.
 - Story 0266 establishes the provider/role/error contract but does not enable
   indexing or retrieval.
-- Later work must establish quota suspension, vector-space isolation and
-  deterministic chunking before controlled indexing.
+- Story 0267 establishes durable provider-scope quota suspension and bounded
+  recovery, but does not enable indexing or retrieval.
+- Later work must establish vector-space isolation and deterministic chunking
+  before controlled indexing.
 - Story 5 requires a separate human decision on operational Free Tier
   activation, data handling/terms and the no-billing constraint. If those
   constraints cannot be demonstrated, do not activate the provider.
@@ -109,7 +112,8 @@ evidence are reviewed.
 - ADR-only indexing and retrieval remain source-scoped, provenance-preserving,
   model-isolated and disabled unless explicitly authorized.
 - Quota conditions cannot cause an automatic paid-provider fallback or retry
-  loop; the lexical path remains usable.
+  loop; durable quota suspension preserves queued work and the lexical path
+  remains usable.
 - Any operational Free Tier use has a distinct recorded approval and verified
   terms/data-handling basis; no billing is enabled.
 - Hybrid retrieval quality is assessed through a controlled, reproducible

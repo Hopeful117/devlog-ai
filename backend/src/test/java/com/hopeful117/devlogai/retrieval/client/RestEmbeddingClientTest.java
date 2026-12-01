@@ -2,6 +2,10 @@ package com.hopeful117.devlogai.retrieval.client;
 
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.sun.net.httpserver.HttpServer;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaAdmission;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaAdmissionKind;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaScopeService;
+import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
@@ -14,6 +18,10 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.UUID;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -97,6 +105,7 @@ class RestEmbeddingClientTest {
 
     @Test
     void shouldPreserveNormalizedQuotaCategoryForCore() throws IOException {
+        EmbeddingQuotaScopeService quotaService = mock(EmbeddingQuotaScopeService.class);
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/api/v1/embeddings", exchange -> {
             byte[] bytes = """
@@ -109,15 +118,18 @@ class RestEmbeddingClientTest {
         });
         server.start();
         try {
-            RestEmbeddingClient client = buildClient(server.getAddress().getPort(), Duration.ofSeconds(5));
-            EmbeddingProviderFailure failure = assertThrows(
-                    EmbeddingProviderFailure.class,
+            RestEmbeddingClient client = buildClient(
+                    server.getAddress().getPort(), Duration.ofSeconds(5), quotaService);
+            EmbeddingQuotaSuspendedException failure = assertThrows(
+                    EmbeddingQuotaSuspendedException.class,
                     () -> client.embed(List.of("text"), "gemini-embedding-2",
                             com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole.DOCUMENT));
-            assertEquals("QUOTA_RATE_LIMIT", failure.category());
-            assertEquals("RESOURCE_EXHAUSTED", failure.providerCode());
-            assertEquals(429, failure.httpStatus());
-            assertEquals(12.0, failure.retryAfterSeconds());
+            assertEquals("gemini", failure.provider());
+            verify(quotaService).recordProviderFailure(any(UUID.class), argThat(providerFailure ->
+                    "QUOTA_RATE_LIMIT".equals(providerFailure.category())
+                            && "RESOURCE_EXHAUSTED".equals(providerFailure.providerCode())
+                            && providerFailure.httpStatus() == 429
+                            && providerFailure.retryAfterSeconds() == 12.0));
         } finally {
             server.stop(0);
         }
@@ -137,12 +149,19 @@ class RestEmbeddingClientTest {
     }
 
     private RestEmbeddingClient buildClient(int port, Duration readTimeout) {
+        return buildClient(port, readTimeout, mock(EmbeddingQuotaScopeService.class));
+    }
+
+    private RestEmbeddingClient buildClient(
+            int port, Duration readTimeout, EmbeddingQuotaScopeService quotaService) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setReadTimeout(readTimeout);
         RestClient restClient = RestClient.builder()
                 .baseUrl("http://127.0.0.1:" + port)
                 .requestFactory(factory)
                 .build();
-        return new RestEmbeddingClient(restClient);
+        when(quotaService.admit()).thenReturn(new EmbeddingQuotaAdmission(
+                true, UUID.randomUUID(), EmbeddingQuotaAdmissionKind.NORMAL, "gemini", "default"));
+        return new RestEmbeddingClient(restClient, quotaService);
     }
 }
