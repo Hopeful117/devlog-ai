@@ -78,11 +78,12 @@ an embedding provider. No automatic provider fallback is permitted.
 5. Story — Controlled Free-Tier Activation and ADR Indexing.
 6. Story — Hybrid Retrieval Functional Evaluation.
 
-Stories 0266 and 0267 are materialized. Story 0267 implementation is in
-progress; semantic indexing and retrieval remain disabled. The remaining titles
-are roadmap placeholders; their requirements, sequencing details and
-acceptance criteria are intentionally deferred until their dependencies and
-evidence are reviewed.
+Stories 0266 and 0267 are materialized. Their implementation and current
+technical validation are recorded in their Story artifacts; both canonical
+Story statuses remain `IN_PROGRESS` pending human acceptance. Semantic indexing
+and retrieval remain disabled. The remaining titles are roadmap placeholders;
+their requirements, sequencing details and acceptance criteria are intentionally
+deferred until their dependencies and evidence are reviewed.
 
 ## Dependencies and gates
 

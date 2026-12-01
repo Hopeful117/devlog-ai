@@ -219,10 +219,30 @@ The implementation remains `IN_PROGRESS`; this record is not human acceptance.
 - `uv run --offline --extra dev python -m pytest -q
   tests/test_gemini_embeddings.py` passed (22 tests), including invalid
   Retry-After normalization.
-- `git diff --check` passed. The full Backend suite was not rerun; its Story
-  0266 result remains **not validated (3 failures, 50 errors; causes unproven)**.
+- At the initial Story 0266 verification boundary, the Backend result was
+  **not validated (3 failures, 50 errors; causes unproven)**. A separately
+  authorized final stabilization later reran the clean Backend suite: 2,100
+  tests, 0 failures, 0 errors, 2 skipped; packaging and JaCoCo passed. The
+  current failure was a stale migration-version assertion expecting V102 after
+  V103 was added; the assertion now expects V103. The historical 3/50 result
+  was not reproduced and its original causes remain unproven.
+- The complete MCP suite initially exposed a missing test-context quota
+  configuration in `DevLogStoryAgentCoreHttpIntegrationTest`. Explicit
+  test-only properties fixed the context; the rerun passed 179 tests with no
+  failures/errors and packaging passed.
+- Five focused MVC tests now verify the global human-plus-dedicated-scope gate,
+  denial for unauthenticated, unscoped-human and non-human callers, invalid
+  reason rejection, authorized audited-resume delegation, and one-probe
+  exclusivity. The service test also rejects duplicate manual authorization.
+- The AI Engine full suite passed (1,094 tests). Frontend lint and format checks,
+  335 frontend unit tests, production build, and 2 Playwright SPA smoke tests
+  passed as release-quality evidence. The first E2E attempt found port 18084
+  occupied; rerunning on the configured alternate port 18085 passed without
+  changing or stopping the existing listener.
+- `git diff --check` passes. Publication and remote checks are recorded in the
+  Claude Code handoff; human acceptance remains pending.
 - No live provider request, real embedding, ingestion, operational flag/config
-  change, deployment, push, or merge was performed.
+  change, operational migration, or deployment occurred.
 
 ## Out of scope
 
