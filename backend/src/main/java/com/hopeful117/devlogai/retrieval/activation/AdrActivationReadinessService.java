@@ -82,7 +82,8 @@ public class AdrActivationReadinessService {
                 true, "core=" + requestedModel + " ai-engine=" + supported));
 
         checks.add(new Check("PROJECT_WIDE_SEMANTIC_DISABLED", !projectWideSemanticEnabled, true,
-                "devlog.retrieval.semantic.enabled=" + projectWideSemanticEnabled + " (this Epic is ADR-only)"));
+                "devlog.retrieval.semantic.enabled=" + projectWideSemanticEnabled
+                        + " (gates project-wide indexing and querying; this Epic is ADR-only)"));
 
         var quota = quotaService.status();
         boolean quotaAvailable = quota != null && quota.state() == EmbeddingQuotaState.AVAILABLE;

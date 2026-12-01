@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
+import com.hopeful117.devlogai.retrieval.config.ProjectWideIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.contract.IndexableDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
@@ -28,9 +29,14 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
     private final EmbeddingClientProperties properties;
     private final RetrievalDocumentPersistenceService persistenceService;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
+    private final ProjectWideIndexingPolicy projectWidePolicy;
 
     @Override
     public IndexingResult index(IndexableDocument document) {
+        // Story 0270 A2-D2: choke point of the project-wide channel (queue delegate and backfill job).
+        if (!projectWidePolicy.enabled()) {
+            return IndexingResult.DISABLED;
+        }
         var expectedSpace = vectorSpaceResolver.expectedKey();
         if (expectedSpace.isEmpty()) {
             log.warn("Embedding vector space is not configured; not indexing sourceType={} sourceId={}",

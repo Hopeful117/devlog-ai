@@ -24,7 +24,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+@SpringBootTest(properties = "devlog.retrieval.semantic.enabled=true")
 @Testcontainers
 class RetrievalIndexingEventListenerTest {
 

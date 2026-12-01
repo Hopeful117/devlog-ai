@@ -53,6 +53,9 @@ class RetrievalDocumentPostgresIntegrationTest {
     @Autowired
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
 
+    @Autowired
+    private com.hopeful117.devlogai.retrieval.job.RetrievalIndexingQueueProcessor queueProcessor;
+
     /** Core-derived key of the configured space above. */
     private static final String SPACE = "vs1:openai:text-embedding-3-small:1536:cosine:default-v1";
     /** Same requested-model string and dimensions, different provider: incompatible. */
@@ -1101,5 +1104,35 @@ class RetrievalDocumentPostgresIntegrationTest {
                 SELECT last_error FROM retrieval_adr_index_coverage
                  WHERE project_id = ? AND source_repository_id = ?
                 """, String.class, scope.projectId(), scope.repositoryId());
+    }
+
+    /**
+     * Story 0270 A2 AC2: with the project-wide channel disabled (default in this context), an older
+     * pending STORY entry is never processed and does not block a newer ADR entry.
+     */
+    @Test
+    void disabledProjectWideChannelNeitherSendsNorStarvesAdrJobs() {
+        UUID projectId = insertProject();
+        UUID repositoryId = insertRepositorySource(projectId);
+        UUID storyEntry = UUID.randomUUID();
+        UUID adrEntry = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO retrieval_indexing_queue (id, project_id, source_type, source_id, queued_at, status, attempts)
+                VALUES (?, ?, 'STORY', ?, now() - interval '1 day', 'PENDING', 0)
+                """, storyEntry, projectId, UUID.randomUUID());
+        jdbc.update("""
+                INSERT INTO retrieval_indexing_queue
+                    (id, project_id, source_repository_id, source_type, source_id, target_revision,
+                     generation_id, source_path, content_hash, queued_at, status, attempts)
+                VALUES (?, ?, ?, 'ADR_DOCUMENT', ?, ?, ?, 'docs/decisions/ADR-990.md', ?, now(), 'PENDING', 0)
+                """, adrEntry, projectId, repositoryId, UUID.randomUUID(), "1".repeat(40), UUID.randomUUID(),
+                "f".repeat(64));
+
+        queueProcessor.process();
+
+        assertThat(jdbc.queryForMap("SELECT status, attempts FROM retrieval_indexing_queue WHERE id = ?", storyEntry))
+                .containsEntry("status", "PENDING").containsEntry("attempts", 0);
+        assertThat(jdbc.queryForObject("SELECT attempts FROM retrieval_indexing_queue WHERE id = ?",
+                Integer.class, adrEntry)).isEqualTo(1);
     }
 }

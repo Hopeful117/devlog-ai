@@ -16,7 +16,7 @@ authorization named in the [Activation Decision Record](activation-decision-reco
 | R4 | DevLog canonical base commit of Story 0270 corrected | **Met (2026-12-01).** A guarded one-row SQL fix, authorized by the owner, set it to `ddd1745fd65696df93202175631539bc72be220f`; DevLog confirms. See the Story status record. |
 | R5 | Operational database collation mismatch decided | **Decided (2026-12-01): option (a).** `REINDEX` plus `REFRESH COLLATION VERSION` after the backup, executed only under the Phase B authorization. |
 | R6 | Durable location for deployment overrides | **Met (2026-12-01).** Copied unchanged to `~/.config/devlog-ai/compose/` (directory 700, files 600, SHA-256 verified against `/tmp/opencode`). Running containers are untouched. |
-| R7 | Explicit, separate Phase B authorization for one run | **Not given.** The owner answered "Not now" on 2026-12-01. |
+| R7 | Explicit, separate Phase B authorization for one run | **Given (2026-12-01)** for exactly one run with the full scope (backup, maintenance, two-service redeploy, sync, readiness, dry run, indexing, ADR semantic enablement). |
 
 ## 2. Operational baseline (observed read-only; no change made)
 
@@ -211,3 +211,85 @@ is possible only if Decision Record Q5 explicitly accepts it.
 - Any deviation.
 
 No key, no chunk text and no full question text are recorded.
+
+## 8. Run log — 2026-12-01 (authorized run, HALTED in Stage 1)
+
+**Stage 0 — completed.**
+
+- Rollback images recorded: `devlog-ai-backend:story0265-8c026450`,
+  `devlog-ai-ai-engine:story0264-4d69b083`.
+- Backup `~/backups/devlog-ai/devlog_ai-pre-v103-20261201T202841.dump`
+  (284 MB, mode 600). Verified: 56 of 56 tables, no `pg_dump` error.
+- B4 applied: `REINDEX DATABASE` and `REFRESH COLLATION VERSION` (2.41 → 2.36).
+  A fresh connection no longer warns.
+
+**Stage 1 — deployed, then halted.**
+
+- **Configuration check stopped the first attempt (by design).** Without the
+  env file, the recreate would have emptied `DEVLOG_SERVICE_AUTH_SECRET`,
+  `DEVLOG_CREDENTIAL_ENCRYPTION_KEY`, `DEVLOG_MCP_HUMAN_CONFIRMATION_SECRET`
+  and other values, and changed `DEVICE_BASE_URL`.
+  - Root cause: the containers had been created with
+    `/home/ludo/workspace/devlog-ai/.env` (Compose label), plus three values
+    from the shell.
+  - Fix: `~/.config/devlog-ai/bin/phase-b-compose.sh` uses that env file and
+    carries over `DEVLOG_MCP_HUMAN_CONFIRMATION_SECRET`, `DEVICE_BASE_URL` and
+    `KEYCLOAK_MCP_AGENT_PROJECTS` from the running backend, without displaying
+    them.
+  - After the fix, the diff contained only the Phase B variables. Ports,
+    volumes, network, command and container names were identical.
+- Images `devlog-ai-backend:main-0a041de0` and
+  `devlog-ai-ai-engine:main-0a041de0` were built. Only `backend` and
+  `ai-engine` were recreated (`--no-deps`).
+- Checks:
+  - health `UP` in about 18 s
+  - Flyway V103 → V105 applied (84 ms), database at **105**
+  - Query Understanding and repository observation still disabled
+  - `DEVICE_BASE_URL` and the MCP agent principal preserved
+  - MCP authentication working
+  - AI Engine descriptor matched the Gemini space with the credential set
+- **History sync (B6): blocked by a pre-existing defect.**
+  - A first manual `sync_project_history` call used a revision SHA that the
+    agent had not verified. It failed with HTTP 500 and had no effect; the real
+    SHA is `0a041de0df34c0fe091e7b97e2ec8b1395fa627c`.
+  - The backend's `ScheduledRepositoryChangeDetector` then scheduled the sync
+    `4e0391d7 → 0a041de0` by itself.
+  - Every sync job fails with `IllegalArgumentException: Story has no
+    canonical title heading:
+    docs/stories/0256-devlog-companion-stabilization-installation/story.md`.
+    There have been 212 failed jobs since 2026-11-28 (the last `COMPLETED` job
+    was on 2026-11-28). The source remains at `4e0391d7`. This predates Story
+    0270.
+- **Deviation: project-wide indexing path not gated — run halted.**
+  - `RetrievalIndexingEventListener` queues INSIGHT, STORY and DECISION entries
+    on every acceptance or status change.
+  - `RetrievalIndexingQueueProcessor` processes them every 30 s, regardless of
+    any retrieval flag (15 STORY entries failed this way on 2026-11-30/12-01,
+    for lack of a provider).
+  - With Gemini configured, the next such event would have sent Insight, Story
+    or Decision text to Google. That is outside Decision Record Q2 (ADRs and
+    queries only) and outside the content guard. Phase A D2 covered the query
+    channel but not this queue.
+- **Soft rollback applied to `ai-engine` only:** `EMBEDDING_PROVIDER` and
+  `EMBEDDING_API_KEY` are emptied in the overlay, and the service was
+  recreated. The descriptor now reports no provider.
+- **Evidence that nothing was sent:**
+  - 0 embedding quota scopes and 0 call leases (every embedding call takes a
+    lease)
+  - 0 vectors, 0 chunks
+  - 0 embedding-related backend log lines
+  - 0 pending queue entries at the time of rollback
+
+**Resulting state.** Backend `main-0a041de0` (database V105, Gemini space
+configured, every ADR and semantic flag off). AI Engine `main-0a041de0`
+without an embedding provider. Postgres, the frontend and Keycloak are
+untouched. The Phase B run is halted. Resuming it requires:
+
+1. Gating the project-wide indexing queue (listener and/or processor) behind
+   `devlog.retrieval.semantic.enabled`. This is a code change, and needs its
+   own authorization.
+2. Fixing, or deliberately bypassing, the ingestion failure on Story 0256's
+   title heading, or deciding to index ADRs at the stale ingested revision
+   `4e0391d7`.
+3. A renewed go from the owner, because the authorized run stopped on a
+   deviation.

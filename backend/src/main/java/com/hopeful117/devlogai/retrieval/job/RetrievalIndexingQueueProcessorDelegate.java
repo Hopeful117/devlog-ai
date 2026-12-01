@@ -65,6 +65,12 @@ public class RetrievalIndexingQueueProcessorDelegate {
                 entry.setStatus("DONE");
             } else {
                 IndexingResult result = indexingService.index(doc.get());
+                if (result == IndexingResult.DISABLED) {
+                    // Story 0270 A2-D3: flag changed mid-run; keep the entry untouched for later.
+                    entry.setStatus("PENDING");
+                    entry.setClaimedAt(null);
+                    return;
+                }
                 if (result == IndexingResult.EMBEDDING_FAILED || result == IndexingResult.STALE) {
                     throw new IllegalStateException("Retrieval indexing did not persist a current vector");
                 }

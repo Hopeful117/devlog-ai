@@ -18,14 +18,19 @@ public class RetrievalIndexingQueueProcessor {
 
     private final RetrievalIndexingQueueRepository queueRepository;
     private final RetrievalIndexingQueueProcessorDelegate delegate;
+    private final com.hopeful117.devlogai.retrieval.config.ProjectWideIndexingPolicy projectWidePolicy;
 
     @Scheduled(
             initialDelayString = "${devlog.retrieval.queue.initial-delay-ms:30000}",
             fixedDelayString = "${devlog.retrieval.queue.process-delay-ms:30000}")
     public void process() {
         queueRepository.releaseExpiredClaims(Instant.now().minus(Duration.ofMinutes(5)));
-        List<RetrievalIndexingQueueEntry> pending =
-                queueRepository.findTop10ByStatusOrderByQueuedAtAsc("PENDING");
+        // Story 0270 A2-D3: while the project-wide channel is off, only ADR jobs are selected, so
+        // stale non-ADR entries can neither be sent nor starve ADR jobs at the head of the queue.
+        List<RetrievalIndexingQueueEntry> pending = projectWidePolicy.enabled()
+                ? queueRepository.findTop10ByStatusOrderByQueuedAtAsc("PENDING")
+                : queueRepository.findTop10ByStatusAndSourceTypeInOrderByQueuedAtAsc(
+                        "PENDING", com.hopeful117.devlogai.retrieval.config.ProjectWideIndexingPolicy.ADR_SOURCE_TYPES);
         if (pending.isEmpty()) {
             return;
         }

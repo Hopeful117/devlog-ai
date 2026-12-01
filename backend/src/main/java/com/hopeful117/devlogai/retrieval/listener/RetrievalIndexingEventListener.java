@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.retrieval.event.DecisionChangedEvent;
 import com.hopeful117.devlogai.retrieval.event.InsightAcceptedEvent;
 import com.hopeful117.devlogai.retrieval.event.StoryStatusChangedEvent;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
+import com.hopeful117.devlogai.retrieval.config.ProjectWideIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +27,7 @@ public class RetrievalIndexingEventListener {
 
     private final RetrievalIndexingQueueRepository queueRepository;
     private final RetrievalDocumentIndexingService indexingService;
+    private final ProjectWideIndexingPolicy projectWidePolicy;
 
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     @Transactional(propagation = Propagation.REQUIRES_NEW)
@@ -46,6 +48,10 @@ public class RetrievalIndexingEventListener {
     }
 
     private void enqueue(UUID projectId, String sourceType, UUID sourceId) {
+        // Story 0270 A2-D3: no backlog of project-wide content while the channel is disabled.
+        if (!projectWidePolicy.enabled()) {
+            return;
+        }
         queueRepository.save(RetrievalIndexingQueueEntry.builder()
                 .projectId(projectId)
                 .sourceType(sourceType)

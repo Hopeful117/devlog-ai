@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @SpringBootTest(properties = {
+        "devlog.retrieval.semantic.enabled=true",
         "devlog.retrieval.embedding.space.provider=legacy",
         "devlog.retrieval.embedding.space.resolved-model=text-embedding-3-small",
         "devlog.retrieval.embedding.space.profile=default-v1"

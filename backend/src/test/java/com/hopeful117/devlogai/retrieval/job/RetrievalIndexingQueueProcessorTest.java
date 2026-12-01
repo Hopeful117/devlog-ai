@@ -31,6 +31,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest(properties = {
+        "devlog.retrieval.semantic.enabled=true",
         "devlog.retrieval.embedding.space.provider=legacy",
         "devlog.retrieval.embedding.space.resolved-model=text-embedding-3-small",
         "devlog.retrieval.embedding.space.profile=default-v1"

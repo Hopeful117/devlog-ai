@@ -17,6 +17,10 @@ public interface RetrievalIndexingQueueRepository extends JpaRepository<Retrieva
 
     List<RetrievalIndexingQueueEntry> findTop10ByStatusOrderByQueuedAtAsc(String status);
 
+    /** Story 0270 A2-D3: pending selection restricted to given source types (ADR-only when gated). */
+    List<RetrievalIndexingQueueEntry> findTop10ByStatusAndSourceTypeInOrderByQueuedAtAsc(
+            String status, java.util.Collection<String> sourceTypes);
+
     @Modifying
     @Transactional
     @Query(value = """

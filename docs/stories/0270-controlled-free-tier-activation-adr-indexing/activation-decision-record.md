@@ -90,10 +90,12 @@ Owner's answer: **"Internal use, unpaid OK"**.
   2026-12-01: "I sign the record")
 - Date: 2026-12-01
 
-## Authorization (Phase B run) — NOT GIVEN
+## Authorization (Phase B run) — GIVEN
 
-- Run authorized by: ______
-- Date: ______
+- Run authorized by: the human project owner, in the session on 2026-12-01
+  ("Yes, authorize the run"), after the key placeholder was filled in and
+  checked (present, well-formed, never displayed)
+- Date: 2026-12-01
 - Scope: a single Phase B run as described in the
   [Phase B Execution Plan](phase-b-execution-plan.md), for source `devlog-ai`
   only. It must explicitly include the history sync (B6) and the redeploy

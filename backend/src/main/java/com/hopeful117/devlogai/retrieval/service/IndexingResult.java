@@ -4,5 +4,7 @@ public enum IndexingResult {
     INDEXED,
     SKIPPED,
     EMBEDDING_FAILED,
-    STALE
+    STALE,
+    /** Story 0270 A2: the project-wide channel is disabled; nothing was read or sent. */
+    DISABLED
 }

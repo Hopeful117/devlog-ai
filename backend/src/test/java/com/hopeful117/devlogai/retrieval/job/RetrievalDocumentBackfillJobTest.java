@@ -27,6 +27,7 @@ import static org.mockito.Mockito.*;
 @TestPropertySource(properties = {
         "devlog.retrieval.backfill.enabled=true",
         "devlog.retrieval.backfill.batch-size=50",
+        "devlog.retrieval.semantic.enabled=true",
         "devlog.retrieval.embedding.space.provider=legacy",
         "devlog.retrieval.embedding.space.resolved-model=text-embedding-3-small",
         "devlog.retrieval.embedding.space.profile=default-v1"
