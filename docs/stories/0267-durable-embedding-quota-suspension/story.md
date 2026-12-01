@@ -2,7 +2,16 @@
 
 ## Status and workflow record
 
-**IMPLEMENTATION IN PROGRESS — NOT ACCEPTED.**
+**ACCEPTED — 2026-12-01 by the human project owner.**
+
+**Accepted on 2026-12-01 by the human project owner** (decision B2, recorded
+during Story 0270 Phase B preparation). Acceptance covers the implementation
+merged to `main` through PR #257. It does not authorize live provider calls,
+indexing, flag activation, deployment or operational migration; those remain
+governed by Story 0270 Phase B.
+DevLog is completed with target commit
+`fd23afb21929a472c21311b66a53b6a568f399ad`.
+
 
 Implementation was explicitly authorized after human validation of the
 Implementation Plan. DevLog records repository Story `0267` as `IN_PROGRESS`
@@ -208,7 +217,7 @@ schema and security/configuration needed for these behaviors.
 
 ## Implementation verification record
 
-The implementation remains `IN_PROGRESS`; this record is not human acceptance.
+This record preceded the human acceptance recorded in the Status section.
 
 - Backend compile passed with `./backend/mvnw -pl backend -DskipTests compile`.
 - Focused Backend tests passed for `EmbeddingQuotaScopeServiceTest` (7),
@@ -240,7 +249,7 @@ The implementation remains `IN_PROGRESS`; this record is not human acceptance.
   occupied; rerunning on the configured alternate port 18085 passed without
   changing or stopping the existing listener.
 - `git diff --check` passes. Publication and remote checks are recorded in the
-  Claude Code handoff; human acceptance remains pending.
+  Claude Code handoff; human acceptance was recorded on 2026-12-01 (see Status).
 - No live provider request, real embedding, ingestion, operational flag/config
   change, operational migration, or deployment occurred.
 

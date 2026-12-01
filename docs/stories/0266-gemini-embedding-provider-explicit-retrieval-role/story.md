@@ -2,7 +2,13 @@
 
 ## Status
 
-**IN PROGRESS — IMPLEMENTATION AUTHORIZED.**
+**ACCEPTED — 2026-12-01 by the human project owner.**
+
+**Accepted on 2026-12-01 by the human project owner** (decision B2, recorded
+during Story 0270 Phase B preparation). Acceptance covers the implementation
+merged to `main` through PR #257. It does not authorize live provider calls,
+indexing, flag activation, deployment or operational migration; those remain
+governed by Story 0270 Phase B.
 
 Canonical repository Story number: `0266`. Canonical DevLog Story UUID:
 `03d22fbe-0b11-486d-900f-87ee08003d93`. The number was checked using the
@@ -147,8 +153,9 @@ vector-space migration, chunking implementation, or evaluation campaign.
 
 ## Implementation verification record
 
-**Technical implementation and validation are not Story acceptance. The
-canonical status remains `IN_PROGRESS`; human acceptance is pending.**
+Technical implementation and validation preceded the human acceptance recorded
+in the Status section (2026-12-01). DevLog records the Story as `COMPLETED`
+with target commit `a836fb44`.
 
 - Backend clean verification passed: 2,100 tests, 0 failures, 0 errors, 2
   skipped; packaging and JaCoCo checks passed. The one initial failure during
