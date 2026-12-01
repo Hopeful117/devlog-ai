@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.retrieval.chunking.AdrChunk;
+import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -35,6 +37,7 @@ public class AdrRepositoryDocumentInventory {
                 gitReader.listAdrEntries(commit, remaining(started));
 
         List<AdrFile> documents = new java.util.ArrayList<>(entries.size());
+        java.util.Map<UUID, List<AdrChunk>> chunks = new java.util.LinkedHashMap<>();
         long totalBytes = 0;
         for (AdrGitObjectReader.TreeEntry entry : entries) {
             byte[] contentBytes = gitReader.readBlob(commit, entry, remaining(started));
@@ -47,14 +50,16 @@ public class AdrRepositoryDocumentInventory {
             if (!matcher.matches()) {
                 throw new IllegalStateException("ADR Git entry name is invalid");
             }
-            documents.add(new AdrFile(entry.path(), matcher.group(1), sha256(content),
-                    canonicalSourceId(projectId, repositoryId, entry.path())));
+            UUID sourceId = canonicalSourceId(projectId, repositoryId, entry.path());
+            documents.add(new AdrFile(entry.path(), matcher.group(1), sha256(content), sourceId));
+            // Story 0269: the plan is computed from content already read; no extra I/O.
+            chunks.put(sourceId, AdrMarkdownChunker.chunk(matcher.group(1), content));
         }
 
         String digestInput = documents.stream()
                 .map(document -> document.path() + "\n" + document.contentHash())
                 .reduce("", (left, right) -> left + right + "\n");
-        return new Inventory(commit, List.copyOf(documents), sha256(digestInput), totalBytes);
+        return new Inventory(commit, List.copyOf(documents), sha256(digestInput), totalBytes, chunks);
     }
 
     public AdrFileContent readDocument(UUID projectId, UUID repositoryId,
@@ -125,9 +130,16 @@ public class AdrRepositoryDocumentInventory {
     public record AdrFile(String path, String adrNumber, String contentHash, UUID sourceId) {}
     public record AdrFileContent(AdrFile file, String content) {}
     public record Inventory(AdrGitObjectReader.Commit commit, List<AdrFile> documents,
-            String digest, long totalBytes) {
+            String digest, long totalBytes, java.util.Map<UUID, List<AdrChunk>> chunksBySource) {
         public Inventory {
             documents = List.copyOf(documents);
+            chunksBySource = java.util.Collections.unmodifiableMap(
+                    new java.util.LinkedHashMap<>(chunksBySource == null ? java.util.Map.of() : chunksBySource));
+        }
+
+        public Inventory(AdrGitObjectReader.Commit commit, List<AdrFile> documents,
+                String digest, long totalBytes) {
+            this(commit, documents, digest, totalBytes, java.util.Map.of());
         }
     }
 }

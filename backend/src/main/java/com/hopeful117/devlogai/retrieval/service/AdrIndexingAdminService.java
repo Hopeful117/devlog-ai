@@ -30,6 +30,28 @@ public class AdrIndexingAdminService {
 
     public AdrIndexingScheduleResponse schedule(
             AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        Target target = resolveTarget(principal, projectId, sourceId);
+        Source source = target.source();
+        String revision = target.revision();
+        UUID generationId = runService.schedule(projectId, source.getId(), revision, false);
+        if (generationId == null && !runService.vectorSpaceConfigured()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Embedding vector space is not configured");
+        }
+        if (generationId == null) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Source revision changed before ADR indexing could be scheduled");
+        }
+        return new AdrIndexingScheduleResponse(
+                generationId, source.getId(), revision, "ACCEPTED");
+    }
+
+    /**
+     * Shared guard of the targeted ADR operations (schedule and Story 0269 dry-run
+     * plan): authenticated owner, enabled admin trigger, eligible active Git source,
+     * authoritative ingested revision resolvable in the local mirror.
+     */
+    public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
         if (principal == null) throw new UnauthenticatedPrincipalException();
         if (!authorization.isProjectOwner(principal, projectId)) {
             throw new EntityNotFoundException("Project", projectId);
@@ -49,16 +71,8 @@ public class AdrIndexingAdminService {
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.CONFLICT, "Source has no authoritative ingested revision"));
         gitReader.resolve(source.getId(), revision, Duration.ofSeconds(5));
-        UUID generationId = runService.schedule(projectId, source.getId(), revision, false);
-        if (generationId == null && !runService.vectorSpaceConfigured()) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Embedding vector space is not configured");
-        }
-        if (generationId == null) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Source revision changed before ADR indexing could be scheduled");
-        }
-        return new AdrIndexingScheduleResponse(
-                generationId, source.getId(), revision, "ACCEPTED");
+        return new Target(source, revision);
     }
+
+    public record Target(Source source, String revision) {}
 }

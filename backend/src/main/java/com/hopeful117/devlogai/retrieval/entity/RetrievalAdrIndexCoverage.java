@@ -46,6 +46,22 @@ public class RetrievalAdrIndexCoverage {
     @Column(name = "vector_space_id", length = 255)
     private String vectorSpaceId;
 
+    /** Story 0269: chunker version bound to this generation; NULL for pre-0269 rows. */
+    @Column(name = "chunker_version", length = 50)
+    private String chunkerVersion;
+
+    @Column(name = "expected_chunks", nullable = false)
+    private int expectedChunks;
+
+    @Column(name = "indexed_chunks", nullable = false)
+    private int indexedChunks;
+
+    @Column(name = "planned_provider_calls", nullable = false)
+    private int plannedProviderCalls;
+
+    @Column(name = "chunk_plan_digest", length = 64)
+    private String chunkPlanDigest;
+
     @Column(name = "status", nullable = false, length = 20)
     private String status;
 

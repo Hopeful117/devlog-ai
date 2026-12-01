@@ -57,6 +57,7 @@ class RetrievalDocumentPostgresIntegrationTest {
     private static final String SPACE = "vs1:openai:text-embedding-3-small:1536:cosine:default-v1";
     /** Same requested-model string and dimensions, different provider: incompatible. */
     private static final String OTHER_SPACE = "vs1:gemini:text-embedding-3-small:1536:cosine:default-v1";
+    private static final String CHUNKER = com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker.VERSION;
 
     // --- persistence ---
 
@@ -202,10 +203,10 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, expected_documents, indexed_documents,
                      failed_documents, started_at, completed_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', 1, 1, 0, now(), now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'COMPLETE', 1, 1, 0, now(), now())
                 """, projectId, repositoryId, generationId, revision, model, SPACE);
         insertAdrVector(projectId, repositoryId, generationId, adrId, revision, model,
                 "docs/decisions/ADR-123.md", 1.0f);
@@ -213,17 +214,17 @@ class RetrievalDocumentPostgresIntegrationTest {
                 projectId, UUID.randomUUID(), model, "docs/decisions/ADR-124.md");
 
         var results = repository.findAdrCandidates(
-                projectId, repositoryId, revision, generationId, model, SPACE,
-                vector(1.0f), 10, 0.4);
+                projectId, repositoryId, revision, generationId, model, SPACE, CHUNKER,
+                vector(1.0f), 80, 10, 0.4);
         assertThat(results).hasSize(1);
         assertThat(results.getFirst().getSourceId()).isEqualTo(adrId);
 
         assertThat(repository.findAdrCandidates(
-                projectId, otherRepositoryId, revision, generationId, model, SPACE,
-                vector(1.0f), 10, 0.4)).isEmpty();
+                projectId, otherRepositoryId, revision, generationId, model, SPACE, CHUNKER,
+                vector(1.0f), 80, 10, 0.4)).isEmpty();
         assertThat(repository.findAdrCandidates(
-                projectId, repositoryId, "b".repeat(40), generationId, model, SPACE,
-                vector(1.0f), 10, 0.4)).isEmpty();
+                projectId, repositoryId, "b".repeat(40), generationId, model, SPACE, CHUNKER,
+                vector(1.0f), 80, 10, 0.4)).isEmpty();
     }
 
     @Test
@@ -243,9 +244,9 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'PENDING', now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'PENDING', now())
                 """, projectId, repositoryId, currentGeneration, revision, model, SPACE);
         jdbc.update("""
                 INSERT INTO retrieval_indexing_queue
@@ -305,9 +306,9 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, expected_documents, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 0, now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'IN_PROGRESS', 0, now())
                 """, projectId, repositoryId, generationId, revision, model, SPACE);
         insertAdrVector(projectId, repositoryId, UUID.randomUUID(), UUID.randomUUID(),
                 revision, model, "docs/decisions/ADR-001.md", 1.0f);
@@ -339,9 +340,9 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, expected_documents, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'IN_PROGRESS', 1, now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'IN_PROGRESS', 1, now())
                 """, projectId, repositoryId, generationId, revision,
                 adrIndexingRunService.configuredModel(), SPACE);
         jdbc.update("""
@@ -381,9 +382,9 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'INCOMPLETE', now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'INCOMPLETE', now())
                 """, projectId, repositoryId, oldGeneration, revision,
                 adrIndexingRunService.configuredModel(), SPACE);
         jdbc.update("""
@@ -423,7 +424,29 @@ class RetrievalDocumentPostgresIntegrationTest {
                         jsonb_build_object('path', ?))
                 """, projectId, repositoryId, generationId, adrId, revision,
                 UUID.randomUUID().toString(), vector, model, space, path);
-        if (space == null) asPreV104LegacyRow(insert); else insert.run();
+        if (space == null) {
+            asPreV104LegacyRow(insert);
+            return;
+        }
+        insert.run();
+        // Story 0269: ADR retrieval reads the chunk projection of the parent row.
+        insertAdrChunk(projectId, repositoryId, generationId, adrId, 0, space, vector);
+    }
+
+    private void insertAdrChunk(UUID projectId, UUID repositoryId, UUID generationId, UUID adrId,
+            int ordinal, String space, String vector) {
+        UUID documentId = jdbc.queryForObject("""
+                SELECT id FROM retrieval_documents
+                 WHERE project_id = ? AND source_repository_id = ? AND source_type = 'ADR_DOCUMENT'
+                   AND source_id = ?
+                """, UUID.class, projectId, repositoryId, adrId);
+        jdbc.update("""
+                INSERT INTO retrieval_document_chunks
+                    (document_id, project_id, source_repository_id, source_id, generation_id,
+                     chunker_version, ordinal, start_byte, end_byte, chunk_hash, vector_space_id, embedding)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS vector))
+                """, documentId, projectId, repositoryId, adrId, generationId, CHUNKER, ordinal,
+                ordinal * 10, ordinal * 10 + 10, UUID.randomUUID().toString().replace("-", ""), space, vector);
     }
 
     /**
@@ -774,10 +797,10 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, expected_documents,
                      indexed_documents, failed_documents, started_at, completed_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', 3, 3, 0, now(), now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'COMPLETE', 3, 3, 0, now(), now())
                 """, projectId, repositoryId, generationId, revision, model, SPACE);
         UUID compatible = UUID.randomUUID();
         insertAdrVector(projectId, repositoryId, generationId, compatible, revision, model, SPACE,
@@ -788,12 +811,12 @@ class RetrievalDocumentPostgresIntegrationTest {
                 null, "docs/decisions/ADR-203.md", vector(1.0f));
 
         assertThat(repository.findAdrCandidates(projectId, repositoryId, revision, generationId,
-                model, SPACE, vector(1.0f), 10, 0.4))
+                model, SPACE, CHUNKER, vector(1.0f), 80, 10, 0.4))
                 .extracting(RetrievalDocumentRepository.AdrVectorHit::getSourceId)
                 .containsExactly(compatible);
         // Coverage of another space never authorizes these vectors.
         assertThat(repository.findAdrCandidates(projectId, repositoryId, revision, generationId,
-                model, OTHER_SPACE, vector(1.0f), 10, 0.4)).isEmpty();
+                model, OTHER_SPACE, CHUNKER, vector(1.0f), 80, 10, 0.4)).isEmpty();
     }
 
     @Test
@@ -811,9 +834,9 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, started_at, completed_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', now(), now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'COMPLETE', now(), now())
                 """, projectId, repositoryId, previousGeneration, revision,
                 adrIndexingRunService.configuredModel(), OTHER_SPACE);
 
@@ -843,13 +866,222 @@ class RetrievalDocumentPostgresIntegrationTest {
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         jdbc.update("""
                 INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision,
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
                      embedding_model, vector_space_id, status, started_at, completed_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'COMPLETE', now(), now())
+                VALUES (?, ?, ?, 'adr-markdown-v1', ?, ?, ?, 'COMPLETE', now(), now())
                 """, projectId, repositoryId, currentGeneration, revision,
                 adrIndexingRunService.configuredModel(), SPACE);
 
         assertThat(adrIndexingRunService.schedule(projectId, repositoryId, revision, false))
                 .isEqualTo(currentGeneration);
+    }
+
+    // --- Story 0269: chunked ADR retrieval and controlled generations ---
+
+    private String direction1536(float x, float y) {
+        float[] value = direction(x, y);
+        StringBuilder literal = new StringBuilder("[");
+        for (int index = 0; index < value.length; index++) {
+            if (index > 0) literal.append(',');
+            literal.append(value[index]);
+        }
+        return literal.append(']').toString();
+    }
+
+    private record AdrScope(UUID projectId, UUID repositoryId, UUID generationId, String revision) {}
+
+    private AdrScope completeAdrScope(String status, String chunkerVersion) {
+        UUID projectId = insertProject();
+        UUID repositoryId = insertRepositorySource(projectId);
+        UUID generationId = UUID.randomUUID();
+        String revision = UUID.randomUUID().toString().replace("-", "").substring(0, 32) + "00000000";
+        jdbc.update("""
+                INSERT INTO project_source_freshness
+                    (id, project_id, source_id, status, guidance, requested_revision,
+                     current_revision, checked_at, ingested_revision)
+                VALUES (?, ?, ?, 'CURRENT', 'REFRESH_NOT_NEEDED', 'origin/main', ?, now(), ?)
+                """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
+        jdbc.update("""
+                INSERT INTO retrieval_adr_index_coverage
+                    (project_id, source_repository_id, generation_id, chunker_version, target_revision,
+                     embedding_model, vector_space_id, status, started_at, completed_at)
+                VALUES (?, ?, ?, ?, ?, 'text-embedding-3-small', ?, ?, now(), now())
+                """, projectId, repositoryId, generationId, chunkerVersion, revision, SPACE, status);
+        return new AdrScope(projectId, repositoryId, generationId, revision);
+    }
+
+    private UUID adrWithChunks(AdrScope scope, int adrNumber, float... ys) {
+        UUID adrId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO retrieval_documents
+                    (project_id, source_repository_id, index_generation_id, source_type, source_id,
+                     source_revision, trust_tier, status, title, content, content_hash,
+                     embedding_model, indexed_at, metadata)
+                VALUES (?, ?, ?, 'ADR_DOCUMENT', ?, ?, 'HUMAN_AUTHORED', 'CURRENT', 't', 'c', ?,
+                        'text-embedding-3-small', now(), jsonb_build_object('path', ?))
+                """, scope.projectId(), scope.repositoryId(), scope.generationId(), adrId, scope.revision(),
+                UUID.randomUUID().toString(), "docs/decisions/ADR-%03d.md".formatted(adrNumber));
+        for (int ordinal = 0; ordinal < ys.length; ordinal++) {
+            insertAdrChunk(scope.projectId(), scope.repositoryId(), scope.generationId(), adrId, ordinal,
+                    SPACE, direction1536(1f, ys[ordinal]));
+        }
+        return adrId;
+    }
+
+    private List<UUID> adrHits(AdrScope scope, int limit) {
+        return repository.findAdrCandidates(scope.projectId(), scope.repositoryId(), scope.revision(),
+                        scope.generationId(), "text-embedding-3-small", SPACE, CHUNKER, direction1536(1f, 0f),
+                        RetrievalDocumentRepository.adrChunkPrefetch(limit), limit, 0.4)
+                .stream().map(RetrievalDocumentRepository.AdrVectorHit::getSourceId).toList();
+    }
+
+    @Test
+    void adrRetrievalReturnsOneCandidatePerAdrRankedByBestChunk() {
+        AdrScope scope = completeAdrScope("COMPLETE", CHUNKER);
+        UUID best = adrWithChunks(scope, 301, 0.30f, 0.01f, 0.20f);
+        UUID second = adrWithChunks(scope, 302, 0.05f);
+
+        assertThat(adrHits(scope, 10)).containsExactly(best, second);
+    }
+
+    @Test
+    void longAdrCannotCrowdOutOtherAdrsFromTopK() {
+        AdrScope scope = completeAdrScope("COMPLETE", CHUNKER);
+        float[] near = new float[20];
+        for (int index = 0; index < near.length; index++) near[index] = 0.001f * (index + 1);
+        UUID longAdr = adrWithChunks(scope, 310, near);
+        UUID second = adrWithChunks(scope, 311, 0.30f);
+        UUID third = adrWithChunks(scope, 312, 0.40f);
+
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        List<UUID> hits = transaction.execute(status -> {
+            jdbc.execute("SET LOCAL enable_seqscan = off");
+            return vectorQueryIsolation.query(() -> adrHits(scope, 3));
+        });
+
+        assertThat(hits).containsExactly(longAdr, second, third);
+    }
+
+    @Test
+    void partialOrForeignChunkerGenerationsAreInvisible() {
+        AdrScope inProgress = completeAdrScope("IN_PROGRESS", CHUNKER);
+        adrWithChunks(inProgress, 320, 0.01f);
+        assertThat(adrHits(inProgress, 10)).isEmpty();
+
+        AdrScope otherChunker = completeAdrScope("COMPLETE", "adr-markdown-v0");
+        adrWithChunks(otherChunker, 321, 0.01f);
+        assertThat(adrHits(otherChunker, 10)).isEmpty();
+    }
+
+    @Test
+    void finalizeRequiresEveryPlannedChunkAndDropsSupersededGenerations() {
+        AdrScope scope = completeAdrScope("IN_PROGRESS", CHUNKER);
+        String model = adrIndexingRunService.configuredModel();
+        jdbc.update("""
+                UPDATE retrieval_adr_index_coverage
+                   SET expected_documents = 1, expected_chunks = 2, embedding_model = ?
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, model, scope.projectId(), scope.repositoryId());
+        String hash = "a".repeat(64);
+        UUID adrId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO retrieval_documents
+                    (project_id, source_repository_id, index_generation_id, source_type, source_id,
+                     source_revision, trust_tier, status, title, content, content_hash,
+                     embedding_model, indexed_at, metadata)
+                VALUES (?, ?, ?, 'ADR_DOCUMENT', ?, ?, 'HUMAN_AUTHORED', 'CURRENT', 't', 'c', ?, ?, now(),
+                        jsonb_build_object('path', 'docs/decisions/ADR-330.md'))
+                """, scope.projectId(), scope.repositoryId(), scope.generationId(), adrId, scope.revision(),
+                hash, model);
+        jdbc.update("""
+                INSERT INTO retrieval_indexing_queue
+                    (project_id, source_repository_id, source_type, source_id, target_revision,
+                     generation_id, source_path, content_hash, queued_at, status)
+                VALUES (?, ?, 'ADR_DOCUMENT', ?, ?, ?, 'docs/decisions/ADR-330.md', ?, now(), 'DONE')
+                """, scope.projectId(), scope.repositoryId(), adrId, scope.revision(), scope.generationId(), hash);
+        insertAdrChunk(scope.projectId(), scope.repositoryId(), scope.generationId(), adrId, 0, SPACE,
+                direction1536(1f, 0f));
+        insertAdrChunk(scope.projectId(), scope.repositoryId(), UUID.randomUUID(), adrId, 0, SPACE,
+                direction1536(1f, 0f));
+
+        adrIndexingRunService.finalizeCoverage(scope.projectId(), scope.repositoryId(), scope.generationId());
+        assertThat(coverageStatus(scope)).isEqualTo("INCOMPLETE");
+
+        jdbc.update("""
+                UPDATE retrieval_adr_index_coverage SET status = 'IN_PROGRESS', last_error = NULL
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, scope.projectId(), scope.repositoryId());
+        insertAdrChunk(scope.projectId(), scope.repositoryId(), scope.generationId(), adrId, 1, SPACE,
+                direction1536(1f, 0.1f));
+
+        adrIndexingRunService.finalizeCoverage(scope.projectId(), scope.repositoryId(), scope.generationId());
+
+        assertThat(coverageStatus(scope)).isEqualTo("COMPLETE");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM retrieval_document_chunks
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, Integer.class, scope.projectId(), scope.repositoryId())).isEqualTo(2);
+        assertThat(jdbc.queryForObject("""
+                SELECT indexed_chunks FROM retrieval_adr_index_coverage
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, Integer.class, scope.projectId(), scope.repositoryId())).isEqualTo(2);
+    }
+
+    private String coverageStatus(AdrScope scope) {
+        return jdbc.queryForObject("""
+                SELECT status FROM retrieval_adr_index_coverage
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, String.class, scope.projectId(), scope.repositoryId());
+    }
+
+    @Test
+    void inventoryOverBudgetQueuesNothingAndMarksCoverageIncomplete() {
+        AdrScope scope = completeAdrScope("PENDING", CHUNKER);
+        jdbc.update("""
+                UPDATE retrieval_adr_index_coverage SET embedding_model = ?
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, adrIndexingRunService.configuredModel(), scope.projectId(), scope.repositoryId());
+        jdbc.update("""
+                INSERT INTO retrieval_indexing_queue
+                    (project_id, source_repository_id, source_type, source_id, target_revision,
+                     generation_id, status)
+                VALUES (?, ?, 'ADR_INVENTORY', ?, ?, ?, 'PROCESSING')
+                """, scope.projectId(), scope.repositoryId(), scope.repositoryId(), scope.revision(),
+                scope.generationId());
+        var inventoryJob = RetrievalIndexingQueueEntry.builder()
+                .id(jdbc.queryForObject("SELECT id FROM retrieval_indexing_queue WHERE generation_id = ?",
+                        UUID.class, scope.generationId()))
+                .projectId(scope.projectId()).sourceRepositoryId(scope.repositoryId())
+                .sourceType("ADR_INVENTORY").sourceId(scope.repositoryId())
+                .targetRevision(scope.revision()).generationId(scope.generationId())
+                .queuedAt(Instant.now()).status("PROCESSING").build();
+        String path = "docs/decisions/ADR-340.md";
+        UUID adrId = AdrRepositoryDocumentInventory.canonicalSourceId(scope.projectId(), scope.repositoryId(), path);
+        List<com.hopeful117.devlogai.retrieval.chunking.AdrChunk> tooMany = new java.util.ArrayList<>();
+        for (int ordinal = 0; ordinal < 33; ordinal++) {
+            tooMany.add(new com.hopeful117.devlogai.retrieval.chunking.AdrChunk(
+                    ordinal, ordinal, ordinal + 1, "b", "t" + ordinal, "%064d".formatted(ordinal)));
+        }
+        var inventory = new AdrRepositoryDocumentInventory.Inventory(
+                new AdrGitObjectReader.Commit(scope.repositoryId(), java.nio.file.Path.of("/tmp"), scope.revision()),
+                List.of(new AdrRepositoryDocumentInventory.AdrFile(path, "340", "b".repeat(64), adrId)),
+                "c".repeat(64), 1, Map.of(adrId, tooMany));
+
+        boolean accepted = adrIndexingRunService.acceptInventory(scope.projectId(), scope.repositoryId(),
+                scope.revision(), scope.generationId(), inventory, inventoryJob);
+
+        assertThat(accepted).isFalse();
+        assertThat(jdbc.queryForMap("""
+                SELECT status, last_error, expected_chunks FROM retrieval_adr_index_coverage
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, scope.projectId(), scope.repositoryId()))
+                .containsEntry("status", "INCOMPLETE")
+                .containsEntry("expected_chunks", 33)
+                .hasEntrySatisfying("last_error", error ->
+                        assertThat((String) error).startsWith("CHUNK_BUDGET_EXCEEDED"));
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM retrieval_indexing_queue
+                 WHERE generation_id = ? AND source_type = 'ADR_DOCUMENT'
+                """, Integer.class, scope.generationId())).isZero();
     }
 }

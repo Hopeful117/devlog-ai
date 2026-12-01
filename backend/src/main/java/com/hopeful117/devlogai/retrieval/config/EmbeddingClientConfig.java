@@ -8,12 +8,14 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaProperties;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceProperties;
+import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingBudgetProperties;
 
 @Configuration
 @EnableConfigurationProperties({
         EmbeddingClientProperties.class,
         EmbeddingQuotaProperties.class,
         VectorSpaceProperties.class,
+        AdrIndexingBudgetProperties.class,
         BackfillProperties.class,
         AdrIndexingTriggerProperties.class
 })

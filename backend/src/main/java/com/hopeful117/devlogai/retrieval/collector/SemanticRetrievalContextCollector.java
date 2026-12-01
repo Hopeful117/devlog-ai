@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
 import com.hopeful117.devlogai.repositorycontext.collector.EvidenceFactory;
 import com.hopeful117.devlogai.repositorycontext.collector.RepositoryContextCollector;
+import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
@@ -180,7 +181,8 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
                 || !"COMPLETE".equals(coverage.getStatus())
                 || !scope.resolvedRevision().equalsIgnoreCase(coverage.getTargetRevision())
                 || !model.equals(coverage.getEmbeddingModel())
-                || !vectorSpaceId.equals(coverage.getVectorSpaceId())) {
+                || !vectorSpaceId.equals(coverage.getVectorSpaceId())
+                || !AdrMarkdownChunker.VERSION.equals(coverage.getChunkerVersion())) {
             return List.of();
         }
 
@@ -206,7 +208,8 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         try {
             var hits = vectorQueryIsolation.query(() -> retrievalDocumentRepository.findAdrCandidates(
                             scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
-                            coverage.getGenerationId(), model, vectorSpaceId, toVectorLiteral(vector),
+                            coverage.getGenerationId(), model, vectorSpaceId, AdrMarkdownChunker.VERSION,
+                            toVectorLiteral(vector), RetrievalDocumentRepository.adrChunkPrefetch(maxResults),
                             maxResults, maxDistance));
             return hits.stream()
                     .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
