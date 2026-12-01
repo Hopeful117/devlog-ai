@@ -16,7 +16,7 @@ recorded in the canonical Story and implementation report.
 - Worktree: already modified before this Story:
   - `tools/devlog_mcp/runtime.py`
   - `tools/devlog_mcp/tests/test_runtime.py`
-  - untracked `docs/decisions/ADR-084.md`
+  - untracked `docs/decisions/ADR-085.md`
   - untracked Story 0246 and 0247 directories
 - Story formalization added:
   - `docs/stories/0264-bounded-query-understanding/story.md`

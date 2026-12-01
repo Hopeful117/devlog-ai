@@ -4,7 +4,7 @@
 
 **IMPLEMENTATION COMPLETE — PRODUCT OBSERVATION PENDING.**
 
-ADR-084 was accepted on 2026-11-29. The human explicitly authorized this
+ADR-085 was accepted on 2026-11-29. The human explicitly authorized this
 bounded implementation, including a Core-local deterministic documentary
 inventory/index and compatible internal Java contract changes. The targeted
 deployment and one-shot product observation are authorized by the separate
@@ -44,7 +44,7 @@ collection.
 - ADR-068 — Typed AI-Facing References and Grounding Namespace Isolation.
 - ADR-069 — Canonical Engineering Context Boundary.
 - ADR-080 — Hybrid Retrieval Architecture; no channel activation is authorized.
-- ADR-084 — Question-Driven Documentary Discovery.
+- ADR-085 — Question-Driven Documentary Discovery.
 - Story 0118 — Revision-Pinned Human-Authored Repository Documents in Story
   Context Analysis.
 - Story 0184 — Bounded Story Context Investigation and Targeted Retrieval;
@@ -304,7 +304,7 @@ question without changing trust, budget, or retrieval policy.
 
 ## Dependencies and Gates
 
-- ADR-084 is accepted.
+- ADR-085 is accepted.
 - Stories 0200–0206 are not implementation dependencies for this in-memory
   ADR-only index. Their gates and criteria are preserved; this Story neither
   uses nor activates their indexed channels.
@@ -316,7 +316,7 @@ question without changing trust, budget, or retrieval policy.
 
 ## Files Expected to Change
 
-- `docs/decisions/ADR-084.md`
+- `docs/decisions/ADR-085.md`
 - `docs/epics/agent-response-reliability/epic.md`
 - `docs/stories/0260-question-driven-bounded-adr-discovery/story.md`
 - Internal Java context request/service, adapter, collector, candidate

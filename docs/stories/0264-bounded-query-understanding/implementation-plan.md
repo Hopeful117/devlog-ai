@@ -455,7 +455,7 @@ reported separately. No validation is claimed by this plan.
    repaired. If implementation discovers a newer operational version than V98,
    stop and request a version decision rather than renumbering history.
 6. **Existing dirty worktree:** implementation must not include or overwrite
-   the pre-existing runtime, test, ADR-084, Story 0246 or Story 0247 changes.
+   the pre-existing runtime, test, ADR-085, Story 0246 or Story 0247 changes.
 
 ## Readiness Recommendation
 
