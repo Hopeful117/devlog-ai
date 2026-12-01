@@ -27,12 +27,14 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
     interface ExistingIndexState {
         String getContentHash();
         String getEmbeddingModel();
+        String getVectorSpaceId();
         boolean getHasEmbedding();
     }
 
     @Query(value = """
             SELECT content_hash AS contentHash,
                    embedding_model AS embeddingModel,
+                   vector_space_id AS vectorSpaceId,
                    (embedding IS NOT NULL) AS hasEmbedding
               FROM retrieval_documents
              WHERE project_id = :projectId
@@ -56,12 +58,13 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                 (id, project_id, source_repository_id, index_generation_id,
                  source_type, source_id, source_revision,
                  trust_tier, status, title, content, content_hash,
-                 embedding, embedding_model, indexed_at, metadata)
+                 embedding, embedding_model, vector_space_id, indexed_at, metadata)
             VALUES
                 (:id, :projectId, :sourceRepositoryId, :generationId,
                  :sourceType, :sourceId, :sourceRevision,
                  :trustTier, :status, :title, :content, :contentHash,
-                 CAST(:embedding AS vector), :embeddingModel, :indexedAt, CAST(:metadata AS jsonb))
+                 CAST(:embedding AS vector), :embeddingModel, :vectorSpaceId, :indexedAt,
+                 CAST(:metadata AS jsonb))
             ON CONFLICT (project_id, source_repository_id, source_type, source_id)
             DO UPDATE SET
                 source_revision = EXCLUDED.source_revision,
@@ -73,6 +76,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                 content_hash  = EXCLUDED.content_hash,
                 embedding     = EXCLUDED.embedding,
                 embedding_model = EXCLUDED.embedding_model,
+                vector_space_id = EXCLUDED.vector_space_id,
                 indexed_at    = EXCLUDED.indexed_at,
                 metadata      = EXCLUDED.metadata
             """, nativeQuery = true)
@@ -91,6 +95,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             @Param("contentHash") String contentHash,
             @Param("embedding") String embedding,
             @Param("embeddingModel") String embeddingModel,
+            @Param("vectorSpaceId") String vectorSpaceId,
             @Param("indexedAt") Instant indexedAt,
             @Param("metadata") String metadata
     );
@@ -113,6 +118,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                AND source_type = :sourceType
                AND source_id = :sourceId
                AND embedding IS NOT NULL
+               AND vector_space_id = :vectorSpaceId
             """, nativeQuery = true)
     int updateCompatibleDocumentWithoutEmbedding(
             @Param("projectId") UUID projectId,
@@ -127,6 +133,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             @Param("content") String content,
             @Param("contentHash") String contentHash,
             @Param("embeddingModel") String embeddingModel,
+            @Param("vectorSpaceId") String vectorSpaceId,
             @Param("indexedAt") Instant indexedAt,
             @Param("metadata") String metadata);
 
@@ -136,12 +143,14 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
               AND source_type <> 'ADR_DOCUMENT'
               AND status = 'CURRENT'
               AND embedding IS NOT NULL
+              AND vector_space_id = :vectorSpaceId
               AND (embedding <=> CAST(:queryEmbedding AS vector)) <= :maxDistance
             ORDER BY embedding <=> CAST(:queryEmbedding AS vector)
             LIMIT :limit
             """, nativeQuery = true)
     List<RetrievalDocument> findByProjectIdAndSimilarityNative(
             @Param("projectId") UUID projectId,
+            @Param("vectorSpaceId") String vectorSpaceId,
             @Param("queryEmbedding") String queryEmbedding,
             @Param("limit") int limit,
             @Param("maxDistance") double maxDistance);
@@ -163,6 +172,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                AND c.generation_id = d.index_generation_id
                AND c.target_revision = d.source_revision
                AND c.embedding_model = d.embedding_model
+               AND c.vector_space_id = d.vector_space_id
                AND c.status = 'COMPLETE'
               JOIN project_source_freshness f
                 ON f.project_id = c.project_id
@@ -178,6 +188,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                AND d.source_revision = :revision
                AND d.index_generation_id = :generationId
                AND d.embedding_model = :embeddingModel
+               AND d.vector_space_id = :vectorSpaceId
                AND d.status = 'CURRENT'
                AND d.embedding IS NOT NULL
                AND (d.embedding <=> CAST(:queryEmbedding AS vector)) <= :maxDistance
@@ -190,6 +201,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             @Param("revision") String revision,
             @Param("generationId") UUID generationId,
             @Param("embeddingModel") String embeddingModel,
+            @Param("vectorSpaceId") String vectorSpaceId,
             @Param("queryEmbedding") String queryEmbedding,
             @Param("limit") int limit,
             @Param("maxDistance") double maxDistance);
@@ -222,15 +234,19 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             @Param("projectId") UUID projectId,
             @Param("sourceRepositoryId") UUID sourceRepositoryId);
 
+    /**
+     * Story 0268 D4: the vector-space filter is applied in SQL before distance
+     * ordering and LIMIT, so incompatible vectors can never consume top-K slots.
+     */
     default List<RetrievalDocument> findByProjectIdAndSimilarity(
-            UUID projectId, float[] queryEmbedding, int limit, float maxDistance) {
+            UUID projectId, String vectorSpaceId, float[] queryEmbedding, int limit, float maxDistance) {
         StringBuilder sb = new StringBuilder("[");
         for (int i = 0; i < queryEmbedding.length; i++) {
             if (i > 0) sb.append(",");
             sb.append(queryEmbedding[i]);
         }
         sb.append("]");
-        return findByProjectIdAndSimilarityNative(projectId, sb.toString(), limit, maxDistance);
+        return findByProjectIdAndSimilarityNative(projectId, vectorSpaceId, sb.toString(), limit, maxDistance);
     }
 
     /**

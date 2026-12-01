@@ -30,7 +30,11 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "devlog.retrieval.embedding.space.provider=legacy",
+        "devlog.retrieval.embedding.space.resolved-model=text-embedding-3-small",
+        "devlog.retrieval.embedding.space.profile=default-v1"
+})
 @Testcontainers
 class RetrievalIndexingQueueProcessorTest {
 
@@ -148,9 +152,11 @@ class RetrievalIndexingQueueProcessorTest {
         jdbc.update("""
                 INSERT INTO retrieval_documents
                     (id, project_id, source_type, source_id, trust_tier, status,
-                     title, content, content_hash, embedding, embedding_model, indexed_at, metadata)
+                     title, content, content_hash, embedding, embedding_model, vector_space_id,
+                     indexed_at, metadata)
                 VALUES (gen_random_uuid(), ?, 'INSIGHT', ?, 'TRUSTED', 'CURRENT',
-                        'Title', 'Content', 'hash-stale', CAST(? AS vector), 'old-model', ?, '{}'::jsonb)
+                        'Title', 'Content', 'hash-stale', CAST(? AS vector), 'old-model',
+                        'vs1:legacy:old-model:1536:cosine:default-v1', ?, '{}'::jsonb)
                 """,
                 projectId, sourceId, zeroVector(1536), OffsetDateTime.now());
 

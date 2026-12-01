@@ -12,6 +12,8 @@ import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
+import com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation;
+import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,6 +36,8 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     private final RetrievalDocumentRepository retrievalDocumentRepository;
     private final EvidenceFactory evidenceFactory;
     private final RetrievalAdrIndexCoverageRepository adrCoverageRepository;
+    private final VectorSpaceIdentityResolver vectorSpaceResolver;
+    private final VectorQueryIsolation vectorQueryIsolation;
 
     @Value("${devlog.retrieval.semantic.enabled:false}")
     private boolean enabled;
@@ -53,21 +57,26 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
             EmbeddingClientProperties embeddingClientProperties,
             RetrievalDocumentRepository retrievalDocumentRepository,
             EvidenceFactory evidenceFactory,
-            RetrievalAdrIndexCoverageRepository adrCoverageRepository) {
+            RetrievalAdrIndexCoverageRepository adrCoverageRepository,
+            VectorSpaceIdentityResolver vectorSpaceResolver,
+            VectorQueryIsolation vectorQueryIsolation) {
         this.embeddingClient = embeddingClient;
         this.embeddingClientProperties = embeddingClientProperties;
         this.retrievalDocumentRepository = retrievalDocumentRepository;
         this.evidenceFactory = evidenceFactory;
         this.adrCoverageRepository = adrCoverageRepository;
+        this.vectorSpaceResolver = vectorSpaceResolver;
+        this.vectorQueryIsolation = vectorQueryIsolation;
     }
 
     public SemanticRetrievalContextCollector(
             EmbeddingClient embeddingClient,
             EmbeddingClientProperties embeddingClientProperties,
             RetrievalDocumentRepository retrievalDocumentRepository,
-            EvidenceFactory evidenceFactory) {
+            EvidenceFactory evidenceFactory,
+            VectorSpaceIdentityResolver vectorSpaceResolver) {
         this(embeddingClient, embeddingClientProperties, retrievalDocumentRepository,
-                evidenceFactory, null);
+                evidenceFactory, null, vectorSpaceResolver, VectorQueryIsolation.direct());
     }
 
     @Override
@@ -88,6 +97,11 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         }
 
         UUID projectId = request.analysisContext().project().id();
+        // Story 0268 D1: no Core-configured vector space, no vector comparison.
+        String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
+        if (vectorSpaceId == null) {
+            return List.of();
+        }
 
         float[] queryEmbedding;
         try {
@@ -95,6 +109,11 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
                     List.of(queryText), embeddingClientProperties.defaultModel(), EmbeddingRole.QUERY);
             if (response.isEmpty() || response.get().embeddings().isEmpty()) {
                 log.warn("[{}] embedding returned empty response for project {}", collectorId(), projectId);
+                return List.of();
+            }
+            if (!vectorSpaceResolver.compatible(response.get())) {
+                log.warn("[{}] query embedding vector space incompatible for project {}",
+                        collectorId(), projectId);
                 return List.of();
             }
             queryEmbedding = response.get().embeddings().get(0);
@@ -105,8 +124,9 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
 
         List<RetrievalDocument> candidates;
         try {
-            candidates = retrievalDocumentRepository.findByProjectIdAndSimilarity(
-                    projectId, queryEmbedding, maxResults, maxDistance);
+            final float[] vector = queryEmbedding;
+            candidates = vectorQueryIsolation.query(() -> retrievalDocumentRepository.findByProjectIdAndSimilarity(
+                    projectId, vectorSpaceId, vector, maxResults, maxDistance));
         } catch (Exception e) {
             log.warn("[{}] pgvector similarity query failed for project {}: {}", collectorId(), projectId, e.getMessage());
             return List.of();
@@ -154,10 +174,13 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         var coverage = adrCoverageRepository.findByProjectIdAndSourceRepositoryId(
                 scope.projectId(), scope.sourceId()).orElse(null);
         String model = embeddingClientProperties.defaultModel();
-        if (coverage == null
+        String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
+        if (vectorSpaceId == null
+                || coverage == null
                 || !"COMPLETE".equals(coverage.getStatus())
                 || !scope.resolvedRevision().equalsIgnoreCase(coverage.getTargetRevision())
-                || !model.equals(coverage.getEmbeddingModel())) {
+                || !model.equals(coverage.getEmbeddingModel())
+                || !vectorSpaceId.equals(coverage.getVectorSpaceId())) {
             return List.of();
         }
 
@@ -167,7 +190,8 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
             if (response.isEmpty() || response.get().embeddings().size() != 1
                     || response.get().dimensions() != 1536
                     || response.get().embeddings().getFirst().length != 1536
-                    || !model.equals(response.get().requestedModel())) {
+                    || !model.equals(response.get().requestedModel())
+                    || !vectorSpaceResolver.compatible(response.get())) {
                 log.warn("[{}] ADR query embedding unavailable or incompatible for project {}",
                         collectorId(), scope.projectId());
                 return List.of();
@@ -180,11 +204,11 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         }
 
         try {
-            return retrievalDocumentRepository.findAdrCandidates(
+            var hits = vectorQueryIsolation.query(() -> retrievalDocumentRepository.findAdrCandidates(
                             scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
-                            coverage.getGenerationId(), model, toVectorLiteral(vector),
-                            maxResults, maxDistance)
-                    .stream()
+                            coverage.getGenerationId(), model, vectorSpaceId, toVectorLiteral(vector),
+                            maxResults, maxDistance));
+            return hits.stream()
                     .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
                     .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance()))
                     .toList();

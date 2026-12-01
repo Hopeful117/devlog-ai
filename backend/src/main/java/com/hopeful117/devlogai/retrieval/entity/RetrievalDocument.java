@@ -61,6 +61,10 @@ public class RetrievalDocument {
     @Column(name = "embedding_model", length = 100)
     private String embeddingModel;
 
+    /** Core-derived vector-space key (Story 0268); NULL for unverified legacy vectors. */
+    @Column(name = "vector_space_id", length = 255)
+    private String vectorSpaceId;
+
     @Column(name = "indexed_at", nullable = false)
     private Instant indexedAt;
 

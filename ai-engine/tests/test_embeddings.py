@@ -40,6 +40,7 @@ async def test_embeddings_endpoint_returns_zero_vectors_with_mock_provider() -> 
         assert len(body["embeddings"]) == 2
         assert body["embeddings"][0] == [0.0] * 1536
         assert body["embeddings"][1] == [0.0] * 1536
+        assert body["vector_space_profile"] == "default-v1"
     finally:
         app.dependency_overrides.pop(get_embedding_service, None)
 

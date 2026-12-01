@@ -26,7 +26,10 @@ import static org.mockito.Mockito.*;
 @Testcontainers
 @TestPropertySource(properties = {
         "devlog.retrieval.backfill.enabled=true",
-        "devlog.retrieval.backfill.batch-size=50"
+        "devlog.retrieval.backfill.batch-size=50",
+        "devlog.retrieval.embedding.space.provider=legacy",
+        "devlog.retrieval.embedding.space.resolved-model=text-embedding-3-small",
+        "devlog.retrieval.embedding.space.profile=default-v1"
 })
 class RetrievalDocumentBackfillJobTest {
 

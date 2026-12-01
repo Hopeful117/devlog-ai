@@ -29,7 +29,11 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
-@SpringBootTest
+@SpringBootTest(properties = {
+        "devlog.retrieval.embedding.space.provider=legacy",
+        "devlog.retrieval.embedding.space.resolved-model=text-embedding-3-small",
+        "devlog.retrieval.embedding.space.profile=default-v1"
+})
 @Testcontainers
 class RetrievalDocumentIndexingServiceTest {
 
@@ -107,6 +111,64 @@ class RetrievalDocumentIndexingServiceTest {
         when(embeddingClient.embed(anyList(), anyString(), any())).thenReturn(Optional.empty());
 
         IndexingResult result = indexingService.index(doc(projectId, sourceId, "Some content"));
+
+        assertThat(result).isEqualTo(IndexingResult.EMBEDDING_FAILED);
+        assertThat(repository.findByProjectIdAndSourceTypeAndSourceId(projectId, "INSIGHT", sourceId)).isEmpty();
+    }
+
+    // --- Story 0268: vector-space identity ---
+
+    private static final String SPACE = "vs1:legacy:text-embedding-3-small:1536:cosine:default-v1";
+
+    @Test
+    void persistsCoreDerivedVectorSpaceKey() {
+        UUID projectId = insertProject();
+        UUID sourceId = UUID.randomUUID();
+        when(embeddingClient.embed(anyList(), anyString(), any()))
+                .thenReturn(Optional.of(new EmbeddingResponse(List.of(new float[1536]), "text-embedding-3-small", 1536)));
+
+        assertThat(indexingService.index(doc(projectId, sourceId, "Identity"))).isEqualTo(IndexingResult.INDEXED);
+
+        assertThat(jdbc.queryForObject("""
+                SELECT vector_space_id FROM retrieval_documents
+                 WHERE project_id = ? AND source_id = ?
+                """, String.class, projectId, sourceId)).isEqualTo(SPACE);
+    }
+
+    @Test
+    void reEmbedsUnchangedContentWhenStoredVectorSpaceDiffers() {
+        UUID projectId = insertProject();
+        UUID sourceId = UUID.randomUUID();
+        String content = "Unchanged content";
+        when(embeddingClient.embed(anyList(), anyString(), any()))
+                .thenReturn(Optional.of(new EmbeddingResponse(List.of(new float[1536]), "text-embedding-3-small", 1536)));
+        indexingService.index(doc(projectId, sourceId, content));
+        jdbc.update("""
+                UPDATE retrieval_documents
+                   SET vector_space_id = 'vs1:gemini:text-embedding-3-small:1536:cosine:default-v1'
+                 WHERE project_id = ? AND source_id = ?
+                """, projectId, sourceId);
+
+        IndexingResult result = indexingService.index(doc(projectId, sourceId, content));
+
+        assertThat(result).isEqualTo(IndexingResult.INDEXED);
+        verify(embeddingClient, times(2)).embed(anyList(), anyString(), any());
+        assertThat(jdbc.queryForObject("""
+                SELECT vector_space_id FROM retrieval_documents
+                 WHERE project_id = ? AND source_id = ?
+                """, String.class, projectId, sourceId)).isEqualTo(SPACE);
+    }
+
+    @Test
+    void doesNotPersistResponseFromIncompatibleVectorSpace() {
+        UUID projectId = insertProject();
+        UUID sourceId = UUID.randomUUID();
+        when(embeddingClient.embed(anyList(), anyString(), any()))
+                .thenReturn(Optional.of(new EmbeddingResponse(List.of(new float[1536]),
+                        "text-embedding-3-small", 1536, "gemini", "text-embedding-3-small",
+                        "text-embedding-3-small", null, "REQUEST_TARGET", "diagnostic", "default-v1")));
+
+        IndexingResult result = indexingService.index(doc(projectId, sourceId, "Mismatch"));
 
         assertThat(result).isEqualTo(IndexingResult.EMBEDDING_FAILED);
         assertThat(repository.findByProjectIdAndSourceTypeAndSourceId(projectId, "INSIGHT", sourceId)).isEmpty();

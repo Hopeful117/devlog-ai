@@ -7,11 +7,13 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaProperties;
+import com.hopeful117.devlogai.retrieval.space.VectorSpaceProperties;
 
 @Configuration
 @EnableConfigurationProperties({
         EmbeddingClientProperties.class,
         EmbeddingQuotaProperties.class,
+        VectorSpaceProperties.class,
         BackfillProperties.class,
         AdrIndexingTriggerProperties.class
 })

@@ -73,15 +73,21 @@ an embedding provider. No automatic provider fallback is permitted.
 
 1. [Story 0266 — Gemini Embedding Provider and Explicit Retrieval Role](../../stories/0266-gemini-embedding-provider-explicit-retrieval-role/story.md)
 2. [Story 0267 — Durable Embedding Quota Suspension](../../stories/0267-durable-embedding-quota-suspension/story.md)
-3. Story — Vector Space Identity and Retrieval Isolation.
+3. [Story 0268 — Vector Space Identity and Retrieval Isolation](../../stories/0268-vector-space-identity-retrieval-isolation/story.md)
+   (accepted 2026-12-01; semantic paths remain disabled).
 4. Story — Deterministic Document Chunking and Controlled ADR Indexing.
 5. Story — Controlled Free-Tier Activation and ADR Indexing.
 6. Story — Hybrid Retrieval Functional Evaluation.
 
-Stories 0266 and 0267 are materialized. Their implementation and current
-technical validation are recorded in their Story artifacts; both canonical
-Story statuses remain `IN_PROGRESS` pending human acceptance. Semantic indexing
-and retrieval remain disabled. The remaining titles are roadmap placeholders;
+Stories 0266 and 0267 are materialized and merged to `main` through PR #257
+(`86311ae4`). Their implementation and current technical validation are
+recorded in their Story artifacts. Neither has recorded human acceptance; the
+repository records both as `IN_PROGRESS`, while DevLog canonically records
+0266 as `COMPLETED` and 0267 as `IN_PROGRESS`, a divergence pending human
+reconciliation. Semantic indexing and retrieval remain disabled. Story 0268
+found that the project-wide semantic query was not isolated by model or vector
+space; it implements Core-owned vector-space identity and pre-ranking
+isolation (ADR-080 D13) and is accepted. The remaining titles are roadmap placeholders;
 their requirements, sequencing details and acceptance criteria are intentionally
 deferred until their dependencies and evidence are reviewed.
 

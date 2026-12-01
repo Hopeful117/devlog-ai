@@ -140,12 +140,74 @@ class RestEmbeddingClientTest {
     }
 
     private static String response(List<String> vectors, String model, int dimensions) {
+        return response(vectors, model, dimensions, "openai", "\"default-v1\"");
+    }
+
+    private static String response(List<String> vectors, String model, int dimensions,
+            String provider, String profileJson) {
         return """
                 {"embeddings":%s,"model":"%s","dimensions":%d,
-                 "configured_provider":"openai","requested_model":"%s","resolved_model":"%s",
+                 "configured_provider":"%s","requested_model":"%s","resolved_model":"%s",
                  "provider_declared_model":"%s","identity_provenance":"PROVIDER_RESPONSE",
-                 "vector_space_id":"openai:%s:%d:default-v1"}
-                """.formatted(vectors, model, dimensions, model, model, model, model, dimensions);
+                 "vector_space_id":"%s:%s:%d:default-v1","vector_space_profile":%s}
+                """.formatted(vectors, model, dimensions, provider, model, model, model,
+                provider, model, dimensions, profileJson);
+    }
+
+    private static HttpServer serve(String json) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/embeddings", exchange -> {
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        return server;
+    }
+
+    // --- Story 0268 ---
+
+    @Test
+    void missingVectorSpaceProfileIsAnInvalidProviderResponse() throws IOException {
+        EmbeddingQuotaScopeService quotaService = mock(EmbeddingQuotaScopeService.class);
+        HttpServer server = serve(response(List.of(vector("0.1")), "text-embedding-3-small", 1536,
+                "openai", "null"));
+        try {
+            Optional<EmbeddingResponse> result = buildClient(server.getAddress().getPort(),
+                    Duration.ofSeconds(5), quotaService).embed(List.of("text"), "text-embedding-3-small",
+                    com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole.QUERY);
+            assertTrue(result.isEmpty());
+            org.mockito.Mockito.verify(quotaService).recordProviderFailure(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq("INVALID_PROVIDER_RESPONSE"),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(),
+                    org.mockito.ArgumentMatchers.any());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** D6: the client never judges vector-space identity, so a mismatch is never a quota failure. */
+    @Test
+    void wellFormedResponseOfAnotherVectorSpaceIsAQuotaSuccess() throws IOException {
+        EmbeddingQuotaScopeService quotaService = mock(EmbeddingQuotaScopeService.class);
+        HttpServer server = serve(response(List.of(vector("0.1")), "text-embedding-3-small", 1536,
+                "gemini", "\"asymmetric-search-text-v1\""));
+        try {
+            Optional<EmbeddingResponse> result = buildClient(server.getAddress().getPort(),
+                    Duration.ofSeconds(5), quotaService).embed(List.of("text"), "text-embedding-3-small",
+                    com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole.QUERY);
+            assertTrue(result.isPresent());
+            assertEquals("asymmetric-search-text-v1", result.get().vectorSpaceProfile());
+            org.mockito.Mockito.verify(quotaService).recordSuccess(org.mockito.ArgumentMatchers.any());
+            org.mockito.Mockito.verify(quotaService, org.mockito.Mockito.never()).recordProviderFailure(
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.anyInt(),
+                    org.mockito.ArgumentMatchers.any());
+        } finally {
+            server.stop(0);
+        }
     }
 
     private RestEmbeddingClient buildClient(int port, Duration readTimeout) {

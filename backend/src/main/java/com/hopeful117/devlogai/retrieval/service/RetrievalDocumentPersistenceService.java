@@ -24,38 +24,39 @@ public class RetrievalDocumentPersistenceService {
     private final RetrievalAdrIndexCoverageRepository coverageRepository;
     private final RetrievalDocumentRepository documentRepository;
 
+    /**
+     * Persists an indexed document under the Core-derived vector-space key
+     * (Story 0268). {@code vector == null} refreshes metadata of a row that
+     * already holds a vector of the same space; it never re-attributes a
+     * vector of another or unknown space.
+     */
     @Transactional
-    public boolean persist(IndexableDocument document, String contentHash,
-            String model, float[] vector) {
-        return persist(document, contentHash, model, vector, Map.of());
-    }
-
-    @Transactional
-    public boolean persist(IndexableDocument document, String contentHash,
-            String model, float[] vector, Map<String, Object> embeddingIdentity) {
+    public boolean persist(IndexableDocument document, String contentHash, String model,
+            String vectorSpaceId, float[] vector, Map<String, Object> embeddingIdentity) {
+        java.util.Objects.requireNonNull(vectorSpaceId, "vectorSpaceId");
         Map<String, Object> metadata = new java.util.HashMap<>();
         if (document.metadata() != null) metadata.putAll(document.metadata());
         metadata.put("embeddingIdentity", embeddingIdentity == null ? Map.of() : embeddingIdentity);
         if ("ADR_DOCUMENT".equals(document.sourceType())) {
-            if (!isCurrentAdrGeneration(document, model)) return false;
+            if (!isCurrentAdrGeneration(document, model, vectorSpaceId)) return false;
         }
         if (vector == null) {
             return documentRepository.updateCompatibleDocumentWithoutEmbedding(
                     document.projectId(), document.sourceRepositoryId(), document.generationId(),
                     document.sourceType(), document.sourceId(), document.sourceRevision(),
                     document.trustTier(), document.status(), document.title(), document.content(),
-                    contentHash, model, Instant.now(), toJson(metadata)) == 1;
+                    contentHash, model, vectorSpaceId, Instant.now(), toJson(metadata)) == 1;
         }
         documentRepository.upsertWithEmbedding(
                 UUID.randomUUID(), document.projectId(), document.sourceRepositoryId(),
                 document.generationId(), document.sourceType(), document.sourceId(),
                 document.sourceRevision(), document.trustTier(), document.status(),
                 document.title(), document.content(), contentHash, floatArrayToString(vector),
-                model, Instant.now(), toJson(metadata));
+                model, vectorSpaceId, Instant.now(), toJson(metadata));
         return true;
     }
 
-    private boolean isCurrentAdrGeneration(IndexableDocument document, String model) {
+    private boolean isCurrentAdrGeneration(IndexableDocument document, String model, String vectorSpaceId) {
         String ingestedRevision = jdbc.query("""
                         SELECT ingested_revision
                           FROM project_source_freshness
@@ -73,6 +74,7 @@ public class RetrievalDocumentPersistenceService {
                 && document.generationId().equals(coverage.getGenerationId())
                 && document.sourceRevision().equalsIgnoreCase(coverage.getTargetRevision())
                 && model.equals(coverage.getEmbeddingModel())
+                && vectorSpaceId.equals(coverage.getVectorSpaceId())
                 && "IN_PROGRESS".equals(coverage.getStatus());
     }
 

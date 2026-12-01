@@ -50,6 +50,10 @@ public class AdrIndexingAdminService {
                         HttpStatus.CONFLICT, "Source has no authoritative ingested revision"));
         gitReader.resolve(source.getId(), revision, Duration.ofSeconds(5));
         UUID generationId = runService.schedule(projectId, source.getId(), revision, false);
+        if (generationId == null && !runService.vectorSpaceConfigured()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT, "Embedding vector space is not configured");
+        }
         if (generationId == null) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Source revision changed before ADR indexing could be scheduled");
