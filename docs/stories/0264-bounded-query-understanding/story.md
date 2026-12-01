@@ -2,7 +2,7 @@
 
 ## Status
 
-**IN PROGRESS — implementation authorized; functional acceptance pending**
+**IMPLEMENTED — functional acceptance pending**
 
 The human project owner approved the Repository Analysis, Implementation Plan,
 auxiliary persistence, additive migration V99, balanced fusion, and
@@ -261,3 +261,23 @@ continue to pass.
 
 Implementation is authorized by the human approval recorded above. Functional
 acceptance remains a separate human gate.
+
+## Operational Observation Record — 2026-12-01
+
+The single operational observation authorized through Story 0265 is complete.
+It does not establish functional acceptance for this Story:
+
+- Query Understanding execution `963d82af-5958-4356-a892-0d7fee83a2df`
+  ended in `FALLBACK` with `QUERY_UNDERSTANDING_PROVIDER_FAILURE` after
+  1.129 seconds. The recorded response was HTTP 400, `Invalid HTTP request
+  received.` No reformulation or concepts were accepted. The original-query
+  fallback completed the final analysis.
+- A provider attempt had started. Available evidence does not establish whether
+  an auxiliary remote generation occurred; do not infer that it did not.
+- The result did not demonstrate a qualitative retrieval improvement.
+- Query Understanding was disabled again after the observation. No embedding,
+  investigation action, ingestion, or checkpoint change was made.
+
+See the shared campaign record in [Story 0265](../0265-canonical-story-agent-execution-and-explicit-reanalysis/story.md)
+and the [Epic](../../epics/agent-response-reliability/epic.md) for the
+revision and operation-state anomalies. Functional acceptance remains pending.

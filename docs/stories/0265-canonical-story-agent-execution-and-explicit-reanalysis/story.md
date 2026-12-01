@@ -2,15 +2,15 @@
 
 ## Status
 
-**IMPLEMENTED — TECHNICAL ACCEPTANCE APPROVED; OPERATIONAL FUNCTIONAL ACCEPTANCE PENDING.**
+**IMPLEMENTED — TECHNICAL ACCEPTANCE APPROVED; ONE OPERATIONAL OBSERVATION COMPLETED; FUNCTIONAL ACCEPTANCE PENDING.**
 
 The human project owner approved the Repository Analysis, Implementation Plan,
 and P2 controlled-failure amendment on 2026-11-30. The implementation and
 targeted technical validation are complete. On 2026-12-01, the human project
 owner separately authorized technical finalization, corrective deployment, and
 exactly one bounded OAuth-backed functional observation. That observation is
-not functional acceptance; human review remains pending. No push, merge, or
-Epic closure is authorized.
+complete but does not constitute functional acceptance; human review remains
+pending. No push, merge, or Epic closure is authorized.
 
 ## Epic
 
@@ -270,31 +270,99 @@ Preserved constraints and deferred work:
   terminalized rather than transparently resumed; ambiguous remote outcomes
   require explicit confirmation. No embedding, indexing, ingestion, backfill,
   or checkpoint update was introduced by implementation validation.
-- The accidental DevLog operational-call incident previously reported by the
-  project owner remains outside this Story's implementation scope; this Story
-  does not reinterpret or expand its separate record. No operational DevLog
-  call is part of this finalization step.
-- Deployment and one real functional observation are the next authorized
-  phase, but have not yet been accepted. **Operational functional acceptance
-  remains pending** until deployment checks, the single observation, and human
-  review are complete.
+- The previously reported operational-call incident remains outside this
+  Story's implementation scope. The one separately authorized observation is
+  recorded below; it does not reinterpret or expand the incident record.
+- The authorized deployment and single observation are complete.
+  **Operational functional acceptance remains pending** because the result
+  used a different revision than requested and Query Understanding fell back.
 
 This technical status does not close Story 0264 or the Agent Response
 Reliability Epic.
 
+## Operational Observation and Residual Anomalies — 2026-12-01
+
+### Observation record
+
+- Project `f3d56247-aada-4a76-982b-e6802c0b309c`, source
+  `7819103b-37e7-4e15-95ec-fff9a12d21e4`; requested revision
+  `4e0391d71861193e6f6e5ba312b1e8070bdbe060`.
+- One operation: `d74c5701-1a95-4cbd-a95b-c5f8650d47b5`.
+- Query Understanding execution: `963d82af-5958-4356-a892-0d7fee83a2df`.
+- AiTask and snapshot: `506072f7-42f3-46b5-bafe-3de3f9abab66`.
+- Provider/model: `openai_chatgpt` / `gpt-5.6-luna`.
+- One HTTP submission returned `202`; the client polled using GET and retrieved
+  the result. No HTTP replay, second operation, or second AiTask was observed.
+- The AiTask completed. The persisted operation remains `SUBMITTED` with
+  `dispatch_state=ACCEPTED`; do not change this historical state as part of this
+  record.
+- Query Understanding entered `FALLBACK` with
+  `QUERY_UNDERSTANDING_PROVIDER_FAILURE`, HTTP 400,
+  `Invalid HTTP request received.`, after 1.129 seconds. No reformulation or
+  concepts were accepted. A provider attempt had started, but available
+  evidence does not prove whether an auxiliary remote generation occurred.
+- The final answer was `NOT_ESTABLISHED`, confidence `LOW`. The historical
+  analysis was also `NOT_ESTABLISHED`, confidence `LOW`; no qualitative
+  improvement was demonstrated.
+- The snapshot reports `STALE` / `PARTIALLY_FRESH`, 1,221 candidates, 60
+  selected, 1,161 discarded, 9,648 measured selection tokens, and a 12,000-token
+  context budget. Provider output usage and cost were not measured/exposed.
+- Query Understanding was disabled after the observation. No embedding,
+  investigation action, ingestion, checkpoint change, migration, or code
+  change was part of the observation campaign.
+
+### A — Revision resolution mismatch (**P0 recommended**)
+
+- Requested revision:
+  `4e0391d71861193e6f6e5ba312b1e8070bdbe060`.
+- Resolved and analyzed revision:
+  `d5a12ce57b6f4dfbb3b65d888dffc2f5c60d1cf8`.
+- `revisionSource=ANALYSIS_TARGET_REVISION`;
+  `revisionConsistency=MISMATCH`.
+- The source freshness/checkpoint still reports the requested revision. The
+  cause remains unknown. Do not assume a revision mentioned in natural-language
+  guidance was transmitted as a structured Core request parameter.
+
+### B — Operation terminal-state inconsistency (**P1 recommended**)
+
+- AiTask `506072f7-42f3-46b5-bafe-3de3f9abab66` is `COMPLETED`.
+- Operation `d74c5701-1a95-4cbd-a95b-c5f8650d47b5` remains `SUBMITTED`;
+  `dispatch_state=ACCEPTED`.
+- The cause remains unknown. Preserve the historical operation and task states;
+  no repair or replay is authorized by this record.
+
+### C — Query Understanding provider failure (**P1 recommended**)
+
+- Query Understanding execution `963d82af-5958-4356-a892-0d7fee83a2df` ended
+  `FALLBACK` with `QUERY_UNDERSTANDING_PROVIDER_FAILURE`.
+- Recorded failure: HTTP 400, `Invalid HTTP request received.`, after 1.129
+  seconds. No reformulation or concepts were accepted; the original-query
+  fallback completed the final analysis.
+- A provider attempt had started. Whether an auxiliary remote generation
+  occurred is unknown and must not be reported as zero without evidence.
+
+### Operational Compose note
+
+When recreating Backend from a worktree, explicitly load the canonical
+environment file:
+`--env-file /home/ludo/workspace/devlog-ai/.env`.
+Preserve the validated deployment overrides and never put secret values in
+Story documentation.
+
 ## Constraints
 
-- No real provider, operational AiTask, embedding, deployment, operational
-  migration, or checkpoint/corpus change during implementation validation.
-- No real provider, operational AiTask, embedding, deployment, operational
-  migration, or checkpoint/corpus change during design and implementation
-  validation. A code-reviewed additive schema migration may be proposed if the
-  approved persistence design demonstrates it is required.
+- Design and implementation validation did not use a real provider or
+  operational AiTask. The separately authorized single operational
+  observation is documented above and does not constitute acceptance.
+- No embedding, operational migration, or checkpoint/corpus change was made
+  during design/implementation validation or the observation. A code-reviewed
+  additive schema migration may be proposed when required by the approved
+  persistence design.
 - No widened context budgets, new framework, push, or closure of Story 0264 or
   the Epic.
 - Keep implementation scoped to the two demonstrated defects; do not broaden
   into general caching, benchmarking, AI orchestration, or AiTask redesign.
 - Do not begin the Gemini Embedding study.
-- Resume the Story 0264 real observation only after this Story is implemented
-  and accepted, using the original question, revision, budgets, canonical MCP
-  path, and explicit reanalysis capability.
+- The single authorized Story 0264/0265 observation is complete. This record
+  authorizes no further observation, retry, or correction; human review remains
+  pending.

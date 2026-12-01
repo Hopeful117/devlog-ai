@@ -2,12 +2,13 @@
 
 ## Status
 
-**TECHNICAL IMPLEMENTATION COMPLETE — functional acceptance pending.**
+**IMPLEMENTED — functional acceptance pending.**
 
 The human project owner approved the Repository Analysis, Implementation Plan,
 auxiliary persistence, additive migration V99, balanced fusion, and
-implementation/testing on 2026-11-30. No functional acceptance, deployment,
-push, merge, or shared-workspace integration is claimed.
+implementation/testing on 2026-11-30. One bounded operational observation was
+performed under the separate Story 0265 authorization on 2026-12-01. No
+functional acceptance, push, merge, or shared-workspace integration is claimed.
 
 ## Repository State
 
@@ -47,13 +48,40 @@ are not attributable to this Story.
 
 ## Limits and Outstanding Acceptance Evidence
 
-- No real provider, OAuth call, embedding, live AI task, migration against a
-  shared database, deployment, or runtime configuration change was performed.
+- One OAuth-backed operational AiTask completed under Story 0265. Query
+  Understanding entered `FALLBACK`; the available record does not establish
+  whether its failed auxiliary provider attempt reached a remote generator.
 - The three-question bounded materialization evidence for all fusion
-  acceptance assertions was not completed as a live/provider exercise; no
-  claim of qualitative retrieval improvement is made.
+  acceptance assertions was not completed. The single observation made no
+  qualitative retrieval improvement claim.
 - Full functional acceptance, deployment readiness, and Epic closure remain
   pending human review.
+
+## Operational Observation — 2026-12-01
+
+- Operation `d74c5701-1a95-4cbd-a95b-c5f8650d47b5`; Query Understanding
+  execution `963d82af-5958-4356-a892-0d7fee83a2df`; final AiTask/snapshot
+  `506072f7-42f3-46b5-bafe-3de3f9abab66`.
+- One logical operation and one final AiTask completed. One HTTP submission
+  returned `202`; polling and result reads followed. No HTTP submission replay
+  was observed.
+- Query Understanding returned HTTP 400, `Invalid HTTP request received.`, and
+  fell back to the original question. No reformulation or concepts were
+  accepted. The final analysis confidence was `LOW` and its objective summary
+  was `NOT_ESTABLISHED`.
+- The context report recorded 1,221 candidates, 60 selected, 1,161 discarded,
+  and 9,648 measured selection tokens against the 12,000-token budget.
+- The requested and ingested revision was `4e0391d71861193e6f6e5ba312b1e8070bdbe060`,
+  but the snapshot resolved `d5a12ce57b6f4dfbb3b65d888dffc2f5c60d1cf8`
+  with `revisionSource=ANALYSIS_TARGET_REVISION` and
+  `revisionConsistency=MISMATCH`. The cause is unknown.
+- Query Understanding was disabled after the observation. See Story 0265 for
+  all three residual anomalies and final runtime state.
+
+Operational Compose recreations from a worktree must explicitly load the
+canonical environment file with
+`--env-file /home/ludo/workspace/devlog-ai/.env`. No secret values belong in
+this report.
 
 ## Bounded Transport Deadline Correction
 

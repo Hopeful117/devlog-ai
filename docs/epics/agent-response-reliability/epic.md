@@ -128,6 +128,38 @@ Etat au 2026-11-25 : non atteint. Le run live Q1 28 est techniquement complet
 mais invalide comme mesure (voir
 [l'evaluation du run 28](../../evaluation/devlog-ai-q1-live-run28-assessment-v1.md)).
 
+## Campagne d'observation Stories 0264 / 0265 — 2026-12-01
+
+**Campagne terminée sans validation fonctionnelle. L'Epic reste ouverte.**
+
+La campagne a effectué une seule opération métier (`d74c5701-1a95-4cbd-a95b-c5f8650d47b5`),
+une seule AiTask finale (`506072f7-42f3-46b5-bafe-3de3f9abab66`), sans replay
+HTTP observé. L'AiTask est `COMPLETED`; la Query Understanding
+`963d82af-5958-4356-a892-0d7fee83a2df` est `FALLBACK`. La réponse est
+`NOT_ESTABLISHED`, confiance `LOW`; aucune amélioration qualitative n'a été
+démontrée.
+
+Trois anomalies restent à investiguer dans leurs Stories, sans réparation ni
+modification d'état historique dans cette campagne :
+
+| Réf. | Anomalie | Priorité recommandée | Limite constatée |
+|---|---|---:|---|
+| A | Révision demandée `4e0391d71861193e6f6e5ba312b1e8070bdbe060`, mais révision analysée `d5a12ce57b6f4dfbb3b65d888dffc2f5c60d1cf8`; `ANALYSIS_TARGET_REVISION`, `MISMATCH`. | P0 | Cause inconnue; une révision mentionnée en guidance ne prouve pas qu'elle a été transmise au Core comme paramètre structuré. |
+| B | AiTask `COMPLETED`, mais operation `SUBMITTED`, `dispatch_state=ACCEPTED`. | P1 | Cause inconnue; état historique conservé. |
+| C | Query Understanding `QUERY_UNDERSTANDING_PROVIDER_FAILURE`, HTTP 400 `Invalid HTTP request received.`, après 1,129 s. | P1 | Aucun concept/reformulation accepté; fallback original. Une tentative provider a commencé, mais la génération distante auxiliaire n'est pas déterminable. |
+
+Story 0264 est implémentée, mais sa validation fonctionnelle reste en attente.
+Story 0265 est implémentée avec validation fonctionnelle partielle et anomalies
+résiduelles; aucune acceptation humaine n'est revendiquée. Les détails et IDs
+complets figurent dans les [rapports Story 0264](../../stories/0264-bounded-query-understanding/implementation-report.md)
+et [Story 0265](../../stories/0265-canonical-story-agent-execution-and-explicit-reanalysis/story.md).
+
+Pour les recréations Docker Compose depuis un worktree, charger explicitement
+`--env-file /home/ludo/workspace/devlog-ai/.env`. Ne jamais documenter les
+valeurs de secrets. Query Understanding a été désactivé après l'observation;
+aucune ingestion, embedding, migration ou modification de checkpoint n'a eu
+lieu.
+
 ## Gouvernance
 
 La materialisation de cette epic ne vaut pas autorisation d'implementation.
