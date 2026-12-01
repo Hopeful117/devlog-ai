@@ -53,11 +53,13 @@ final class TaskSnapshotEvidenceResolver {
             validateReferenceIdentity(task, evidenceReference, evidence);
             String content = contentText(evidence);
             String status = contentValue(evidence, "status");
-            if (content == null || !"COMPLETE".equals(status)) {
-                throw failure("Evidence content is not resolvable for " + reference);
+            String resolvedContent;
+            if (content != null && "COMPLETE".equals(status)) {
+                validateRevision(reference, contentMap(evidence));
+                resolvedContent = resolveLocator(content, assertion.locator());
+            } else {
+                resolvedContent = resolveInvestigationRange(task, reference, evidence, assertion.locator());
             }
-            validateRevision(reference, contentMap(evidence));
-            String resolvedContent = resolveLocator(content, assertion.locator());
             String digest = sha256(resolvedContent);
             if (!seenDigests.add(digest)) {
                 throw failure("Duplicate resolved evidence content digest: " + digest);
@@ -73,6 +75,75 @@ final class TaskSnapshotEvidenceResolver {
         }
         return new CausalAssessment(assessment.question(), assessment.classification(), resolved,
                 assessment.explanation());
+    }
+
+    @SuppressWarnings("unchecked")
+    private String resolveInvestigationRange(AiTask task, String reference,
+                                             Map<String, Object> snapshotEvidence,
+                                             EvidenceLocator locator) {
+        if (locator.kind() != EvidenceLocator.LocatorKind.LINE_RANGE) {
+            throw failure("Evidence content is not resolvable for " + reference);
+        }
+        if (task.getInvestigationState() == null
+                || !(task.getInvestigationState().get("actions") instanceof List<?> actions)) {
+            throw failure("No persisted successful investigation range resolves " + reference);
+        }
+        for (Object rawAction : actions) {
+            if (!(rawAction instanceof Map<?, ?> action)
+                    || !"READ_EVIDENCE_RANGE".equals(action.get("kind"))
+                    || !"RESULTS".equals(action.get("outcome"))
+                    || !Objects.equals(action.get("projectSlug"), contextSnapshotProject(task))
+                    || !Objects.equals(action.get("revision"), contextSnapshotRevision(task))
+                    || !(action.get("result") instanceof Map<?, ?> result)
+                    || !"RESULTS".equals(result.get("outcome"))
+                    || !Objects.equals(action.get("projectSlug"), result.get("projectSlug"))
+                    || !Objects.equals(action.get("revision"), result.get("revision"))
+                    || !Objects.equals(action.get("actionId"), result.get("actionId"))
+                    || !(result.get("evidence") instanceof List<?> evidenceItems)) continue;
+            for (Object rawEvidence : evidenceItems) {
+                if (!(rawEvidence instanceof Map<?, ?> dynamic)
+                        || !(dynamic.get("kind") instanceof String kind)
+                        || !Set.of("SOURCE_FILE", "TEST_FILE", "ENGINEERING_STORY").contains(kind)
+                        || !Objects.equals(kind, snapshotEvidence.get("kind"))
+                        || !Objects.equals(dynamic.get("reference"), reference)
+                        || !Boolean.TRUE.equals(dynamic.get("citable"))
+                        || !Objects.equals(dynamic.get("path"), provenancePath(snapshotEvidence))
+                        || !Objects.equals(dynamic.get("sourceType"), provenanceValue(snapshotEvidence, "sourceType"))
+                        || !Objects.equals(dynamic.get("identifier"), provenanceValue(snapshotEvidence, "identifier"))
+                        || !Objects.equals(dynamic.get("revision"), contextSnapshotRevision(task))
+                        || !(dynamic.get("startLine") instanceof Number start)
+                        || !(dynamic.get("endLine") instanceof Number end)
+                        || locator.startLine() < start.intValue()
+                        || locator.endLine() > end.intValue()
+                        || !(dynamic.get("content") instanceof String text)) continue;
+                List<String> lines = Arrays.asList(text.split("\\R", -1));
+                int from = locator.startLine() - start.intValue();
+                int to = locator.endLine() - start.intValue() + 1;
+                if (from < 0 || to > lines.size()
+                        || lines.size() != end.intValue() - start.intValue() + 1) continue;
+                return String.join("\n", lines.subList(from, to));
+            }
+        }
+        throw failure("No persisted successful investigation range resolves " + reference);
+    }
+
+    private Object provenancePath(Map<String, Object> evidence) {
+        Object raw = evidence.get("provenance");
+        return raw instanceof Map<?, ?> provenance ? provenance.get("originatingFile") : null;
+    }
+
+    private Object provenanceValue(Map<String, Object> evidence, String key) {
+        Object raw = evidence.get("provenance");
+        return raw instanceof Map<?, ?> provenance ? provenance.get(key) : null;
+    }
+
+    private Object contextSnapshotRevision(AiTask task) {
+        Object raw = task.getContextSnapshot() == null ? null : task.getContextSnapshot().get("scope");
+        if (raw instanceof Map<?, ?> scope && scope.get("revision") != null) return scope.get("revision");
+        Object freshness = task.getSelectedKnowledgeSnapshot() == null
+                ? null : task.getSelectedKnowledgeSnapshot().get("freshness");
+        return freshness instanceof Map<?, ?> f && f.get("sourceRevision") instanceof Map<?, ?> source
+                ? source.get("revision") : null;
     }
 
     /**

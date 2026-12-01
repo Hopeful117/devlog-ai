@@ -6,7 +6,10 @@ import logging
 from openai import AsyncOpenAI, APITimeoutError, APIStatusError
 from pydantic import BaseModel
 
-from app.providers.base import Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens
+from app.providers.base import (
+    Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens,
+    record_provider_network_attempt, reserve_provider_attempt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +44,7 @@ class OpenAiLlmProvider:
         last_exception: Exception | None = None
         for attempt in range(1 + self._max_retries):
             try:
-                return (await self._call_api(request, response_model)).output
+                return (await self._call_api(request, response_model, retry=attempt > 0)).output
             except (APITimeoutError, APIStatusError) as exc:
                 last_exception = exc
                 if not self._is_retryable(exc) or attempt >= self._max_retries:
@@ -61,8 +64,11 @@ class OpenAiLlmProvider:
         self,
         request: Prompt,
         response_model: type[StructuredOutput],
+        *,
+        retry: bool = False,
     ) -> ProviderGenerationResult:
         started_at = datetime.now(timezone.utc)
+        remaining = reserve_provider_attempt(request, retry=retry)
         effective_tokens = effective_output_tokens(request, self._max_output_tokens)
         logger.info(
             "Sending OpenAI provider request",
@@ -75,7 +81,11 @@ class OpenAiLlmProvider:
                 "effectiveOutputTokens": effective_tokens,
             },
         )
-        response = await self._client.responses.parse(
+        client = self._client
+        if remaining is not None:
+            client = client.with_options(timeout=remaining)
+        record_provider_network_attempt(request)
+        response = await client.responses.parse(
             model=self._model,
             input=[
                 {"role": "system", "content": request.system_message},
@@ -108,7 +118,7 @@ class OpenAiLlmProvider:
         last_exception: Exception | None = None
         for attempt in range(1 + self._max_retries):
             try:
-                return await self._call_api(request, response_model)
+                return await self._call_api(request, response_model, retry=attempt > 0)
             except (APITimeoutError, APIStatusError) as exc:
                 last_exception = exc
                 if not self._is_retryable(exc) or attempt >= self._max_retries:

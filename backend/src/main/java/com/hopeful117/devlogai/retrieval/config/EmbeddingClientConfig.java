@@ -8,7 +8,11 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 @Configuration
-@EnableConfigurationProperties({EmbeddingClientProperties.class, BackfillProperties.class})
+@EnableConfigurationProperties({
+        EmbeddingClientProperties.class,
+        BackfillProperties.class,
+        AdrIndexingTriggerProperties.class
+})
 public class EmbeddingClientConfig {
 
     @Bean("embeddingRestClient")

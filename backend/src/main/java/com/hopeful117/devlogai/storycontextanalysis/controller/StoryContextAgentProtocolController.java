@@ -14,6 +14,8 @@ import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
 import com.hopeful117.devlogai.authorization.UnauthenticatedPrincipalException;
 import com.hopeful117.devlogai.storycontextanalysis.usecase.AnalyzeStoryContextUseCase;
 import com.hopeful117.devlogai.storycontextanalysis.usecase.StoryAgentFollowUpService;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentRequest;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentService;
 import com.hopeful117.devlogai.storycontextanalysis.usecase.StoryContextInvestigationActionService;
 import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationActionRequest;
 import jakarta.validation.Valid;
@@ -40,6 +42,8 @@ import java.util.LinkedHashMap;
 @RequestMapping("/api/v1/story-context-agent")
 @Slf4j
 public class StoryContextAgentProtocolController {
+    @Autowired
+    private DevLogStoryAgentService canonicalStoryAgentService;
     private final AnalyzeStoryContextUseCase analyzeStoryContextUseCase;
     private final StoryContextAgentCallbackFacade callbackFacade;
     private final AiTaskService aiTaskService;
@@ -159,11 +163,28 @@ public class StoryContextAgentProtocolController {
             var principal = principalResolver.resolve(servletRequest)
                     .orElseThrow(UnauthenticatedPrincipalException::new);
             List<String> files = request.files() == null ? List.of() : request.files();
+            if (canonicalStoryAgentService != null) {
+                String question = request.guidance() != null
+                        && request.guidance().get("focus") instanceof String focus
+                        && !focus.isBlank() ? focus : request.intent();
+                var execution = canonicalStoryAgentService.execute(
+                        new DevLogStoryAgentRequest(
+                                projectSlug, storyId, request.intent(), question, files,
+                                request.guidance(), idempotencyKey, request.revision(),
+                                request.confirmedAmbiguousOperationId()),
+                        principal);
+                if (execution.aiTaskId() == null) {
+                    return ResponseEntity.accepted().body(SubmitResponse.fromOperation(execution));
+                }
+                AiTaskResponse task = aiTaskService.getById(execution.aiTaskId());
+                return ResponseEntity.accepted().body(SubmitResponse.from(task, task.contextSnapshot(),
+                        execution.diagnostics()));
+            }
             UUID aiTaskId = analyzeStoryContextUseCase.execute(
                     projectSlug, storyId, request.intent(), files, request.guidance(), idempotencyKey,
                     principal, "chatgpt", request.revision());
             AiTaskResponse task = aiTaskService.getById(aiTaskId);
-            return ResponseEntity.accepted().body(SubmitResponse.from(task, task.contextSnapshot()));
+            return ResponseEntity.accepted().body(SubmitResponse.from(task, task.contextSnapshot(), Map.of()));
         });
     }
 
@@ -267,6 +288,20 @@ public class StoryContextAgentProtocolController {
         });
     }
 
+    @GetMapping("/tasks/{aiTaskId}/investigation-trace")
+    public ResponseEntity<Map<String, Object>> investigationTrace(
+            @PathVariable UUID aiTaskId, HttpServletRequest servletRequest) {
+        return metrics.time("investigation_trace", () -> {
+            metrics.request("investigation_trace");
+            if (snapshotReader == null || principalResolver == null) {
+                throw new UnauthenticatedPrincipalException();
+            }
+            var principal = principalResolver.resolve(servletRequest)
+                    .orElseThrow(UnauthenticatedPrincipalException::new);
+            return ResponseEntity.ok(snapshotReader.readInvestigationTrace(principal, aiTaskId));
+        });
+    }
+
     @GetMapping("/tasks/{aiTaskId}/result")
     public ResponseEntity<com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResponse> result(
             @PathVariable UUID aiTaskId, HttpServletRequest servletRequest) {
@@ -303,9 +338,12 @@ public class StoryContextAgentProtocolController {
 
     /** Story 0242: {@code revision} optionally pins the execution to an exact source commit. */
     public record SubmitRequest(@NotBlank String intent, List<String> files, Map<String, Object> guidance,
-                                String revision) {
+                                String revision, UUID confirmedAmbiguousOperationId) {
         public SubmitRequest(String intent, List<String> files, Map<String, Object> guidance) {
-            this(intent, files, guidance, null);
+            this(intent, files, guidance, null, null);
+        }
+        public SubmitRequest(String intent, List<String> files, Map<String, Object> guidance, String revision) {
+            this(intent, files, guidance, revision, null);
         }
     }
 
@@ -413,14 +451,33 @@ public class StoryContextAgentProtocolController {
     public record SubmitResponse(String protocolVersion, String projectionVersion, UUID aiTaskId, UUID snapshotId,
                                  String contextDigest, String projectionDigest, String selectionDigest,
                                  Map<String, Object> scope, Map<String, Object> freshness,
-                                 Map<String, Object> accounting, String status) {
-        static SubmitResponse from(AiTaskResponse task, Map<String, Object> snapshot) {
+                                 Map<String, Object> accounting, String status,
+                                 UUID operationId, String operationStatus,
+                                 boolean confirmationRequired, Map<String, Object> diagnostics) {
+        static SubmitResponse from(AiTaskResponse task, Map<String, Object> snapshot,
+                                   Map<String, Object> diagnostics) {
             return new SubmitResponse(
                     (String) snapshot.get("protocolVersion"),
                     (String) snapshot.get("projectionVersion"),
                     task.id(), task.id(), task.contextDigest(), task.projectionDigest(), task.selectionDigest(),
-                    map(snapshot.get("scope")), map(snapshot.get("freshness")), map(snapshot.get("accounting")),
-                    task.status().name());
+                     map(snapshot.get("scope")), map(snapshot.get("freshness")), map(snapshot.get("accounting")),
+                     task.status().name(), uuid(diagnostics.get("operationId")),
+                     (String) diagnostics.get("operationStatus"),
+                     Boolean.TRUE.equals(diagnostics.get("confirmationRequired")), diagnostics);
+        }
+
+        static SubmitResponse fromOperation(
+                com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentExecution execution) {
+            return new SubmitResponse("story-context-agent-protocol/v2", null, null, null,
+                    null, null, null, Map.of(), Map.of(), Map.of(), execution.status().name(),
+                    uuid(execution.diagnostics().get("operationId")),
+                    (String) execution.diagnostics().get("operationStatus"),
+                    Boolean.TRUE.equals(execution.diagnostics().get("confirmationRequired")),
+                    execution.diagnostics());
+        }
+
+        private static UUID uuid(Object value) {
+            return value instanceof String text ? UUID.fromString(text) : null;
         }
 
         @SuppressWarnings("unchecked")

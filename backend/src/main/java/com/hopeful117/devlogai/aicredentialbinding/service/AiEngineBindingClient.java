@@ -9,6 +9,8 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
 
@@ -34,12 +36,18 @@ public class AiEngineBindingClient {
     }
 
     public void register(AiCredentialBinding binding) {
+        register(binding, null);
+    }
+
+    public void register(AiCredentialBinding binding, Instant deadlineAt) {
         if (serviceSecret == null || serviceSecret.isBlank()) {
             throw new IllegalStateException("AI Engine service authentication is not configured");
         }
         Map<String, Object> payload = Map.of(
                 "bindingId", binding.getId(),
-                "taskId", binding.getAiTask().getId(),
+                "taskId", binding.getAiTask() != null
+                        ? binding.getAiTask().getId()
+                        : binding.getQueryUnderstandingExecution().getId(),
                 "provider", binding.getProvider(),
                 "credentialHandle", binding.getCredentialHandle(),
                 "expiresAt", binding.getExpiresAt().toString());
@@ -50,7 +58,11 @@ public class AiEngineBindingClient {
         Map<String, String> headers = new AiEngineBindingRequestSigner(serviceSecret)
                 .sign("POST", REGISTER_PATH, body, timestamp, nonce, requestId);
 
-        restClient.post()
+        RestClient requestClient = deadlineAt == null
+                ? restClient
+                : com.hopeful117.devlogai.ai.engine.client.DeadlineBoundRestClient.withTimeout(
+                        restClient, Duration.between(clock.instant(), deadlineAt));
+        requestClient.post()
                 .uri(REGISTER_PATH)
                 .contentType(MediaType.APPLICATION_JSON)
                 .headers(httpHeaders -> headers.forEach(httpHeaders::set))

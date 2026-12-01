@@ -324,6 +324,20 @@ class RepositoryStructureCollectorTest {
     }
 
     @Test
+    void prioritizesFilesMatchingQuestionFocusAndCamelCaseIdentifiers() {
+        configureSourceAndScan(List.of(
+                new RepositoryFile("backend/src/main/java/com/app/AlphaService.java", 100, null),
+                new RepositoryFile("backend/src/main/java/com/app/AuthorizationPersistenceService.java", 100, null)));
+
+        List<RepositoryEvidence> files = fileEvidence(collector.collect(createRequest(
+                new UserGuidance("How does authorization persist analysis results?", null,
+                        null, null, null, List.of()))));
+
+        assertEquals("backend/src/main/java/com/app/AuthorizationPersistenceService.java",
+                files.getFirst().provenance().originatingFile());
+    }
+
+    @Test
     void includesExplicitlyRequestedFilesEvenWhenTheyAreNotClassified() {
         Source source = Source.builder().id(sourceId).type(SourceType.GIT_REPOSITORY).active(true).build();
         when(sourceRepository.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId))

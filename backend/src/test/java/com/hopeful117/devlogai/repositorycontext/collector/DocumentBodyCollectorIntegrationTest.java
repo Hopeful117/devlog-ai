@@ -10,6 +10,7 @@ import com.hopeful117.devlogai.intent.model.IntentDefinition;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.projectcontext.ProjectContextSnapshot.EngineeringStorySnapshot;
 import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
+import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
@@ -72,7 +73,8 @@ class DocumentBodyCollectorIntegrationTest {
         collector = new DocumentBodyCollector(
                 contentReader, sourceRepository, workspaceManager, storyRepository,
                 referenceExtractor, new AdrStatusParser(), budgetPolicy,
-                new DocumentPriorityComparator(), new EvidenceFactory(), eventPublisher);
+                new DocumentPriorityComparator(), new EvidenceFactory(), eventPublisher,
+                new AdrDocumentDiscoveryIndex(contentReader));
         lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(4000);
         lenient().when(budgetPolicy.maxSelectedDocuments()).thenReturn(5);
         lenient().when(budgetPolicy.maxTotalCharacters()).thenReturn(12000);

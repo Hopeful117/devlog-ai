@@ -355,6 +355,7 @@ class ProviderRequest:
     input_payload: dict[str, Any]
     tool_schema: dict[str, Any] | None
     max_output_tokens: int
+    timeout_seconds: float | None = None
     on_transport_attempt: Callable[[], None] | None = None
     on_provider_response: Callable[[dict[str, Any], dict[str, Any]], None] | None = None
 

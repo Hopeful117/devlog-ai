@@ -15,11 +15,10 @@ public record DevLogStoryAgentExecution(
         Map<String, Object> diagnostics) {
     public DevLogStoryAgentExecution {
         Objects.requireNonNull(status, "status");
-        Objects.requireNonNull(aiTaskId, "aiTaskId");
-        Objects.requireNonNull(snapshotId, "snapshotId");
         Objects.requireNonNull(result, "result");
         Objects.requireNonNull(diagnostics, "diagnostics");
-        if (!aiTaskId.equals(snapshotId)) {
+        if ((aiTaskId == null) != (snapshotId == null)
+                || aiTaskId != null && !aiTaskId.equals(snapshotId)) {
             throw new IllegalArgumentException("snapshotId must equal aiTaskId");
         }
         result = Map.copyOf(result);

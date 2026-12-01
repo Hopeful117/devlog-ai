@@ -786,6 +786,14 @@ def test_core_live_adapter_rereads_completed_task_after_mcp_poll_ceiling() -> No
             self.calls.append(name)
             if name == "story_context_agent_get_snapshot_authenticated":
                 return {"id": "task-9", "status": "COMPLETED"}
+            if name == "story_context_agent_get_investigation_trace_authenticated":
+                return {
+                    "contractVersion": "core-investigation-trace/v1",
+                    "aiTaskId": "task-9",
+                    "traceStatus": "COMPLETE",
+                    "coreActions": [],
+                    "protocolEvents": [],
+                }
             if self.calls.count("devlog_story_agent") == 1:
                 return {"status": "TIMED_OUT", "aiTaskId": "task-9", "diagnostics": {
                     "code": "POLL_TIMEOUT", "aiTaskId": "task-9", "deadlineAt": deadline,
@@ -801,7 +809,13 @@ def test_core_live_adapter_rereads_completed_task_after_mcp_poll_ceiling() -> No
 
     assert result["executionStatus"] == "COMPLETED"
     assert result["integrationStatus"] == "LIVE_CORE_CALLBACK_COMPLETED"
-    assert mcp.calls == ["devlog_story_agent", "story_context_agent_get_snapshot_authenticated", "devlog_story_agent"]
+    assert result["investigationTrace"]["traceStatus"] == "COMPLETE"
+    assert mcp.calls == [
+        "devlog_story_agent",
+        "story_context_agent_get_snapshot_authenticated",
+        "devlog_story_agent",
+        "story_context_agent_get_investigation_trace_authenticated",
+    ]
 
 
 def test_core_live_adapter_reports_core_failure_after_poll_ceiling_without_resubmitting() -> None:

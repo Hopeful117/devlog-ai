@@ -10,6 +10,7 @@ from app.api.chatgpt_auth import router as chatgpt_auth_router
 from app.api.api_key_enrollment import router as api_key_enrollment_router
 from app.api.configuration_test import router as configuration_test_router
 from app.api.evaluation_provider import router as evaluation_provider_router
+from app.api.query_understanding import router as query_understanding_router
 from app.core.logging import RequestLoggingMiddleware, configure_logging
 
 
@@ -41,6 +42,7 @@ def create_app() -> FastAPI:
     application.include_router(api_key_enrollment_router, prefix="/api/v1")
     application.include_router(configuration_test_router, prefix="/api/v1")
     application.include_router(evaluation_provider_router, prefix="/api/v1")
+    application.include_router(query_understanding_router, prefix="/api/v1")
     return application
 
 

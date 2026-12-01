@@ -2,7 +2,15 @@ package com.hopeful117.devlogai.repositorycontext.enrichment;
 
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
+import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceSymbols;
+import com.hopeful117.devlogai.repositorycontext.ContextProfile;
+import com.hopeful117.devlogai.repositorycontext.ContextRequest;
+import com.hopeful117.devlogai.repositorycontext.intelligence.ContextPlan;
+import com.hopeful117.devlogai.repositorycontext.intelligence.ContextProfileDefinition;
+import com.hopeful117.devlogai.repositorycontext.intelligence.EvidencePrecisionPolicy;
 import com.hopeful117.devlogai.repositorycontext.intelligence.EvidenceScore;
+import com.hopeful117.devlogai.intent.model.IntentDefinition;
+import com.hopeful117.devlogai.intent.model.UserGuidance;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -10,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SelectedContentAllocationPolicyTest {
     private final SelectedContentAllocationPolicy policy =
@@ -69,6 +78,98 @@ class SelectedContentAllocationPolicyTest {
         assertEquals(1, result.getFirst().rank());
     }
 
+    @Test
+    void questionCoverageSelectsComplementaryFilesAheadOfLexicalDistractors() {
+        RepositoryEvidence uriFactoryTest = evidence(
+                "file:backend/src/test/java/EngineeringStoryContext/DevlogResourceUriFactoryTest.java",
+                "TEST_FILE", "EngineeringStoryContext DevlogResourceUriFactoryTest",
+                90, 90, 90);
+        RepositoryEvidence legacyContextTest = evidence(
+                "file:backend/src/test/java/EngineeringStoryContext/EngineeringStoryContextControllerWebMvcTest.java",
+                "TEST_FILE", "EngineeringStoryContextControllerWebMvcTest", 90, 90, 90);
+        RepositoryEvidence orchestration = evidence(
+                "file:backend/src/main/java/StoryContextInvestigationActionService.java",
+                "SOURCE_FILE", "StoryContextInvestigationActionService orchestration",
+                65, 55, 50);
+        RepositoryEvidence entryPoint = evidence(
+                "file:backend/src/main/java/StoryContextInvestigationActionController.java",
+                "SOURCE_FILE", "StoryContextInvestigationActionController endpoint",
+                62, 50, 45);
+        RepositoryEvidence contract = evidence(
+                "file:backend/src/main/java/InvestigationActionRequest.java",
+                "SOURCE_FILE", "InvestigationActionRequest request", 60, 48, 40);
+        RepositoryEvidence integrationTest = evidence(
+                "file:backend/src/test/java/InvestigationActionFlowIntegrationTest.java",
+                "TEST_FILE", "InvestigationActionFlowIntegrationTest integration",
+                58, 45, 35);
+
+        List<SelectedContentAllocationPolicy.Allocation> allocations = policy.allocate(
+                List.of(uriFactoryTest, legacyContextTest, orchestration, entryPoint,
+                        contract, integrationTest),
+                request("engineering story context investigation action orchestration "
+                        + "endpoint request integration", 30));
+
+        assertEquals(orchestration.reference(),
+                allocations.getFirst().evidence().reference());
+        assertEquals(entryPoint.reference(),
+                allocations.get(1).evidence().reference());
+        assertEquals(contract.reference(), allocations.get(2).evidence().reference());
+        assertTrue(allocations.getFirst().reasons().stream()
+                .anyMatch(reason -> reason.startsWith("MARGINAL_QUERY_TERMS=")));
+        assertEquals(6, allocations.size());
+    }
+
+    @Test
+    void relevantTestCanOutrankLessRelevantSourceWithoutKindQuota() {
+        RepositoryEvidence weakSource = evidence(
+                "file:src/main/java/Flow.java", "SOURCE_FILE", "Flow", 99, 0, 0);
+        RepositoryEvidence relevantTest = evidence(
+                "file:src/test/java/AuthorizationBoundaryTest.java", "TEST_FILE",
+                "AuthorizationBoundaryTest", 30, 20, 0);
+
+        List<SelectedContentAllocationPolicy.Allocation> result = policy.allocate(
+                List.of(weakSource, relevantTest),
+                request("authorization boundary test"));
+
+        assertEquals(relevantTest.reference(), result.getFirst().evidence().reference());
+        assertEquals(weakSource.reference(), result.get(1).evidence().reference());
+    }
+
+    @Test
+    void existingExtractedSymbolsCanSurfaceQuestionRelevantEvidence() {
+        RepositoryEvidence genericSource = evidence(
+                "file:src/main/java/Flow.java", "SOURCE_FILE", "Flow", 99, 0, 0);
+        RepositoryEvidence symbolRelevantTest = evidence(
+                "file:src/test/java/InvariantSpec.java", "TEST_FILE",
+                "InvariantSpec", 20, 0, 0).withSymbols(new RepositoryEvidenceSymbols(
+                RepositoryEvidenceSymbols.Status.EXTRACTED, null, "java-declarations",
+                "v1", "java-declarations", "v1", "revision", 1, List.of(),
+                false, 1, 1, List.of(new RepositoryEvidenceSymbols.JavaDeclaration(
+                RepositoryEvidenceSymbols.Kind.METHOD, "rejectUnauthorizedAction",
+                "InvariantSpec", List.of(), "void", List.of(), List.of(),
+                new RepositoryEvidenceSymbols.SourceLocation(1, 1, 3, 1)))));
+
+        List<SelectedContentAllocationPolicy.Allocation> result = policy.allocate(
+                List.of(genericSource, symbolRelevantTest), request("unauthorized action"));
+
+        assertEquals(symbolRelevantTest.reference(), result.getFirst().evidence().reference());
+        assertTrue(result.getFirst().reasons().stream()
+                .anyMatch(reason -> reason.contains("MARGINAL_QUERY_TERMS=action,unauthorized")));
+    }
+
+    @Test
+    void noDiscriminatingQuestionTermsFallsBackToExistingRankOrder() {
+        RepositoryEvidence lower = evidence("file:z.java", "SOURCE_FILE",
+                "same", 20, 0, 0);
+        RepositoryEvidence higher = evidence("file:a.java", "SOURCE_FILE",
+                "same", 80, 0, 0);
+
+        List<SelectedContentAllocationPolicy.Allocation> result = policy.allocate(
+                List.of(lower, higher), request("unmatched vocabulary"));
+
+        assertEquals(higher.reference(), result.getFirst().evidence().reference());
+    }
+
     private RepositoryEvidence evidence(
             String reference,
             int finalScore,
@@ -83,5 +184,47 @@ class SelectedContentAllocationPolicyTest {
                 List.of(), new RepositoryEvidence.EvidenceProvenance(
                 "REPOSITORY_STRUCTURE", "repository", reference, reference),
                 Map.of(), 10, List.of());
+    }
+
+    private RepositoryEvidence evidence(
+            String reference,
+            String kind,
+            String summary,
+            int finalScore,
+            int semanticStrength,
+            int guidanceStrength
+    ) {
+        EvidenceScore score = new EvidenceScore("test", Map.of(), Map.of(), finalScore,
+                List.of(), new EvidenceScore.MatchStrength(
+                        semanticStrength, guidanceStrength));
+        return new RepositoryEvidence(RepositoryContextLayer.RELATED_SOURCE_CODE,
+                kind, reference, summary, Instant.EPOCH, score,
+                List.of(), new RepositoryEvidence.EvidenceProvenance(
+                "REPOSITORY_STRUCTURE", "repository",
+                reference.replace("file:", ""), reference),
+                Map.of(), 10, List.of());
+    }
+
+    private ContextRequest request(String objective) {
+        return request(objective, 75);
+    }
+
+    private ContextRequest request(String objective, int maximumCommonTermPercentage) {
+        EvidencePrecisionPolicy precision = new EvidencePrecisionPolicy(
+                "fixture-precision", "v1", maximumCommonTermPercentage,
+                0, 100, 100, 101);
+        var profile = new ContextProfileDefinition("technical-question",
+                ContextProfile.ENGINEERING_STORY, "v1", Map.of(),
+                List.of(RepositoryContextLayer.RELATED_SOURCE_CODE), 1, 100, precision);
+        var plan = new ContextPlan("fixture-plan", List.of(profile), Map.of(),
+                List.of(RepositoryContextLayer.RELATED_SOURCE_CODE), 1,
+                precision, List.of());
+        var intent = new IntentDefinition("engineering-story-context-analysis",
+                "v1", objective, List.of(), List.of(), Map.of(), "fixture");
+        return new ContextRequest(null, intent,
+                new UserGuidance(objective, null, null, null, null, List.of()),
+                List.of(), plan,
+                new com.hopeful117.devlogai.repositorycontext.RepositoryContext.ContextBudget(
+                        60, 500, 20, 12_000));
     }
 }

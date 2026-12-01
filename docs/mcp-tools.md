@@ -73,6 +73,7 @@ MCP tools:
 story_context_agent_get_projection
 story_context_agent_submit_task
 story_context_agent_get_snapshot_authenticated
+story_context_agent_get_result_authenticated
 story_context_agent_follow_up_authenticated
 story_context_agent_prepare_task_binding
 ```

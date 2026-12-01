@@ -11,6 +11,7 @@ import com.hopeful117.devlogai.repositorycontext.enrichment.SelectedJavaSymbolEn
 import com.hopeful117.devlogai.repositorycontext.intelligence.ContextIntelligence;
 import com.hopeful117.devlogai.repositorycontext.intelligence.ContextPlan;
 import com.hopeful117.devlogai.repositorycontext.ranking.EvidenceRanker;
+import com.hopeful117.devlogai.repositorycontext.ranking.QueryUnderstandingLexicalFusionService;
 import com.hopeful117.devlogai.repositorycontext.selection.EvidenceSelector;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -38,6 +39,7 @@ public class RepositoryContextEngine implements RepositoryContextService {
     private final ObjectMapper objectMapper;
     private final RetrievalCaptureService captureService;
     private final RepositoryContext.ContextBudget budget;
+    private final QueryUnderstandingLexicalFusionService queryUnderstandingFusion;
 
     public RepositoryContextEngine(
             List<RepositoryContextCollector> collectors,
@@ -64,6 +66,7 @@ public class RepositoryContextEngine implements RepositoryContextService {
         this.contentEnricher = contentEnricher;
         this.objectMapper = objectMapper;
         this.captureService = captureService;
+        this.queryUnderstandingFusion = new QueryUnderstandingLexicalFusionService();
         this.budget = new RepositoryContext.ContextBudget(maximumEvidenceItems,
                 maximumSummaryCharacters, maximumHistoryItems, maximumTokens);
     }
@@ -124,13 +127,36 @@ public class RepositoryContextEngine implements RepositoryContextService {
             List<RepositoryEvidence> additionalCandidates,
             RepositoryRevisionScope revisionScope
     ) {
+        return build(context, intent, guidance, validatedInsights, additionalCandidates, revisionScope, null);
+    }
+
+    @Override
+    public RepositoryContext build(
+            AnalysisContext context,
+            IntentDefinition intent,
+            UserGuidance guidance,
+            List<Insight> validatedInsights,
+            List<RepositoryEvidence> additionalCandidates,
+            RepositoryRevisionScope revisionScope,
+            String question
+    ) {
         long startNano = System.nanoTime();
         ContextPlan contextPlan = contextIntelligence.plan(context, intent);
         ContextRequest request = new ContextRequest(
-                context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope);
+                context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope, question);
         List<RepositoryEvidence> candidates = new ArrayList<>(collectCandidates(request));
         candidates.addAll(additionalCandidates);
         List<RepositoryEvidence> ranked = ranker.rank(candidates, request);
+        return compose(request, candidates, ranked);
+    }
+
+    private RepositoryContext compose(
+            ContextRequest request,
+            List<RepositoryEvidence> candidates,
+            List<RepositoryEvidence> ranked
+    ) {
+        long startNano = System.nanoTime();
+        ContextPlan contextPlan = request.contextPlan();
         List<RepositoryContext.CandidateMetadata> candidateMetadata = ranked.stream()
                 .map(value -> new RepositoryContext.CandidateMetadata(value.reference(), value.kind(),
                         value.provenance() == null ? null : value.provenance().originatingFile(),
@@ -172,13 +198,46 @@ public class RepositoryContextEngine implements RepositoryContextService {
                 contextPlan.profileKeys(), contextPlan.planVersion(),
                 contextPlan.explanations(), selected, byLayer, diagnostics, budget,
                 selection.usedTokens(), candidates.size(), discarded, truncated,
-                selection.decisions(), warnings, digest, candidateMetadata, revisionScope);
+                selection.decisions(), warnings, digest, candidateMetadata, request.revisionScope());
         long latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNano);
-        String revision = revisionScope != null ? revisionScope.resolvedRevision() : "";
-        String projectSlug = context.project() != null ? context.project().slug() : "";
-        captureService.capture(intent.objective(), projectSlug, revision,
+        String revision = request.revisionScope() != null ? request.revisionScope().resolvedRevision() : "";
+        String projectSlug = request.analysisContext().project() != null
+                ? request.analysisContext().project().slug() : "";
+        captureService.capture(request.intent().objective(), projectSlug, revision,
                 repositoryContext, ranked, latencyMs);
         return repositoryContext;
+    }
+
+    @Override
+    public RepositoryContext buildQueryUnderstanding(
+            AnalysisContext originalContext,
+            IntentDefinition originalIntent,
+            UserGuidance originalGuidance,
+            AnalysisContext enrichedContext,
+            IntentDefinition enrichedIntent,
+            UserGuidance enrichedGuidance,
+            List<Insight> validatedInsights,
+            RepositoryRevisionScope revisionScope
+    ) {
+        ContextRequest originalRequest = new ContextRequest(
+                originalContext, originalIntent, originalGuidance, validatedInsights,
+                contextIntelligence.plan(originalContext, originalIntent), budget, revisionScope);
+        ContextRequest enrichedRequest = new ContextRequest(
+                enrichedContext, enrichedIntent, enrichedGuidance, validatedInsights,
+                contextIntelligence.plan(enrichedContext, enrichedIntent), budget, revisionScope);
+        List<RepositoryEvidence> originalCandidates = lexicalOnly(collectCandidates(originalRequest));
+        List<RepositoryEvidence> enrichedCandidates = lexicalOnly(collectCandidates(enrichedRequest));
+        List<RepositoryEvidence> originalRanked = ranker.rank(originalCandidates, originalRequest);
+        List<RepositoryEvidence> enrichedRanked = ranker.rank(enrichedCandidates, enrichedRequest);
+        List<RepositoryEvidence> fused = queryUnderstandingFusion.fuse(originalRanked, enrichedRanked);
+        return compose(originalRequest, fused, fused);
+    }
+
+    private List<RepositoryEvidence> lexicalOnly(List<RepositoryEvidence> candidates) {
+        return candidates.stream()
+                .filter(value -> value.provenance() == null
+                        || !"SEMANTIC_RETRIEVAL".equals(value.provenance().sourceType()))
+                .toList();
     }
 
     private String digest(

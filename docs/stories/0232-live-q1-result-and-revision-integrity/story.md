@@ -1,5 +1,28 @@
 # Story 0232 - Q1 Live Result and Revision Integrity
 
+> Follow-up: D1 separates runtime identity from pinned source identity and
+> requires prospective freshness/revision evidence for comparative eligibility.
+> See Stories [0258](../0258-core-investigation-trace-read-projection/story.md)
+> and [0259](../0259-q1-native-grounding-line-reference-resolution/story.md).
+> Historical Gate 4 records remain unchanged.
+
+## Human Acceptance — D1 Corrections Only
+
+On 2026-11-28, the human accepted the D1 comparative-revision-eligibility
+corrections, including the independent source/runtime identities and the
+provider-free validation mapped by Stories 0258 and 0259. This records
+acceptance of those corrections only; Story 0232 remains
+**IMPLEMENTED — HUMAN ACCEPTANCE PENDING** in its entirety. No live validation,
+Gate 5, historical reclassification, or qualitative-superiority claim is
+implied. Migration V97 compatibility remains to be checked before integration
+onto a newer branch.
+
+The recorded D1 evidence is: A/C require fresh, revision-consistent Core
+evidence; B requires its pinned source and tool revisions without conflating
+runtime revision; ineligible/missing revision data fails closed; and historical
+Gate 4 artifacts are unchanged. The targeted source/runtime and wrong-resolved-
+revision tests passed.
+
 ## Status
 
 **IMPLEMENTED - HUMAN ACCEPTANCE PENDING**

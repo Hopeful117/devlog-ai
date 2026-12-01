@@ -39,6 +39,10 @@ import java.util.*;
 @Slf4j
 public class AiTaskResultServiceImpl implements AiTaskResultService {
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.hopeful117.devlogai.storycontextanalysis.service.StoryContextOperationService
+            storyContextOperationService;
+
     private final AiTaskRepository aiTaskRepository;
     private final ValidatableProposalRepository proposalRepository;
     private final FactRepository factRepository;
@@ -128,6 +132,7 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
             failTask(task, request);
             aiTaskRepository.save(task);
             finishAnalysis(task, AnalysisStatus.FAILED, request.completedAt());
+            resolveStoryContextOperation(task, false);
             persistInteractionTraces(task, request);
             log.warn("AI task marked failed correlationId={} failureCode={}",
                     correlationId, request.error().code());
@@ -147,6 +152,7 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
         completeTask(task, request.completedAt());
         aiTaskRepository.save(task);
         finishAnalysis(task, AnalysisStatus.COMPLETED, request.completedAt());
+        resolveStoryContextOperation(task, true);
         log.info("AI task completed correlationId={} proposalCount={} hasSynthesis={}",
                 correlationId, request.proposals().size(), request.synthesis() != null);
         if (task.getParentSnapshotId() == null) {
@@ -154,6 +160,13 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
         }
         persistInteractionTraces(task, request);
         return acknowledgement(task, false);
+    }
+
+    private void resolveStoryContextOperation(AiTask task, boolean completed) {
+        if (storyContextOperationService != null && isStoryContextAnalysisIntent(task)
+                && task.getParentSnapshotId() == null) {
+            storyContextOperationService.callbackResolvedForTask(task.getId(), completed);
+        }
     }
 
     private void persistInteractionTraces(AiTask task, AiTaskResultRequest request) {
@@ -597,6 +610,7 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
             task.setTerminalCallbackDigest(callbackDigest);
             aiTaskRepository.save(task);
             finishAnalysis(task, AnalysisStatus.FAILED, request.completedAt());
+            resolveStoryContextOperation(task, false);
             log.warn("Story context analysis task marked failed correlationId={} failureCode={}",
                     task.getCorrelationId(), request.error().code());
             analyzeStoryContextUseCase.handleCallback(task.getCorrelationId(), request);
@@ -625,6 +639,7 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
         task.setTerminalCallbackDigest(callbackDigest);
         aiTaskRepository.save(task);
         finishAnalysis(task, AnalysisStatus.COMPLETED, request.completedAt());
+        resolveStoryContextOperation(task, true);
         persistInteractionTraces(task, request);
 
         return acknowledgement(task, false);

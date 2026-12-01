@@ -1,0 +1,69 @@
+{
+  "contractId": "devlog-ai-q1-technical-budget",
+  "version": "2.0.0",
+  "contract": "devlog-ai-q1-technical-budgets-v2",
+  "status": "PROPOSED_DO_NOT_EXECUTE",
+  "dimensions": {
+    "maxModelTurns": {
+      "unit": "model_turns",
+      "scope": "per_observation"
+    },
+    "maxProviderCalls": {
+      "unit": "provider_call_attempts",
+      "scope": "per_observation",
+      "includesRetries": true
+    },
+    "maxToolOrActionOperations": {
+      "unit": "tool_or_core_action_operations",
+      "scope": "per_observation"
+    },
+    "maxReadBytesPerOperation": {
+      "unit": "UTF8_bytes_of_canonical_serialized_tool_result",
+      "maximum": 64000,
+      "scope": "B_read_file_result",
+      "measurement": "exact serialized result bytes",
+      "excludes": "UTF8 bytes of content alone"
+    },
+    "maxWallClockSeconds": {
+      "unit": "seconds",
+      "scope": "per_observation",
+      "clock": "local monotonic"
+    },
+    "maxOutputTokensPerResponse": {
+      "unit": "provider_output_tokens",
+      "scope": "per_response",
+      "meaning": "request cap; not aggregate usage"
+    }
+  },
+  "readMetrics": {
+    "contentUtf8Bytes": {
+      "unit": "bytes",
+      "meaning": "UTF-8 byte length of returned content string; diagnostic, not a separate ceiling"
+    },
+    "serializedResultBytes": {
+      "unit": "bytes",
+      "meaning": "canonical JSON UTF-8 byte length; governed by maxReadBytesPerOperation"
+    },
+    "estimatedTokens": {
+      "unit": "estimated tokens",
+      "meaning": "optional heuristic only; never an exact token count"
+    },
+    "providerMeasuredInputTokens": {
+      "unit": "provider tokens",
+      "unavailableValue": "NOT_MEASURED"
+    },
+    "providerMeasuredOutputTokens": {
+      "unit": "provider tokens",
+      "unavailableValue": "NOT_MEASURED"
+    }
+  },
+  "compatibility": {
+    "supersedes": "devlog-ai-q1-technical-budgets-v1",
+    "historicalContract": "The v1 maxReadTokensPerOperation used a UTF-8 byte proxy and is interpreted only under v1; v2 removes that requirement.",
+    "noRetroactiveReclassification": true
+  },
+  "comparability": {
+    "withinVersion": "A/B/C can be compared under the same v2 experiment identity when applicable limits and their per-treatment scopes are respected.",
+    "acrossVersions": "v1/Gate 4 and v2/Gate 5 are not strict reproductions and must not be automatically aggregated."
+  }
+}

@@ -96,6 +96,187 @@ class InvestigationCapabilityExecutionServiceTest {
     }
 
     @Test
+    void readRangeRecoversLinesDiscardedByDocumentEnrichmentAtPinnedRevision() {
+        var action = new ReadEvidenceRangeRequest("action-truncated-range", "devlog", REVISION,
+                "inspect later source lines", "backend/Main.java", 200, 200,
+                1, 10_000, 2_000);
+        String completeFile = java.util.stream.IntStream.rangeClosed(1, 500)
+                .mapToObj(line -> "L" + line + "-" + "x".repeat(24))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        String enrichedPrefix = completeFile.substring(0, 4_000);
+        UUID sourceId = UUID.randomUUID();
+        var truncated = evidence("backend/Main.java", REVISION, enrichedPrefix, sourceId)
+                .withContent(new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                        com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED,
+                        enrichedPrefix, "CONTENT_TRUNCATED", null, null, REVISION));
+        when(projectContextProvider.build(PROJECT_ID)).thenReturn(snapshot);
+        when(repositoryContextAdapter.buildRepositoryContext(eq(PROJECT_ID), eq(action.purpose()),
+                eq(snapshot), eq(List.of(action.path())), eq(STORY_ID), eq((String) null), eq(REVISION)))
+                .thenReturn(contextWithRevisionScope(sourceId, truncated));
+        when(evidenceResolutionFacade.resolve(any())).thenReturn(evidenceResolutionResult);
+        when(evidenceResolutionResult.payload())
+                .thenReturn(new DocumentResolutionPayload(action.path(), REVISION, completeFile));
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action, SCOPE, BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.outcome()).isEqualTo(InvestigationCapabilityResult.Outcome.RESULTS);
+        assertThat(result.evidence()).singleElement().satisfies(value -> {
+            assertThat(value.content()).isEqualTo("L200-" + "x".repeat(24));
+            assertThat(value.startLine()).isEqualTo(200);
+            assertThat(value.endLine()).isEqualTo(200);
+        });
+        verify(evidenceResolutionFacade).resolve(any());
+    }
+
+    @Test
+    void testFileRangeUsesThePinnedDocumentResolver() {
+        var action = new ReadEvidenceRangeRequest("action-test-range", "devlog", REVISION,
+                "inspect test", "backend/ExampleTest.java", 3, 4, 1, 10_000, 2_000);
+        UUID sourceId = UUID.randomUUID();
+        RepositoryEvidence testFile = new RepositoryEvidence(RepositoryContextLayer.RELATED_SOURCE_CODE,
+                "TEST_FILE", "file:" + action.path(), "test summary", Instant.EPOCH,
+                EvidenceScore.unscored(), List.of(),
+                new RepositoryEvidence.EvidenceProvenance(
+                        "GIT", sourceId.toString(), action.path(), action.path()),
+                Map.of("resolvedRevision", REVISION, "sourceId", sourceId.toString()), 1, List.of(),
+                new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                        com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED,
+                        "prefix", "CONTENT_TRUNCATED", null, null, REVISION));
+        when(projectContextProvider.build(PROJECT_ID)).thenReturn(snapshot);
+        when(repositoryContextAdapter.buildRepositoryContext(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(contextWithRevisionScope(sourceId, testFile));
+        when(evidenceResolutionFacade.resolve(any())).thenReturn(evidenceResolutionResult);
+        when(evidenceResolutionResult.payload())
+                .thenReturn(new DocumentResolutionPayload(action.path(), REVISION, "one\ntwo\nthree\nfour"));
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action, SCOPE, BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.evidence()).singleElement().satisfies(value -> {
+            assertThat(value.kind()).isEqualTo("TEST_FILE");
+            assertThat(value.content()).isEqualTo("three\nfour");
+            assertThat(value.startLine()).isEqualTo(3);
+            assertThat(value.endLine()).isEqualTo(4);
+        });
+        org.mockito.ArgumentCaptor<com.hopeful117.devlogai.evidence.resolution.EvidenceResolutionRequest> request =
+                org.mockito.ArgumentCaptor.forClass(com.hopeful117.devlogai.evidence.resolution.EvidenceResolutionRequest.class);
+        verify(evidenceResolutionFacade).resolve(request.capture());
+        assertThat(request.getValue().reference())
+                .isEqualTo("document:" + sourceId + ":" + action.path() + "@" + REVISION);
+    }
+
+    @Test
+    void requestedRangePastEndOfPinnedFileIsUnavailableRatherThanEmptySuccess() {
+        var action = new ReadEvidenceRangeRequest("action-eof", "devlog", REVISION,
+                "inspect absent lines", "backend/Main.java", 9, 10, 1, 10_000, 2_000);
+        UUID sourceId = UUID.randomUUID();
+        var truncated = evidence(action.path(), REVISION, "prefix", sourceId).withContent(
+                new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                        com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED,
+                        "prefix", "CONTENT_TRUNCATED", null, null, REVISION));
+        when(projectContextProvider.build(PROJECT_ID)).thenReturn(snapshot);
+        when(repositoryContextAdapter.buildRepositoryContext(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(contextWithRevisionScope(sourceId, truncated));
+        when(evidenceResolutionFacade.resolve(any())).thenReturn(evidenceResolutionResult);
+        when(evidenceResolutionResult.payload())
+                .thenReturn(new DocumentResolutionPayload(action.path(), REVISION, "one\ntwo"));
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action, SCOPE, BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.outcome()).isEqualTo(InvestigationCapabilityResult.Outcome.UNAVAILABLE);
+        assertThat(result.evidence()).isEmpty();
+    }
+
+    @Test
+    void partialEndOfFileRangeReportsOnlyTheLinesActuallyReturned() {
+        var action = new ReadEvidenceRangeRequest("action-partial-eof", "devlog", REVISION,
+                "inspect final lines", "backend/Main.java", 2, 5, 1, 10_000, 2_000);
+        UUID sourceId = UUID.randomUUID();
+        var truncated = evidence(action.path(), REVISION, "prefix", sourceId).withContent(
+                new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                        com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED,
+                        "prefix", "CONTENT_TRUNCATED", null, null, REVISION));
+        when(projectContextProvider.build(PROJECT_ID)).thenReturn(snapshot);
+        when(repositoryContextAdapter.buildRepositoryContext(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(contextWithRevisionScope(sourceId, truncated));
+        when(evidenceResolutionFacade.resolve(any())).thenReturn(evidenceResolutionResult);
+        when(evidenceResolutionResult.payload())
+                .thenReturn(new DocumentResolutionPayload(action.path(), REVISION, "one\n\ntail"));
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action, SCOPE, BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.evidence()).singleElement().satisfies(value -> {
+            assertThat(value.content()).isEqualTo("\ntail");
+            assertThat(value.startLine()).isEqualTo(2);
+            assertThat(value.endLine()).isEqualTo(3);
+        });
+    }
+
+    @Test
+    void emptyFileHasNoReadableLineRange() {
+        var action = new ReadEvidenceRangeRequest("action-empty-file", "devlog", REVISION,
+                "inspect empty file", "backend/Empty.java", 1, 1, 1, 10_000, 2_000);
+        when(projectContextProvider.build(PROJECT_ID)).thenReturn(snapshot);
+        when(repositoryContextAdapter.buildRepositoryContext(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(context(evidence(action.path(), REVISION, "")));
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action, SCOPE, BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.outcome()).isEqualTo(InvestigationCapabilityResult.Outcome.UNAVAILABLE);
+        assertThat(result.evidence()).isEmpty();
+        verifyNoInteractions(evidenceResolutionFacade);
+    }
+
+    @Test
+    void pinnedResolverRevisionMismatchFailsClosed() {
+        var action = new ReadEvidenceRangeRequest("action-revision-mismatch", "devlog", REVISION,
+                "inspect source", "backend/Main.java", 2, 2, 1, 10_000, 2_000);
+        UUID sourceId = UUID.randomUUID();
+        var truncated = evidence(action.path(), REVISION, "prefix", sourceId).withContent(
+                new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                        com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED,
+                        "prefix", "CONTENT_TRUNCATED", null, null, REVISION));
+        when(projectContextProvider.build(PROJECT_ID)).thenReturn(snapshot);
+        when(repositoryContextAdapter.buildRepositoryContext(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(contextWithRevisionScope(sourceId, truncated));
+        when(evidenceResolutionFacade.resolve(any())).thenReturn(evidenceResolutionResult);
+        when(evidenceResolutionResult.payload())
+                .thenReturn(new DocumentResolutionPayload(action.path(), "revision-2", "one\ntwo"));
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action, SCOPE, BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.outcome()).isEqualTo(InvestigationCapabilityResult.Outcome.UNAVAILABLE);
+        assertThat(result.evidence()).isEmpty();
+    }
+
+    @Test
+    void mismatchedEvidenceSourceIsRejectedBeforePinnedDocumentRead() {
+        var action = new ReadEvidenceRangeRequest("action-source-mismatch", "devlog", REVISION,
+                "inspect source", "backend/Main.java", 2, 2, 1, 10_000, 2_000);
+        UUID authorizedSourceId = UUID.randomUUID();
+        UUID evidenceSourceId = UUID.randomUUID();
+        var truncated = evidence(action.path(), REVISION, "prefix", evidenceSourceId).withContent(
+                new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                        com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED,
+                        "prefix", "CONTENT_TRUNCATED", null, null, REVISION));
+        when(projectContextProvider.build(PROJECT_ID)).thenReturn(snapshot);
+        when(repositoryContextAdapter.buildRepositoryContext(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(contextWithRevisionScope(authorizedSourceId, truncated));
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action, SCOPE, BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.outcome()).isEqualTo(InvestigationCapabilityResult.Outcome.UNAVAILABLE);
+        assertThat(result.evidence()).isEmpty();
+        verifyNoInteractions(evidenceResolutionFacade);
+    }
+
+    @Test
     void readResolvesAuthorizedStoryDocumentWhenContextEvidenceHasNoContent() {
         var action = new ReadEvidenceRangeRequest("action-story", "devlog", REVISION,
                 "inspect Story", "docs/stories/0230/story.md", 2, 3, 1, 10_000, 2_000);
@@ -212,6 +393,20 @@ class InvestigationCapabilityExecutionServiceTest {
         assertThat(result.outcome()).isEqualTo(InvestigationCapabilityResult.Outcome.REJECTED);
         assertThat(result.rejectionCode()).isEqualTo("REVISION_MISMATCH");
         verifyNoInteractions(projectContextProvider, repositoryContextAdapter);
+    }
+
+    @Test
+    void rejectsOutOfScopeReadPathBeforeRepositoryAccess() {
+        var action = new ReadEvidenceRangeRequest("action-out-of-scope-read", "devlog", REVISION,
+                "inspect unauthorized file", "outside/Secret.java", 1, 1, 1, 10_000, 2_000);
+
+        var result = service.execute(PROJECT_ID, STORY_ID, action,
+                new InvestigationScope("devlog", REVISION, List.of("backend")), BUDGET,
+                InvestigationUsage.empty(), Set.of());
+
+        assertThat(result.outcome()).isEqualTo(InvestigationCapabilityResult.Outcome.REJECTED);
+        assertThat(result.rejectionCode()).isEqualTo("PATH_OUT_OF_SCOPE");
+        verifyNoInteractions(projectContextProvider, repositoryContextAdapter, evidenceResolutionFacade);
     }
 
     @Test
@@ -354,6 +549,16 @@ class InvestigationCapabilityExecutionServiceTest {
                 EvidenceScore.unscored(), List.of(),
                 new RepositoryEvidence.EvidenceProvenance("GIT", "source", path, path),
                 Map.of("resolvedRevision", revision), 1, List.of(),
+                new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
+                        com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.COMPLETE,
+                        text, null, null, null, revision));
+    }
+
+    private static RepositoryEvidence evidence(String path, String revision, String text, UUID sourceId) {
+        return new RepositoryEvidence(RepositoryContextLayer.RELATED_SOURCE_CODE, "SOURCE_FILE",
+                "file:" + path, "summary", Instant.EPOCH, EvidenceScore.unscored(), List.of(),
+                new RepositoryEvidence.EvidenceProvenance("GIT", sourceId.toString(), path, path),
+                Map.of("resolvedRevision", revision, "sourceId", sourceId.toString()), 1, List.of(),
                 new com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent(
                         com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.COMPLETE,
                         text, null, null, null, revision));

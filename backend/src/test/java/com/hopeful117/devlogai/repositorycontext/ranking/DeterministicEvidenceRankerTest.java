@@ -189,6 +189,31 @@ class DeterministicEvidenceRankerTest {
     }
 
     @Test
+    void explicitQuestionDrivesSemanticRelevanceWithoutChangingIntent() {
+        List<RepositoryEvidence> candidates = List.of(
+                evidence("proposal", "ADR_DOCUMENT",
+                        "unvalidated proposal human acceptance trust promotion",
+                        "docs/decisions/ADR-006.md"),
+                evidence("database", "ADR_DOCUMENT",
+                        "database schema persistence index project authorization",
+                        "docs/decisions/ADR-080.md"));
+        EvidencePrecisionPolicy questionPrecision =
+                new EvidencePrecisionPolicy("question-test", "v1", 51, 0, 25, 100, 75);
+        ContextRequest proposalQuestion = request("same analysis intent", questionPrecision,
+                null, "How does human acceptance prevent unvalidated proposal promotion?");
+        ContextRequest databaseQuestion = request("same analysis intent", questionPrecision,
+                null, "Where is project authorization stored in the database schema?");
+
+        List<RepositoryEvidence> proposalRanked = ranker.rank(candidates, proposalQuestion);
+        List<RepositoryEvidence> databaseRanked = ranker.rank(candidates, databaseQuestion);
+
+        assertTrue(semanticRelevance(proposalRanked, "proposal")
+                > semanticRelevance(proposalRanked, "database"));
+        assertTrue(semanticRelevance(databaseRanked, "database")
+                > semanticRelevance(databaseRanked, "proposal"));
+    }
+
+    @Test
     void nullOccurredAt_receivesNeutralRecencyScore_notZero() {
         RepositoryEvidence evidence = evidenceWithOccurredAt(
                 "adr", "DECISION", "ADR content", "docs/ADR-001.md", null);
@@ -224,6 +249,11 @@ class DeterministicEvidenceRankerTest {
 
     private ContextRequest request(String objective, EvidencePrecisionPolicy policy,
             UserGuidance guidance) {
+        return request(objective, policy, guidance, null);
+    }
+
+    private ContextRequest request(String objective, EvidencePrecisionPolicy policy,
+            UserGuidance guidance, String question) {
         AnalysisContext context = mock(AnalysisContext.class);
         AnalysisContext.AnalysisSnapshot analysis = mock(
                 AnalysisContext.AnalysisSnapshot.class);
@@ -245,7 +275,7 @@ class DeterministicEvidenceRankerTest {
         var plan = new ContextPlan("v2", List.of(profile), weights,
                 profile.preferredLayers(), 1, policy, List.of());
         return new ContextRequest(context, intent, guidance, List.of(), plan,
-                new RepositoryContext.ContextBudget(60, 500, 20, 6000));
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000), null, question);
     }
 
     private EvidencePrecisionPolicy precision() {
@@ -302,5 +332,12 @@ class DeterministicEvidenceRankerTest {
                 List.of(), new RepositoryEvidence.EvidenceProvenance(
                 "SEMANTIC_RETRIEVAL", "repository", file, reference),
                 Map.of(), 10, List.of());
+    }
+
+    private int semanticRelevance(List<RepositoryEvidence> evidence, String reference) {
+        return evidence.stream()
+                .filter(item -> item.reference().equals(reference))
+                .findFirst().orElseThrow()
+                .score().criteria().get(EvidenceCriterion.SEMANTIC_RELEVANCE);
     }
 }

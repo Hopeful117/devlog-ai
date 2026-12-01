@@ -5,6 +5,16 @@
 **DESIGN APPROVED** — Prerequisite for Stories 0202 and 0203.
 Implementation authorization required before any code is written.
 
+### Implementation reconciliation
+
+The bounded pinned-revision ADR discovery work adds migration V98 rather
+than rewriting V83. ADR rows are now scoped by `(project_id,
+source_repository_id, source_type, source_id)` and carry an indexing
+generation. The current ADR inventory retains one authoritative indexed
+revision per repository; old rows without verifiable repository/revision
+provenance remain ineligible for ADR semantic search. This is an implementation
+adaptation, not a change to the original historical acceptance record.
+
 ## Problem
 
 There is no vector index and no contract for what a "retrieval document" is

@@ -75,6 +75,66 @@ class TaskSnapshotEvidenceResolverTest {
     }
 
     @Test
+    void resolvesPinnedRangeFromSeparatePersistedInvestigationStateWithoutMutatingSnapshot() {
+        Map<String, Object> initialEvidence = Map.of(
+                "reference", REFERENCE,
+                "kind", "SOURCE_FILE",
+                "provenance", Map.of(
+                        "sourceType", "GIT",
+                        "originatingFile", "docs/decision.md",
+                        "identifier", "repository-structure:source-file:docs/decision.md"),
+                "content", Map.of("status", "TRUNCATED", "text", "prefix", "revision", "rev-1"));
+        AiTask task = taskWithEvidence(List.of(initialEvidence));
+        Map<String, Object> revisedSnapshot = new java.util.LinkedHashMap<>(task.getContextSnapshot());
+        Map<String, Object> contract = new java.util.LinkedHashMap<>((Map<String, Object>) revisedSnapshot.get("groundingContract"));
+        Map<String, Object> groundingEntry = new java.util.LinkedHashMap<>((Map<String, Object>)
+                ((List<?>) contract.get("allowedGroundingReferences")).getFirst());
+        groundingEntry.put("provenance", initialEvidence.get("provenance"));
+        groundingEntry.put("trust", "PROJECT_SOURCE");
+        contract.put("allowedGroundingReferences", List.of(groundingEntry));
+        contract.remove("allowedEvidenceReferences");
+        revisedSnapshot.put("groundingContract", contract);
+        task.setContextSnapshot(revisedSnapshot);
+        Map<String, Object> knowledgeSnapshot = new java.util.LinkedHashMap<>(task.getSelectedKnowledgeSnapshot());
+        knowledgeSnapshot.put("repositoryContext", Map.of("evidence", List.of(initialEvidence)));
+        task.setSelectedKnowledgeSnapshot(knowledgeSnapshot);
+        Map<String, Object> originalSnapshot = task.getContextSnapshot();
+        Map<String, Object> dynamicEvidence = Map.of(
+                "reference", REFERENCE,
+                "kind", "SOURCE_FILE",
+                "path", "docs/decision.md",
+                "revision", "rev-1",
+                "sourceType", "GIT",
+                "identifier", "repository-structure:source-file:docs/decision.md",
+                "citable", true,
+                "startLine", 200,
+                "endLine", 201,
+                "content", "later line\nsecond later line");
+        Map<String, Object> actionResult = Map.of(
+                "actionId", "read-action-1",
+                "outcome", "RESULTS",
+                "projectSlug", "devlog-ai",
+                "revision", "rev-1",
+                "evidence", List.of(dynamicEvidence));
+        task.setInvestigationState(Map.of("actions", List.of(Map.of(
+                "actionId", "read-action-1",
+                "kind", "READ_EVIDENCE_RANGE",
+                "outcome", "RESULTS",
+                "projectSlug", "devlog-ai",
+                "revision", "rev-1",
+                "result", actionResult))));
+
+        Map<String, Object> finalGroundingContract = StoryContextResultValidator.effectiveGroundingContract(task);
+        assertTrue(AnalyzeStoryContextUseCase.allowedGroundingReferences(finalGroundingContract, task)
+                .contains(REFERENCE));
+        var bound = resolver.bind(assessment(new StoryContextAnalysisResult.EvidenceLocator(
+                StoryContextAnalysisResult.EvidenceLocator.LocatorKind.LINE_RANGE, 200, 201, null), null), task);
+
+        assertEquals("later line\nsecond later line", bound.evidenceAssertions().getFirst().resolvedContent());
+        assertSame(originalSnapshot, task.getContextSnapshot());
+    }
+
+    @Test
     void resolvesSectionAndRejectsFabricatedExcerpt() {
         var locator = new StoryContextAnalysisResult.EvidenceLocator(
                 StoryContextAnalysisResult.EvidenceLocator.LocatorKind.SECTION, null, null, "Decision");
@@ -165,6 +225,7 @@ class TaskSnapshotEvidenceResolverTest {
                 "allowedEvidenceReferences", List.of(REFERENCE));
         Map<String, Object> snapshot = Map.of(
                 "scope", Map.of("projectSlug", "devlog-ai", "revision", "rev-1"),
+                "freshness", Map.of("sourceRevision", Map.of("revision", "rev-1")),
                 "groundingContract", contract,
                 "repositoryContext", Map.of("evidence", evidence));
         return AiTask.builder()

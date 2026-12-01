@@ -8,17 +8,20 @@ import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.factory.IndexableDocumentFactory;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingService;
+import com.hopeful117.devlogai.retrieval.service.IndexingResult;
+import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import java.time.Instant;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Optional;
 
 /**
- * Processes a single queue entry in its own transaction so that a failure
- * on one entry does not roll back updates on others in the same batch.
+ * Claims one queue entry at a time. Database writes are delegated to small
+ * transactional services; external embedding and repository reads stay
+ * outside database locks and transactions.
  */
 @Component
 @RequiredArgsConstructor
@@ -32,28 +35,65 @@ public class RetrievalIndexingQueueProcessorDelegate {
     private final InsightRepository insightRepository;
     private final EngineeringStoryRepository storyRepository;
     private final DecisionRepository decisionRepository;
+    private final AdrIndexingQueueWorker adrWorker;
+    private final AdrIndexingRunService adrRunService;
 
-    @Transactional
     public void processEntry(RetrievalIndexingQueueEntry entry) {
+        if (queueRepository.claimPending(entry.getId(), Instant.now()) != 1) return;
+        entry.setStatus("PROCESSING");
+        entry.setClaimedAt(Instant.now());
         try {
+            if ("ADR_INVENTORY".equals(entry.getSourceType())) {
+                adrWorker.processInventory(entry);
+                return;
+            }
+            if ("ADR_DOCUMENT".equals(entry.getSourceType())) {
+                IndexingResult result = adrWorker.processDocument(entry);
+                if (result == IndexingResult.EMBEDDING_FAILED) {
+                    throw new IllegalStateException("ADR embedding failed or was incompatible");
+                }
+                entry.setStatus(result == IndexingResult.STALE ? "STALE" : "DONE");
+                entry.setClaimedAt(null);
+                queueRepository.save(entry);
+                adrRunService.finalizeCoverage(
+                        entry.getProjectId(), entry.getSourceRepositoryId(), entry.getGenerationId());
+                return;
+            }
             Optional<IndexableDocument> doc = buildDocument(entry);
             if (doc.isEmpty()) {
                 entry.setStatus("DONE");
             } else {
-                indexingService.index(doc.get());
+                IndexingResult result = indexingService.index(doc.get());
+                if (result == IndexingResult.EMBEDDING_FAILED || result == IndexingResult.STALE) {
+                    throw new IllegalStateException("Retrieval indexing did not persist a current vector");
+                }
                 entry.setStatus("DONE");
             }
+            queueRepository.save(entry);
         } catch (Exception e) {
             int attempts = entry.getAttempts() + 1;
             entry.setAttempts(attempts);
             entry.setLastError(e.getClass().getSimpleName() + ": " + e.getMessage());
+            entry.setClaimedAt(null);
             if (attempts >= MAX_ATTEMPTS) {
                 entry.setStatus("FAILED");
                 log.warn("Queue entry marked FAILED after {} attempts sourceType={} sourceId={}",
                         MAX_ATTEMPTS, entry.getSourceType(), entry.getSourceId());
+                if ("ADR_INVENTORY".equals(entry.getSourceType())) {
+                    adrRunService.markInventoryFailure(entry, entry.getLastError());
+                } else if ("ADR_DOCUMENT".equals(entry.getSourceType())) {
+                    adrRunService.finalizeCoverage(
+                            entry.getProjectId(), entry.getSourceRepositoryId(), entry.getGenerationId());
+                }
+            } else {
+                entry.setStatus("PENDING");
+            }
+        } finally {
+            if (!"DONE".equals(entry.getStatus()) && !"STALE".equals(entry.getStatus())) {
+                entry.setClaimedAt(null);
+                queueRepository.save(entry);
             }
         }
-        queueRepository.save(entry);
     }
 
     private Optional<IndexableDocument> buildDocument(RetrievalIndexingQueueEntry entry) {

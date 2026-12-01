@@ -64,8 +64,7 @@ public class SelectedFileContentEnricher {
                         || requestedFile(value, request))
                 .toList();
         List<SelectedContentAllocationPolicy.Allocation> allocations =
-                allocationPolicy.allocate(eligible, request.guidance() == null
-                        ? List.of() : request.guidance().priorities());
+                allocationPolicy.allocate(eligible, request);
         int reservedMetadataTokens = allocations.stream()
                 .mapToInt(this::metadataTokenDelta).sum();
         BudgetState state = new BudgetState(

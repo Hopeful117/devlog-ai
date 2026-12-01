@@ -9,6 +9,7 @@ import com.hopeful117.devlogai.aicredentialbinding.entity.AiCredentialBinding;
 import com.hopeful117.devlogai.aicredentialbinding.model.AiProviderIdentity;
 import com.hopeful117.devlogai.aicredentialbinding.repository.AiCredentialAssociationRepository;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.project.entity.Project;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,6 +64,33 @@ public class AiTaskExecutionAuthorizationService {
             task.setProvider(provider);
             task.setModelIdentifier(configuration.getSelectedModel());
         }
+        return new AuthorizedExecution(binding, provider, configuration.getSelectedModel(),
+                configuration.getAllowedParameters());
+    }
+
+    /**
+     * Issues a binding for a bounded auxiliary execution which is not an AiTask.
+     * The UUID is the execution identity used by the AI Engine binding registry.
+     */
+    @Transactional
+    public AuthorizedExecution authorizeAuxiliaryAndIssue(AuthenticatedPrincipal principal,
+                                                          java.util.UUID executionId,
+                                                          Project project) {
+        if (principal == null) {
+            throw new IllegalStateException("authenticated principal is required for user-bound AI execution");
+        }
+        AiUserConfiguration configuration = configurationRepository.findByPrincipalId(principal.principalId())
+                .orElseThrow(() -> rejected("AI user configuration is not ready"));
+        String provider = AiProviderIdentity.engineProvider(configuration.getProvider());
+        var association = associationRepository.findByPrincipalIdAndProvider(principal.principalId(), provider);
+        AiUserConfigurationState state = configurationService.state(Optional.of(configuration), association);
+        if (state != AiUserConfigurationState.READY) {
+            throw rejected("AI user configuration is not READY: " + state);
+        }
+        if (!AiProviderIdentity.isChatGpt(configuration.getProvider())) {
+            throw rejected("Query Understanding requires the ChatGPT OAuth provider");
+        }
+        AiCredentialBinding binding = bindingService.issueAuxiliary(principal, executionId, project, provider);
         return new AuthorizedExecution(binding, provider, configuration.getSelectedModel(),
                 configuration.getAllowedParameters());
     }

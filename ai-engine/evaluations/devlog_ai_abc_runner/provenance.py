@@ -18,7 +18,7 @@ from typing import Any, Iterable
 Q1_SOURCE_REVISION = "0673d1d32433cdaff054d5f1defd1bedd01c0039"
 Q1_REPOSITORY_ID = "git:github.com/Hopeful117/devlog-ai"
 
-Q1_RUNTIME_IDENTITIES = {
+Q1_RUNTIME_IDENTITIES_V1 = {
     "A": {
         "runtime": "java-core-story-context-one-shot",
         "entrypoint": "backend/src/main/java/com/hopeful117/devlogai/storycontextanalysis/usecase/AnalyzeStoryContextUseCase.java",
@@ -39,6 +39,25 @@ Q1_RUNTIME_IDENTITIES = {
         "answerContract": "story-context-analysis-result-v1",
     },
 }
+Q1_RUNTIME_IDENTITIES_V2 = {
+    **Q1_RUNTIME_IDENTITIES_V1,
+    "B": {
+        **Q1_RUNTIME_IDENTITIES_V1["B"],
+        "configuration": "docs/evaluation/devlog-ai-q1-b-direct-config-v2.json",
+    },
+}
+# Historical default retained for historical artifact replay and existing
+# campaign manifests. New manifests select their version explicitly.
+Q1_RUNTIME_IDENTITIES = Q1_RUNTIME_IDENTITIES_V1
+
+
+def runtime_identities_for_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
+    identity = manifest.get("experimentIdentity")
+    if identity == "devlog-ai-abc-q1-budget-v2":
+        return Q1_RUNTIME_IDENTITIES_V2
+    if identity is None or identity == "devlog-ai-abc-q1-budget-v1":
+        return Q1_RUNTIME_IDENTITIES_V1
+    raise ProvenanceError("unsupported Q1 experiment identity")
 
 Q1_HARNESS_PATHS = (
     "ai-engine/evaluations/devlog_ai_abc_runner",
@@ -48,6 +67,10 @@ Q1_HARNESS_PATHS = (
     "ai-engine/tests/test_devlog_ai_abc_live_preflight.py",
     "docs/evaluation/devlog-ai-abc-first-test-manifest-v1.json",
     "docs/evaluation/devlog-ai-q1-b-direct-config-v1.json",
+    "docs/evaluation/devlog-ai-abc-first-test-manifest-v2.json",
+    "docs/evaluation/devlog-ai-q1-b-direct-config-v2.json",
+    "docs/evaluation/devlog-ai-q1-technical-budget-contract-v2.json",
+    "docs/evaluation/devlog-ai-q1-budget-contract-v2-decision.md",
     "docs/evaluation/devlog-ai-abc-benchmark-v1.json",
     "docs/evaluation/devlog-ai-abc-campaign-manifest-v1.json",
     "backend/src/test/java/com/hopeful117/devlogai/storycontextanalysis/StoryContextCoreIntegrationTest.java",
@@ -157,7 +180,9 @@ def snapshot_probe(root: Path, revision: str = Q1_SOURCE_REVISION) -> dict[str, 
     }
 
 
-def harness_identity(root: Path) -> dict[str, Any]:
+def harness_identity(
+    root: Path, *, identity_version: str = "devlog-ai-q1-harness-identity-v1"
+) -> dict[str, Any]:
     files: list[dict[str, str]] = []
     for entry in Q1_HARNESS_PATHS:
         path = root / entry
@@ -177,20 +202,34 @@ def harness_identity(root: Path) -> dict[str, Any]:
             files.append({"path": entry, "sha256": "MISSING"})
     canonical = json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return {
-        "identityVersion": "devlog-ai-q1-harness-identity-v1",
+        "identityVersion": identity_version,
         "files": files,
         "sha256": hashlib.sha256(canonical).hexdigest(),
     }
 
 
-def execution_identity(root: Path, *, runtime_revision: str | None = None) -> dict[str, Any]:
+def execution_identity(
+    root: Path, *, runtime_revision: str | None = None,
+    manifest: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     state = worktree_state(root)
     head = current_head(root)
     return {
         "sourceSnapshot": snapshot_probe(root),
         "runtimeRevision": runtime_revision or head,
-        "runtimeIdentities": Q1_RUNTIME_IDENTITIES,
-        "harness": harness_identity(root),
+        "runtimeIdentities": (
+            runtime_identities_for_manifest(manifest)
+            if manifest is not None else Q1_RUNTIME_IDENTITIES
+        ),
+        "harness": harness_identity(
+            root,
+            identity_version=(
+                "devlog-ai-q1-harness-identity-v2"
+                if manifest is not None
+                and manifest.get("experimentIdentity") == "devlog-ai-abc-q1-budget-v2"
+                else "devlog-ai-q1-harness-identity-v1"
+            ),
+        ),
         "worktree": {
             "reproducible": state.reproducible,
             "relevantChanges": list(state.relevant_changes),

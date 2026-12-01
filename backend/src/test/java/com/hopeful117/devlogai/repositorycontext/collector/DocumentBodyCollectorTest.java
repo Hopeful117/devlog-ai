@@ -10,6 +10,7 @@ import com.hopeful117.devlogai.intent.model.IntentDefinition;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.projectcontext.ProjectContextSnapshot.EngineeringStorySnapshot;
 import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
+import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
@@ -18,6 +19,16 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.intelligence.ContextPlan;
+import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
+import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
+import com.hopeful117.devlogai.retrieval.event.AdrDocumentProcessedEvent;
+import com.hopeful117.devlogai.retrieval.listener.RetrievalIndexingEventListener;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
+import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingServiceImpl;
+import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
@@ -29,6 +40,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -45,10 +57,13 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
@@ -62,6 +77,7 @@ class DocumentBodyCollectorTest {
     @Mock private DocumentReferenceExtractor referenceExtractor;
     @Mock private DocumentBudgetPolicy budgetPolicy;
     @Mock private ApplicationEventPublisher eventPublisher;
+    @Mock private AdrDocumentDiscoveryIndex adrDiscoveryIndex;
 
     private DocumentPriorityComparator priorityComparator;
     private DocumentBodyCollector collector;
@@ -78,7 +94,7 @@ class DocumentBodyCollectorTest {
         collector = new DocumentBodyCollector(
                 contentReader, sourceRepository, workspaceManager, storyRepository,
                 referenceExtractor, new AdrStatusParser(), budgetPolicy,
-                priorityComparator, new EvidenceFactory(), eventPublisher);
+                priorityComparator, new EvidenceFactory(), eventPublisher, adrDiscoveryIndex);
         lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(4000);
         lenient().when(budgetPolicy.maxSelectedDocuments()).thenReturn(5);
         lenient().when(budgetPolicy.maxTotalCharacters()).thenReturn(12000);
@@ -100,6 +116,127 @@ class DocumentBodyCollectorTest {
     }
 
     @Test
+    void discoversAndMaterializesQuestionMatchedAdrWithoutEngineeringStory() {
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(67), acceptedAdr(67)), Set.of(),
+                references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("How are proposals promoted?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 950)),
+                        true, null, true, 2));
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of()), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "How are proposals promoted?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+
+        assertEquals(List.of(adrPath(67)), paths(result));
+        assertEquals("QUESTION", result.getFirst().extractionMetadata().get("discoveryModes"));
+        assertEquals("950", result.getFirst().extractionMetadata().get("questionDiscoveryRelevance"));
+        assertEquals(REVISION, result.getFirst().content().revision());
+        verify(contentReader).read(workspace, adrPath(67), 4000);
+        verify(eventPublisher, never()).publishEvent(any(AdrDocumentProcessedEvent.class));
+    }
+
+    @Test
+    void questionOnlyDiscoveryDoesNotReachEmbeddingClientThroughDocumentEvent() {
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(67), acceptedAdr(67)), Set.of(),
+                references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("How are proposals promoted?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 950)),
+                        true, null, true, 2));
+
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of()), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "How are proposals promoted?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+
+        assertEquals(List.of(adrPath(67)), paths(result));
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void questionAndStoryRelationDeduplicateOnCanonicalDocumentIdentity() {
+        prepareWorkspace(null);
+        stubDocuments(Map.of(STORY_PATH, "story", adrPath(67), acceptedAdr(67)),
+                Set.of(), references(Set.of("67"), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("How are proposals promoted?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 950)),
+                        true, null, true, 2));
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of(createStory())), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "How are proposals promoted?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+        RepositoryEvidence adr = result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(67)))
+                .findFirst().orElseThrow();
+
+        assertEquals(1, result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(67)))
+                .count());
+        assertEquals("RELATION,QUESTION", adr.extractionMetadata().get("discoveryModes"));
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    void fusesLexicalAndSemanticAdrRanksBeforeApplyingFiveDocumentCap() {
+        prepareWorkspace(null);
+        List<AdrDocumentDiscoveryIndex.Hit> lexicalHits = java.util.stream.IntStream.rangeClosed(1, 6)
+                .mapToObj(number -> new AdrDocumentDiscoveryIndex.Hit(
+                        adrPath(number), String.format("%03d", number), 1000 - number))
+                .toList();
+        Map<String, String> documents = new java.util.HashMap<>();
+        lexicalHits.forEach(hit -> documents.put(hit.path(), acceptedAdr(Integer.parseInt(hit.adrNumber()))));
+        stubDocuments(documents, Set.of(), references(Set.of("1", "2", "3", "4", "5", "6"), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace),
+                eq("Which ADR answers this?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        lexicalHits, true, null, true, 6));
+
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        String semanticWinnerPath = adrPath(6);
+        UUID semanticWinnerId = AdrRepositoryDocumentInventory.canonicalSourceId(
+                PROJECT_ID, SOURCE_ID, semanticWinnerPath);
+        when(semanticCollector.discoverAdrCandidates(any()))
+                .thenReturn(List.of(new SemanticRetrievalContextCollector.AdrCandidate(
+                        semanticWinnerId, semanticWinnerPath, 0.01)));
+        collector = new DocumentBodyCollector(
+                contentReader, sourceRepository, workspaceManager, storyRepository,
+                referenceExtractor, new AdrStatusParser(), budgetPolicy,
+                priorityComparator, new EvidenceFactory(), adrDiscoveryIndex,
+                semanticCollector, new RetrievalFusionService(1.0, 1.0));
+
+        ContextRequest request = new ContextRequest(
+                createAnalysisContext(List.of()), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), "Which ADR answers this?");
+
+        List<RepositoryEvidence> result = collector.collect(request);
+
+        assertEquals(5, result.size());
+        assertTrue(paths(result).contains(semanticWinnerPath));
+        assertTrue(result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(semanticWinnerPath))
+                .findFirst().orElseThrow().extractionMetadata().containsKey("adrHybridRrfScore"));
+    }
+
+    @Test
     void injectsDocumentPriorityComparatorIntoCollectionOrder() {
         prepareWorkspace(null);
         stubDocuments(
@@ -111,6 +248,7 @@ class DocumentBodyCollectorTest {
 
         assertEquals(List.of(STORY_PATH, adrPath(67)), paths(result));
         verify(priorityComparator, atLeastOnce()).compare(any(), any());
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test
@@ -209,6 +347,13 @@ class DocumentBodyCollectorTest {
         assertTrue(paths(result).contains(adrPath(1)));
         assertTrue(result.stream().anyMatch(evidence -> evidence.content().status()
                 == com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.TRUNCATED));
+        RepositoryEvidence truncatedAdr = result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(1)))
+                .findFirst().orElseThrow();
+        assertEquals(REVISION, truncatedAdr.content().revision());
+        assertEquals(REVISION, truncatedAdr.extractionMetadata().get("resolvedRevision"));
+        assertEquals(REVISION, com.hopeful117.devlogai.repositorycontext.DocumentReference
+                .parse(truncatedAdr.reference()).revision());
         verify(contentReader).read(workspace, adrPath(1), 1000);
     }
 
@@ -324,7 +469,7 @@ class DocumentBodyCollectorTest {
             DocumentReferenceExtractor.ExtractedReferences references
     ) {
         when(referenceExtractor.extract(anyString())).thenReturn(references);
-        when(contentReader.readComplete(eq(workspace), anyString(), anyInt()))
+        lenient().when(contentReader.readComplete(eq(workspace), anyString(), anyInt()))
                 .thenAnswer(invocation -> {
                     String path = invocation.getArgument(1);
                     int maximum = invocation.getArgument(2);

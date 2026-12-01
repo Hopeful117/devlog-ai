@@ -86,6 +86,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -100,7 +101,7 @@ class AnalyzeStoryContextUseCaseTest {
     private static final String PROJECTION_DIGEST = "b".repeat(64);
     private static final String CANONICAL_REFERENCE = "src/main/java/Canonical.java";
     private static final String DOCUMENT_REFERENCE =
-            "document:00000000-0000-0000-0000-000000000001:docs/stories/0119/story.md@abc123def";
+            "document:00000000-0000-0000-0000-000000000001:docs/stories/0119/story.md@repository-revision";
     private static final String PROVENANCE_IDENTIFIER = "fact:historical-provenance";
     private static final String RELATED_REFERENCE = "src/main/java/Related.java";
     private static final String PROJECT_REVISION = "repository-revision";
@@ -191,7 +192,8 @@ class AnalyzeStoryContextUseCaseTest {
                 .build();
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent);
         when(engineeringContextFacade.getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of("src/main/java/Canonical.java"), storyId))
@@ -362,7 +364,8 @@ class AnalyzeStoryContextUseCaseTest {
                 List.of(new EvidenceRef(DOCUMENT_REFERENCE, "document://story-0119")));
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(engineeringContextFacade.getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId, "Which component owns polling?"))
                 .thenReturn(canonical);
@@ -400,7 +403,8 @@ class AnalyzeStoryContextUseCaseTest {
         IntentDefinition intent = intent();
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent);
         when(engineeringContextFacade.getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId)).thenReturn(null);
@@ -420,7 +424,8 @@ class AnalyzeStoryContextUseCaseTest {
         EngineeringStory story = story(storyId, project);
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         IllegalStateException error = assertThrows(
                 IllegalStateException.class,
@@ -446,7 +451,8 @@ class AnalyzeStoryContextUseCaseTest {
                 .build();
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -472,7 +478,7 @@ class AnalyzeStoryContextUseCaseTest {
     }
 
     @Test
-    void equivalentRequestWithNewIdempotencyKeyReusesSubmissionDigest() {
+    void identicalContentWithNewIdempotencyKeyStartsNewOperation() {
         UUID projectId = UUID.randomUUID();
         UUID storyId = UUID.randomUUID();
         UUID existingTaskId = UUID.randomUUID();
@@ -486,7 +492,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -494,19 +501,20 @@ class AnalyzeStoryContextUseCaseTest {
                 .thenReturn(Optional.empty());
         when(aiTaskRepository.findByIdempotencyKeyHashAndIdempotencyScopeHashIsNull(any()))
                 .thenReturn(Optional.empty());
-        when(aiTaskRepository.findBySubmissionDigest(any())).thenReturn(Optional.of(existing));
+        when(engineeringContextFacade.getCanonicalEngineeringContext(any(), any(), any(), any()))
+                .thenReturn(null);
 
-        UUID result = useCase.execute(PROJECT_SLUG, storyId, INTENT_ID, List.of(), null,
-                "new-runtime-key", principal, "chatgpt");
-
-        assertEquals(existingTaskId, result);
-        verify(engineeringContextFacade, never()).getCanonicalEngineeringContext(
-                any(), any(), any(), any());
+        assertThrows(IllegalStateException.class,
+                () -> useCase.execute(PROJECT_SLUG, storyId, INTENT_ID, List.of(), null,
+                        "new-runtime-key", principal, "chatgpt"));
+        verify(aiTaskRepository, never()).findBySubmissionDigest(any());
+        verify(engineeringContextFacade).getCanonicalEngineeringContext(
+                PROJECT_SLUG, INTENT_ID, List.of(), storyId);
         verify(analysisRepository, never()).save(any(Analysis.class));
     }
 
     @Test
-    void equivalentFailedTaskIsRetiredInsteadOfReusedUnderNewKey() {
+    void failedTaskWithIdenticalContentDoesNotAffectNewOperation() {
         UUID projectId = UUID.randomUUID();
         UUID storyId = UUID.randomUUID();
         Project project = project(projectId);
@@ -522,7 +530,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -530,7 +539,6 @@ class AnalyzeStoryContextUseCaseTest {
                 .thenReturn(Optional.empty());
         when(aiTaskRepository.findByIdempotencyKeyHashAndIdempotencyScopeHashIsNull(any()))
                 .thenReturn(Optional.empty());
-        when(aiTaskRepository.findBySubmissionDigest(any())).thenReturn(Optional.of(failed));
         when(engineeringContextFacade.getCanonicalEngineeringContext(any(), any(), any(), any()))
                 .thenReturn(null);
 
@@ -538,16 +546,16 @@ class AnalyzeStoryContextUseCaseTest {
         assertThrows(IllegalStateException.class,
                 () -> useCase.execute(PROJECT_SLUG, storyId, INTENT_ID, List.of(), null,
                         "new-runtime-key", principal, "chatgpt"));
-        verify(aiTaskRepository).save(failed);
-        assertNull(failed.getSubmissionDigest());
-        assertNull(failed.getIdempotencyKeyHash());
-        assertNull(failed.getIdempotencyScopeHash());
+        verify(aiTaskRepository, never()).findBySubmissionDigest(any());
+        assertEquals("same-request", failed.getSubmissionDigest());
+        assertEquals("old-key", failed.getIdempotencyKeyHash());
+        assertEquals("old-scope", failed.getIdempotencyScopeHash());
         verify(engineeringContextFacade).getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId);
     }
 
     @Test
-    void equivalentReservationWithExpiredBindingIsRetired() {
+    void expiredTaskWithIdenticalContentDoesNotAffectNewOperation() {
         UUID projectId = UUID.randomUUID();
         UUID storyId = UUID.randomUUID();
         UUID bindingId = UUID.randomUUID();
@@ -567,7 +575,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -575,16 +584,14 @@ class AnalyzeStoryContextUseCaseTest {
                 .thenReturn(Optional.empty());
         when(aiTaskRepository.findByIdempotencyKeyHashAndIdempotencyScopeHashIsNull(any()))
                 .thenReturn(Optional.empty());
-        when(aiTaskRepository.findBySubmissionDigest(any())).thenReturn(Optional.of(reservation));
-        when(credentialBindingRepository.findById(bindingId)).thenReturn(Optional.of(expired));
         when(engineeringContextFacade.getCanonicalEngineeringContext(any(), any(), any(), any()))
                 .thenReturn(null);
 
         assertThrows(IllegalStateException.class,
                 () -> useCase.reserveCredentialBinding(PROJECT_SLUG, storyId, INTENT_ID, List.of(),
                         Map.of(), "new-binding-key", principal, "chatgpt"));
-        verify(aiTaskRepository).save(reservation);
-        assertNull(reservation.getSubmissionDigest());
+        verify(aiTaskRepository, never()).findBySubmissionDigest(any());
+        assertEquals("same-request", reservation.getSubmissionDigest());
     }
 
     @Test
@@ -602,7 +609,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -632,7 +640,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -674,7 +683,8 @@ class AnalyzeStoryContextUseCaseTest {
                 "grant-1", projectId.toString(), "MCP_STORY_AGENT_EXECUTE");
 
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("human-1"), eq(projectId), any())).thenReturn(true);
@@ -747,7 +757,8 @@ class AnalyzeStoryContextUseCaseTest {
 
         when(aiTaskRepository.findByCorrelationIdForUpdate(correlationId))
                 .thenReturn(Optional.of(task));
-        when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
 
         useCase.handleCallback(correlationId, request);
 
@@ -846,7 +857,8 @@ class AnalyzeStoryContextUseCaseTest {
     void nonRelationshipFindingsMayOmitRelationType() {
         Project project = project(UUID.randomUUID());
         EngineeringStory story = story(UUID.randomUUID(), project);
-        when(storyRepository.findById(any())).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findDetailedById(any())).thenReturn(Optional.of(story));
+        lenient().when(storyRepository.findById(any())).thenReturn(Optional.of(story));
 
         List<StoryContextAnalysisResult> results = List.of(
                 resultWithSections(List.of(), List.of(), List.of(), List.of(),
@@ -1040,6 +1052,115 @@ class AnalyzeStoryContextUseCaseTest {
                         "usedTokens", 1, "budget", 10), Map.of(), List.of());
 
         assertEquals(PROJECT_REVISION, StoryContextAgentProjectionV1.canonicalRevision(canonical));
+    }
+
+    @Test
+    void pinnedScopeWinsOverFreshnessForRevisionlessSelectedEvidenceAfterTruncatedDocumentCandidate() {
+        String pinnedRevision = "d5a12ce57b6f4dfbb3b65d888dffc2f5c60d1cf8";
+        String freshnessRevision = "4e0391d71861193e6f6e5ba312b1e8070bdbe060";
+        UUID sourceId = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        RepositoryContext base = repositoryContext();
+        RepositoryEvidence selectedRevisionlessEvidence = new RepositoryEvidence(
+                RepositoryContextLayer.ROADMAP, "ENGINEERING_STORY",
+                "story:00000000-0000-0000-0000-000000000257",
+                "Revision-pinned evidence range resolution",
+                Instant.parse("2026-11-28T00:00:00Z"), EvidenceScore.unscored(),
+                List.of(), new RepositoryEvidence.EvidenceProvenance(
+                        "CORE_KNOWLEDGE", "story:00000000-0000-0000-0000-000000000257",
+                        "docs/stories/0257-revision-pinned-evidence-range-resolution/story.md",
+                        "00000000-0000-0000-0000-000000000257"),
+                Map.of("collectorId", "project-knowledge"), 20, List.of());
+        String admittedDocumentReference = "document:" + sourceId + ":"
+                + "docs/stories/0257-revision-pinned-evidence-range-resolution/story.md@" + pinnedRevision;
+        RepositoryContext scopedWithRevisionlessEvidence = new RepositoryContext(
+                base.contextVersion(), base.profile(), base.activeProfileKeys(), base.contextPlanVersion(),
+                base.contextIntelligenceExplanations(), List.of(selectedRevisionlessEvidence),
+                Map.of(RepositoryContextLayer.ROADMAP, 1), base.diagnostics(), base.budget(),
+                base.usedTokens(), 2, 1, true, List.of(), List.of("CONTENT_ENRICHMENT_TRUNCATED"),
+                base.contextDigest(), List.of(new RepositoryContext.CandidateMetadata(
+                        admittedDocumentReference, "STORY_DOCUMENT",
+                        "docs/stories/0257-revision-pinned-evidence-range-resolution/story.md",
+                        100, "REPOSITORY", List.of())),
+                        new RepositoryRevisionScope(UUID.randomUUID(), sourceId, pinnedRevision,
+                                java.nio.file.Path.of("/workspace"), RepositoryRevisionScope.SOURCE_REQUESTED));
+        CanonicalEngineeringContext canonical = new CanonicalEngineeringContext(
+                engineeringContext(), scopedWithRevisionlessEvidence, CONTEXT_DIGEST, "engineering-context-v2",
+                new ContextRequestEcho(PROJECT_SLUG, INTENT_ID, List.of(), null),
+                Map.of("summary", new ProjectFreshnessSummary(
+                        ProjectFreshnessSummary.PROJECTION_VERSION, UUID.randomUUID(), List.of(
+                                new ProjectFreshnessResponse("v1", UUID.randomUUID(), UUID.randomUUID(),
+                                        new ProjectFreshnessResponse.Source(UUID.randomUUID(), "GitHub", "main",
+                                                "origin/main", freshnessRevision, freshnessRevision),
+                                        null, ProjectFreshnessStatus.PARTIALLY_FRESH, null,
+                                        new ProjectFreshnessResponse.Baseline(UUID.randomUUID(),
+                                                Instant.parse("2026-11-28T22:53:25.674855Z"), pinnedRevision),
+                                        null)), 0, false)),
+                Map.of("candidateCount", 2, "selectedCount", 1, "discardedCount", 1,
+                        "usedTokens", base.usedTokens(), "budget", base.budget().maximumTokens()),
+                Map.of(), List.of());
+
+        Map<String, Object> projection = StoryContextAgentProjectionV1.build(
+                canonical, PROJECT_SLUG, null, INTENT_ID, List.of(), null, new ObjectMapper());
+
+        assertEquals(pinnedRevision, projection.get("executionScope") instanceof Map<?, ?> scope
+                ? scope.get("resolvedRevision") : null);
+        assertEquals(pinnedRevision, StoryContextAgentProjectionV1.canonicalRevision(canonical));
+        assertEquals(1, scopedWithRevisionlessEvidence.evidence().size());
+        assertEquals("CONTENT_ENRICHMENT_TRUNCATED", scopedWithRevisionlessEvidence.warnings().getFirst());
+        assertEquals(admittedDocumentReference, scopedWithRevisionlessEvidence.candidates().getFirst().reference());
+        Map<?, ?> freshness = (Map<?, ?>) projection.get("freshness");
+        assertEquals("MISMATCH", freshness.get("revisionConsistency"));
+        assertEquals(Map.of("evidenceRevision", pinnedRevision,
+                        "freshnessRevision", freshnessRevision), freshness.get("revisionMismatch"));
+        Map<?, ?> checkedSource = (Map<?, ?>) ((List<?>) freshness.get("checkedSources")).getFirst();
+        Map<?, ?> source = (Map<?, ?>) checkedSource.get("source");
+        Map<?, ?> baseline = (Map<?, ?>) checkedSource.get("baseline");
+        assertEquals("origin/main", source.get("requestedRevision"));
+        assertEquals(freshnessRevision, source.get("currentRevision"));
+        assertEquals(freshnessRevision, source.get("ingestedRevision"));
+        assertEquals(pinnedRevision, baseline.get("analyzedRevision"));
+    }
+
+    @Test
+    void pinnedScopeDoesNotOverrideAnIncompatibleRevisionInEvidenceReference() {
+        String pinnedRevision = "d5a12ce57b6f4dfbb3b65d888dffc2f5c60d1cf8";
+        String evidenceRevision = "4e0391d71861193e6f6e5ba312b1e8070bdbe060";
+        UUID sourceId = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        RepositoryContext base = repositoryContext();
+        RepositoryEvidence incompatibleDocument = base.evidence().getFirst()
+                .withContent(new RepositoryEvidenceContent(
+                        RepositoryEvidenceContent.Status.TRUNCATED, "partial document",
+                        "CONTENT_ENRICHMENT_TRUNCATED", null, null, null))
+                .withExtractionMetadata(Map.of("collectorId", "document-body"));
+        String incompatibleReference = "document:" + sourceId + ":"
+                + "docs/stories/0257-revision-pinned-evidence-range-resolution/story.md@" + evidenceRevision;
+        incompatibleDocument = new RepositoryEvidence(
+                incompatibleDocument.layer(), incompatibleDocument.kind(), incompatibleReference,
+                incompatibleDocument.summary(), incompatibleDocument.occurredAt(), incompatibleDocument.score(),
+                incompatibleDocument.relatedReferences(), new RepositoryEvidence.EvidenceProvenance(
+                        "REPOSITORY", sourceId.toString(),
+                        "docs/stories/0257-revision-pinned-evidence-range-resolution/story.md",
+                        "revision-mismatch-fixture"),
+                incompatibleDocument.extractionMetadata(), incompatibleDocument.estimatedTokens(),
+                incompatibleDocument.rankingReasons(), incompatibleDocument.content(), incompatibleDocument.symbols());
+        RepositoryContext scoped = new RepositoryContext(
+                base.contextVersion(), base.profile(), base.activeProfileKeys(), base.contextPlanVersion(),
+                base.contextIntelligenceExplanations(), List.of(incompatibleDocument), base.selectedByLayer(),
+                base.diagnostics(), base.budget(), base.usedTokens(), 1, 0, false, List.of(),
+                List.of("CONTENT_ENRICHMENT_TRUNCATED"), base.contextDigest(), List.of(),
+                new RepositoryRevisionScope(UUID.randomUUID(), sourceId, pinnedRevision,
+                        java.nio.file.Path.of("/workspace"), RepositoryRevisionScope.SOURCE_REQUESTED));
+        CanonicalEngineeringContext canonical = new CanonicalEngineeringContext(
+                engineeringContext(), scoped, CONTEXT_DIGEST, "engineering-context-v2",
+                new ContextRequestEcho(PROJECT_SLUG, INTENT_ID, List.of(), null),
+                Map.of("sourceRevision", Map.of("kind", "PROJECT_REVISION",
+                        "project", PROJECT_SLUG, "revision", evidenceRevision)),
+                Map.of("candidateCount", 1, "selectedCount", 1, "discardedCount", 0,
+                        "usedTokens", 1, "budget", 10), Map.of(), List.of());
+
+        assertThrows(IllegalArgumentException.class,
+                () -> StoryContextAgentProjectionV1.build(
+                        canonical, PROJECT_SLUG, null, INTENT_ID, List.of(), null, new ObjectMapper()));
     }
 
     @Test

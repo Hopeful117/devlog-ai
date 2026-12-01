@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +29,25 @@ class AiProposalResult(ResultContractModel):
     supporting_fact_refs: list[ProviderAiReference] | None = Field(default=None, alias="supportingFactRefs")
     supporting_observation_refs: list[ProviderAiReference] | None = Field(default=None, alias="supportingObservationRefs")
     evidence_refs: list[ProviderAiReference] | None = Field(default=None, alias="evidenceRefs")
+
+
+class InvestigationProtocolEvent(ResultContractModel):
+    sequence: int = Field(ge=0, le=255)
+    event_type: Literal[
+        "PLAN", "ACTION_DISPATCHED", "ACTION_REJECTED", "FINAL", "TERMINAL"
+    ] = Field(alias="eventType")
+    action_id: str | None = Field(default=None, alias="actionId", max_length=100)
+    capability: Literal["SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE"] | None = None
+    rejection_code: str | None = Field(default=None, alias="rejectionCode", max_length=100)
+    stop_reason: InvestigationStopReason | None = Field(default=None, alias="stopReason")
+
+
+class InvestigationProtocolTrace(ResultContractModel):
+    contract_version: Literal["story-context-investigation-trace/v1"] = Field(alias="contractVersion")
+    ai_task_id: UUID = Field(alias="aiTaskId")
+    execution_id: UUID = Field(alias="executionId")
+    correlation_id: UUID = Field(alias="correlationId")
+    events: list[InvestigationProtocolEvent] = Field(max_length=256)
 
 
 class SynthesisSectionResult(ResultContractModel):
@@ -81,6 +100,9 @@ class AiTaskResultRequest(ResultContractModel):
         default_factory=list, alias="interactionTraces"
     )
     investigation_stop_reason: InvestigationStopReason | None = Field(default=None, alias="investigationStopReason")
+    investigation_protocol: InvestigationProtocolTrace | None = Field(
+        default=None, alias="investigationProtocol"
+    )
     investigation_provider_generation_count: int | None = Field(
         default=None, alias="investigationProviderGenerationCount", ge=0
     )
@@ -89,6 +111,9 @@ class AiTaskResultRequest(ResultContractModel):
     )
     investigation_provider_output_tokens: int | None = Field(
         default=None, alias="investigationProviderOutputTokens", ge=0
+    )
+    evaluation_accounting: dict[str, Any] | None = Field(
+        default=None, alias="evaluationAccounting"
     )
 
 

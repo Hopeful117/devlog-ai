@@ -15,6 +15,7 @@ from evaluations.devlog_ai_abc_runner.campaign import (
     assignment_matrix,
     batch_observation_ids,
     campaign_report,
+    comparative_eligibility,
     derive_observations,
     load_case_oracle,
     observation_id,
@@ -117,13 +118,151 @@ def test_assignment_matrix_keeps_missing_and_invalid_explicit() -> None:
         "Q1-A-DEVLOG-CURRENT-r1": {"technicalStatus": "COMPLETED", "semanticEligibility": "NOT_EVALUATED"},
         "Q1-B-DIRECT-INVESTIGATOR-r1": {"technicalStatus": "RUNTIME_FAILURE"},
         "Q1-C-DEVLOG-ENGINEERING-ANALYST-r1": {"technicalStatus": "COMPLETED",
-                                               "semanticEligibility": "SEMANTICALLY_ELIGIBLE"},
+                                               "semanticEligibility": "SEMANTICALLY_ELIGIBLE",
+                                               "comparativeEligibility": {
+                                                   "status": "ELIGIBLE",
+                                                   "reason": "CORE_FRESH_AND_REVISION_CONSISTENT",
+                                               }},
     }
 
     matrix = assignment_matrix(manifest, statuses)
 
     assert matrix["counts"] == {"ASSIGNED": 72, "EXECUTED": 2, "SEMANTIC_ELIGIBLE": 1, "INVALID": 1, "MISSING": 69}
     assert matrix["cells"][1]["states"] == ["ASSIGNED", "INVALID"]
+
+
+def test_campaign_matrix_never_promotes_semantic_eligibility_over_revision_mismatch() -> None:
+    manifest = campaign()
+    statuses = {
+        "Q1-A-DEVLOG-CURRENT-r1": {
+            "technicalStatus": "COMPLETED",
+            "semanticEligibility": "SEMANTICALLY_ELIGIBLE",
+            "comparativeEligibility": {"status": "INELIGIBLE", "reason": "CORE_REVISION_MISMATCH"},
+        },
+    }
+
+    matrix = assignment_matrix(manifest, statuses)
+
+    cell = matrix["cells"][0]
+    assert cell["states"] == ["ASSIGNED", "EXECUTED"]
+    assert cell["comparativeEligibility"]["reason"] == "CORE_REVISION_MISMATCH"
+
+
+def _raw_comparison(treatment: str, payload: dict, *, runtime_revision: str = "runtime-rev") -> dict:
+    return {
+        "repositoryRevision": REVISION,
+        "treatment": treatment,
+        "runtimeRevision": runtime_revision,
+        "rawOutput": payload,
+    }
+
+
+@pytest.mark.parametrize(
+    ("state", "consistency", "expected"),
+    [
+        ("FRESH", "CONSISTENT", "ELIGIBLE"),
+        ("FRESH", "MISMATCH", "INELIGIBLE"),
+        ("FRESH", None, "INELIGIBLE"),
+        ("STALE", "CONSISTENT", "INELIGIBLE"),
+        ("UNKNOWN", "CONSISTENT", "INELIGIBLE"),
+    ],
+)
+def test_core_comparative_eligibility_requires_fresh_consistent_pinned_evidence(
+    state: str, consistency: str | None, expected: str,
+) -> None:
+    freshness = {"state": state}
+    if consistency is not None:
+        freshness["revisionConsistency"] = consistency
+    raw = _raw_comparison("A", {
+        "mcpExecution": {
+            "freshness": freshness,
+            "scope": {"resolvedRevision": REVISION},
+        },
+        "investigationTrace": {"traceStatus": "NO_INVESTIGATION"},
+    })
+
+    result = comparative_eligibility(raw, REVISION)
+
+    assert result["status"] == expected
+    assert (result["reason"] == "CORE_FRESH_AND_REVISION_CONSISTENT") is (expected == "ELIGIBLE")
+
+
+def test_core_comparative_eligibility_rejects_wrong_resolved_source_revision() -> None:
+    raw = _raw_comparison("C", {
+        "mcpExecution": {
+            "freshness": {"state": "FRESH", "revisionConsistency": "CONSISTENT"},
+            "scope": {"resolvedRevision": "different-source-revision"},
+        },
+    })
+
+    assert comparative_eligibility(raw, REVISION)["reason"] == "CORE_RESOLVED_REVISION_MISMATCH"
+
+
+def test_b_comparative_eligibility_uses_pinned_source_not_runtime_revision() -> None:
+    raw = _raw_comparison("B", {
+        "sourceSnapshot": {"revision": REVISION},
+        "nativeOutput": {"rawOutput": {"toolTrace": [
+            {"executionStatus": "EXECUTED_SUCCESS", "repositoryRevision": REVISION},
+        ]}},
+    }, runtime_revision="different-runtime-revision")
+
+    assert comparative_eligibility(raw, REVISION) == {
+        "status": "ELIGIBLE",
+        "reason": "B_SOURCE_AND_TOOLS_PINNED",
+    }
+
+
+def test_b_empty_trace_requires_explicit_evidence_free_abstention() -> None:
+    base = {
+        "sourceSnapshot": {"revision": REVISION},
+        "nativeOutput": {"rawOutput": {"toolTrace": []}},
+    }
+
+    assert comparative_eligibility(_raw_comparison("B", base), REVISION)["reason"] == (
+        "B_EMPTY_TRACE_WITHOUT_ABSTENTION"
+    )
+    abstention = {
+        **base,
+        "nativeOutput": {
+            **base["nativeOutput"],
+            "answer": {"abstention": True, "claims": [], "evidence": []},
+        },
+    }
+    assert comparative_eligibility(_raw_comparison("B", abstention), REVISION) == {
+        "status": "ELIGIBLE",
+        "reason": "B_SOURCE_AND_TOOLS_PINNED",
+    }
+    claimed_abstention = {
+        **abstention,
+        "nativeOutput": {
+            **abstention["nativeOutput"],
+            "answer": {"abstention": True, "claims": [{"text": "unsupported"}], "evidence": []},
+        },
+    }
+    assert comparative_eligibility(_raw_comparison("B", claimed_abstention), REVISION)["reason"] == (
+        "B_EMPTY_TRACE_WITH_CLAIMS"
+    )
+
+
+@pytest.mark.parametrize(
+    ("source_revision", "tool_revision", "expected_reason"),
+    [
+        (None, REVISION, "B_SOURCE_REVISION_UNKNOWN"),
+        ("other-source", REVISION, "B_SOURCE_REVISION_MISMATCH"),
+        (REVISION, None, "B_TOOL_REVISION_UNKNOWN"),
+        (REVISION, "other-tool-source", "B_TOOL_REVISION_MISMATCH"),
+    ],
+)
+def test_b_comparative_eligibility_fails_closed_on_unpinned_or_unknown_evidence(
+    source_revision: str | None, tool_revision: str | None, expected_reason: str,
+) -> None:
+    trace = [{} if tool_revision is None else {"repositoryRevision": tool_revision}]
+    raw = _raw_comparison("B", {
+        "sourceSnapshot": {} if source_revision is None else {"revision": source_revision},
+        "nativeOutput": {"rawOutput": {"toolTrace": trace}},
+    })
+
+    assert comparative_eligibility(raw, REVISION)["reason"] == expected_reason
 
 
 def test_case_batch_dry_run_replays_and_aggregates(tmp_path: Path) -> None:

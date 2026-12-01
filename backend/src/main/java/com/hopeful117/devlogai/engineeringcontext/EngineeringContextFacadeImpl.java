@@ -65,17 +65,38 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
     @Override
     public CanonicalEngineeringContext getCanonicalEngineeringContext(
             String projectSlug, String intent, List<String> files, UUID storyId, String question) {
-        return getCanonicalEngineeringContext(projectSlug, intent, files, storyId, question, null);
+        return getCanonicalEngineeringContext(projectSlug, intent, files, storyId, question, (String) null);
+    }
+
+    @Override
+    public CanonicalEngineeringContext getCanonicalEngineeringContext(
+            String projectSlug, String intent, List<String> files, UUID storyId,
+            String question, List<String> queryTerms) {
+        return getCanonicalEngineeringContext(
+                projectSlug, intent, files, storyId, question, null, queryTerms);
     }
 
     @Override
     public CanonicalEngineeringContext getCanonicalEngineeringContext(
             String projectSlug, String intent, List<String> files, UUID storyId, String question,
             String revision) {
+        return getCanonicalEngineeringContext(
+                projectSlug, intent, files, storyId, question, revision, List.of());
+    }
+
+    @Override
+    public CanonicalEngineeringContext getCanonicalEngineeringContext(
+            String projectSlug, String intent, List<String> files, UUID storyId, String question,
+            String revision, List<String> queryTerms) {
         var project = projectService.getBySlug(projectSlug);
         var projectContext = projectContextProvider.build(project.getId());
         boolean pinned = revision != null && !revision.isBlank();
-        var repositoryContext = pinned
+        List<String> terms = queryTerms == null ? List.of() : List.copyOf(queryTerms);
+        var repositoryContext = !terms.isEmpty()
+                ? repositoryContextAdapter.buildRepositoryContext(
+                        project.getId(), intent, projectContext, files, storyId, question,
+                        revision, terms)
+                : pinned
                 ? repositoryContextAdapter.buildRepositoryContext(
                         project.getId(), intent, projectContext, files, storyId, question, revision)
                 : question == null

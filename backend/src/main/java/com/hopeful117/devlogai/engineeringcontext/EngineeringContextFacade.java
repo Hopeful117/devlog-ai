@@ -38,4 +38,16 @@ public interface EngineeringContextFacade {
                 ? getCanonicalEngineeringContext(projectSlug, intent, files, storyId)
                 : getCanonicalEngineeringContext(projectSlug, intent, files, storyId, question);
     }
+
+    default CanonicalEngineeringContext getCanonicalEngineeringContext(
+            String projectSlug, String intent, List<String> files, UUID storyId,
+            String question, List<String> queryTerms) {
+        return getCanonicalEngineeringContext(projectSlug, intent, files, storyId, question);
+    }
+
+    default CanonicalEngineeringContext getCanonicalEngineeringContext(
+            String projectSlug, String intent, List<String> files, UUID storyId,
+            String question, String revision, List<String> queryTerms) {
+        return getCanonicalEngineeringContext(projectSlug, intent, files, storyId, question, revision);
+    }
 }

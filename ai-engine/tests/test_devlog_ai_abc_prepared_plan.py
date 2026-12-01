@@ -11,7 +11,7 @@ import pytest
 from evaluations.devlog_ai_abc_runner.prepared_plan import PreparedPlanError, validate_prepared_plan
 from evaluations.devlog_ai_abc_runner.runner import sha256_json
 from evaluations.devlog_ai_abc_runner.live import load_q1_oracle
-from evaluations.devlog_ai_abc_runner.provenance import Q1_RUNTIME_IDENTITIES
+from evaluations.devlog_ai_abc_runner.provenance import runtime_identities_for_manifest
 
 
 ROOT = Path(__file__).parents[1].parent
@@ -25,8 +25,14 @@ def _manifest() -> dict:
     return json.loads(MANIFEST_PATH.read_text())
 
 
-def _plan_response() -> dict:
-    manifest = _manifest()
+def _v2_manifest() -> dict:
+    return json.loads(
+        (ROOT / "docs/evaluation/devlog-ai-abc-first-test-manifest-v2.json").read_text()
+    )
+
+
+def _plan_response(manifest: dict | None = None) -> dict:
+    manifest = manifest or _manifest()
     oracle = load_q1_oracle(ORACLE_PATH, expected_revision=manifest["repositoryRevision"])
     plan = {
         "benchmarkId": manifest["benchmarkId"],
@@ -40,7 +46,7 @@ def _plan_response() -> dict:
         "sourceRevision": manifest["repositoryRevision"],
         "runtimeRevision": REVISION,
         "runtimeAttestation": {"runtimeRevision": REVISION, "coreVerified": True},
-        "runtimeIdentities": Q1_RUNTIME_IDENTITIES,
+        "runtimeIdentities": runtime_identities_for_manifest(manifest),
         "operationalLimits": manifest["technicalBudgets"],
         "provider": manifest["provider"],
         "model": manifest["model"],
@@ -50,7 +56,7 @@ def _plan_response() -> dict:
         "providerCalls": 0,
         "networkCalls": 0,
     }
-    return {"status": "READY", "plan": plan, "planDigest": sha256_json(plan)}
+    return {"status": "READY", "plan": plan, "planDigest": sha256_json(plan), "planId": "plan-q1"}
 
 
 def test_prepared_plan_validates_without_external_calls(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -130,4 +136,33 @@ def test_prepared_plan_rejects_campaign_binding_mismatch(monkeypatch: pytest.Mon
             oracle={**load_q1_oracle(ORACLE_PATH, expected_revision=_manifest()["repositoryRevision"]), "status": "ACCEPTED"},
             repository_root=ROOT,
             authorization=authorization,
+        )
+
+
+def test_v1_authorization_cannot_authorize_v2_manifest_plan(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("evaluations.devlog_ai_abc_runner.prepared_plan.current_head", lambda _root: REVISION)
+    monkeypatch.setattr("evaluations.devlog_ai_abc_runner.prepared_plan.assert_reproducible_worktree", lambda _root: None)
+    old_plan = _plan_response()
+    v2_manifest = _v2_manifest()
+    v2_plan = _plan_response(v2_manifest)
+    old_authorization = {
+        "runtimeRevision": REVISION,
+        "repositoryRevision": old_plan["plan"]["sourceRevision"],
+        "authorizedObservationIds": old_plan["plan"]["observationIds"],
+        "limits": old_plan["plan"]["operationalLimits"],
+        "pricingDigest": old_plan["plan"]["pricingContract"]["digest"],
+        "provider": old_plan["plan"]["provider"],
+        "model": old_plan["plan"]["model"],
+        "planId": old_plan["planId"],
+        "planDigest": old_plan["planDigest"],
+    }
+
+    with pytest.raises(PreparedPlanError, match="limits|observations|plan digest"):
+        validate_prepared_plan(
+            v2_plan,
+            manifest=v2_manifest,
+            oracle={**load_q1_oracle(ORACLE_PATH, expected_revision=v2_manifest["repositoryRevision"]),
+                    "status": "ACCEPTED"},
+            repository_root=ROOT,
+            authorization=old_authorization,
         )

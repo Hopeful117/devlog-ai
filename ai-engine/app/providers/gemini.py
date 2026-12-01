@@ -7,7 +7,10 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
-from app.providers.base import Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens
+from app.providers.base import (
+    Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens,
+    record_provider_network_attempt, reserve_provider_attempt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +42,7 @@ class GeminiLlmProvider:
         last_exception: Exception | None = None
         for attempt in range(1 + self._max_retries):
             try:
-                return (await self._call_api(request, response_model)).output
+                return (await self._call_api(request, response_model, retry=attempt > 0)).output
             except Exception as exc:
                 last_exception = exc
                 if attempt >= self._max_retries or not self._is_retryable(exc):
@@ -59,8 +62,11 @@ class GeminiLlmProvider:
         self,
         request: Prompt,
         response_model: type[StructuredOutput],
+        *,
+        retry: bool = False,
     ) -> ProviderGenerationResult:
         started_at = datetime.now(timezone.utc)
+        remaining = reserve_provider_attempt(request, retry=retry)
         effective_tokens = effective_output_tokens(request, self._max_output_tokens)
         logger.info(
             "Sending Gemini provider request",
@@ -73,7 +79,8 @@ class GeminiLlmProvider:
                 "effectiveOutputTokens": effective_tokens,
             },
         )
-        response = await self._client.models.generate_content(
+        record_provider_network_attempt(request)
+        call = self._client.models.generate_content(
             model=request.model_identifier or self._model,
             contents=request.user_message,
             config=types.GenerateContentConfig(
@@ -83,6 +90,11 @@ class GeminiLlmProvider:
                 max_output_tokens=effective_tokens,
             ),
         )
+        if remaining is None:
+            response = await call
+        else:
+            async with asyncio.timeout(remaining):
+                response = await call
         raw_output = getattr(response, "text", None)
         if not raw_output:
             raise ValueError("Gemini returned no structured output")

@@ -29,6 +29,7 @@ public interface AiTaskMapper {
     @Mapping(target = "selectionVersion", ignore = true)
     @Mapping(target = "selectionDigest", ignore = true)
     @Mapping(target = "contextSnapshot", ignore = true)
+    @Mapping(target = "investigationState", ignore = true)
     @Mapping(target = "externalJobId", ignore = true)
     @Mapping(target = "aiEngineAcceptedAt", ignore = true)
     @Mapping(target = "aiEngineSubmissionDurationMs", ignore = true)

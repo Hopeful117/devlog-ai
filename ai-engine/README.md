@@ -82,6 +82,26 @@ uvicorn app.main:app --reload
 Additional settings are `LLM_TIMEOUT_SECONDS`, `LLM_MAX_OUTPUT_TOKENS`,
 `CORE_BASE_URL`, and `CORE_CALLBACK_TIMEOUT_SECONDS`.
 
+Embeddings can use a provider and credential independent from generation. For
+example, keep ChatGPT OAuth for generation and select OpenAI Platform only for
+embedding requests:
+
+```bash
+LLM_PROVIDER=openai_chatgpt \
+EMBEDDING_PROVIDER=openai \
+EMBEDDING_API_KEY=<OpenAI-Platform-API-key>
+```
+
+Provide `EMBEDDING_API_KEY` through a secret manager or an untracked local
+environment file; never commit a real key. The embedding key is not the
+ChatGPT OAuth credential and is never used for generation. If
+`EMBEDDING_PROVIDER` is unset, historical provider-dependent embedding
+behavior remains in effect; if it is explicitly set without its dedicated key
+or to an unsupported provider, embedding configuration fails closed. The
+Backend remains authoritative for the requested embedding model
+(`text-embedding-3-small` by default) and the 1536-dimensional contract; the AI
+Engine adds no model override.
+
 The ChatGPT OAuth runtime requires
 the existing OAuth encryption key, redirect URI, issuer/JWKS settings, and
 `CHATGPT_OAUTH_ENABLED=true` plus `DEVLOG_SERVICE_AUTH_SECRET`. OAuth access, refresh, and ID tokens remain

@@ -11,6 +11,9 @@ import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAgentCal
 import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAgentCallbackFacade;
 import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAgentMetrics;
 import com.hopeful117.devlogai.storycontextanalysis.usecase.AnalyzeStoryContextUseCase;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentExecution;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentRequest;
+import com.hopeful117.devlogai.storycontextanalysis.usecase.DevLogStoryAgentService;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -24,17 +27,65 @@ import java.nio.charset.StandardCharsets;
 import java.util.HexFormat;
 import java.util.UUID;
 import java.util.Optional;
+import java.util.List;
+import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verify;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class StoryContextAgentProtocolControllerTest {
+    @Test
+    void protocolSubmitUsesCanonicalStoryAgentOrchestration() throws Exception {
+        UUID taskId = UUID.randomUUID();
+        AuthenticatedPrincipal principal = mock(AuthenticatedPrincipal.class);
+        AuthenticatedPrincipalResolver resolver = mock(AuthenticatedPrincipalResolver.class);
+        DevLogStoryAgentService agentService = mock(DevLogStoryAgentService.class);
+        AnalyzeStoryContextUseCase useCase = mock(AnalyzeStoryContextUseCase.class);
+        AiTaskService taskService = mock(AiTaskService.class);
+        AiTaskResponse task = mock(AiTaskResponse.class);
+        when(resolver.resolve(any())).thenReturn(Optional.of(principal));
+        when(agentService.execute(any(DevLogStoryAgentRequest.class), any()))
+                .thenReturn(new DevLogStoryAgentExecution(
+                        AiTaskStatus.PROCESSING, taskId, taskId, Map.of(), Map.of()));
+        when(taskService.getById(taskId)).thenReturn(task);
+        when(task.id()).thenReturn(taskId);
+        when(task.status()).thenReturn(AiTaskStatus.PROCESSING);
+        when(task.contextSnapshot()).thenReturn(Map.of());
+
+        StoryContextAgentProtocolController controller = new StoryContextAgentProtocolController(
+                useCase, mock(StoryContextAgentCallbackFacade.class),
+                taskService, new StoryContextAgentCallbackAuthenticator("secret"),
+                new StoryContextAgentMetrics(new SimpleMeterRegistry()), new ObjectMapper(),
+                null, mock(com.hopeful117.devlogai.storycontextanalysis.service.AuthorizedStoryContextSnapshotReader.class),
+                resolver, null, null, null, false);
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                controller, "canonicalStoryAgentService", agentService);
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+
+        mvc.perform(post("/api/v1/story-context-agent/projects/project/tasks")
+                        .queryParam("storyId", UUID.randomUUID().toString())
+                        .header("Idempotency-Key", "stable-operation")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"intent\":\"engineering-story-context-analysis\",\"files\":[\"README.md\"],"
+                                + "\"guidance\":{\"focus\":\"where is authorization enforced?\"}}"))
+                .andExpect(status().isAccepted());
+
+        org.mockito.ArgumentCaptor<DevLogStoryAgentRequest> request =
+                org.mockito.ArgumentCaptor.forClass(DevLogStoryAgentRequest.class);
+        verify(agentService).execute(request.capture(), org.mockito.ArgumentMatchers.eq(principal));
+        assertEquals("where is authorization enforced?", request.getValue().question());
+        assertEquals("stable-operation", request.getValue().idempotencyKey());
+        verifyNoInteractions(useCase);
+    }
+
     @Test
     void terminalPayloadConflictReachesConflictHandler() throws Exception {
         UUID taskId = UUID.randomUUID();

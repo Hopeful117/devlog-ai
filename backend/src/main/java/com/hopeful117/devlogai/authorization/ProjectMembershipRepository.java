@@ -7,4 +7,7 @@ import java.util.UUID;
 public interface ProjectMembershipRepository extends JpaRepository<ProjectMembership, UUID> {
     boolean existsByPrincipalIdAndProjectIdAndRoleIn(
             String principalId, UUID projectId, Iterable<ProjectRole> roles);
+
+    boolean existsByPrincipalIdAndProjectIdAndRole(
+            String principalId, UUID projectId, ProjectRole role);
 }
