@@ -48,6 +48,8 @@ Supporting artifacts:
   (accepted 2026-12-01; closes the gap found during the halted Phase B run)
 - [Phase A3 — Agent-Drivable ADR Activation](phase-a3-agent-drivable-activation.md)
   (accepted 2026-12-01; MCP tools replace every owner-token and SQL step)
+- [Phase A4 — Agent-Drivable MCP Server Deployment](phase-a4-mcp-hot-reload.md)
+  (accepted 2026-12-01; jar hot reload, client refresh, rollback, deploy command)
 - [Phase B Execution Plan](phase-b-execution-plan.md) (prepared 2026-12-01 from
   a read-only inspection of the operational stack; not executed)
 
