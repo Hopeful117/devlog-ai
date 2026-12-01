@@ -219,3 +219,26 @@ Not validated:
   locally only; adding them to CI is a recommended follow-up.
 - The Backend, MCP and AI Engine suites were not rerun: no Java or AI Engine
   file changed.
+
+## Deployment and live proof (2026-12-01)
+
+- **Bootstrap.** Only `tools/devlog_mcp/` of the main checkout was restored to
+  `main` (`daa9c612`), with the owner's agreement. The working tree only was
+  changed; HEAD `7ecc1680`, the 33 other uncommitted files and the 3 stashes
+  are untouched. A backup is in
+  `~/backups/devlog-ai/main-checkout-tools-devlog_mcp-20261201T233904/`. The
+  owner then reconnected DevLog once. The new supervisor (instance
+  `d2472015…`, pid 1577924) started the child from its snapshot
+  `237bb592…` (the old jar, 32 tools).
+- **Deploy.** `python3 -m tools.devlog_mcp.deploy --build daa9c612
+  --expect-tool …` (×5) returned `COMPLETED`: `sha256 20c68bc5…`, 37 tools,
+  `listChangedNotified` for tools, resources and prompts. The events show
+  `REQUESTED → STARTED → child replaced → READY → COMPLETED` within about 4 s,
+  under the same supervisor pid.
+- **AC7: demonstrated.** The 5 Phase A3 tools became available in the running
+  agent session **without any reconnection**.
+- **Minor finding.** The new event codes (`JAR_RELOAD`,
+  `JAR_RELOAD_INITIALIZE_RESPONSE`, `SESSION_BUSY`) render as
+  `MCP_UNKNOWN_DIAGNOSTIC`, because they are missing from the runtime's
+  diagnostic catalog. This is cosmetic, and it is fixed in Phase A3b.
+

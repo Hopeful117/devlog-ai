@@ -30,7 +30,9 @@ public class AdrIndexingPlanService {
     }
 
     public AdrIndexingPlanResponse plan(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
-        var target = adminService.resolveTarget(principal, projectId, sourceId);
+        // Story 0270 A3b: the dry run is read access, but still requires the admin trigger gate.
+        var target = adminService.resolveTarget(principal, projectId, sourceId, true,
+                AdrIndexingAdminService.Access.READ);
         return planFor(projectId, target.source().getId(), target.revision());
     }
 

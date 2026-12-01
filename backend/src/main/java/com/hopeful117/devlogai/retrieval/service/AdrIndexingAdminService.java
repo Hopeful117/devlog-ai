@@ -51,8 +51,18 @@ public class AdrIndexingAdminService {
      * plan): authenticated owner, enabled admin trigger, eligible active Git source,
      * authoritative ingested revision resolvable in the local mirror.
      */
+    /**
+     * Story 0270 A3b: who may use the targeted ADR operations.
+     * READ (readiness, plan, status): owner, or any principal {@code isAuthorized} for the project
+     * (readers, the configured MCP agent on its projects, delegated principals by scope).
+     * TRIGGER (backfill): owner, or the configured MCP agent on its projects; never plain readers.
+     */
+    public enum Access { READ, TRIGGER }
+
+    public static final String READ_SCOPE = "ADR_INDEXING_READ";
+
     public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
-        return resolveTarget(principal, projectId, sourceId, true);
+        return resolveTarget(principal, projectId, sourceId, true, Access.TRIGGER);
     }
 
     /**
@@ -62,10 +72,12 @@ public class AdrIndexingAdminService {
      */
     public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId,
             boolean requireAdminTrigger) {
-        if (principal == null) throw new UnauthenticatedPrincipalException();
-        if (!authorization.isProjectOwner(principal, projectId)) {
-            throw new EntityNotFoundException("Project", projectId);
-        }
+        return resolveTarget(principal, projectId, sourceId, requireAdminTrigger, Access.READ);
+    }
+
+    public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId,
+            boolean requireAdminTrigger, Access access) {
+        requireAccess(principal, projectId, access);
         if (requireAdminTrigger && (!properties.enabled() || !properties.adminTriggerEnabled())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Targeted ADR indexing is disabled");
@@ -87,11 +99,19 @@ public class AdrIndexingAdminService {
      * without requiring the admin trigger, an ingested revision or a mirror lookup.
      */
     public Source requireOwnedSource(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        requireAccess(principal, projectId, Access.READ);
+        return eligibleSource(projectId, sourceId);
+    }
+
+    private void requireAccess(AuthenticatedPrincipal principal, UUID projectId, Access access) {
         if (principal == null) throw new UnauthenticatedPrincipalException();
-        if (!authorization.isProjectOwner(principal, projectId)) {
+        boolean allowed = authorization.isProjectOwner(principal, projectId) || switch (access) {
+            case READ -> authorization.isAuthorized(principal, projectId, READ_SCOPE);
+            case TRIGGER -> authorization.isConfiguredAgentFor(principal, projectId);
+        };
+        if (!allowed) {
             throw new EntityNotFoundException("Project", projectId);
         }
-        return eligibleSource(projectId, sourceId);
     }
 
     private Source eligibleSource(UUID projectId, UUID sourceId) {

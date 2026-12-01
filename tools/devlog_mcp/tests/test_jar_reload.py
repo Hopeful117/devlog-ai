@@ -203,6 +203,18 @@ class JarReloadTests(unittest.TestCase):
         self.assertEqual(self.events("MCP_JAR_RELOAD_COMPLETED")[-1]["listChangedNotified"], [])
 
 
+class ReloadDiagnosticCodeTests(unittest.TestCase):  # Story 0270 A3b-D5
+    def test_reload_codes_are_informational_not_unknown_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            writer = runtime.EventWriter(Path(raw), "codes")
+            for code in ("JAR_RELOAD", "JAR_RELOAD_INITIALIZE_RESPONSE", "SESSION_BUSY"):
+                writer.write("MCP_TEST", code=code)
+            events = [json.loads(line) for line in (Path(raw) / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([event.get("code") for event in events],
+                             ["JAR_RELOAD", "JAR_RELOAD_INITIALIZE_RESPONSE", "SESSION_BUSY"])
+            self.assertFalse(any("MCP_UNKNOWN_DIAGNOSTIC" in json.dumps(event) for event in events))
+
+
 class JarWatcherTests(unittest.TestCase):  # AC2
     def make_session(self, directory: Path, jar: Path, interval: str):
         session = runtime.RuntimeSession(
