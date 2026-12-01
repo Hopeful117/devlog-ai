@@ -139,36 +139,36 @@ connection.
 5. Run the history sync for `devlog-ai` (B6). Indexing is still off, so
    nothing is scheduled. Check that the ingested revision is the current
    `main`.
-6. **Readiness:** `GET …/sources/7819103b-…/retrieval/adr/readiness` must be
-   `READY`. The flags are informative. Record the full response. **Any
-   `BLOCKED` stops the run.**
+6. **Readiness (agent, MCP — Phase A3):** `get_adr_indexing_readiness`
+   (`projectSlug=devlog-ai`) must be `READY`. The flags are informative.
+   Record the full response. **Any `BLOCKED` stops the run.**
 
 ### Stage 2 — Plan and index
 
 1. Set `RETRIEVAL_ADR_INDEXING_ENABLED=true` and
    `RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED=true` in `phase-b-activation.yml`,
    then `up -d --no-deps backend`.
-2. **Dry run:** `GET …/retrieval/adr/plan`. Record the chunks, reusable chunks,
+2. **Dry run (agent, MCP):** `plan_adr_indexing`. Record the chunks, reusable chunks,
    provider calls, digest and verdict. The free-tier limits are unknown
    (Decision Record Q3), and a multi-day run is accepted: quota suspensions are
    waited out, never forced.
-3. **Index:** `POST …/retrieval/adr/backfill`.
-4. **Monitor (read-only SQL):**
-   ```sql
-   SELECT status, expected_chunks, indexed_chunks, planned_provider_calls, last_error
-     FROM retrieval_adr_index_coverage WHERE source_repository_id = '7819103b-37e7-4e15-95ec-fff9a12d21e4';
-   SELECT status, count(*) FROM retrieval_indexing_queue GROUP BY status;
-   SELECT provider, scope_id, state, eligible_after, automatic_probe_attempts FROM embedding_quota_scopes;
-   ```
-   A quota suspension is normal: wait. Never force-resume repeatedly. Stop on
+3. **Index (agent, MCP):** `start_adr_indexing`. The human's only action is
+   approving the tool call.
+4. **Monitor (agent, MCP):** `get_adr_indexing_status` returns the coverage
+   (status, expected and indexed chunks, planned provider calls, last error),
+   the queue totals of the generation and the quota scope state. No SQL.
+   A quota suspension is normal: wait. Never force-resume repeatedly. A manual
+   recovery probe, only if a suspension requires one, goes through
+   `resume_embedding_quota` (tool-call approval and operator authority). Stop on
    `INCOMPLETE`, unless the cause is understood and a retry is re-authorized.
 
 ### Stage 3 — Enable ADR semantic retrieval and verify
 
 1. Once coverage is `COMPLETE`, set `RETRIEVAL_ADR_SEMANTIC_ENABLED=true` and
    run `up -d --no-deps backend`.
-2. Make one design-question context request, and record that semantic ADR
-   candidates appear alongside lexical ones (AC11).
+2. Make one design-question context request through MCP
+   (`get_engineering_context`), and record that semantic ADR candidates appear
+   alongside lexical ones (AC11).
 3. Human after-check in the Google console: the tier is still Free, there is
    still no billing account, and the usage matches the plan (AC10).
 

@@ -113,4 +113,35 @@ public interface DevlogAdminClient {
             @RequestHeader("Authorization") String authorization,
             @RequestBody Map<String, Object> request
     );
+
+    // --- Story 0270 Phase A3: agent-drivable ADR activation (caller's own token; backend enforces authorization) ---
+
+    @GetExchange("/projects/{projectId}/sources/{sourceId}/retrieval/adr/readiness")
+    String adrIndexingReadinessAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @PathVariable("sourceId") UUID sourceId);
+
+    @GetExchange("/projects/{projectId}/sources/{sourceId}/retrieval/adr/plan")
+    String adrIndexingPlanAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @PathVariable("sourceId") UUID sourceId);
+
+    @PostExchange("/projects/{projectId}/sources/{sourceId}/retrieval/adr/backfill")
+    String startAdrIndexingAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @PathVariable("sourceId") UUID sourceId);
+
+    @GetExchange("/projects/{projectId}/sources/{sourceId}/retrieval/adr/status")
+    String adrIndexingStatusAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @PathVariable("sourceId") UUID sourceId);
+
+    @PostExchange("/admin/retrieval/embedding-quota-suspension/resume")
+    String resumeEmbeddingQuotaAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @RequestBody Map<String, Object> request);
 }

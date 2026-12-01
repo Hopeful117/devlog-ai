@@ -71,9 +71,7 @@ public class AdrIndexingAdminService {
                     HttpStatus.CONFLICT, "Targeted ADR indexing is disabled");
         }
 
-        Source source = sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId)
-                .filter(value -> value.getType() == SourceType.GIT_REPOSITORY)
-                .orElseThrow(() -> new EntityNotFoundException("Eligible project repository source", sourceId));
+        Source source = eligibleSource(projectId, sourceId);
 
         String revision = freshness.latest(projectId, source.getId())
                 .map(value -> value.source().ingestedRevision())
@@ -82,6 +80,24 @@ public class AdrIndexingAdminService {
                         HttpStatus.CONFLICT, "Source has no authoritative ingested revision"));
         gitReader.resolve(source.getId(), revision, Duration.ofSeconds(5));
         return new Target(source, revision);
+    }
+
+    /**
+     * Story 0270 A3: lighter guard for read-only status — owner plus eligible active Git source,
+     * without requiring the admin trigger, an ingested revision or a mirror lookup.
+     */
+    public Source requireOwnedSource(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        if (principal == null) throw new UnauthenticatedPrincipalException();
+        if (!authorization.isProjectOwner(principal, projectId)) {
+            throw new EntityNotFoundException("Project", projectId);
+        }
+        return eligibleSource(projectId, sourceId);
+    }
+
+    private Source eligibleSource(UUID projectId, UUID sourceId) {
+        return sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId)
+                .filter(value -> value.getType() == SourceType.GIT_REPOSITORY)
+                .orElseThrow(() -> new EntityNotFoundException("Eligible project repository source", sourceId));
     }
 
     public record Target(Source source, String revision) {}

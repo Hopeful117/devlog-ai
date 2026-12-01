@@ -17,6 +17,21 @@ public interface RetrievalIndexingQueueRepository extends JpaRepository<Retrieva
 
     List<RetrievalIndexingQueueEntry> findTop10ByStatusOrderByQueuedAtAsc(String status);
 
+    interface StatusCount {
+        String getStatus();
+        long getCount();
+    }
+
+    /** Story 0270 A3: queue totals of one ADR generation, for agent-drivable monitoring. */
+    @Query(value = """
+            SELECT status AS status, count(*) AS count
+              FROM retrieval_indexing_queue
+             WHERE generation_id = :generationId
+             GROUP BY status
+             ORDER BY status
+            """, nativeQuery = true)
+    List<StatusCount> countByGeneration(@Param("generationId") UUID generationId);
+
     /** Story 0270 A2-D3: pending selection restricted to given source types (ADR-only when gated). */
     List<RetrievalIndexingQueueEntry> findTop10ByStatusAndSourceTypeInOrderByQueuedAtAsc(
             String status, java.util.Collection<String> sourceTypes);
