@@ -101,23 +101,36 @@ connection.
      and scope label, `RETRIEVAL_SEMANTIC_ENABLED=false`, and every
      `RETRIEVAL_ADR_*` flag set to `false`
    - **ai-engine:** `EMBEDDING_PROVIDER=gemini` and
-     `EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}`, interpolated from the operator's
-     shell; the key is never written to a file or pasted into chat
+     `EMBEDDING_API_KEY: ${GEMINI_EMBEDDING_API_KEY:?GEMINI_EMBEDDING_API_KEY is not set}`.
+     The key is stored by the owner in `/home/ludo/workspace/devlog-ai/.env`
+     (owner decision, 2026-12-01; placeholder prepared on line 43, mode 600,
+     gitignored). It is never pasted into chat, logs or commits. The variable
+     name is deliberately one that `docker-compose.yml` does not read, so only
+     this overlay exposes it, and a plain `docker compose up` can neither crash
+     the AI Engine (key without provider) nor activate Gemini.
 
    It must come **last** in the `-f` list, because the 0264 override hard-codes
    empty embedding variables.
 3. Build and recreate only the two services:
    ```bash
    cd <DEPLOY>
-   docker compose -p devlog-ai -f docker-compose.yml \
+   docker compose -p devlog-ai --env-file /home/ludo/workspace/devlog-ai/.env \
+     -f docker-compose.yml \
      -f <DURABLE>/devlog-ai-story0264-deploy-disabled.yml \
      -f <DURABLE>/story265-backend-deploy.yml \
      -f <DURABLE>/story265-backend-auth-agent-id.yml \
      -f <DURABLE>/phase-b-activation.yml \
      build backend ai-engine
-   # same -p/-f list:
+   # same -p/--env-file/-f list:
    ... up -d --no-deps backend ai-engine
    ```
+   **Before `up`**, render `... config` with the same list and compare the
+   `backend` and `ai-engine` environments with `docker inspect` of the running
+   containers. The only allowed differences are the image tags and the Phase B
+   variables. The current containers were created without a `.env` in their
+   Compose directory, so any other variable that changes through `--env-file`
+   (credentials, URLs) stops the run until it is reviewed. Never print the
+   key: compare variable names, and values only for non-secret keys.
 4. Check:
    - health `UP` and Flyway `max(version) = 105`
    - Query Understanding and repository observation still disabled
