@@ -10,6 +10,7 @@ import os
 import re
 import select
 import secrets
+import hashlib
 import shutil
 import signal
 import socket
@@ -347,6 +348,8 @@ def required_configuration() -> dict[str, str]:
             "DEVLOG_MCP_TOKEN_RETRY_BACKOFF_SECONDS",
             str(DEFAULT_TOKEN_RETRY_BACKOFF_SECONDS),
         ),
+        # Story 0270 A4: hot reload of the configured jar (0 disables the watcher).
+        "jar_watch_seconds": env("DEVLOG_MCP_JAR_WATCH_SECONDS", str(DEFAULT_JAR_WATCH_SECONDS)),
         "core_base_url": env("DEVLOG_BACKEND_BASE_URL", "http://localhost:18080"),
         "project_slug": env("DEVLOG_MCP_PROJECT_SLUG", ""),
     }
@@ -529,6 +532,7 @@ def validate_configuration(configuration: dict[str, str]) -> None:
     if not jar.is_file() or not os.access(jar, os.R_OK):
         raise RuntimeError("MCP_JAR_MISSING")
     for name in (
+        "jar_watch_seconds",
         "renewal_margin_seconds",
         "renewal_cooldown_seconds",
         "minimum_lease_seconds",
@@ -566,6 +570,48 @@ def write_manifest(
     if agent_provider:
         manifest["agentProvider"] = agent_provider
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+DEFAULT_JAR_WATCH_SECONDS = 2.0
+JAR_RELOAD_QUIET_TIMEOUT_SECONDS = 30.0
+REPLACEMENT_STOP_CODES = frozenset({"TOKEN_RENEWAL", "JAR_RELOAD"})
+LIST_CHANGED_CAPABILITIES = ("tools", "resources", "prompts")
+
+
+def file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def jar_identity(path: Path) -> tuple[int, int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def snapshot_jar(source: Path, directory: Path) -> tuple[Path, str]:
+    """Story 0270 A4-D1: private, content-addressed copy the child runs from.
+
+    A rebuild, ``mvn clean`` or partial write of the configured path can then
+    never affect the running server.
+    """
+    sha = file_sha256(source)
+    target_dir = directory / "jar"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / f"{sha}.jar"
+    if not target.is_file():
+        temporary = target_dir / f".{sha}.{os.getpid()}.tmp"
+        shutil.copyfile(source, temporary)
+        if file_sha256(temporary) != sha:
+            temporary.unlink(missing_ok=True)
+            raise RuntimeError("MCP_JAR_CHANGED_DURING_SNAPSHOT")
+        os.replace(temporary, target)
+    return target, sha
 
 
 def update_manifest(directory: Path, **updates: Any) -> None:
@@ -613,6 +659,12 @@ class RuntimeSession:
         self.initialize_id: str | None = None
         self.suppress_initialize_response = False
         self.generation = 0
+        # Story 0270 A4: hot reload of the MCP server jar.
+        self.forward_gate = threading.Lock()
+        self.loaded_jar: Path | None = None
+        self.loaded_jar_sha: str | None = None
+        self.child_capabilities: dict[str, Any] | None = None
+        self.reload_quiet_timeout = JAR_RELOAD_QUIET_TIMEOUT_SECONDS
         self.pusher = ToolEventPusher(
             base_url=configuration.get("core_base_url", "http://localhost:18080"),
             project_slug=configuration.get("project_slug", ""),
@@ -800,7 +852,7 @@ class RuntimeSession:
         child_env["KEYCLOAK_MCP_ACTOR_CLIENT_ID"] = self.configuration["actor_client_id"]
         try:
             child = subprocess.Popen(
-                ["java", "-jar", self.configuration["jar"]],
+                ["java", "-jar", str(self.child_jar())],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -829,20 +881,36 @@ class RuntimeSession:
         threading.Thread(target=self.relay_stderr, args=(child,), daemon=True).start()
         return child, initialize
 
+    def child_jar(self) -> Path:
+        """Jar the next child runs from: the loaded snapshot (A4-D1).
+
+        The first spawn snapshots the configured jar. If that copy cannot be
+        made (for example an unreadable path in tests), the configured path is
+        used as before.
+        """
+        if self.loaded_jar is None:
+            configured = Path(self.configuration["jar"])
+            try:
+                self.loaded_jar, self.loaded_jar_sha = snapshot_jar(configured, self.directory)
+                update_manifest(self.directory, jarSha256=self.loaded_jar_sha)
+            except (OSError, RuntimeError):
+                return configured
+        return self.loaded_jar
+
     def request_stop(self) -> None:
         with self.lifecycle_lock:
             self.explicit_stop.set()
             self.stop_requested.set()
 
     def stop_child(self, code: str) -> None:
-        if code != "TOKEN_RENEWAL":
+        if code not in REPLACEMENT_STOP_CODES:
             self.request_stop()
             self.spawn_done.wait()
         with self.lifecycle_lock:
             child = self.child
         if child is not None:
             self.terminate_owned_child(child, code)
-        if code == "TOKEN_RENEWAL":
+        if code in REPLACEMENT_STOP_CODES:
             return
         self.interrupt_pending_operations()
 
@@ -1174,6 +1242,9 @@ class RuntimeSession:
             return False
         identifier = self.request_id(message)
         is_initialize_response = identifier == self.initialize_id and isinstance(message.get("result"), dict)
+        if is_initialize_response:
+            capabilities = message["result"].get("capabilities")
+            self.child_capabilities = capabilities if isinstance(capabilities, dict) else {}
         if not self.suppress_initialize_response:
             if is_initialize_response and message["result"].get("protocolVersion"):
                 self.publish_ready("INITIALIZE_RESPONSE", generation)
@@ -1255,6 +1326,152 @@ class RuntimeSession:
             else:
                 stream.write(payload)
                 stream.flush()
+
+    # --- Story 0270 Phase A4: agent-drivable jar hot reload -------------------
+
+    def watch_jar(self) -> None:
+        """A4-D2: reload when the configured jar changes to new, stable content."""
+        interval = float(self.configuration.get("jar_watch_seconds", DEFAULT_JAR_WATCH_SECONDS) or 0)
+        if interval <= 0:
+            return
+        configured = Path(self.configuration["jar"])
+        previous = jar_identity(configured)
+        pending: tuple[Path, str] | None = None
+        while not self.stop_requested.wait(interval):
+            current = jar_identity(configured)
+            stable = current is not None and current == previous
+            previous = current
+            if pending is None and stable:
+                try:
+                    sha = file_sha256(configured)
+                except OSError:
+                    continue
+                if sha == self.loaded_jar_sha:
+                    continue
+                try:
+                    snapshot, sha = snapshot_jar(configured, self.directory)
+                except (OSError, RuntimeError):
+                    continue
+                pending = (snapshot, sha)
+                self.writer.write("MCP_JAR_RELOAD_REQUESTED", oldSha256=self.loaded_jar_sha, newSha256=sha)
+            if pending is not None and self.reload_jar(*pending):
+                pending = None
+
+    def _acquire_quiet_replacement(self) -> bool:
+        """Reserve the replacement slot only when no request is in flight (A4-D3)."""
+        deadline = time.monotonic() + self.reload_quiet_timeout
+        while True:
+            if self.stop_requested.is_set():
+                return False
+            with self.forward_gate:
+                with self.lock:
+                    if not self.renewal_in_progress and not self.outstanding and self.child is not None:
+                        with self.lifecycle_lock:
+                            if self.stop_requested.is_set():
+                                return False
+                            self.renewal_in_progress = True
+                        return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+
+    def _release_replacement(self) -> None:
+        with self.lock:
+            with self.lifecycle_lock:
+                self.renewal_in_progress = False
+            self.renewal_condition.notify_all()
+
+    def _replace_child_from(self, jar: Path) -> None:
+        """Stop the current child and start one from ``jar`` with the replayed handshake."""
+        self.stop_child("JAR_RELOAD")
+        with self.lock:
+            if self.stop_requested.is_set():
+                raise RuntimeError("MCP_INSTANCE_STOPPING")
+            self.loaded_jar = jar
+            has_initialize = self.initialize_raw is not None
+            self.handshake_deadline = time.monotonic() + 10
+            self.child_capabilities = None
+            self.initialize_received.clear()
+        self.start_child(replay_initialize=has_initialize)
+        if not has_initialize:
+            return
+        self.ensure_ready()
+        with self.lock:
+            if self.stop_requested.is_set():
+                raise RuntimeError("MCP_INSTANCE_STOPPING")
+            child, initialized = self.child, self.initialized_raw
+        if initialized is not None:
+            self.write_child_handshake(child.stdin if child is not None else None, initialized)
+        with self.lock:
+            if self.stop_requested.is_set():
+                raise RuntimeError("MCP_INSTANCE_STOPPING")
+            if time.monotonic() >= self.handshake_deadline:
+                raise RuntimeError("MCP_HANDSHAKE_FAILED")
+            current_generation = self.generation
+        if not self.publish_ready("JAR_RELOAD_INITIALIZE_RESPONSE", current_generation):
+            raise RuntimeError("MCP_INSTANCE_STOPPING")
+        self.suppress_initialize_response = False
+
+    def notify_list_changed(self) -> list[str]:
+        """A4-D4: tell the client to re-list what the new child declares as changeable."""
+        capabilities = self.child_capabilities or {}
+        notified: list[str] = []
+        with self.lock:
+            generation = self.generation
+        for name in LIST_CHANGED_CAPABILITIES:
+            declared = capabilities.get(name)
+            if isinstance(declared, dict) and declared.get("listChanged") is True:
+                payload = json.dumps({"jsonrpc": "2.0", "method": f"notifications/{name}/list_changed"})
+                if self.write_stdout(payload.encode("utf-8") + b"\n", generation):
+                    notified.append(name)
+        return notified
+
+    def reload_jar(self, snapshot: Path, sha: str) -> bool:
+        """Swap the child to ``snapshot``; roll back to the previous snapshot on failure.
+
+        Returns True when the request is settled (completed or rolled back),
+        False when it must be retried later (session busy).
+        """
+        if not self._acquire_quiet_replacement():
+            if self.stop_requested.is_set():
+                return True
+            self.writer.write("MCP_JAR_RELOAD_DEFERRED", severity="INFO", code="SESSION_BUSY", newSha256=sha)
+            return False
+        previous_jar, previous_sha = self.loaded_jar, self.loaded_jar_sha
+        self.writer.write("MCP_JAR_RELOAD_STARTED", oldSha256=previous_sha, newSha256=sha)
+        try:
+            try:
+                self._replace_child_from(snapshot)
+            except (OSError, RuntimeError) as failure:
+                code = str(failure).split(":", 1)[0]
+                if self.stop_requested.is_set() or previous_jar is None:
+                    self.writer.write("MCP_JAR_RELOAD_FAILED", severity="ERROR", code=code,
+                                      newSha256=sha, rolledBack=False)
+                    with self.lock:
+                        self.replacement_failed.set()
+                    return True
+                try:
+                    self._replace_child_from(previous_jar)
+                except (OSError, RuntimeError) as rollback_failure:
+                    with self.lock:
+                        self.replacement_failed.set()
+                    self.writer.write("MCP_JAR_RELOAD_FAILED", severity="ERROR", code=code,
+                                      rollbackCode=str(rollback_failure).split(":", 1)[0],
+                                      newSha256=sha, rolledBack=False)
+                    return True
+                self.loaded_jar, self.loaded_jar_sha = previous_jar, previous_sha
+                self.writer.write("MCP_JAR_RELOAD_FAILED", severity="WARN", code=code,
+                                  newSha256=sha, restoredSha256=previous_sha, rolledBack=True)
+                return True
+            self.loaded_jar, self.loaded_jar_sha = snapshot, sha
+            update_manifest(self.directory, jarSha256=sha)
+            notified = self.notify_list_changed()
+            self.writer.write("MCP_JAR_RELOAD_COMPLETED", oldSha256=previous_sha, newSha256=sha,
+                              listChangedNotified=notified)
+            return True
+        finally:
+            self._release_replacement()
+
 
     def renew_if_needed(self, force: bool = False, retry_operation_id: str | None = None) -> None:
         if self.stop_requested.is_set():
@@ -1360,6 +1577,18 @@ class RuntimeSession:
         message: Any,
         retry_operation_id: str | None = None,
         skip_renewal: bool = False,
+    ) -> None:
+        # Story 0270 A4: a jar reload can only start between two forwards, so a
+        # request can never be written to a child that is being replaced.
+        with self.forward_gate:
+            self._forward(raw, message, retry_operation_id, skip_renewal)
+
+    def _forward(
+        self,
+        raw: bytes,
+        message: Any,
+        retry_operation_id: str | None,
+        skip_renewal: bool,
     ) -> None:
         if not skip_renewal:
             self.renew_if_needed(retry_operation_id=retry_operation_id)
@@ -1544,6 +1773,7 @@ def run_owned_session(session: RuntimeSession, parent_pid: int, parent_start: st
             update_manifest(session.directory, state="FAILED", failureCode="MCP_PROCESS_FAILED")
             return 1
         threading.Thread(target=session.relay_stdin, daemon=True).start()
+        threading.Thread(target=session.watch_jar, daemon=True).start()
         child = supervise_child(session, parent_pid, parent_start, lambda: interrupted)
         return finalize_owned_session(session, child, lambda: interrupted)
     finally:
