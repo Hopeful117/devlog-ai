@@ -34,6 +34,8 @@ Supporting artifacts:
   runbook)
 - [Activation Decision Record](activation-decision-record.md) (to be completed
   by the human owner)
+- [Phase B Execution Plan](phase-b-execution-plan.md) (prepared 2026-12-01 from
+  a read-only inspection of the operational stack; not executed)
 
 ## Goal
 

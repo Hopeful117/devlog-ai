@@ -1,0 +1,190 @@
+# Story 0270 — Phase B Execution Plan (prepared, NOT authorized)
+
+**Nothing in this document has been executed.** It refines the runbook in the
+[Implementation Plan §7](implementation-plan.md) using the operational state
+observed **read-only** on 2026-12-01, with Phase A merged in `main` at
+`0a041de0`. Each step that mutates anything needs the explicit Phase B
+authorization named in the [Activation Decision Record](activation-decision-record.md).
+
+## 1. Prerequisites
+
+| # | Prerequisite | Status on 2026-12-01 |
+|---|---|---|
+| R1 | Phase A merged | **Met.** PR #260 merged at `0a041de0`, CI green. |
+| R2 | Activation Decision Record completed and signed | **Not met.** The template is not filled in. |
+| R3 | Stories 0266/0267 acceptance and the 0266 status divergence settled (P7) | **Not met.** See §6. |
+| R4 | DevLog canonical base commit of Story 0270 corrected | **Not met.** Recorded `ddd1745f0cd2…`; the real one is `ddd1745fd65696df93202175631539bc72be220f`. |
+| R5 | Operational database collation mismatch decided | **Open.** See B4. |
+| R6 | Durable location for deployment overrides | **Open.** See B5. |
+| R7 | Explicit, separate Phase B authorization for one run | **Not given.** |
+
+## 2. Operational baseline (observed read-only; no change made)
+
+| Item | Observed |
+|---|---|
+| Compose project | `devlog-ai`, assembled from **several Compose files** |
+| `devlog-backend` | image `devlog-ai-backend:story0265-8c026450` (predates 0266–0270); health `UP` |
+| `devlog-ai-engine` | image `devlog-ai-ai-engine:story0264-4d69b083`; `LLM_PROVIDER=openai_chatgpt`, `EMBEDDING_PROVIDER` empty, no embedding or Gemini key |
+| `devlog-postgres` | `pgvector/pgvector:pg17`, volume `devlog-ai_devlog-postgres-data`, started from `/tmp/opencode/devlog-ai-story-0227/docker-compose.yml` |
+| `devlog-frontend`, `devlog-keycloak` | separate Compose files (`/tmp/opencode/devlog-ai-story-0227`, the main checkout) |
+| Backend overrides in effect | `/tmp/opencode/devlog-ai-story0264-deploy-disabled.yml`, `/tmp/opencode/story265-backend-deploy.yml`, `/tmp/opencode/story265-backend-auth-agent-id.yml` |
+| Settings carried **only** by those overrides | Query Understanding disabled; repository observation disabled; `KEYCLOAK_MCP_AGENT_PRINCIPAL_ID`; retrieval flags off; image pins |
+| Flyway version | **V102**, so V103 (quota), V104 (vector space) and V105 (chunks) are pending |
+| Retrieval state | 0 `retrieval_documents`, 0 ADR coverage rows, 0 pending queue entries: a clean slate |
+| `devlog-ai` source | `7819103b-37e7-4e15-95ec-fff9a12d21e4` (Git, active), ingested at **`4e0391d7`**, behind `main` |
+| Database warning | `devlog_ai` collation version mismatch: created with 2.41, OS provides 2.36 |
+
+## 3. Blocking items that need a human decision before the run
+
+- **B1 — Decision Record (R2).** Only the owner can answer Q1–Q5 and sign.
+- **B2 — P7 reconciliation (R3).** §6 prepares the exact transitions; they
+  need your acceptance decisions.
+- **B3 — DevLog record (R4).** Correct the Story 0270 base commit in DevLog. The
+  agent's tool cannot do it, because DevLog rejects a second transition.
+- **B4 — Collation mismatch (R5).** V103–V105 create B-tree indexes on
+  `VARCHAR` columns (`vector_space_id`, `chunk_hash`, `chunker_version`, quota
+  `provider`/`scope_id`), which depend on collation. Options:
+  - **(a) Recommended.** After the backup, in the same maintenance window:
+    `REINDEX DATABASE devlog_ai;` then
+    `ALTER DATABASE devlog_ai REFRESH COLLATION VERSION;`. This is a separate
+    authorized maintenance step.
+  - **(b)** Proceed without it, accepting the pre-existing risk on text
+    indexes.
+- **B5 — Volatile overrides (R6).** The three override files live in `/tmp`
+  and carry live settings. Recommended: copy them unchanged to a durable,
+  non-repository location (for example `~/.config/devlog-ai/compose/`), and
+  reference them from there. Never commit them: one carries a principal
+  identifier.
+- **B6 — Stale ingestion.** ADR indexing uses the **ingested** revision
+  (`4e0391d7`). Indexing the current corpus needs a history sync first. That is
+  an ingestion action, so the Phase B authorization must include it.
+- **B7 — Scope of the redeploy.** Only `backend` and `ai-engine` are rebuilt
+  and recreated (`--no-deps`). Postgres, the frontend and Keycloak are not
+  touched.
+
+## 4. Execution sequence (each stage stops on any deviation)
+
+The placeholders are `<DURABLE>` (the B5 directory), `<DEPLOY>` (a dedicated
+checkout of `0a041de0`) and `<BACKUPS>`.
+
+### Stage 0 — Freeze and back up (no service change)
+
+```bash
+docker inspect devlog-backend devlog-ai-engine --format '{{.Name}} {{.Config.Image}}'
+mkdir -p <BACKUPS>
+docker exec devlog-postgres sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > <BACKUPS>/devlog_ai-pre-v103.dump
+pg_restore --list <BACKUPS>/devlog_ai-pre-v103.dump | wc -l
+```
+
+Record the rollback images (`story0265-8c026450`, `story0264-4d69b083`) and
+the dump size and entry count. Then apply B4(a) if it was chosen.
+
+### Stage 1 — Deploy `0a041de0` with everything configured but indexing off
+
+1. `git worktree add <DEPLOY> 0a041de0`. Copy the overrides to `<DURABLE>`
+   (B5).
+2. Create `<DURABLE>/phase-b-activation.yml`, a local file that is never
+   committed. It overrides image tags to `devlog-ai-backend:main-0a041de0` and
+   `devlog-ai-ai-engine:main-0a041de0`, and sets:
+   - **backend:** `RETRIEVAL_EMBEDDING_MODEL=gemini-embedding-2`, the
+     `RETRIEVAL_EMBEDDING_SPACE_*` Gemini values, the quota provider `gemini`
+     and scope label, `RETRIEVAL_SEMANTIC_ENABLED=false`, and every
+     `RETRIEVAL_ADR_*` flag set to `false`
+   - **ai-engine:** `EMBEDDING_PROVIDER=gemini` and
+     `EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}`, interpolated from the operator's
+     shell; the key is never written to a file or pasted into chat
+
+   It must come **last** in the `-f` list, because the 0264 override hard-codes
+   empty embedding variables.
+3. Build and recreate only the two services:
+   ```bash
+   cd <DEPLOY>
+   docker compose -p devlog-ai -f docker-compose.yml \
+     -f <DURABLE>/devlog-ai-story0264-deploy-disabled.yml \
+     -f <DURABLE>/story265-backend-deploy.yml \
+     -f <DURABLE>/story265-backend-auth-agent-id.yml \
+     -f <DURABLE>/phase-b-activation.yml \
+     build backend ai-engine
+   # same -p/-f list:
+   ... up -d --no-deps backend ai-engine
+   ```
+4. Check:
+   - health `UP` and Flyway `max(version) = 105`
+   - Query Understanding and repository observation still disabled
+     (`docker inspect` environment)
+   - MCP authentication still working (one `resolve_engineering_story` call)
+5. Run the history sync for `devlog-ai` (B6). Indexing is still off, so
+   nothing is scheduled. Check that the ingested revision is the current
+   `main`.
+6. **Readiness:** `GET …/sources/7819103b-…/retrieval/adr/readiness` must be
+   `READY`. The flags are informative. Record the full response. **Any
+   `BLOCKED` stops the run.**
+
+### Stage 2 — Plan and index
+
+1. Set `RETRIEVAL_ADR_INDEXING_ENABLED=true` and
+   `RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED=true` in `phase-b-activation.yml`,
+   then `up -d --no-deps backend`.
+2. **Dry run:** `GET …/retrieval/adr/plan`. Record the chunks, reusable chunks,
+   provider calls, digest and verdict. Stop if the provider calls exceed the
+   daily limit recorded in Decision Record Q3, unless a multi-day run was
+   accepted there.
+3. **Index:** `POST …/retrieval/adr/backfill`.
+4. **Monitor (read-only SQL):**
+   ```sql
+   SELECT status, expected_chunks, indexed_chunks, planned_provider_calls, last_error
+     FROM retrieval_adr_index_coverage WHERE source_repository_id = '7819103b-37e7-4e15-95ec-fff9a12d21e4';
+   SELECT status, count(*) FROM retrieval_indexing_queue GROUP BY status;
+   SELECT provider, scope_id, state, eligible_after, automatic_probe_attempts FROM embedding_quota_scopes;
+   ```
+   A quota suspension is normal: wait. Never force-resume repeatedly. Stop on
+   `INCOMPLETE`, unless the cause is understood and a retry is re-authorized.
+
+### Stage 3 — Enable ADR semantic retrieval and verify
+
+1. Once coverage is `COMPLETE`, set `RETRIEVAL_ADR_SEMANTIC_ENABLED=true` and
+   run `up -d --no-deps backend`.
+2. Make one design-question context request, and record that semantic ADR
+   candidates appear alongside lexical ones (AC11).
+3. Human after-check in the Google console: the tier is still Free, there is
+   still no billing account, and the usage matches the plan (AC10).
+
+## 5. Rollback
+
+- **Soft (normal):** set the ADR flags to `false` and `EMBEDDING_PROVIDER` to
+  empty in `phase-b-activation.yml`, then `up -d --no-deps backend ai-engine`.
+  The semantic ADR channel becomes empty, lexical retrieval is unchanged, and
+  the projection is kept (AC12).
+- **Images:** recreate with the recorded `story0265`/`story0264` images and the
+  original override list. V103–V105 are additive; Flyway's default
+  `*:future` ignore is expected to let older code start on V105, and should be
+  verified during the rollback rehearsal.
+- **Full:** stop the backend, then `pg_restore --clean` from the Stage 0 dump.
+  Use this only if data is damaged.
+- **Billing ever found linked:** soft rollback immediately, then
+  investigate.
+
+## 6. P7 — prepared reconciliation of Stories 0266/0267 (needs your decisions)
+
+| Story | Repository record | DevLog | Prepared action if you accept it |
+|---|---|---|---|
+| 0266 Gemini provider | `IN_PROGRESS`, not accepted | `COMPLETED` (target `a836fb44`) | Record the acceptance in `story.md` (status ACCEPTED, date). DevLog already matches. |
+| 0267 Quota suspension | `IN_PROGRESS`, not accepted | `IN_PROGRESS` | Record the acceptance in `story.md`, then `complete_story_implementation` with target `fd23afb21929a472c21311b66a53b6a568f399ad` (last 0267 commit: validation record). |
+
+If you do **not** accept 0266, its DevLog `COMPLETED` status is wrong and needs
+a human correction in DevLog. Phase B would then exercise unaccepted code; that
+is possible only if Decision Record Q5 explicitly accepts it.
+
+## 7. Evidence to record in the Story after the run
+
+- Readiness response (Stage 1.6).
+- Plan (chunks, reusable chunks, provider calls, digest).
+- Final coverage row.
+- Queue totals.
+- Quota events (suspensions and probes).
+- Images and Flyway version.
+- The AC11 context-request excerpt (candidate references only).
+- The human billing and usage attestation.
+- Any deviation.
+
+No key, no chunk text and no full question text are recorded.
