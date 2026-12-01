@@ -1,5 +1,9 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlan;
+import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlanner;
+import com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository;
+import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalAdrIndexCoverage;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
@@ -24,6 +28,8 @@ public class AdrIndexingRunService {
     private final RetrievalIndexingQueueRepository queueRepository;
     private final RetrievalDocumentRepository documentRepository;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
+    private final AdrChunkPlanner chunkPlanner;
+    private final AdrChunkRepository chunkRepository;
 
     @Value("${devlog.retrieval.embedding.default-model:text-embedding-3-small}")
     private String configuredModel;
@@ -58,7 +64,9 @@ public class AdrIndexingRunService {
             // D3: an incompatible vector-space change requires a new generation.
             boolean sameRun = current.getTargetRevision().equalsIgnoreCase(targetRevision)
                     && current.getEmbeddingModel().equals(configuredModel)
-                    && vectorSpaceId.equals(current.getVectorSpaceId());
+                    && vectorSpaceId.equals(current.getVectorSpaceId())
+                    // Story 0269 D1: a different chunker version requires a new generation.
+                    && AdrMarkdownChunker.VERSION.equals(current.getChunkerVersion());
             if (sameRun && (!retryFailed || !"INCOMPLETE".equals(current.getStatus()))) {
                 return current.getGenerationId();
             }
@@ -72,6 +80,7 @@ public class AdrIndexingRunService {
                 .targetRevision(targetRevision)
                 .embeddingModel(configuredModel)
                 .vectorSpaceId(vectorSpaceId)
+                .chunkerVersion(AdrMarkdownChunker.VERSION)
                 .status("PENDING")
                 .expectedDocuments(0)
                 .indexedDocuments(0)
@@ -105,6 +114,7 @@ public class AdrIndexingRunService {
                 || !revision.equalsIgnoreCase(ingested)
                 || !configuredModel.equals(coverage.getEmbeddingModel())
                 || !currentVectorSpace(coverage)
+                || !AdrMarkdownChunker.VERSION.equals(coverage.getChunkerVersion())
                 || !sourceId.equals(inventory.commit().sourceId())
                 || !revision.equalsIgnoreCase(inventory.commit().objectId())) {
             inventoryJob.setStatus("STALE");
@@ -114,11 +124,33 @@ public class AdrIndexingRunService {
             return false;
         }
 
-        coverage.setStatus("IN_PROGRESS");
+        var plannedSources = inventory.documents().stream()
+                .map(AdrRepositoryDocumentInventory.AdrFile::sourceId).collect(java.util.stream.Collectors.toSet());
+        if (!plannedSources.equals(inventory.chunksBySource().keySet())) {
+            throw new IllegalStateException("ADR inventory chunk plan does not match its documents");
+        }
+        // Story 0269 D6: plan and budgets are settled before any document job exists.
+        AdrChunkPlan plan = chunkPlanner.plan(projectId, sourceId, coverage.getVectorSpaceId(),
+                inventory.chunksBySource());
         coverage.setInventoryDigest(inventory.digest());
         coverage.setExpectedDocuments(inventory.documents().size());
         coverage.setIndexedDocuments(0);
         coverage.setFailedDocuments(0);
+        coverage.setExpectedChunks(plan.totalChunks());
+        coverage.setIndexedChunks(0);
+        coverage.setPlannedProviderCalls(plan.providerCalls());
+        coverage.setChunkPlanDigest(plan.digest());
+        if (!plan.withinBudget()) {
+            coverage.setStatus("INCOMPLETE");
+            coverage.setLastError("CHUNK_BUDGET_EXCEEDED: " + plan.verdictReason());
+            coverageRepository.save(coverage);
+            inventoryJob.setStatus("DONE");
+            inventoryJob.setLastError("CHUNK_BUDGET_EXCEEDED");
+            inventoryJob.setClaimedAt(null);
+            queueRepository.save(inventoryJob);
+            return false;
+        }
+        coverage.setStatus("IN_PROGRESS");
         coverage.setLastError(null);
         coverageRepository.save(coverage);
 
@@ -152,6 +184,7 @@ public class AdrIndexingRunService {
                 || !coverage.getTargetRevision().equalsIgnoreCase(ingested)
                 || !coverage.getEmbeddingModel().equals(configuredModel)
                 || !currentVectorSpace(coverage)
+                || !AdrMarkdownChunker.VERSION.equals(coverage.getChunkerVersion())
                 || !"IN_PROGRESS".equals(coverage.getStatus())) {
             return;
         }
@@ -187,13 +220,26 @@ public class AdrIndexingRunService {
             }
         }
 
+        // Story 0269 D6: COMPLETE only when every planned chunk has a vector in this generation.
+        int indexedChunks = chunkRepository.countInGeneration(projectId, sourceId, generation,
+                coverage.getVectorSpaceId(), coverage.getChunkerVersion());
+        if (indexedChunks != coverage.getExpectedChunks()) {
+            coverage.setStatus("INCOMPLETE");
+            coverage.setIndexedChunks(indexedChunks);
+            coverage.setLastError("Indexed ADR chunks do not match the generation plan");
+            coverageRepository.save(coverage);
+            return;
+        }
+
         var retainedIds = jobs.stream().map(RetrievalIndexingQueueEntry::getSourceId).distinct().toList();
         if (retainedIds.isEmpty()) {
             documentRepository.deleteAllAdrDocumentsForSource(projectId, sourceId);
         } else {
             documentRepository.deleteAdrDocumentsNotIn(projectId, sourceId, retainedIds);
         }
+        chunkRepository.deleteOutsideGeneration(projectId, sourceId, generation);
         coverage.setIndexedDocuments((int) done);
+        coverage.setIndexedChunks(indexedChunks);
         coverage.setFailedDocuments(0);
         coverage.setStatus("COMPLETE");
         coverage.setCompletedAt(Instant.now());
@@ -226,6 +272,24 @@ public class AdrIndexingRunService {
 
     public String configuredModel() {
         return configuredModel;
+    }
+
+    /**
+     * Locks the generation scope and tells whether chunk writes for it are still
+     * authoritative (same generation, revision, model, space and chunker, IN_PROGRESS).
+     * Must be called inside a transaction.
+     */
+    public boolean lockCurrentChunkGeneration(UUID projectId, UUID sourceId, String revision, UUID generation) {
+        String ingested = lockIngestedRevision(projectId, sourceId);
+        var coverage = coverageRepository.lockByScope(projectId, sourceId).orElse(null);
+        return coverage != null
+                && ingested != null && ingested.equalsIgnoreCase(revision)
+                && generation.equals(coverage.getGenerationId())
+                && revision.equalsIgnoreCase(coverage.getTargetRevision())
+                && configuredModel.equals(coverage.getEmbeddingModel())
+                && currentVectorSpace(coverage)
+                && AdrMarkdownChunker.VERSION.equals(coverage.getChunkerVersion())
+                && "IN_PROGRESS".equals(coverage.getStatus());
     }
 
     public boolean vectorSpaceConfigured() {

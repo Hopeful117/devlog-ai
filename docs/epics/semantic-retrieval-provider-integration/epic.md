@@ -75,7 +75,8 @@ an embedding provider. No automatic provider fallback is permitted.
 2. [Story 0267 — Durable Embedding Quota Suspension](../../stories/0267-durable-embedding-quota-suspension/story.md)
 3. [Story 0268 — Vector Space Identity and Retrieval Isolation](../../stories/0268-vector-space-identity-retrieval-isolation/story.md)
    (accepted 2026-12-01; semantic paths remain disabled).
-4. Story — Deterministic Document Chunking and Controlled ADR Indexing.
+4. [Story 0269 — Deterministic Document Chunking and Controlled ADR Indexing](../../stories/0269-deterministic-adr-chunking-controlled-indexing/story.md)
+   (accepted 2026-12-01; ADR indexing remains disabled).
 5. Story — Controlled Free-Tier Activation and ADR Indexing.
 6. Story — Hybrid Retrieval Functional Evaluation.
 

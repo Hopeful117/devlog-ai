@@ -161,38 +161,57 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
         double getDistance();
     }
 
+    /**
+     * Story 0269 D5: ADR candidates come from deterministic chunks of a COMPLETE
+     * generation in the expected vector space and chunker version. Nearest chunks
+     * are pre-fetched (bounded), grouped per ADR by best distance, and LIMIT
+     * applies to ADRs, so one long ADR can never fill every slot.
+     */
     @Query(value = """
-            SELECT d.source_id AS sourceId,
+            WITH nearest AS (
+                SELECT ch.source_id AS source_id,
+                       ch.embedding <=> CAST(:queryEmbedding AS vector) AS distance
+                  FROM retrieval_document_chunks ch
+                  JOIN retrieval_adr_index_coverage c
+                    ON c.project_id = ch.project_id
+                   AND c.source_repository_id = ch.source_repository_id
+                   AND c.generation_id = ch.generation_id
+                   AND c.vector_space_id = ch.vector_space_id
+                   AND c.chunker_version = ch.chunker_version
+                   AND c.embedding_model = :embeddingModel
+                   AND c.target_revision = :revision
+                   AND c.status = 'COMPLETE'
+                  JOIN project_source_freshness f
+                    ON f.project_id = c.project_id
+                   AND f.source_id = c.source_repository_id
+                   AND f.ingested_revision = c.target_revision
+                  JOIN sources s
+                    ON s.id = c.source_repository_id
+                   AND s.project_id = c.project_id
+                   AND s.active = TRUE
+                 WHERE ch.project_id = :projectId
+                   AND ch.source_repository_id = :sourceRepositoryId
+                   AND ch.generation_id = :generationId
+                   AND ch.vector_space_id = :vectorSpaceId
+                   AND ch.chunker_version = :chunkerVersion
+                 ORDER BY ch.embedding <=> CAST(:queryEmbedding AS vector), ch.source_id, ch.ordinal
+                 LIMIT :prefetch
+            )
+            SELECT n.source_id AS sourceId,
                    d.metadata ->> 'path' AS sourcePath,
-                   d.embedding <=> CAST(:queryEmbedding AS vector) AS distance
-              FROM retrieval_documents d
-              JOIN retrieval_adr_index_coverage c
-                ON c.project_id = d.project_id
-               AND c.source_repository_id = d.source_repository_id
-               AND c.generation_id = d.index_generation_id
-               AND c.target_revision = d.source_revision
-               AND c.embedding_model = d.embedding_model
-               AND c.vector_space_id = d.vector_space_id
-               AND c.status = 'COMPLETE'
-              JOIN project_source_freshness f
-                ON f.project_id = c.project_id
-               AND f.source_id = c.source_repository_id
-               AND f.ingested_revision = c.target_revision
-              JOIN sources s
-                ON s.id = c.source_repository_id
-               AND s.project_id = c.project_id
-               AND s.active = TRUE
-             WHERE d.project_id = :projectId
+                   min(n.distance) AS distance
+              FROM nearest n
+              JOIN retrieval_documents d
+                ON d.project_id = :projectId
                AND d.source_repository_id = :sourceRepositoryId
                AND d.source_type = 'ADR_DOCUMENT'
+               AND d.source_id = n.source_id
                AND d.source_revision = :revision
                AND d.index_generation_id = :generationId
-               AND d.embedding_model = :embeddingModel
-               AND d.vector_space_id = :vectorSpaceId
                AND d.status = 'CURRENT'
-               AND d.embedding IS NOT NULL
-               AND (d.embedding <=> CAST(:queryEmbedding AS vector)) <= :maxDistance
-             ORDER BY d.embedding <=> CAST(:queryEmbedding AS vector), d.source_id
+             WHERE n.distance <= :maxDistance
+             GROUP BY n.source_id, d.metadata ->> 'path'
+             ORDER BY min(n.distance), n.source_id
              LIMIT :limit
             """, nativeQuery = true)
     List<AdrVectorHit> findAdrCandidates(
@@ -202,9 +221,16 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             @Param("generationId") UUID generationId,
             @Param("embeddingModel") String embeddingModel,
             @Param("vectorSpaceId") String vectorSpaceId,
+            @Param("chunkerVersion") String chunkerVersion,
             @Param("queryEmbedding") String queryEmbedding,
+            @Param("prefetch") int prefetch,
             @Param("limit") int limit,
             @Param("maxDistance") double maxDistance);
+
+    /** Story 0269 D5 / P5: bounded chunk pre-fetch for {@code limit} ADRs. */
+    static int adrChunkPrefetch(int limit) {
+        return Math.min(Math.max(limit, 1) * 8, 200);
+    }
 
     boolean existsByProjectIdAndSourceRepositoryIdAndSourceTypeAndSourceIdAndSourceRevisionAndIndexGenerationIdAndEmbeddingModelAndContentHash(
             UUID projectId, UUID sourceRepositoryId, String sourceType, UUID sourceId,
