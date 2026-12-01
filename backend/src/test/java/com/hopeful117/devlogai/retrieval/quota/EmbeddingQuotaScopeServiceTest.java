@@ -104,8 +104,12 @@ class EmbeddingQuotaScopeServiceTest {
         EmbeddingQuotaStatus authorized = service.authorizeManualResume(
                 operator, EmbeddingQuotaResumeReason.PROVIDER_STATUS_CONFIRMED);
         assertThat(authorized.manualResumeAuthorized()).isTrue();
+        assertThatThrownBy(() -> service.authorizeManualResume(
+                operator, EmbeddingQuotaResumeReason.PROVIDER_STATUS_CONFIRMED))
+                .isInstanceOf(IllegalStateException.class);
         EmbeddingQuotaAdmission manualProbe = service.admit();
         assertThat(manualProbe.kind()).isEqualTo(EmbeddingQuotaAdmissionKind.MANUAL_PROBE);
+        assertThat(service.admit().admitted()).isFalse();
         service.recordSuccess(manualProbe.leaseId());
         assertThat(service.status().state()).isEqualTo(EmbeddingQuotaState.AVAILABLE);
         assertThat(jdbc.queryForObject("""
