@@ -1120,7 +1120,7 @@ class StoryContextCoreIntegrationTest {
         assertThat(artifact).containsEntry("externalNetworkCalls", 0);
         String outputPath = System.getProperty("q1.core.output");
         if (outputPath != null && !outputPath.isBlank()) {
-            Path destination = Path.of(outputPath).resolveSibling("python.json");
+            Path destination = Path.of(outputPath).resolveSibling("python-" + scenario + ".json");
             Files.copy(pythonArtifact, destination);
         }
         return artifact;
@@ -1169,7 +1169,7 @@ class StoryContextCoreIntegrationTest {
         assertThat(artifact).containsEntry("externalNetworkCalls", 0);
         String outputPath = System.getProperty("q1.core.output");
         if (outputPath != null && !outputPath.isBlank()) {
-            Path destination = Path.of(outputPath).resolveSibling("python.json");
+            Path destination = Path.of(outputPath).resolveSibling("python-one-shot.json");
             Files.copy(pythonArtifact, destination);
         }
         return artifact;

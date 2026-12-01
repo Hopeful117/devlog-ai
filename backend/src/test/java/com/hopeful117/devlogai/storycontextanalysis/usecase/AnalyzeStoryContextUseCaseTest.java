@@ -209,6 +209,7 @@ class AnalyzeStoryContextUseCaseTest {
                 eq("story-context-analysis-prompt-v1"), any(), any(String.class),
                  any(), eq(null), any(AiReferenceRegistry.class)))
                 .thenReturn(task);
+        when(aiTaskRepository.findById(task.getId())).thenReturn(Optional.of(task));
 
         UUID projectIdForPrincipal = project.getId();
         AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
