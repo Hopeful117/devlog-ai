@@ -31,16 +31,20 @@ public class AdrIndexingPlanService {
 
     public AdrIndexingPlanResponse plan(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
         var target = adminService.resolveTarget(principal, projectId, sourceId);
-        UUID repositoryId = target.source().getId();
-        var result = inventory.inventory(projectId, repositoryId, target.revision());
+        return planFor(projectId, target.source().getId(), target.revision());
+    }
+
+    /** Unguarded plan computation; callers must have authorized the target first. */
+    public AdrIndexingPlanResponse planFor(UUID projectId, UUID repositoryId, String revision) {
+        var result = inventory.inventory(projectId, repositoryId, revision);
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
         AdrChunkPlan plan = planner.plan(projectId, repositoryId, vectorSpaceId, result.chunksBySource());
         var budgets = planner.budgets();
-        return new AdrIndexingPlanResponse(repositoryId, target.revision(), plan.chunkerVersion(),
+        return new AdrIndexingPlanResponse(repositoryId, revision, plan.chunkerVersion(),
                 plan.documents(), plan.totalChunks(), plan.maxChunksPerDocument(), plan.reusableChunks(),
                 plan.providerCalls(), vectorSpaceId != null,
                 budgets.maxChunksPerDocument(), budgets.maxChunksPerGeneration(),
                 budgets.maxProviderCallsPerGeneration(), plan.verdict().name(), plan.verdictReason(),
-                plan.digest());
+                plan.digest(), plan.contentGuardFindings());
     }
 }

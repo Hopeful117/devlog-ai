@@ -290,6 +290,14 @@ class SemanticRetrievalContextCollectorTest {
                 eq(PROJECT_ID), eq(SPACE_KEY), any(), eq(10), eq(0.4f));
     }
 
+    @Test
+    void queryTrippingTheContentGuardIsNeverEmbedded() {
+        assertThat(collector.collect(requestWith("ask jane.doe@example.org about retrieval"))).isEmpty();
+
+        verifyNoInteractions(embeddingClient);
+        verifyNoInteractions(repository);
+    }
+
     // --- pgvector failure ---
 
     @Test

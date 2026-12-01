@@ -142,10 +142,10 @@ public class AdrIndexingRunService {
         coverage.setChunkPlanDigest(plan.digest());
         if (!plan.withinBudget()) {
             coverage.setStatus("INCOMPLETE");
-            coverage.setLastError("CHUNK_BUDGET_EXCEEDED: " + plan.verdictReason());
+            coverage.setLastError(plan.verdict().name() + ": " + plan.verdictReason());
             coverageRepository.save(coverage);
             inventoryJob.setStatus("DONE");
-            inventoryJob.setLastError("CHUNK_BUDGET_EXCEEDED");
+            inventoryJob.setLastError(plan.verdict().name());
             inventoryJob.setClaimedAt(null);
             queueRepository.save(inventoryJob);
             return false;

@@ -52,11 +52,21 @@ public class AdrIndexingAdminService {
      * authoritative ingested revision resolvable in the local mirror.
      */
     public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        return resolveTarget(principal, projectId, sourceId, true);
+    }
+
+    /**
+     * Story 0270 D5: activation readiness must explain a disabled admin trigger
+     * instead of failing on it, so it resolves the target without that gate.
+     * Ownership, source eligibility and the authoritative revision stay mandatory.
+     */
+    public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId,
+            boolean requireAdminTrigger) {
         if (principal == null) throw new UnauthenticatedPrincipalException();
         if (!authorization.isProjectOwner(principal, projectId)) {
             throw new EntityNotFoundException("Project", projectId);
         }
-        if (!properties.enabled() || !properties.adminTriggerEnabled()) {
+        if (requireAdminTrigger && (!properties.enabled() || !properties.adminTriggerEnabled())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Targeted ADR indexing is disabled");
         }
@@ -75,4 +85,8 @@ public class AdrIndexingAdminService {
     }
 
     public record Target(Source source, String revision) {}
+
+    public AdrIndexingTriggerProperties triggerProperties() {
+        return properties;
+    }
 }

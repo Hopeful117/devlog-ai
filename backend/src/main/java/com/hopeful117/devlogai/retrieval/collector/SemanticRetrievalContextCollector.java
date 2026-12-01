@@ -11,6 +11,7 @@ import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
+import com.hopeful117.devlogai.retrieval.guard.OutboundEmbeddingContentGuard;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
 import com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation;
@@ -104,6 +105,10 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
             return List.of();
         }
 
+        if (guardBlocks(queryText, projectId)) {
+            return List.of();
+        }
+
         float[] queryEmbedding;
         try {
             var response = embeddingClient.embed(
@@ -186,6 +191,10 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
             return List.of();
         }
 
+        if (guardBlocks(request.question(), scope.projectId())) {
+            return List.of();
+        }
+
         final float[] vector;
         try {
             var response = embeddingClient.embed(List.of(request.question()), model, EmbeddingRole.QUERY);
@@ -220,6 +229,16 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
                     collectorId(), scope.projectId(), failure.getMessage());
             return List.of();
         }
+    }
+
+    /** Story 0270 D6: never sends a query that trips the guard; logs pattern names only. */
+    private boolean guardBlocks(String text, UUID projectId) {
+        var findings = OutboundEmbeddingContentGuard.scan(text);
+        if (findings.isEmpty()) return false;
+        log.warn("[{}] CONTENT_GUARD_BLOCKED {} patterns={} project={}; semantic channel skipped",
+                collectorId(), OutboundEmbeddingContentGuard.VERSION,
+                findings.stream().map(finding -> finding.pattern().name()).toList(), projectId);
+        return true;
     }
 
     private static String toVectorLiteral(float[] vector) {

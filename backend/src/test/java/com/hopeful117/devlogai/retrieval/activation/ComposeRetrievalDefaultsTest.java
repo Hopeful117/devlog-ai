@@ -1,0 +1,56 @@
+package com.hopeful117.devlogai.retrieval.activation;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** Story 0270 AC1: Compose defaults keep every retrieval activation inert. */
+class ComposeRetrievalDefaultsTest {
+
+    private static final Pattern VARIABLE = Pattern.compile(
+            "^\\s+([A-Z0-9_]+):\\s*\\$\\{\\1:-([^}]*)}\\s*$", Pattern.MULTILINE);
+
+    private static java.util.Map<String, String> backendDefaults() throws IOException {
+        String compose = Files.readString(Path.of("..", "docker-compose.yml"));
+        java.util.Map<String, String> defaults = new java.util.HashMap<>();
+        Matcher matcher = VARIABLE.matcher(compose);
+        while (matcher.find()) defaults.put(matcher.group(1), matcher.group(2));
+        return defaults;
+    }
+
+    @Test
+    void retrievalActivationDefaultsAreInert() throws IOException {
+        var defaults = backendDefaults();
+
+        assertThat(defaults).containsEntry("RETRIEVAL_SEMANTIC_ENABLED", "false")
+                .containsEntry("RETRIEVAL_ADR_INDEXING_ENABLED", "false")
+                .containsEntry("RETRIEVAL_ADR_BACKFILL_ENABLED", "false")
+                .containsEntry("RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED", "false")
+                .containsEntry("RETRIEVAL_ADR_SEMANTIC_ENABLED", "false")
+                .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROVIDER", "")
+                .containsEntry("RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL", "")
+                .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROFILE", "")
+                .containsEntry("EMBEDDING_PROVIDER", "")
+                .containsEntry("EMBEDDING_API_KEY", "")
+                .containsEntry("RETRIEVAL_ADR_MAX_CHUNKS_PER_DOCUMENT", "32")
+                .containsEntry("RETRIEVAL_ADR_MAX_CHUNKS_PER_GENERATION", "400")
+                .containsEntry("RETRIEVAL_ADR_MAX_PROVIDER_CALLS_PER_GENERATION", "400")
+                .containsKeys("RETRIEVAL_EMBEDDING_MODEL", "RETRIEVAL_EMBEDDING_QUOTA_PROVIDER",
+                        "RETRIEVAL_EMBEDDING_QUOTA_SCOPE");
+    }
+
+    @Test
+    void envExampleKeepsGeminiActivationCommentedOut() throws IOException {
+        String example = Files.readString(Path.of("..", ".env.example"));
+
+        assertThat(example).doesNotContainPattern("(?m)^EMBEDDING_PROVIDER=\\S")
+                .doesNotContainPattern("(?m)^RETRIEVAL_[A-Z_]*ENABLED=true")
+                .doesNotContainPattern("(?m)^EMBEDDING_API_KEY=\\S");
+    }
+}

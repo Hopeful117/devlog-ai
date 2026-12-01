@@ -88,4 +88,19 @@ class AdrChunkPlannerTest {
         assertThat(AdrChunkPlan.digest(forward)).isEqualTo(AdrChunkPlan.digest(backward));
         assertThat(AdrChunkPlan.digest(forward)).isNotEqualTo(AdrChunkPlan.digest(Map.of(first, chunks("c", 1))));
     }
+
+    /** Story 0270 D6: the guard wins over budgets and reports only safe labels. */
+    @Test
+    void contentGuardBlocksThePlanWithSafeDescriptorsOnly() {
+        AdrChunkRepository repository = mock(AdrChunkRepository.class);
+        when(repository.reusableHashes(any(), any(), any(), any(), anyCollection())).thenReturn(Set.of());
+        var leaking = new AdrChunk(0, 0, 10, "ADR-042 — Title", "ADR-042 — Title\n\nmail jane.doe@example.org", "h0");
+
+        AdrChunkPlan plan = new AdrChunkPlanner(repository, new AdrIndexingBudgetProperties(32, 400, 400))
+                .plan(PROJECT, REPOSITORY, SPACE, Map.of(UUID.randomUUID(), List.of(leaking)));
+
+        assertThat(plan.verdict()).isEqualTo(AdrChunkPlan.Verdict.CONTENT_GUARD_BLOCKED);
+        assertThat(plan.contentGuardFindings()).containsExactly("ADR-042#0 EMAIL");
+        assertThat(plan.verdictReason()).startsWith("content-guard-v1").doesNotContain("jane.doe");
+    }
 }

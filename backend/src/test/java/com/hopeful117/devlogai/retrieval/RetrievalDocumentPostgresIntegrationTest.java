@@ -1036,6 +1036,25 @@ class RetrievalDocumentPostgresIntegrationTest {
 
     @Test
     void inventoryOverBudgetQueuesNothingAndMarksCoverageIncomplete() {
+        List<com.hopeful117.devlogai.retrieval.chunking.AdrChunk> tooMany = new java.util.ArrayList<>();
+        for (int ordinal = 0; ordinal < 33; ordinal++) {
+            tooMany.add(new com.hopeful117.devlogai.retrieval.chunking.AdrChunk(
+                    ordinal, ordinal, ordinal + 1, "b", "t" + ordinal, "%064d".formatted(ordinal)));
+        }
+        assertRejectedInventory(tooMany, "CHUNK_BUDGET_EXCEEDED", 33);
+    }
+
+    /** Story 0270 AC5: a content-guard hit queues nothing and never stores the matched text. */
+    @Test
+    void inventoryTrippingContentGuardQueuesNothing() {
+        var leaking = List.of(new com.hopeful117.devlogai.retrieval.chunking.AdrChunk(
+                0, 0, 10, "ADR-341 — T", "ADR-341 — T\n\nkey AKIAIOSFODNN7EXAMPLE", "e".repeat(64)));
+        String error = assertRejectedInventory(leaking, "CONTENT_GUARD_BLOCKED", 1);
+        assertThat(error).contains("ADR-341#0 AWS_ACCESS_KEY_ID").doesNotContain("AKIAIOSFODNN7EXAMPLE");
+    }
+
+    private String assertRejectedInventory(List<com.hopeful117.devlogai.retrieval.chunking.AdrChunk> planned,
+            String verdict, int expectedChunks) {
         AdrScope scope = completeAdrScope("PENDING", CHUNKER);
         jdbc.update("""
                 UPDATE retrieval_adr_index_coverage SET embedding_model = ?
@@ -1057,15 +1076,10 @@ class RetrievalDocumentPostgresIntegrationTest {
                 .queuedAt(Instant.now()).status("PROCESSING").build();
         String path = "docs/decisions/ADR-340.md";
         UUID adrId = AdrRepositoryDocumentInventory.canonicalSourceId(scope.projectId(), scope.repositoryId(), path);
-        List<com.hopeful117.devlogai.retrieval.chunking.AdrChunk> tooMany = new java.util.ArrayList<>();
-        for (int ordinal = 0; ordinal < 33; ordinal++) {
-            tooMany.add(new com.hopeful117.devlogai.retrieval.chunking.AdrChunk(
-                    ordinal, ordinal, ordinal + 1, "b", "t" + ordinal, "%064d".formatted(ordinal)));
-        }
         var inventory = new AdrRepositoryDocumentInventory.Inventory(
                 new AdrGitObjectReader.Commit(scope.repositoryId(), java.nio.file.Path.of("/tmp"), scope.revision()),
                 List.of(new AdrRepositoryDocumentInventory.AdrFile(path, "340", "b".repeat(64), adrId)),
-                "c".repeat(64), 1, Map.of(adrId, tooMany));
+                "c".repeat(64), 1, Map.of(adrId, planned));
 
         boolean accepted = adrIndexingRunService.acceptInventory(scope.projectId(), scope.repositoryId(),
                 scope.revision(), scope.generationId(), inventory, inventoryJob);
@@ -1076,12 +1090,16 @@ class RetrievalDocumentPostgresIntegrationTest {
                  WHERE project_id = ? AND source_repository_id = ?
                 """, scope.projectId(), scope.repositoryId()))
                 .containsEntry("status", "INCOMPLETE")
-                .containsEntry("expected_chunks", 33)
+                .containsEntry("expected_chunks", expectedChunks)
                 .hasEntrySatisfying("last_error", error ->
-                        assertThat((String) error).startsWith("CHUNK_BUDGET_EXCEEDED"));
+                        assertThat((String) error).startsWith(verdict));
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM retrieval_indexing_queue
                  WHERE generation_id = ? AND source_type = 'ADR_DOCUMENT'
                 """, Integer.class, scope.generationId())).isZero();
+        return jdbc.queryForObject("""
+                SELECT last_error FROM retrieval_adr_index_coverage
+                 WHERE project_id = ? AND source_repository_id = ?
+                """, String.class, scope.projectId(), scope.repositoryId());
     }
 }

@@ -34,3 +34,16 @@ class EmbeddingResponse(BaseModel):
     # Versioned role-transformation profile; Java Core derives the authoritative
     # vector-space identity from this and the other reported facts (Story 0268).
     vector_space_profile: str
+
+
+class EmbeddingConfigurationResponse(BaseModel):
+    """Story 0270 D4: provider-call-free description; never carries a credential."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    configured_provider: str | None
+    requested_model: str | None
+    resolved_model: str | None
+    dimensions: int | None
+    vector_space_profile: str | None
+    credential_configured: bool
