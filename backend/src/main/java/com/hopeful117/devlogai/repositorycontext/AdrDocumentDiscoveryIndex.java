@@ -98,7 +98,8 @@ public class AdrDocumentDiscoveryIndex {
             evictIfNeeded();
             built = true;
         }
-        return new SearchResult(index.search(question), true, null, built, index.documents().size());
+        return new SearchResult(index.search(question), true, null, built, index.documents().size(),
+                questionTermCount(question));
     }
 
     private BuildResult build(RepositoryRevisionScope scope, SynchronizedWorkspace workspace) {
@@ -251,6 +252,7 @@ public class AdrDocumentDiscoveryIndex {
             if (queryTerms.isEmpty() || documents.isEmpty()) return List.of();
 
             Map<String, Double> scores = new HashMap<>();
+            Map<String, Integer> matchedTerms = new HashMap<>();  // Story 0275 D1
             for (String term : queryTerms) {
                 Map<String, Integer> termPostings = postings.get(term);
                 if (termPostings == null) continue;
@@ -263,13 +265,15 @@ public class AdrDocumentDiscoveryIndex {
                     double lengthNormalization = 1.0 / Math.sqrt(Math.max(1, descriptor.termCount()));
                     scores.merge(path, inverseFrequency * termFrequencyWeight * lengthNormalization,
                             Double::sum);
+                    matchedTerms.merge(path, 1, Integer::sum);
                 });
             }
             return scores.entrySet().stream()
                     .map(entry -> {
                         AdrDescriptor descriptor = documents.get(entry.getKey());
                         return new Hit(descriptor.path(), descriptor.number(),
-                                (int) Math.max(1, Math.round(entry.getValue() * 1000)));
+                                (int) Math.max(1, Math.round(entry.getValue() * 1000)),
+                                matchedTerms.getOrDefault(entry.getKey(), 0));
                     })
                     .sorted(Comparator.comparingInt(Hit::relevance).reversed()
                             .thenComparing(Hit::path))
@@ -287,21 +291,43 @@ public class AdrDocumentDiscoveryIndex {
         }
     }
 
-    public record Hit(String path, String adrNumber, int relevance) { }
+    /** Distinct non-stop-word question terms, as used for scoring (Story 0275 D1). */
+    static int questionTermCount(String question) {
+        return termFrequencies(Normalizer.normalize(question, Normalizer.Form.NFKC)).size();
+    }
 
+    /**
+     * {@code matchedTerms} is the number of distinct question terms the ADR contains (Story 0275 D1);
+     * {@link #UNKNOWN_MATCHED_TERMS} when not reported.
+     */
+    public record Hit(String path, String adrNumber, int relevance, int matchedTerms) {
+        public static final int UNKNOWN_MATCHED_TERMS = -1;
+
+        public Hit(String path, String adrNumber, int relevance) {
+            this(path, adrNumber, relevance, UNKNOWN_MATCHED_TERMS);
+        }
+    }
+
+    /** {@code questionTerms} is 0 when not reported, which disables the Story 0275 coverage filter. */
     public record SearchResult(
             List<Hit> hits,
             boolean complete,
             String omissionReason,
             boolean indexBuilt,
-            int indexedDocumentCount
+            int indexedDocumentCount,
+            int questionTerms
     ) {
         public SearchResult {
             hits = List.copyOf(hits);
         }
 
+        public SearchResult(List<Hit> hits, boolean complete, String omissionReason,
+                            boolean indexBuilt, int indexedDocumentCount) {
+            this(hits, complete, omissionReason, indexBuilt, indexedDocumentCount, 0);
+        }
+
         private static SearchResult omitted(String reason, boolean built) {
-            return new SearchResult(List.of(), false, reason, built, 0);
+            return new SearchResult(List.of(), false, reason, built, 0, 0);
         }
     }
 }

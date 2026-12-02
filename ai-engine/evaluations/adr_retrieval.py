@@ -21,7 +21,10 @@ from typing import Any
 
 CAPTURE_PROTOCOL = "story-0272-adr-capture/v2"
 GOLD_PATH = Path(__file__).parent / "scenarios/story-0272-adr-retrieval-v1/manifest.json"
-CONDITIONS = ("LEXICAL", "SEMANTIC", "HYBRID")
+CONDITIONS = ("LEXICAL", "SEMANTIC", "HYBRID", "HYBRID_UNFILTERED")
+# Story 0275 D3: production composition defaults mirrored to rebuild the hybrid without the lexical cut-off.
+FUSION_LEXICAL_DEPTH = 3
+FUSION_K = 60
 CLASSES = ("PARAPHRASE", "KEYWORD", "NEGATIVE")
 
 # Pre-registered decision rule (Story 0272 D4). Gains and noise rise are percentage points.
@@ -50,6 +53,8 @@ class Capture:
     warnings: tuple[str, ...]
     admissions: tuple[tuple[str, str], ...] = ()
     semantic_floor_applied: bool = False
+    lexical_eligible: tuple[str, ...] | None = None  # Story 0275 D3; None = not reported
+    lexical_cutoff_applied: bool = False
 
 
 def load_gold(path: Path = GOLD_PATH) -> tuple[tuple[GoldQuestion, ...], int]:
@@ -81,6 +86,8 @@ def load_captures(directory: Path) -> tuple[Capture, ...]:
             warnings=tuple(raw.get("adrWarnings", [])),
             admissions=tuple((str(path), str(reason)) for path, reason in (trace.get("admissions") or {}).items()),
             semantic_floor_applied=bool(trace.get("semanticFloorApplied", False)),
+            lexical_eligible=tuple(trace["lexicalEligible"]) if trace.get("lexicalEligible") is not None else None,
+            lexical_cutoff_applied=bool(trace.get("lexicalCutoffApplied", False)),
         ))
     return tuple(captures)
 
@@ -108,8 +115,40 @@ def ranking(capture: Capture, condition: str, cap: int) -> tuple[str, ...]:
         return capture.lexical[:cap]
     if condition == "SEMANTIC":
         return tuple(path for path, _ in capture.semantic)[:cap]
+    if condition == "HYBRID_UNFILTERED":
+        return unfiltered_hybrid(capture, cap)
     ordered = tuple(path for path in capture.fused if path in set(capture.admitted))
     return ordered[:cap]
+
+
+def unfiltered_hybrid(capture: Capture, cap: int) -> tuple[str, ...]:
+    """Story 0275 D3: the hybrid order every lexical match would give (no cut-off).
+
+    Mirrors DocumentBodyCollector: RRF of the lexical top FUSION_LEXICAL_DEPTH with the semantic
+    ranking, then fused score, lexical rank, ADR number. Assumes the fair-share budget admits the
+    first ``cap`` candidates (true for question-only requests since Story 0274); the semantic floor
+    is not replayed.
+    """
+    lexical = list(capture.lexical)
+    semantic = [path for path, _ in capture.semantic]
+    fused: dict[str, float] = {}
+    if semantic:
+        lexical_rank = {path: i for i, path in reversed(list(enumerate(lexical[:FUSION_LEXICAL_DEPTH], 1)))}
+        semantic_rank = {path: i for i, path in reversed(list(enumerate(semantic, 1)))}
+        maximum = 2 / (FUSION_K + 1)
+        for path in dict.fromkeys(lexical[:FUSION_LEXICAL_DEPTH] + semantic):
+            raw = (1 / (FUSION_K + lexical_rank[path]) if path in lexical_rank else 0.0) \
+                + (1 / (FUSION_K + semantic_rank[path]) if path in semantic_rank else 0.0)
+            fused[path] = round(min(100.0, raw / maximum * 100))
+    position = {path: i for i, path in enumerate(lexical)}
+
+    def number(path: str) -> int:
+        digits = "".join(ch for ch in path.rsplit("/", 1)[-1] if ch.isdigit())
+        return int(digits) if digits else 0
+
+    candidates = list(dict.fromkeys(lexical + semantic))
+    candidates.sort(key=lambda path: (-fused.get(path, 0), position.get(path, len(lexical)), number(path), path))
+    return tuple(candidates[:cap])
 
 
 def score(question: GoldQuestion, ranked: tuple[str, ...]) -> dict[str, float]:
@@ -143,6 +182,10 @@ def evaluate(gold: tuple[GoldQuestion, ...], captures: dict[str, Capture], cap: 
             "warnings": list(capture.warnings),
             "admissions": dict(capture.admissions),  # Story 0273 D1
             "semanticFloorApplied": capture.semantic_floor_applied,  # Story 0273 D3
+            "lexicalCutoffApplied": capture.lexical_cutoff_applied,  # Story 0275 D2
+            "lexicalCount": len(capture.lexical),
+            "lexicalEligibleCount": len(capture.lexical if capture.lexical_eligible is None
+                                        else capture.lexical_eligible),
         })
 
     summary: dict[str, Any] = {}

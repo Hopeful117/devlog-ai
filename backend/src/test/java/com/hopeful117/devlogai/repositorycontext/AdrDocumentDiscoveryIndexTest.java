@@ -113,6 +113,25 @@ class AdrDocumentDiscoveryIndexTest {
         assertTrue(result.hits().isEmpty());
     }
 
+    @Test
+    void reportsDistinctMatchedQuestionTermsPerHitWithoutChangingTheOrder() throws Exception {  // Story 0275 D1
+        Path path = tempDir.resolve("coverage");
+        writeAdr(path, "ADR-001.md", "# Token rotation\n\nToken delegation and rotation of the token.");
+        writeAdr(path, "ADR-002.md", "# Schema\n\nRotation of database schemas.");
+        SynchronizedWorkspace workspace = workspace(path, "revision-coverage");
+        AdrDocumentDiscoveryIndex index =
+                new AdrDocumentDiscoveryIndex(new SecureRepositoryContentReader(new CollectorLimits()));
+
+        var result = index.search(scope(workspace, "revision-coverage"), workspace,
+                "How is the token delegation rotation done?");
+
+        assertEquals(4, result.questionTerms());  // token, delegation, rotation, done
+        assertEquals("docs/decisions/ADR-001.md", result.hits().get(0).path());
+        assertEquals(3, result.hits().get(0).matchedTerms());
+        assertEquals("docs/decisions/ADR-002.md", result.hits().get(1).path());
+        assertEquals(1, result.hits().get(1).matchedTerms());
+    }
+
     private void writeAdr(Path workspace, String fileName, String body) throws Exception {
         Path decisions = workspace.resolve("docs/decisions");
         Files.createDirectories(decisions);
