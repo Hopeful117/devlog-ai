@@ -81,7 +81,7 @@ an embedding provider. No automatic provider fallback is permitted.
    (accepted 2026-12-02; 85 ADRs indexed on the Gemini Free tier with no
    billing, ADR semantic retrieval on, project-wide semantic retrieval off).
 6. [Story 0271 — ADR Semantic Channel Revision Alignment and Diagnostics](../../stories/0271-adr-semantic-channel-revision-diagnostics/story.md)
-   (implementation accepted 2026-12-02, live check pending; closes gap G10: the ADR semantic channel is
+   (accepted and validated live 2026-12-02; closes gap G10: the ADR semantic channel is
    silently empty when the analysis revision differs from the index coverage
    revision).
 7. Story — Hybrid Retrieval Functional Evaluation (depends on 0271's
