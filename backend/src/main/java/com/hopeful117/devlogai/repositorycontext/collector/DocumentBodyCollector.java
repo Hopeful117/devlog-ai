@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.projectcontext.ProjectContextSnapshot.EngineeringStorySnapshot;
 import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
 import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
+import com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
@@ -135,18 +136,21 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
     @Override
     public List<RepositoryEvidence> collect(ContextRequest request) {
-        return collect(request, new ArrayList<>());
+        return collect(request, new ArrayList<>(), new java.util.concurrent.atomic.AtomicReference<>());
     }
 
     /** Story 0271 D2: ADR discovery omissions are reported as content-free warnings. */
     @Override
     public CollectionResult collectWithDiagnostics(ContextRequest request) {
         List<String> warnings = new ArrayList<>();
-        List<RepositoryEvidence> evidence = collect(request, warnings);
-        return new CollectionResult(evidence, warnings);
+        var trace = new java.util.concurrent.atomic.AtomicReference<AdrDiscoveryTrace>();
+        List<RepositoryEvidence> evidence = collect(request, warnings, trace);
+        return new CollectionResult(evidence, warnings, trace.get());
     }
 
-    private List<RepositoryEvidence> collect(ContextRequest request, List<String> warnings) {
+    private List<RepositoryEvidence> collect(
+            ContextRequest request, List<String> warnings,
+            java.util.concurrent.atomic.AtomicReference<AdrDiscoveryTrace> traceOut) {
         RepositoryRevisionScope scope = request.revisionScope();
         if (scope == null) {
             return List.of();
@@ -174,6 +178,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         // relevance score; preserve that order as the lexical RRF ranking.
         List<String> lexicalRankedAdrReferences = new ArrayList<>();
         List<String> semanticAdrReferences = new ArrayList<>();
+        // Story 0272 D2: text-free discovery trace (paths and distances only).
+        List<String> lexicalAdrPaths = new ArrayList<>();
+        List<AdrDiscoveryTrace.SemanticHit> semanticAdrHits = new ArrayList<>();
 
         // Build main story document candidate and extract references
         String storyPath = currentStory == null ? null : currentStory.storyPath();
@@ -328,6 +335,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             new DocumentReference(scope.sourceId(), normalizedPath, scope.resolvedRevision());
                     String evidenceRef = docRef.toEvidenceReference();
                     lexicalRankedAdrReferences.add(evidenceRef);
+                    lexicalAdrPaths.add(normalizedPath);
                     int existing = indexOfReference(docCandidates, evidenceRef);
                     if (existing >= 0) {
                         docCandidates.set(existing,
@@ -376,6 +384,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         new DocumentReference(scope.sourceId(), normalizedPath, scope.resolvedRevision());
                 String evidenceRef = docRef.toEvidenceReference();
                 semanticAdrReferences.add(evidenceRef);
+                semanticAdrHits.add(new AdrDiscoveryTrace.SemanticHit(normalizedPath, hit.distance()));
                 int existing = indexOfReference(docCandidates, evidenceRef);
                 if (existing >= 0) {
                     docCandidates.set(existing, docCandidates.get(existing).withQuestionDiscovery(0));
@@ -406,6 +415,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         docCandidates.sort(priorityComparator);
         List<DocumentCandidate> admittedCandidates = docCandidates.stream()
                 .limit(budgetPolicy.maxSelectedDocuments())
+                .toList();
+        List<String> fusedAdrPaths = docCandidates.stream()
+                .filter(candidate -> candidate.kind().equals("ADR_DOCUMENT"))
+                .map(DocumentCandidate::path)
                 .toList();
 
         // Budget loop: deterministic enforcement per Story 0119 §5.2
@@ -495,6 +508,14 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             remainingAggregateBudget -= contentText.length();
         }
 
+        if (questionDriven) {
+            traceOut.set(new AdrDiscoveryTrace(lexicalAdrPaths, semanticAdrHits, fusedAdrPaths,
+                    selected.stream()
+                            .filter(evidence -> "ADR_DOCUMENT".equals(evidence.kind()))
+                            .map(evidence -> evidence.provenance() == null
+                                    ? evidence.reference() : evidence.provenance().originatingFile())
+                            .toList()));
+        }
         return List.copyOf(selected);
     }
 

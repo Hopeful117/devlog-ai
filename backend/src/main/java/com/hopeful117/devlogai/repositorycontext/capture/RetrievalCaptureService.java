@@ -29,6 +29,8 @@ public class RetrievalCaptureService {
 
     private static final Logger log = LoggerFactory.getLogger(RetrievalCaptureService.class);
     static final String PROTOCOL_VERSION = "story-0206-live-capture/v1";
+    /** Story 0272 D2: written only when an ADR discovery trace is present; v1 is unchanged otherwise. */
+    static final String PROTOCOL_VERSION_V2 = "story-0272-adr-capture/v2";
 
     @Value("${devlog.retrieval.capture.enabled:false}")
     private boolean enabled;
@@ -38,6 +40,9 @@ public class RetrievalCaptureService {
 
     @Value("${devlog.retrieval.semantic.enabled:false}")
     private boolean semanticEnabled;
+
+    @Value("${devlog.retrieval.adr-semantic.enabled:false}")
+    private boolean adrSemanticEnabled;
 
     private final ObjectMapper objectMapper;
 
@@ -63,9 +68,25 @@ public class RetrievalCaptureService {
             List<RepositoryEvidence> ranked,
             long latencyMs
     ) {
+        capture(question, projectSlug, revision, ctx, ranked, latencyMs, null);
+    }
+
+    /**
+     * Story 0272 D2: same as above; with an ADR discovery trace the capture uses protocol v2
+     * (question, per-channel ADR rankings, admitted ADRs, ADR warnings; no document text).
+     */
+    public void capture(
+            String question,
+            String projectSlug,
+            String revision,
+            RepositoryContext ctx,
+            List<RepositoryEvidence> ranked,
+            long latencyMs,
+            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery
+    ) {
         if (!enabled) return;
         try {
-            doCaptureUnchecked(question, projectSlug, revision, ctx, ranked, latencyMs);
+            doCaptureUnchecked(question, projectSlug, revision, ctx, ranked, latencyMs, adrDiscovery);
         } catch (Exception e) {
             log.warn("Retrieval capture failed and was suppressed: {}", e.getMessage(), e);
         }
@@ -81,7 +102,8 @@ public class RetrievalCaptureService {
             String revision,
             RepositoryContext ctx,
             List<RepositoryEvidence> ranked,
-            long latencyMs
+            long latencyMs,
+            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery
     ) throws IOException {
         String scenarioId = UUID.randomUUID().toString();
 
@@ -125,7 +147,26 @@ public class RetrievalCaptureService {
                 .mapToInt(RepositoryEvidence::estimatedTokens)
                 .sum();
 
-        CaptureRecord record = new CaptureRecord(
+        Object record;
+        if (adrDiscovery != null) {
+            record = new CaptureRecordV2(
+                    PROTOCOL_VERSION_V2,
+                    Instant.now().toString(),
+                    scenarioId,
+                    projectSlug,
+                    revision,
+                    question,
+                    ranked.size(),
+                    ctx.evidence().size(),
+                    estimatedTokens,
+                    ctx.truncated(),
+                    latencyMs,
+                    ctx.contextDigest(),
+                    adrSemanticEnabled ? "HYBRID_EXPERIMENT" : "LEXICAL_CONTROL",
+                    adrDiscovery,
+                    ctx.warnings().stream().filter(value -> value.startsWith("ADR_")).toList(),
+                    candidates);
+        } else record = new CaptureRecord(
                 PROTOCOL_VERSION,
                 Instant.now().toString(),
                 scenarioId,

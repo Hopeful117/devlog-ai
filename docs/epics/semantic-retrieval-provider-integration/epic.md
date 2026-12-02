@@ -84,8 +84,10 @@ an embedding provider. No automatic provider fallback is permitted.
    (accepted and validated live 2026-12-02; closes gap G10: the ADR semantic channel is
    silently empty when the analysis revision differs from the index coverage
    revision).
-7. Story — Hybrid Retrieval Functional Evaluation (depends on 0271's
-   per-candidate discovery channels to measure semantic contribution).
+7. [Story 0272 — ADR Hybrid Retrieval Functional Evaluation](../../stories/0272-adr-hybrid-retrieval-evaluation/story.md)
+   (Phase A accepted 2026-12-02, live run pending; gold set validated by the owner, one live run
+   deriving lexical, semantic and hybrid conditions, pre-registered decision
+   rule).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are

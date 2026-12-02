@@ -246,6 +246,42 @@ class DocumentBodyCollectorTest {
     }
 
     @Test
+    void questionDrivenCollectionReturnsATextFreeAdrDiscoveryTrace() {  // Story 0272 D2
+        String question = "Which ADR answers this?";
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(67), acceptedAdr(67), adrPath(80), acceptedAdr(80)), Set.of(),
+                references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(
+                        List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 900)), true, null, true, 2));
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        UUID adr80 = AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(80));
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+                .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(
+                        List.of(new SemanticRetrievalContextCollector.AdrCandidate(adr80, adrPath(80), 0.18)),
+                        null, null, null));
+        collector = withSemantic(semanticCollector);
+
+        var trace = collector.collectWithDiagnostics(questionRequest(question)).adrDiscovery();
+
+        assertEquals(List.of(adrPath(67)), trace.lexical());
+        assertEquals(adrPath(80), trace.semantic().getFirst().path());
+        assertEquals(0.18, trace.semantic().getFirst().distance());
+        assertTrue(trace.fused().containsAll(List.of(adrPath(67), adrPath(80))));
+        assertEquals(Set.of(adrPath(67), adrPath(80)), Set.copyOf(trace.admitted()));
+    }
+
+    @Test
+    void storyOnlyCollectionHasNoAdrDiscoveryTrace() {  // Story 0272 D2
+        prepareWorkspace(null);
+        stubDocuments(Map.of(STORY_PATH, "story", adrPath(67), acceptedAdr(67)),
+                Set.of(), references(Set.of("67"), Set.of(), false));
+
+        assertNull(collector.collectWithDiagnostics(createContextRequest(createStory(), createScope())).adrDiscovery());
+    }
+
+    @Test
     void semanticRevisionMismatchIsReportedAsContentFreeWarningWithBothRevisions() {  // Story 0271 AC2, AC4
         String question = "How should throttled vectorization be handled?";
         prepareWorkspace(null);
