@@ -34,6 +34,8 @@ class ComposeRetrievalDefaultsTest {
                 .containsEntry("RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED", "false")
                 .containsEntry("RETRIEVAL_ADR_SEMANTIC_ENABLED", "false")
                 .containsEntry("RETRIEVAL_EMBEDDING_QUOTA_AGENT_RESUME_ENABLED", "false")
+                .containsEntry("RETRIEVAL_FUSION_LEXICAL_DEPTH", "3")
+                .containsEntry("RETRIEVAL_FUSION_SEMANTIC_FLOOR_DISTANCE", "0.30")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROVIDER", "")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL", "")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROFILE", "")

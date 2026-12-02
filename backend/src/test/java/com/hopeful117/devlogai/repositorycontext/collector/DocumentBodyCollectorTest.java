@@ -43,6 +43,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashSet;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -345,6 +346,113 @@ class DocumentBodyCollectorTest {
                 DocumentBodyCollector.semanticOmissionWarning(
                         new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(),
                                 SemanticRetrievalContextCollector.AdrOmission.COVERAGE_NOT_COMPLETE, null, null)));
+    }
+
+    // --- Story 0273 ---
+
+    @Test
+    void deployedBudgetAdmitsOneLongAdrFullyAndTruncatesTheNextOne() {  // Story 0273 D1
+        String question = "Which ADR answers this?";
+        lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(20000);
+        lenient().when(budgetPolicy.maxTotalCharacters()).thenReturn(25000);
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(1), "a".repeat(15000), adrPath(2), "b".repeat(16000),
+                adrPath(3), "c".repeat(3000)), Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(2), "002", 800),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(3), "003", 700)), true, null, true, 3));
+
+        var trace = collector.collectWithDiagnostics(questionRequest(question)).adrDiscovery();
+
+        assertEquals(Map.of(adrPath(1), "ADMITTED", adrPath(2), "ADMITTED_TRUNCATED",
+                adrPath(3), "BUDGET_EXHAUSTED"), trace.admissions());
+        assertEquals(List.of(adrPath(1), adrPath(2)), trace.admitted());
+    }
+
+    @Test
+    void fusionUsesOnlyTheLexicalTopNButKeepsEveryLexicalMatchAsCandidate() {  // Story 0273 D2
+        String question = "Which ADR answers this?";
+        prepareWorkspace(null);
+        Map<String, String> documents = new java.util.HashMap<>();
+        List<AdrDocumentDiscoveryIndex.Hit> hits = new ArrayList<>();
+        for (int number = 1; number <= 4; number++) {
+            documents.put(adrPath(number), acceptedAdr(number));
+            hits.add(new AdrDocumentDiscoveryIndex.Hit(adrPath(number), "%03d".formatted(number), 1000 - number));
+        }
+        stubDocuments(documents, Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(hits, true, null, true, 4));
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+                .thenReturn(semanticFound(List.of(semanticHit(4, 0.35))));
+
+        DocumentBodyCollector full = withSemantic(semanticCollector);
+        full.fusionLexicalDepth = 0;
+        DocumentBodyCollector bounded = withSemantic(semanticCollector);
+        bounded.fusionLexicalDepth = 2;
+
+        // ADR-004: lexical rank 4 + semantic rank 1. With depth 2 its lexical rank no longer counts.
+        assertTrue(rrfScore(full.collect(questionRequest(question)), adrPath(4)) > 50);
+        List<RepositoryEvidence> result = bounded.collect(questionRequest(question));
+        assertEquals(50, rrfScore(result, adrPath(4)));
+        // ADR-003 is beyond the depth: no fused score, but still a candidate and admitted.
+        assertTrue(paths(result).contains(adrPath(3)));
+        assertFalse(result.stream().filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(3)))
+                .findFirst().orElseThrow().extractionMetadata().containsKey("adrHybridRrfScore"));
+    }
+
+    @Test
+    void confidentTopSemanticHitReplacesTheLowestRankedAdmittedAdr() {  // Story 0273 D3
+        lenient().when(budgetPolicy.maxSelectedDocuments()).thenReturn(2);
+        String question = "Which ADR answers this?";
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(1), acceptedAdr(1), adrPath(2), acceptedAdr(2), adrPath(9), acceptedAdr(9)),
+                Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(2), "002", 800)), true, null, true, 2));
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        // ADR-009: semantic only, rank 1, distance 0.20 -> fused 50, behind ADR-001/002 (lexical + semantic).
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+                .thenReturn(semanticFound(List.of(semanticHit(9, 0.20), semanticHit(1, 0.30), semanticHit(2, 0.31))));
+
+        DocumentBodyCollector floor = withSemantic(semanticCollector);
+        var result = floor.collectWithDiagnostics(questionRequest(question));
+        assertEquals(List.of(adrPath(1), adrPath(9)), result.adrDiscovery().admitted());
+        assertTrue(result.adrDiscovery().semanticFloorApplied());
+
+        DocumentBodyCollector off = withSemantic(semanticCollector);
+        off.semanticFloorDistance = 0;
+        var offResult = off.collectWithDiagnostics(questionRequest(question));
+        assertEquals(List.of(adrPath(1), adrPath(2)), offResult.adrDiscovery().admitted());
+        assertFalse(offResult.adrDiscovery().semanticFloorApplied());
+
+        DocumentBodyCollector strict = withSemantic(semanticCollector);
+        strict.semanticFloorDistance = 0.10;  // ADR-009 at 0.20 is not confident enough
+        assertEquals(List.of(adrPath(1), adrPath(2)),
+                strict.collectWithDiagnostics(questionRequest(question)).adrDiscovery().admitted());
+    }
+
+    private SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticFound(
+            List<SemanticRetrievalContextCollector.AdrCandidate> candidates) {
+        return new SemanticRetrievalContextCollector.AdrCandidateDiscovery(candidates, null, null, null);
+    }
+
+    private SemanticRetrievalContextCollector.AdrCandidate semanticHit(int number, double distance) {
+        return new SemanticRetrievalContextCollector.AdrCandidate(
+                AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(number)),
+                adrPath(number), distance);
+    }
+
+    private int rrfScore(List<RepositoryEvidence> evidence, String path) {
+        return Integer.parseInt(evidence.stream()
+                .filter(item -> item.provenance().originatingFile().equals(path))
+                .findFirst().orElseThrow().extractionMetadata().getOrDefault("adrHybridRrfScore", "0"));
     }
 
     private DocumentBodyCollector withSemantic(SemanticRetrievalContextCollector semanticCollector) {

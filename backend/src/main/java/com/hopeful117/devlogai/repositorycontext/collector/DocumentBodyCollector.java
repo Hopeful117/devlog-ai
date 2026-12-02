@@ -66,6 +66,17 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     static final String CHANNEL_STORY_RELATION = "STORY_RELATION";
     static final String CHANNEL_QUESTION_LEXICAL = "QUESTION_LEXICAL";
     static final String CHANNEL_QUESTION_SEMANTIC = "QUESTION_SEMANTIC";
+    static final String ADMISSION_ADMITTED = "ADMITTED";
+    static final String ADMISSION_ADMITTED_TRUNCATED = "ADMITTED_TRUNCATED";
+    static final String ADMISSION_BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED";
+
+    /** Story 0273 D2: lexical ranks fed to RRF (0 = whole lexical list, the pre-0273 behaviour). */
+    @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.fusion.lexical-depth:3}")
+    int fusionLexicalDepth = 3;
+
+    /** Story 0273 D3: cosine distance at or below which the top semantic ADR is guaranteed (0 = off). */
+    @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.fusion.semantic-floor-distance:0.30}")
+    double semanticFloorDistance = 0.30;
     private static final int DISCOVERY_MAX_CHARACTERS = Integer.MAX_VALUE;
 
     private final SecureRepositoryContentReader contentReader;
@@ -398,8 +409,13 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             0, false, 0, false, true));
                 }
             }
+            // Story 0273 D2: fuse the semantic ranking with the lexical top N only. Every lexical match
+            // stays an admission candidate (Story 0260: no new selected-document quota).
+            List<String> lexicalFusionInput = fusionLexicalDepth > 0
+                    ? lexicalRankedAdrReferences.subList(0, Math.min(fusionLexicalDepth, lexicalRankedAdrReferences.size()))
+                    : lexicalRankedAdrReferences;
             Map<String, Integer> fusedAdrScores = retrievalFusionService.fuseReferences(
-                    lexicalRankedAdrReferences, semanticAdrReferences, 60);
+                    lexicalFusionInput, semanticAdrReferences, 60);
             if (!fusedAdrScores.isEmpty()) {
                 for (int index = 0; index < docCandidates.size(); index++) {
                     DocumentCandidate candidate = docCandidates.get(index);
@@ -422,11 +438,64 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 .toList();
 
         // Budget loop: deterministic enforcement per Story 0119 §5.2
+        Map<String, String> admissionReasons = new LinkedHashMap<>();
+        List<RepositoryEvidence> selected = admitWithinBudget(admittedCandidates, scope, resolved,
+                storyDiscoveryResult, occurredAt, lexicalRankedAdrReferences, semanticAdrReferences,
+                admissionReasons);
+
+        // Story 0273 D3: a confident top semantic hit replaces the lowest-ranked admitted ADR.
+        boolean semanticFloorApplied = false;
+        DocumentCandidate floorCandidate = semanticFloorCandidate(
+                docCandidates, semanticAdrReferences, semanticAdrHits, selected);
+        if (floorCandidate != null) {
+            List<DocumentCandidate> reordered = floorOrder(docCandidates, selected, floorCandidate);
+            Map<String, String> retryReasons = new LinkedHashMap<>();
+            List<RepositoryEvidence> retry = admitWithinBudget(
+                    reordered.stream().limit(budgetPolicy.maxSelectedDocuments()).toList(),
+                    scope, resolved, storyDiscoveryResult, occurredAt,
+                    lexicalRankedAdrReferences, semanticAdrReferences, retryReasons);
+            if (retry.stream().anyMatch(evidence -> floorCandidate.evidenceRef().equals(evidence.reference()))) {
+                selected = retry;
+                admissionReasons = retryReasons;
+                semanticFloorApplied = true;
+            }
+        }
+
+        if (questionDriven) {
+            traceOut.set(new AdrDiscoveryTrace(lexicalAdrPaths, semanticAdrHits, fusedAdrPaths,
+                    selected.stream()
+                            .filter(evidence -> "ADR_DOCUMENT".equals(evidence.kind()))
+                            .map(evidence -> evidence.provenance() == null
+                                    ? evidence.reference() : evidence.provenance().originatingFile())
+                            .toList(),
+                    adrOnly(admissionReasons, docCandidates), semanticFloorApplied));
+        }
+        return List.copyOf(selected);
+    }
+
+    /**
+     * Story 0119 budget loop (unchanged rules), extracted for Story 0273: admits candidates in order
+     * within the per-document and total character budgets and records why each one was or was not
+     * admitted (Story 0273 D1).
+     */
+    private List<RepositoryEvidence> admitWithinBudget(
+            List<DocumentCandidate> admittedCandidates,
+            RepositoryRevisionScope scope,
+            ResolvedWorkspace resolved,
+            SecureRepositoryContentReader.ReadResult storyDiscoveryResult,
+            Instant occurredAt,
+            List<String> lexicalRankedAdrReferences,
+            List<String> semanticAdrReferences,
+            Map<String, String> reasons
+    ) {
         int remainingAggregateBudget = budgetPolicy.maxTotalCharacters();
         List<RepositoryEvidence> selected = new ArrayList<>();
 
         for (DocumentCandidate candidate : admittedCandidates) {
-            if (remainingAggregateBudget <= 0) break;
+            if (remainingAggregateBudget <= 0) {
+                reasons.put(candidate.path(), ADMISSION_BUDGET_EXHAUSTED);
+                continue;
+            }
 
             int effectiveMaxPerDoc = Math.min(budgetPolicy.maxCharactersPerDocument(), remainingAggregateBudget);
 
@@ -441,6 +510,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
             if (result.status() == SecureRepositoryContentReader.ReadResult.Status.SKIPPED) {
                 log.warn("Document {} was skipped by the content reader ({})", candidate.path(), result.reason());
+                reasons.put(candidate.path(), "SKIPPED:" + warningCode(result.reason()));
                 continue;
             }
             if (result.status() == SecureRepositoryContentReader.ReadResult.Status.TRUNCATED) {
@@ -449,6 +519,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             if (result.status() == SecureRepositoryContentReader.ReadResult.Status.UNAVAILABLE
                     || result.text() == null) {
                 log.warn("Document {} is unavailable, excluding from evidence", candidate.path());
+                reasons.put(candidate.path(), "UNAVAILABLE");
                 continue;
             }
 
@@ -504,19 +575,73 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             evidence = evidence.withExtractionMetadata(extractionMeta);
             selected.add(evidence);
 
+            reasons.put(candidate.path(), contentStatus == RepositoryEvidenceContent.Status.TRUNCATED
+                    ? ADMISSION_ADMITTED_TRUNCATED : ADMISSION_ADMITTED);
+
             // Charge actual retained content length
             remainingAggregateBudget -= contentText.length();
         }
+        return selected;
+    }
 
-        if (questionDriven) {
-            traceOut.set(new AdrDiscoveryTrace(lexicalAdrPaths, semanticAdrHits, fusedAdrPaths,
-                    selected.stream()
-                            .filter(evidence -> "ADR_DOCUMENT".equals(evidence.kind()))
-                            .map(evidence -> evidence.provenance() == null
-                                    ? evidence.reference() : evidence.provenance().originatingFile())
-                            .toList()));
+    /** Story 0273 D3: the top semantic ADR when it is confident enough and was not admitted. */
+    private DocumentCandidate semanticFloorCandidate(
+            List<DocumentCandidate> docCandidates,
+            List<String> semanticAdrReferences,
+            List<AdrDiscoveryTrace.SemanticHit> semanticAdrHits,
+            List<RepositoryEvidence> selected
+    ) {
+        if (semanticFloorDistance <= 0 || semanticAdrReferences.isEmpty() || semanticAdrHits.isEmpty()) {
+            return null;
         }
-        return List.copyOf(selected);
+        if (semanticAdrHits.getFirst().distance() > semanticFloorDistance) return null;
+        String topReference = semanticAdrReferences.getFirst();
+        if (selected.stream().anyMatch(evidence -> topReference.equals(evidence.reference()))) return null;
+        if (selected.stream().noneMatch(evidence -> "ADR_DOCUMENT".equals(evidence.kind()))) return null;
+        int index = indexOfReference(docCandidates, topReference);
+        return index < 0 ? null : docCandidates.get(index);
+    }
+
+    /**
+     * Story 0273 D3: admitted candidates in their order, the floor candidate in place of the
+     * lowest-ranked admitted ADR, then the remaining candidates in their original order.
+     */
+    static List<DocumentCandidate> floorOrder(
+            List<DocumentCandidate> docCandidates, List<RepositoryEvidence> selected,
+            DocumentCandidate floorCandidate) {
+        Set<String> admitted = new LinkedHashSet<>();
+        selected.forEach(evidence -> admitted.add(evidence.reference()));
+        String lowestAdmittedAdr = null;
+        for (RepositoryEvidence evidence : selected) {
+            if ("ADR_DOCUMENT".equals(evidence.kind())) lowestAdmittedAdr = evidence.reference();
+        }
+        List<DocumentCandidate> head = new ArrayList<>();
+        List<DocumentCandidate> tail = new ArrayList<>();
+        for (DocumentCandidate candidate : docCandidates) {
+            if (candidate.evidenceRef().equals(floorCandidate.evidenceRef())) continue;
+            if (candidate.evidenceRef().equals(lowestAdmittedAdr)) {
+                head.add(floorCandidate);
+                tail.add(candidate);
+            } else if (admitted.contains(candidate.evidenceRef())) {
+                head.add(candidate);
+            } else {
+                tail.add(candidate);
+            }
+        }
+        List<DocumentCandidate> ordered = new ArrayList<>(head);
+        ordered.addAll(tail);
+        return ordered;
+    }
+
+    private static Map<String, String> adrOnly(Map<String, String> reasons, List<DocumentCandidate> candidates) {
+        Set<String> adrPaths = new LinkedHashSet<>();
+        candidates.stream().filter(candidate -> candidate.kind().equals("ADR_DOCUMENT"))
+                .forEach(candidate -> adrPaths.add(candidate.path()));
+        Map<String, String> result = new LinkedHashMap<>();
+        reasons.forEach((path, reason) -> {
+            if (adrPaths.contains(path)) result.put(path, reason);
+        });
+        return result;
     }
 
     private int indexOfReference(List<DocumentCandidate> candidates, String reference) {
