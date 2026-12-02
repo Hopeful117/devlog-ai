@@ -17,6 +17,10 @@ import java.util.List;
  * @param lexicalEligible Story 0275 D3: lexical ADR paths kept as candidates (all of {@code lexical}
  *                        when the coverage cut-off did not apply)
  * @param lexicalCutoffApplied Story 0275 D2: the term-coverage cut-off was applied to lexical hits
+ * @param shares Story 0276 D4: character limit (fair share) each admitted ADR was read with, so the
+ *               prefix variant can be rebuilt from the same trace
+ * @param excerpts Story 0276 D4: for each ADR admitted as an excerpt, the admitted character ranges
+ *                 of the line-ending-normalized file (header first)
  */
 public record AdrDiscoveryTrace(
         List<String> lexical,
@@ -26,7 +30,9 @@ public record AdrDiscoveryTrace(
         java.util.Map<String, String> admissions,
         boolean semanticFloorApplied,
         List<String> lexicalEligible,
-        boolean lexicalCutoffApplied
+        boolean lexicalCutoffApplied,
+        java.util.Map<String, Integer> shares,
+        java.util.Map<String, List<CharRange>> excerpts
 ) {
     public AdrDiscoveryTrace {
         lexicalEligible = lexicalEligible == null ? List.copyOf(lexical) : List.copyOf(lexicalEligible);
@@ -36,18 +42,46 @@ public record AdrDiscoveryTrace(
         admitted = List.copyOf(admitted);
         admissions = admissions == null ? java.util.Map.of()
                 : java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(admissions));
+        shares = shares == null ? java.util.Map.of()
+                : java.util.Collections.unmodifiableMap(new java.util.LinkedHashMap<>(shares));
+        java.util.Map<String, List<CharRange>> copiedExcerpts = new java.util.LinkedHashMap<>();
+        if (excerpts != null) excerpts.forEach((path, ranges) -> copiedExcerpts.put(path, List.copyOf(ranges)));
+        excerpts = java.util.Collections.unmodifiableMap(copiedExcerpts);
+    }
+
+    public AdrDiscoveryTrace(List<String> lexical, List<SemanticHit> semantic, List<String> fused,
+                             List<String> admitted, java.util.Map<String, String> admissions,
+                             boolean semanticFloorApplied, List<String> lexicalEligible,
+                             boolean lexicalCutoffApplied) {
+        this(lexical, semantic, fused, admitted, admissions, semanticFloorApplied, lexicalEligible,
+                lexicalCutoffApplied, null, null);
     }
 
     public AdrDiscoveryTrace(List<String> lexical, List<SemanticHit> semantic, List<String> fused,
                              List<String> admitted) {
-        this(lexical, semantic, fused, admitted, java.util.Map.of(), false, null, false);
+        this(lexical, semantic, fused, admitted, java.util.Map.of(), false, null, false, null, null);
     }
 
     public AdrDiscoveryTrace(List<String> lexical, List<SemanticHit> semantic, List<String> fused,
                              List<String> admitted, java.util.Map<String, String> admissions,
                              boolean semanticFloorApplied) {
-        this(lexical, semantic, fused, admitted, admissions, semanticFloorApplied, null, false);
+        this(lexical, semantic, fused, admitted, admissions, semanticFloorApplied, null, false, null, null);
     }
 
-    public record SemanticHit(String path, double distance) {}
+    /** Story 0276 D4: a semantic ADR hit with its best chunks (ordinal and distance only). */
+    public record SemanticHit(String path, double distance, List<ChunkTrace> chunks) {
+        public SemanticHit {
+            chunks = chunks == null ? List.of() : List.copyOf(chunks);
+        }
+
+        public SemanticHit(String path, double distance) {
+            this(path, distance, List.of());
+        }
+    }
+
+    /** Story 0276 D4: one matched chunk of a semantic hit; never its text. */
+    public record ChunkTrace(int ordinal, double distance) {}
+
+    /** Story 0276 D4: an admitted character range {@code [start, end)} of an ADR file. */
+    public record CharRange(int start, int end) {}
 }

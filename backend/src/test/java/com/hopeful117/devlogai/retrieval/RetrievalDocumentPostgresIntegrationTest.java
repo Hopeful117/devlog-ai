@@ -951,6 +951,37 @@ class RetrievalDocumentPostgresIntegrationTest {
     }
 
     @Test
+    void adrCandidatesCarryTheirBestChunksWithoutChangingTheRanking() {  // Story 0276 D1, AC1
+        AdrScope scope = completeAdrScope("COMPLETE", CHUNKER);
+        UUID best = adrWithChunks(scope, 305, 0.30f, 0.01f, 0.20f);
+        UUID second = adrWithChunks(scope, 306, 0.05f);
+
+        var hits = repository.findAdrCandidates(scope.projectId(), scope.repositoryId(), scope.revision(),
+                scope.generationId(), "text-embedding-3-small", SPACE, CHUNKER, direction1536(1f, 0f),
+                RetrievalDocumentRepository.adrChunkPrefetch(10), 10, 0.4);
+
+        assertThat(hits).extracting(RetrievalDocumentRepository.AdrVectorHit::getSourceId)
+                .containsExactly(best, second);
+        var chunks = com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector
+                .parseChunkHits(hits.getFirst().getChunks());
+        assertThat(chunks).extracting(c -> c.ordinal()).containsExactly(1, 2);
+        assertThat(chunks.getFirst().distance()).isEqualTo(hits.getFirst().getDistance(),
+                org.assertj.core.data.Offset.offset(1e-9));
+        String storedHash = jdbc.queryForObject("""
+                SELECT chunk_hash FROM retrieval_document_chunks
+                 WHERE generation_id = ? AND source_id = ? AND ordinal = 1
+                """, String.class, scope.generationId(), best);
+        assertThat(chunks.getFirst().chunkHash()).isEqualTo(storedHash);
+
+        // Chunks beyond the distance bound are not reported.
+        var bounded = repository.findAdrCandidates(scope.projectId(), scope.repositoryId(), scope.revision(),
+                scope.generationId(), "text-embedding-3-small", SPACE, CHUNKER, direction1536(1f, 0f),
+                RetrievalDocumentRepository.adrChunkPrefetch(10), 10, hits.getFirst().getDistance() + 1e-6);
+        assertThat(com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector
+                .parseChunkHits(bounded.getFirst().getChunks())).extracting(c -> c.ordinal()).containsExactly(1);
+    }
+
+    @Test
     void longAdrCannotCrowdOutOtherAdrsFromTopK() {
         AdrScope scope = completeAdrScope("COMPLETE", CHUNKER);
         float[] near = new float[20];

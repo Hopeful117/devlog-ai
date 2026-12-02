@@ -214,4 +214,14 @@ class SemanticAdrCandidateOmissionTest {
                 new ContextPlan("test-v1", List.of(), Map.of(), List.of(), 1, List.of()),
                 new RepositoryContext.ContextBudget(20, 500, 10, 2000), scope, question);
     }
+
+    @Test
+    void chunkHitsAreParsedBestFirstBoundedAndTolerateMalformedEntries() {  // Story 0276 D1
+        var hits = SemanticRetrievalContextCollector.parseChunkHits("4:aa:0.1,bad,7:bb:x,2:cc:0.2,9:dd:0.3");
+        assertThat(hits).extracting(SemanticRetrievalContextCollector.ChunkHit::ordinal).containsExactly(4, 2);
+        assertThat(hits.getFirst().chunkHash()).isEqualTo("aa");
+        assertThat(SemanticRetrievalContextCollector.parseChunkHits(null)).isEmpty();
+        assertThat(SemanticRetrievalContextCollector.parseChunkHits("")).isEmpty();
+        assertThat(new SemanticRetrievalContextCollector.AdrCandidate(null, "p", 0.1).chunks()).isEmpty();
+    }
 }

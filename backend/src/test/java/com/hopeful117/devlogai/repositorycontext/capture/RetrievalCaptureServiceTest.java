@@ -142,6 +142,31 @@ class RetrievalCaptureServiceTest {
     }
 
     @Test
+    void storyExcerptTraceFieldsAreCapturedWithoutText() throws IOException {  // Story 0276 D4, AC6
+        RetrievalCaptureService service = buildService(true, tempDir);
+        ReflectionTestUtils.setField(service, "adrSemanticEnabled", true);
+        RepositoryContext ctx = minimalContext(List.of());
+        String adr = "docs/decisions/ADR-080.md";
+        var trace = new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace(
+                List.of(), List.of(new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.SemanticHit(
+                        adr, 0.21, List.of(new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.ChunkTrace(7, 0.21)))),
+                List.of(adr), List.of(adr), java.util.Map.of(adr, "ADMITTED_EXCERPT"), false, List.of(), true,
+                java.util.Map.of(adr, 5000),
+                java.util.Map.of(adr, List.of(new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange(0, 300),
+                        new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange(15292, 19900))));
+
+        service.capture("Why are documents cut into pieces?", "devlog-ai", "rev-003", ctx, List.of(), 40L, trace);
+
+        var json = objectMapper.readTree(Files.readString(Files.list(tempDir).findFirst().orElseThrow()));
+        var discovery = json.get("adrDiscovery");
+        assertThat(discovery.get("semantic").get(0).get("chunks").get(0).get("ordinal").asInt()).isEqualTo(7);
+        assertThat(discovery.get("shares").get(adr).asInt()).isEqualTo(5000);
+        assertThat(discovery.get("excerpts").get(adr).get(1).get("start").asInt()).isEqualTo(15292);
+        assertThat(discovery.get("admissions").get(adr).asText()).isEqualTo("ADMITTED_EXCERPT");
+        assertThat(json.toString()).doesNotContain("\"text\"").doesNotContain("\"content\"");
+    }
+
+    @Test
     void adrFlagOffGivesLexicalControlCondition() throws IOException {
         RetrievalCaptureService service = buildService(true, true, tempDir);  // project-wide flag on
         RepositoryContext ctx = minimalContext(List.of());

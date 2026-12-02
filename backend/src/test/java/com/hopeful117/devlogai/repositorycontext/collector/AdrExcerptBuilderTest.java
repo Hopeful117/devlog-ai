@@ -1,0 +1,124 @@
+package com.hopeful117.devlogai.repositorycontext.collector;
+
+import com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange;
+import com.hopeful117.devlogai.retrieval.chunking.AdrChunk;
+import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.ChunkHit;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class AdrExcerptBuilderTest {
+
+    /** Five sections of ~3,000 characters: several chunks, the last one far beyond a 5,000 prefix. */
+    static String adr() {
+        StringBuilder text = new StringBuilder("# ADR-900 — Excerpts\n\n## Status\n\nAccepted\n\n## Date\n\n2026-12-02\n\n");
+        for (String section : List.of("Context", "Problem", "Decision", "Consequences", "Amendment D9")) {
+            text.append("## ").append(section).append("\n\n");
+            for (int line = 0; line < 30; line++) {
+                text.append(section.toLowerCase()).append(" line ").append(line).append(" ").append("x".repeat(80)).append('\n');
+            }
+            text.append('\n');
+        }
+        return text.toString();
+    }
+
+    static ChunkHit hit(List<AdrChunk> chunks, int ordinal, double distance) {
+        return new ChunkHit(ordinal, chunks.get(ordinal).chunkHash(), distance);
+    }
+
+    @Test
+    void excerptHoldsTheStatusHeaderAndTheMatchedLateChunkWithinTheLimit() {
+        String content = adr();
+        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        int last = chunks.size() - 1;
+
+        var excerpt = AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), 5000).orElseThrow();
+
+        assertThat(excerpt.text().length()).isLessThanOrEqualTo(5000);
+        assertThat(excerpt.text()).startsWith("# ADR-900 — Excerpts").contains("## Status\n\nAccepted");
+        assertThat(excerpt.text()).contains("## Amendment D9").contains(AdrExcerptBuilder.SEPARATOR.strip());
+        assertThat(excerpt.text()).doesNotContain("## Context");
+        assertThat(excerpt.chunkOrdinals()).containsExactly(last);
+        assertThat(excerpt.reason()).isEqualTo("EXCERPT:chunks=" + last);
+        CharRange header = excerpt.ranges().getFirst();
+        assertThat(header.start()).isZero();
+        assertThat(content.substring(header.start(), header.end())).contains("## Status").doesNotContain("## Date");
+        CharRange matched = excerpt.ranges().get(1);
+        assertThat(excerpt.text()).contains(content.substring(matched.start(), matched.end()));
+    }
+
+    @Test
+    void chunksAreEmittedInDocumentOrderAndTheBestOneIsServedFirst() {
+        String content = adr();
+        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        int last = chunks.size() - 1;
+
+        var excerpt = AdrExcerptBuilder.build(content, "900",
+                List.of(hit(chunks, last, 0.1), hit(chunks, 1, 0.3)), 5000).orElseThrow();
+
+        assertThat(excerpt.chunkOrdinals()).containsExactly(1, last);
+        assertThat(excerpt.ranges().get(1).start()).isLessThan(excerpt.ranges().get(2).start());
+        // The best chunk got its full range before the second one was cut to what remained.
+        AdrChunk best = chunks.get(last);
+        assertThat(excerpt.ranges().get(2).end() - excerpt.ranges().get(2).start())
+                .isEqualTo(best.endByte() - best.startByte());
+        assertThat(excerpt.text().length()).isLessThanOrEqualTo(5000);
+    }
+
+    @Test
+    void hashMismatchOrFirstChunkOrShortDocumentKeepsThePrefix() {
+        String content = adr();
+        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        int last = chunks.size() - 1;
+
+        assertThat(AdrExcerptBuilder.build(content, "900",
+                List.of(new ChunkHit(last, "0".repeat(64), 0.2)), 5000)).isEmpty();
+        assertThat(AdrExcerptBuilder.build(content, "900",
+                List.of(hit(chunks, 0, 0.1), hit(chunks, last, 0.2)), 5000)).isEmpty();
+        assertThat(AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), content.length()))
+                .isEmpty();
+        assertThat(AdrExcerptBuilder.build(content, "900", List.of(), 5000)).isEmpty();
+        assertThat(AdrExcerptBuilder.build(content, "900", List.of(new ChunkHit(99, "x", 0.1)), 5000)).isEmpty();
+    }
+
+    @Test
+    void multibyteContentIsCutOnTheChunkerByteOffsets() {
+        String content = adr().replace("x".repeat(80), "é".repeat(40) + "→".repeat(40));
+        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        int last = chunks.size() - 1;
+
+        var excerpt = AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), 5000).orElseThrow();
+
+        CharRange matched = excerpt.ranges().get(1);
+        byte[] bytes = content.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int expectedStart = new String(bytes, 0, chunks.get(last).startByte(),
+                java.nio.charset.StandardCharsets.UTF_8).length();
+        assertThat(matched.start()).isEqualTo(expectedStart);
+        assertThat(excerpt.text()).contains(content.substring(matched.start(), matched.end()));
+        assertThat(excerpt.text()).doesNotContain("\uFFFD");
+    }
+
+    @Test
+    void crlfContentIsNormalizedLikeTheChunker() {
+        String content = adr().replace("\n", "\r\n");
+        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", AdrMarkdownChunker.normalize(content));
+        int last = chunks.size() - 1;
+
+        var excerpt = AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), 5000);
+
+        assertThat(excerpt).isPresent();
+        assertThat(excerpt.get().text()).doesNotContain("\r").contains("## Amendment D9");
+    }
+
+    @Test
+    void headerIsBoundedAndFallsBackToTheTitleBlockWithoutStatus() {
+        assertThat(AdrExcerptBuilder.headerEnd("# T\n\n## 2. Status\n\nAccepted\n\n## 3. Date\n"))
+                .isEqualTo("# T\n\n## 2. Status\n\nAccepted\n\n".length());
+        assertThat(AdrExcerptBuilder.headerEnd("# T\n\nintro\n\n## Context\n")).isEqualTo("# T\n\nintro\n\n".length());
+        assertThat(AdrExcerptBuilder.headerEnd("# T\n\n## Status\n\n" + "s".repeat(2000) + "\n## Next\n"))
+                .isEqualTo(AdrExcerptBuilder.MAX_HEADER_CHARACTERS);
+    }
+}
