@@ -6,8 +6,11 @@
 written; Q1 and Q2 with the recommended answers: properties alignment left to
 a separate Story, fair share applied everywhere). **Phase A accepted —
 2026-12-02 by the human project owner**, with D1 limited to question-driven
-requests (see the implementation record). Phase B requires a separate
-authorization.
+requests (see the implementation record). Phase B run on 2026-12-02 under
+the owner's authorization, on the unmerged Phase A build (GitHub Actions
+outage). **Story ACCEPTED — 2026-12-02 by the human project owner**: D4 met
+(frozen paraphrase hybrid recall@5 0.65 → 0.861, keyword 1.0, held-out
+0.9375, no non-ADR document for question-only requests, 0 `BUDGET_EXHAUSTED`).
 Registered in DevLog, UUID `d2d52793-af46-44b0-b296-b56b6a9856ff`, base
 `c51279f3`. Prepared from `origin/main` at `c51279f3` (Story 0273 Phase A
 merged; the Phase B report is in PR #272, not yet merged).
@@ -171,6 +174,33 @@ owner without tuning in the same run.
   `fairShareAdmitsFiveLargeAdrsWithinTheTotal`,
   `shortAdrPassesItsUnusedShareToTheFollowingOnes`,
   `RepositoryContextAdapterTest.scopeNamesTheRequestedStoryOnlyWhenOneIsRequested`.
+
+## Phase B run log (2026-12-02, agent-driven, owner-authorized)
+
+- **Deployment.** GitHub Actions outage: Phase A not merged. Owner-authorized
+  deviation: backend built from the branch commit `485c002f`
+  (`devlog-ai-backend:story0274-485c002f`). Verified `pg_dump` (60/60 tables,
+  0 errors). Environment diff limited to the image and capture on with a host
+  bind mount (local overlay only). AI Engine, Postgres, frontend and Keycloak
+  untouched.
+- **Coverage.** Generation `5b2e96c6…` at `c51279f3`: `COMPLETE`, 85/85 ADRs,
+  244 chunks, 0 provider calls. Questions pinned to `c51279f3` (ADR files
+  identical on the branch).
+- **Run (18:36–18:40Z).** 24 frozen and 8 held-out questions through
+  `get_engineering_context(question, revision=c51279f3)`, sequentially:
+  32 v2 captures, **32 query embeddings, all HTTP 200**, quota `AVAILABLE`
+  before and after.
+- **Clean-up.** Capture off, mount removed, backend redeployed without error
+  (still the `485c002f` build until the merge).
+- **Artifacts.** `ai-engine/evaluations/captures/story-0274-run1-frozen/` and
+  `...-heldout/`, `ai-engine/evaluations/results/story-0274-adr-retrieval-run1-*.json`,
+  report `docs/evaluation/story-0274-adr-document-budget-report.md`.
+
+**Outcome. D4 met**: frozen paraphrase hybrid recall@5 0.65 → **0.861**,
+keyword 1.0, held-out 0.75 → **0.9375**, no non-ADR document admitted for a
+question-only request, 0 `BUDGET_EXHAUSTED`. Remaining: fused-order misses
+(P02, P05, P07, H04), 78 % of admitted ADRs truncated, negative false
+positives unchanged (lexical).
 
 ## Open questions for the owner
 
