@@ -4,11 +4,14 @@
 
 **DESIGN VALIDATED — 2026-12-02 by the human project owner**, with the
 recommended options P1–P5 (D1–D4 as written), then revised by the owner
-(default lexical depth 3, held-out set added). **Phase A ACCEPTED —
-2026-12-02 by the human project owner.** The measuring run (Phase B, 32 query
-embeddings) needs its own authorization.
+(default lexical depth 3, held-out set added). Phase A accepted on
+2026-12-02; Phase B run on 2026-12-02 under the owner's authorization.
+**Story ACCEPTED — 2026-12-02 by the human project owner**: D4 rule met
+(paraphrase hybrid recall@5 0.29 → 0.65, +36.1 points; keyword 1.0; negative
+false positives unchanged), held-out hybrid 0.75 vs lexical 0.625, and the
+Compose document budget (1–2 ADRs admitted) recorded as the remaining limit.
 
-Registered in DevLog as `REGISTERED`, UUID
+Registered in DevLog (`COMPLETED`, base `7db64d01`, target `c51279f3`), UUID
 `116ce02d-9ec5-4008-8474-6ab025159f44`. Prepared from `origin/main` at `7db64d01` (Story 0272 accepted and merged).
 Follow-up of the Story 0272 finding, in the
 [Semantic Retrieval Provider Integration](../../epics/semantic-retrieval-provider-integration/epic.md)
@@ -234,3 +237,30 @@ Full suites after the change (one at a time): Backend **2,251 tests,
 met; AI Engine **1,133 passed**.
 
 Open: the separately authorized Phase B run.
+
+## Phase B run log (2026-12-02, agent-driven, owner-authorized)
+
+- **Deployment.** Backend built at `c51279f3` (PR #271 merge; CI did not run
+  because of a GitHub Actions outage; the code was verified locally).
+  Verified `pg_dump` (60/60 tables, 0 errors). Environment diff limited to
+  the image, capture on with a host bind mount (local overlay only), and the
+  two new settings (`RETRIEVAL_FUSION_LEXICAL_DEPTH=3`,
+  `RETRIEVAL_FUSION_SEMANTIC_FLOOR_DISTANCE=0.30`). AI Engine, Postgres,
+  frontend and Keycloak untouched.
+- **Coverage.** Re-index generation `5b2e96c6…` at `c51279f3`: `COMPLETE`,
+  85/85 ADRs, 244/244 chunks, **0 provider calls**.
+- **Run (17:20–17:24Z).** 24 frozen and 8 held-out questions through
+  `get_engineering_context(question, revision=c51279f3)`, sequentially:
+  32 v2 captures, **32 query embeddings, all HTTP 200**, quota `AVAILABLE`
+  before and after.
+- **Clean-up.** Capture off, mount removed, backend redeployed without error.
+- **Artifacts.** Reduced captures (paths, ranks, distances, admission
+  reasons; no text) in `ai-engine/evaluations/captures/story-0273-run1-frozen/`
+  and `...-heldout/`; results in `ai-engine/evaluations/results/`; report
+  `docs/evaluation/story-0273-adr-hybrid-composition-report.md`.
+
+**Outcome.** D4 rule **met**: paraphrase hybrid recall@5 **0.29 → 0.65**
+(+36.1 points, threshold 30), keyword recall 1.0, negative false positives
+unchanged. Held-out set: hybrid 0.75 vs lexical 0.625 (semantic alone 1.0).
+Remaining limit: the Compose document budget admits only 1–2 ADRs per
+question (see the report).
