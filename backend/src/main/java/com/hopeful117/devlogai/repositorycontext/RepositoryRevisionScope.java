@@ -8,14 +8,23 @@ import java.util.UUID;
  * Immutable repository snapshot scope for a single SCA execution.
  * Resolved once, propagated to all repository-context consumers.
  * Prevents independent source/revision resolution by participating collectors.
+ *
+ * <p>{@code storyId} is the Story the request is explicitly scoped to, or {@code null} for a request
+ * without a Story (Story 0274 D1): collectors must not infer a Story scope from the project Story list.
  */
 public record RepositoryRevisionScope(
         UUID projectId,
         UUID sourceId,
         String resolvedRevision,
         Path workspacePath,
-        String revisionSource
+        String revisionSource,
+        UUID storyId
 ) {
+    public RepositoryRevisionScope(UUID projectId, UUID sourceId, String resolvedRevision,
+                                   Path workspacePath, String revisionSource) {
+        this(projectId, sourceId, resolvedRevision, workspacePath, revisionSource, null);
+    }
+
     public RepositoryRevisionScope {
         Objects.requireNonNull(projectId, "projectId");
         Objects.requireNonNull(sourceId, "sourceId");

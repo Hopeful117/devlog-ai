@@ -236,7 +236,7 @@ public class RepositoryContextAdapter {
                         "Requested revision is not an exact commit of the active source: " + requested);
             }
             return new RepositoryRevisionScope(projectId, source.getId(), revision,
-                    workspace.path(), RepositoryRevisionScope.SOURCE_REQUESTED);
+                    workspace.path(), RepositoryRevisionScope.SOURCE_REQUESTED, storyId(story));
         }
         String requestedRevision = firstNonBlank(
                 story == null ? null : story.targetCommit(), analysisTargetRevision(snapshot));
@@ -248,7 +248,12 @@ public class RepositoryContextAdapter {
                         ? RepositoryRevisionScope.SOURCE_ANALYSIS_TARGET
                         : RepositoryRevisionScope.SOURCE_CURRENT_REVISION;
         return new RepositoryRevisionScope(projectId, source.getId(), revision,
-                workspace.path(), revisionSource);
+                workspace.path(), revisionSource, storyId(story));
+    }
+
+    /** Story 0274 D1: the scope names the requested Story explicitly, never a project-list default. */
+    private static UUID storyId(ProjectContextSnapshot.EngineeringStorySnapshot story) {
+        return story == null ? null : story.id();
     }
 
     private String analysisTargetRevision(ProjectContextSnapshot snapshot) {

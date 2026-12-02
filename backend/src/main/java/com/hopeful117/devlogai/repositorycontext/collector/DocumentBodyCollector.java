@@ -171,7 +171,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         if (stories.isEmpty() && !questionDriven) {
             return List.of();
         }
-        EngineeringStorySnapshot currentStory = stories.isEmpty() ? null : stories.getFirst();
+        EngineeringStorySnapshot currentStory = mainStory(stories, scope, questionDriven);
 
         ResolvedWorkspace resolved = resolveWorkspace(scope);
         if (resolved == null) {
@@ -474,9 +474,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     }
 
     /**
-     * Story 0119 budget loop (unchanged rules), extracted for Story 0273: admits candidates in order
-     * within the per-document and total character budgets and records why each one was or was not
-     * admitted (Story 0273 D1).
+     * Story 0119 budget loop, extracted for Story 0273: admits candidates in order within the
+     * per-document and total character budgets and records why each one was or was not admitted
+     * (Story 0273 D1). Story 0274 D2 shares the remaining total fairly between non-main documents.
      */
     private List<RepositoryEvidence> admitWithinBudget(
             List<DocumentCandidate> admittedCandidates,
@@ -491,13 +491,19 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         int remainingAggregateBudget = budgetPolicy.maxTotalCharacters();
         List<RepositoryEvidence> selected = new ArrayList<>();
 
-        for (DocumentCandidate candidate : admittedCandidates) {
+        for (int position = 0; position < admittedCandidates.size(); position++) {
+            DocumentCandidate candidate = admittedCandidates.get(position);
             if (remainingAggregateBudget <= 0) {
                 reasons.put(candidate.path(), ADMISSION_BUDGET_EXHAUSTED);
                 continue;
             }
 
-            int effectiveMaxPerDoc = Math.min(budgetPolicy.maxCharactersPerDocument(), remainingAggregateBudget);
+            // Story 0274 D2: the main Story keeps the per-document limit (PR #245); every other
+            // document gets a fair share of what remains, and a short one passes its unused share on.
+            int share = candidate.isMainStory()
+                    ? remainingAggregateBudget
+                    : remainingAggregateBudget / (admittedCandidates.size() - position);
+            int effectiveMaxPerDoc = Math.min(budgetPolicy.maxCharactersPerDocument(), Math.max(1, share));
 
             // Story 0243 (human decision, supersedes Story 0119 section 5.2 note 3):
             // an oversized document is admitted truncated at the limit with an
@@ -631,6 +637,24 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         List<DocumentCandidate> ordered = new ArrayList<>(head);
         ordered.addAll(tail);
         return ordered;
+    }
+
+    /**
+     * Story 0274 D1: a question-driven request has a main Story only when its scope names one. Without
+     * a question, the legacy rule (first Story of the context) is unchanged.
+     */
+    private static EngineeringStorySnapshot mainStory(
+            List<EngineeringStorySnapshot> stories, RepositoryRevisionScope scope, boolean questionDriven) {
+        if (!questionDriven) {
+            return stories.isEmpty() ? null : stories.getFirst();
+        }
+        if (scope.storyId() == null) {
+            return null;
+        }
+        return stories.stream()
+                .filter(story -> scope.storyId().equals(story.id()))
+                .findFirst()
+                .orElse(null);
     }
 
     private static Map<String, String> adrOnly(Map<String, String> reasons, List<DocumentCandidate> candidates) {

@@ -22,6 +22,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.time.Instant;
+import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
@@ -29,6 +30,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -154,6 +156,46 @@ class RepositoryContextAdapterTest {
         assertEquals("Which component owns polling?", questionCaptor.getValue());
         assertEquals("Prepare the story backend/src/Main.java",
                 guidanceCaptor.getValue().focus());
+    }
+
+    @Test
+    void scopeNamesTheRequestedStoryOnlyWhenOneIsRequested() {  // Story 0274 D1
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        UUID storyId = UUID.randomUUID();
+        String revision = "a".repeat(40);
+        Source source = Source.builder().id(sourceId).build();
+        ProjectContextSnapshot.EngineeringStorySnapshot story = new ProjectContextSnapshot.EngineeringStorySnapshot(
+                storyId, projectId, 274, "Budget", "IN_PROGRESS",
+                "docs/stories/0274-x/story.md", null, null, Instant.EPOCH, null);
+        ProjectContextSnapshot base = snapshot(projectId);
+        ProjectContextSnapshot withStory = new ProjectContextSnapshot(
+                base.project(), null, List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(), List.of(story));
+        when(insightRepository.findByProjectIdAndStatusInOrderByCreatedAtDescIdDesc(
+                projectId, List.of(InsightStatus.ACTIVE))).thenReturn(List.of());
+        when(sourceRepository.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId))
+                .thenReturn(List.of(source));
+        when(workspaceManager.synchronize(eq(source), any())).thenReturn(
+                new SynchronizedWorkspace(sourceId, Path.of("/tmp/question-workspace"), revision));
+        when(repositoryContextService.build(any(), any(), any(), any(), anyList(), any(), any()))
+                .thenReturn(null);
+
+        adapter.buildRepositoryContext(projectId, "Prepare", withStory, List.of(), null, "Which ADR?");
+        ArgumentCaptor<RepositoryRevisionScope> unscoped = ArgumentCaptor.forClass(RepositoryRevisionScope.class);
+        verify(repositoryContextService).build(any(), any(), any(), any(), anyList(), unscoped.capture(), any());
+        assertNull(unscoped.getValue().storyId());
+
+        try {
+            adapter.buildRepositoryContext(projectId, "Prepare", withStory, List.of(), storyId, "Which ADR?");
+        } catch (NullPointerException ignored) {
+            // Story filtering of the stubbed null context is outside this test; the scope is captured first.
+        }
+        ArgumentCaptor<RepositoryRevisionScope> scoped = ArgumentCaptor.forClass(RepositoryRevisionScope.class);
+        verify(repositoryContextService, org.mockito.Mockito.times(2))
+                .build(any(), any(), any(), any(), anyList(), scoped.capture(), any());
+        assertEquals(storyId, scoped.getAllValues().get(1).storyId());
     }
 
     @Test

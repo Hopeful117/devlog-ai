@@ -95,6 +95,11 @@ an embedding provider. No automatic provider fallback is permitted.
    lexical top 3 and a 0.30 semantic floor; remaining limit: the Compose
    document budget admits 1–2 ADRs, see
    `docs/evaluation/story-0273-adr-hybrid-composition-report.md`).
+9. [Story 0274 — ADR Document Budget Allocation](../../stories/0274-adr-document-budget-allocation/story.md)
+   (accepted 2026-12-02: no unrelated Story for question-only requests and a
+   fair share of the document budget; frozen paraphrase hybrid recall@5
+   0.65 → 0.861, held-out 0.75 → 0.9375, 0 `BUDGET_EXHAUSTED`, see
+   `docs/evaluation/story-0274-adr-document-budget-report.md`).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
