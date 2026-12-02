@@ -129,3 +129,37 @@ def test_cli_writes_json_and_markdown(tmp_path: Path) -> None:
 def test_the_real_gold_set_loads() -> None:
     questions, cap = ev.load_gold()
     assert cap == 5 and len(questions) == 24
+
+
+def test_story_0273_admission_reasons_and_floor_are_reported(tmp_path: Path) -> None:
+    caps = tmp_path / "caps"
+    capture(caps, "para one", [], [(A, 0.2)], [A])
+    capture(caps, "para two", [], [(B, 0.2)], [B])
+    capture(caps, "key one", [C], [], [C])
+    capture(caps, "neg one", [], [], [])
+    file = caps / "para-one.json"
+    raw = json.loads(file.read_text())
+    raw["adrDiscovery"]["admissions"] = {A: "ADMITTED", D: "BUDGET_EXHAUSTED"}
+    raw["adrDiscovery"]["semanticFloorApplied"] = True
+    file.write_text(json.dumps(raw))
+    row = next(r for r in run(tmp_path)["questions"] if r["id"] == "P1")
+    assert row["admissions"] == {A: "ADMITTED", D: "BUDGET_EXHAUSTED"}
+    assert row["semanticFloorApplied"] is True
+
+
+def test_paraphrase_only_set_reports_metrics_without_a_verdict(tmp_path: Path) -> None:
+    path = tmp_path / "heldout.json"
+    path.write_text(json.dumps({"admissionCap": 2, "questions": [
+        {"id": "H1", "class": "PARAPHRASE", "question": "held one", "expectedAdrPaths": [A]}]}))
+    caps = tmp_path / "caps"
+    capture(caps, "held one", [], [(A, 0.2)], [A])
+    questions, cap = ev.load_gold(path)
+    result = ev.evaluate(questions, ev.match(questions, ev.load_captures(caps), REV), cap)
+    assert result["summary"]["PARAPHRASE"]["HYBRID"]["recall"] == 1.0
+    assert result["recommendation"]["verdict"] is None
+    assert "No D4 verdict" in ev.markdown(result)
+
+
+def test_the_heldout_set_loads() -> None:
+    questions, cap = ev.load_gold(ev.GOLD_PATH.parents[1] / "story-0273-adr-retrieval-heldout-v1/manifest.json")
+    assert cap == 5 and len(questions) == 8

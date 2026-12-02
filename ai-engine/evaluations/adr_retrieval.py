@@ -48,6 +48,8 @@ class Capture:
     fused: tuple[str, ...]
     admitted: tuple[str, ...]
     warnings: tuple[str, ...]
+    admissions: tuple[tuple[str, str], ...] = ()
+    semantic_floor_applied: bool = False
 
 
 def load_gold(path: Path = GOLD_PATH) -> tuple[tuple[GoldQuestion, ...], int]:
@@ -77,6 +79,8 @@ def load_captures(directory: Path) -> tuple[Capture, ...]:
             fused=tuple(trace.get("fused", [])),
             admitted=tuple(trace.get("admitted", [])),
             warnings=tuple(raw.get("adrWarnings", [])),
+            admissions=tuple((str(path), str(reason)) for path, reason in (trace.get("admissions") or {}).items()),
+            semantic_floor_applied=bool(trace.get("semanticFloorApplied", False)),
         ))
     return tuple(captures)
 
@@ -137,6 +141,8 @@ def evaluate(gold: tuple[GoldQuestion, ...], captures: dict[str, Capture], cap: 
             "unexpectedDistances": [d for path, d in capture.semantic if path not in question.expected],
             "latencyMs": capture.latency_ms,
             "warnings": list(capture.warnings),
+            "admissions": dict(capture.admissions),  # Story 0273 D1
+            "semanticFloorApplied": capture.semantic_floor_applied,  # Story 0273 D3
         })
 
     summary: dict[str, Any] = {}
@@ -175,6 +181,9 @@ def summarize(values: list[float]) -> dict[str, float | int | None]:
 def recommend(summary: dict[str, Any]) -> dict[str, Any]:
     """Story 0272 D4, fixed before the run. Points = differences of mean rates x 100."""
     paraphrase, keyword = summary["PARAPHRASE"], summary["KEYWORD"]
+    if not paraphrase.get("LEXICAL") or not keyword.get("LEXICAL"):
+        # Story 0273: a paraphrase-only (held-out) set has no keyword control; no D4 verdict.
+        return {"verdict": None, "reason": "PARAPHRASE_AND_KEYWORD_CLASSES_REQUIRED"}
     gain = (paraphrase["HYBRID"]["recall"] - paraphrase["LEXICAL"]["recall"]) * 100
     noise_rise = (paraphrase["HYBRID"]["noise"] - paraphrase["LEXICAL"]["noise"]) * 100
     keyword_drop = (keyword["LEXICAL"]["recall"] - keyword["HYBRID"]["recall"]) * 100
@@ -202,6 +211,8 @@ def markdown(result: dict[str, Any]) -> str:
                 values.get("recall", "—"), values.get("mrr", "—"), values.get("noise", "—"),
                 values.get("falsePositive", "—")))
     recommendation = result["recommendation"]
+    if recommendation.get("verdict") is None:
+        return "\n".join(lines + ["", "No D4 verdict: " + recommendation["reason"] + "."]) + "\n"
     lines += ["", f"**Recommendation: `{recommendation['verdict']}`** "
               f"(paraphrase recall gain {recommendation['paraphraseRecallGainPoints']} points, "
               f"noise rise {recommendation['paraphraseNoiseRisePoints']} points, "

@@ -76,3 +76,22 @@ def test_keyword_questions_share_vocabulary_with_their_target() -> None:
 def test_no_question_trips_the_content_guard() -> None:
     for question in load()["questions"]:
         assert not any(pattern.search(question["question"]) for pattern in GUARD), question["id"]
+
+
+HELDOUT = ROOT / "ai-engine/evaluations/scenarios/story-0273-adr-retrieval-heldout-v1/manifest.json"
+
+
+def test_story_0273_heldout_set_is_paraphrase_only_and_lint_clean() -> None:
+    heldout = json.loads(HELDOUT.read_text(encoding="utf-8"))
+    questions = heldout["questions"]
+    assert len(questions) == 8 and all(q["class"] == "PARAPHRASE" for q in questions)
+    assert len({q["id"] for q in questions}) == 8
+    v1_questions = {q["question"] for q in load()["questions"]}
+    for question in questions:
+        assert question["question"] not in v1_questions, question["id"]
+        assert not any(pattern.search(question["question"]) for pattern in GUARD), question["id"]
+        words = set(TOKEN.findall(question["question"].lower()))
+        for path in question["expectedAdrPaths"]:
+            assert (ROOT / path).is_file(), path
+            overlap = words & title_words(path)
+            assert not overlap, f"{question['id']} reuses {sorted(overlap)} from {path}"

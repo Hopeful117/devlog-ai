@@ -1,0 +1,18 @@
+{
+  "corpusId": "story-0273-adr-retrieval-heldout-v1",
+  "version": "v1",
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "admissionCap": 5,
+  "notes": "Story 0273 held-out paraphrase set, drafted by the agent after the lexical depth was chosen and not used for tuning. Validated as the oracle by the human project owner on 2026-12-02. Frozen: any change requires a new corpus version and a new validation.",
+  "questions": [
+    {"id": "H01", "class": "PARAPHRASE", "question": "Why do we keep a frozen copy of the computed repository summary instead of recomputing it each time?", "expectedAdrPaths": ["docs/decisions/ADR-027.md"]},
+    {"id": "H02", "class": "PARAPHRASE", "question": "How do we track which wording of the instructions sent to the model produced a given answer?", "expectedAdrPaths": ["docs/decisions/ADR-032.md"]},
+    {"id": "H03", "class": "PARAPHRASE", "question": "How does the system notice changes in a watched codebase without someone asking it to look?", "expectedAdrPaths": ["docs/decisions/ADR-041.md"]},
+    {"id": "H04", "class": "PARAPHRASE", "question": "Why are the raw extracted facts kept apart from the conclusions a model draws from them?", "expectedAdrPaths": ["docs/decisions/ADR-009.md", "docs/decisions/ADR-040.md"]},
+    {"id": "H05", "class": "PARAPHRASE", "question": "How large a slice of a source file may be pasted into the material for a request?", "expectedAdrPaths": ["docs/decisions/ADR-044.md"]},
+    {"id": "H06", "class": "PARAPHRASE", "question": "Which service owns the authoritative status of a model job while it runs?", "expectedAdrPaths": ["docs/decisions/ADR-012.md", "docs/decisions/ADR-017.md"]},
+    {"id": "H07", "class": "PARAPHRASE", "question": "When two approved learnings overlap, how is newer understanding layered on top of the old one?", "expectedAdrPaths": ["docs/decisions/ADR-050.md"]},
+    {"id": "H08", "class": "PARAPHRASE", "question": "How do outside assistants connect to the project's memory, and where does that bridge live in the codebase?", "expectedAdrPaths": ["docs/decisions/ADR-056.md"]}
+  ]
+}
