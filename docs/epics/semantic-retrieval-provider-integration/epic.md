@@ -85,9 +85,10 @@ an embedding provider. No automatic provider fallback is permitted.
    silently empty when the analysis revision differs from the index coverage
    revision).
 7. [Story 0272 — ADR Hybrid Retrieval Functional Evaluation](../../stories/0272-adr-hybrid-retrieval-evaluation/story.md)
-   (Phase A accepted 2026-12-02, live run pending; gold set validated by the owner, one live run
-   deriving lexical, semantic and hybrid conditions, pre-registered decision
-   rule).
+   (accepted 2026-12-02: semantic alone recall@5 0.94 vs lexical 0.38 on
+   paraphrases, but hybrid 0.29; pre-registered verdict `LEXICAL_SUFFICIENT`;
+   finding: composition bottleneck, see
+   `docs/evaluation/story-0272-adr-hybrid-retrieval-report.md`).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
