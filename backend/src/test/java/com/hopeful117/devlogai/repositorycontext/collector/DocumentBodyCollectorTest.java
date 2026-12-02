@@ -351,7 +351,7 @@ class DocumentBodyCollectorTest {
     // --- Story 0273 ---
 
     @Test
-    void deployedBudgetAdmitsOneLongAdrFullyAndTruncatesTheNextOne() {  // Story 0273 D1
+    void deployedBudgetSharesTheTotalBetweenAdmittedAdrs() {  // Story 0273 D1, Story 0274 D2
         String question = "Which ADR answers this?";
         lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(20000);
         lenient().when(budgetPolicy.maxTotalCharacters()).thenReturn(25000);
@@ -366,9 +366,10 @@ class DocumentBodyCollectorTest {
 
         var trace = collector.collectWithDiagnostics(questionRequest(question)).adrDiscovery();
 
-        assertEquals(Map.of(adrPath(1), "ADMITTED", adrPath(2), "ADMITTED_TRUNCATED",
-                adrPath(3), "BUDGET_EXHAUSTED"), trace.admissions());
-        assertEquals(List.of(adrPath(1), adrPath(2)), trace.admitted());
+        // 25000 / 3 = 8333 each; the short ADR-003 fits whole in the last share.
+        assertEquals(Map.of(adrPath(1), "ADMITTED_TRUNCATED", adrPath(2), "ADMITTED_TRUNCATED",
+                adrPath(3), "ADMITTED"), trace.admissions());
+        assertEquals(List.of(adrPath(1), adrPath(2), adrPath(3)), trace.admitted());
     }
 
     @Test
@@ -463,6 +464,108 @@ class DocumentBodyCollectorTest {
                 semanticCollector, new RetrievalFusionService(1.0, 1.0));
     }
 
+    @Test
+    void questionWithoutStoryScopeAdmitsNoStoryEvenWhenTheProjectHasStories() {  // Story 0274 D1, AC1
+        String question = "Which ADR answers this?";
+        prepareWorkspace(null);
+        stubDocuments(Map.of(STORY_PATH, "S".repeat(12000), adrPath(1), acceptedAdr(1)), Set.of(),
+                references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900)), true, null, true, 1));
+
+        List<RepositoryEvidence> result = collector.collect(
+                questionRequest(List.of(createStory(), createStory()), createScope(), question));
+
+        assertEquals(List.of(adrPath(1)), paths(result));
+        verify(contentReader, never()).readComplete(eq(workspace), eq(STORY_PATH), anyInt());
+        verify(referenceExtractor).extract("");
+    }
+
+    @Test
+    void storyScopedQuestionAdmitsItsStoryWholeFirst() {  // Story 0274 D1, AC2
+        String question = "Which ADR answers this?";
+        lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(20000);
+        lenient().when(budgetPolicy.maxTotalCharacters()).thenReturn(25000);
+        EngineeringStorySnapshot scoped = createStory();
+        RepositoryRevisionScope scope = createScope(scoped.id());
+        prepareWorkspace(null);
+        stubDocuments(Map.of(STORY_PATH, "S".repeat(16000), adrPath(1), "a".repeat(8000),
+                adrPath(2), "b".repeat(8000)), Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(scope), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(2), "002", 800)), true, null, true, 2));
+
+        List<RepositoryEvidence> result = collector.collect(
+                questionRequest(List.of(createStory(), scoped), scope, question));
+
+        assertEquals(List.of(STORY_PATH, adrPath(1), adrPath(2)), paths(result));
+        assertEquals(List.of(16000, 4500, 4500), contentLengths(result));
+        assertEquals(com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent.Status.COMPLETE,
+                result.getFirst().content().status());
+    }
+
+    @Test
+    void fairShareAdmitsFiveLargeAdrsWithinTheTotal() {  // Story 0274 D2, AC3
+        String question = "Which ADR answers this?";
+        lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(20000);
+        lenient().when(budgetPolicy.maxTotalCharacters()).thenReturn(25000);
+        prepareWorkspace(null);
+        Map<String, String> documents = new java.util.HashMap<>();
+        List<AdrDocumentDiscoveryIndex.Hit> hits = new ArrayList<>();
+        for (int number = 1; number <= 6; number++) {
+            documents.put(adrPath(number), "x".repeat(8000));
+            hits.add(new AdrDocumentDiscoveryIndex.Hit(adrPath(number), "%03d".formatted(number), 1000 - number));
+        }
+        stubDocuments(documents, Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(hits, true, null, true, 6));
+
+        var collected = collector.collectWithDiagnostics(questionRequest(question));
+
+        assertEquals(List.of(5000, 5000, 5000, 5000, 5000), contentLengths(collected.evidence()));
+        assertEquals(25000, totalContentCharacters(collected.evidence()));
+        assertTrue(collected.adrDiscovery().admissions().values().stream()
+                .allMatch("ADMITTED_TRUNCATED"::equals));
+        assertEquals(5, collected.adrDiscovery().admitted().size());
+    }
+
+    @Test
+    void shortAdrPassesItsUnusedShareToTheFollowingOnes() {  // Story 0274 D2, AC3
+        String question = "Which ADR answers this?";
+        lenient().when(budgetPolicy.maxCharactersPerDocument()).thenReturn(20000);
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(1), "a".repeat(1000), adrPath(2), "b".repeat(9000),
+                adrPath(3), "c".repeat(9000)), Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(2), "002", 800),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(3), "003", 700)), true, null, true, 3));
+
+        List<RepositoryEvidence> result = collector.collect(questionRequest(question));
+
+        // 12000 total: 1000 used of a 4000 share, then (11000 / 2) = 5500 each.
+        assertEquals(List.of(1000, 5500, 5500), contentLengths(result));
+        assertEquals(12000, totalContentCharacters(result));
+    }
+
+    private ContextRequest questionRequest(
+            List<EngineeringStorySnapshot> stories, RepositoryRevisionScope scope, String question) {
+        return new ContextRequest(
+                createAnalysisContext(stories), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                scope, question);
+    }
+
+    private RepositoryRevisionScope createScope(UUID storyId) {
+        return new RepositoryRevisionScope(
+                PROJECT_ID, SOURCE_ID, REVISION,
+                Path.of("/workspace"), "STORY_TARGET_COMMIT", storyId);
+    }
+
     private ContextRequest questionRequest(String question) {
         return new ContextRequest(
                 createAnalysisContext(List.of()), createIntent(), null, List.of(),
@@ -504,10 +607,10 @@ class DocumentBodyCollectorTest {
         assertEquals(List.of(STORY_PATH, adrPath(1), adrPath(2), adrPath(3), adrPath(4)),
                 paths(result));
         verify(contentReader).readComplete(workspace, STORY_PATH, Integer.MAX_VALUE);
-        verify(contentReader).read(workspace, adrPath(1), 4000);
-        verify(contentReader).read(workspace, adrPath(2), 4000);
-        verify(contentReader).read(workspace, adrPath(3), 4000);
-        verify(contentReader).read(workspace, adrPath(4), 4000);
+        verify(contentReader).read(eq(workspace), eq(adrPath(1)), anyInt());
+        verify(contentReader).read(eq(workspace), eq(adrPath(2)), anyInt());
+        verify(contentReader).read(eq(workspace), eq(adrPath(3)), anyInt());
+        verify(contentReader).read(eq(workspace), eq(adrPath(4)), anyInt());
         verify(contentReader, never()).read(eq(workspace), eq(adrPath(5)), anyInt());
         verify(contentReader, never()).read(eq(workspace), eq(adrPath(6)), anyInt());
         verifyNoMoreInteractions(contentReader);
@@ -526,10 +629,13 @@ class DocumentBodyCollectorTest {
         List<RepositoryEvidence> result = collector.collect(
                 createContextRequest(createStory(), createScope()));
 
-        assertEquals(3, result.size());
+        // Story 0274 D2: the Story takes 4000, the three ADRs share the remaining 8000.
+        assertEquals(4, result.size());
         assertEquals(12000, totalContentCharacters(result));
-        assertFalse(paths(result).contains(adrPath(3)));
-        verify(contentReader, never()).read(eq(workspace), eq(adrPath(3)), anyInt());
+        assertEquals(List.of(4000, 2666, 2667, 2667), contentLengths(result));
+        verify(contentReader).read(workspace, adrPath(1), 2666);
+        verify(contentReader).read(workspace, adrPath(2), 2667);
+        verify(contentReader).read(workspace, adrPath(3), 2667);
     }
 
     @Test
@@ -605,10 +711,11 @@ class DocumentBodyCollectorTest {
         List<RepositoryEvidence> result = collector.collect(
                 createContextRequest(createStory(), createScope()));
 
-        assertEquals(List.of(1000, 3000, 1000), contentLengths(result));
-        assertEquals(5000, totalContentCharacters(result));
-        verify(contentReader).read(workspace, adrPath(1), 4000);
-        verify(contentReader).read(workspace, adrPath(2), 1000);
+        // Story 0274 D2: ADR-001 gets half of the 4000 left (truncated); ADR-002 fits its share.
+        assertEquals(List.of(1000, 2000, 1000), contentLengths(result));
+        assertEquals(4000, totalContentCharacters(result));
+        verify(contentReader).read(workspace, adrPath(1), 2000);
+        verify(contentReader).read(workspace, adrPath(2), 2000);
     }
 
     @Test
