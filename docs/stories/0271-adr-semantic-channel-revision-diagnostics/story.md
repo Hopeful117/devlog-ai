@@ -4,12 +4,11 @@
 
 **DESIGN VALIDATED — 2026-12-02 by the human project owner**, with the
 recommended options P1–P5 (D1–D5 as written). **Implementation ACCEPTED —
-2026-12-02 by the human project owner.** AC8 (live check) is executed after
-merge and agent-driven redeployment; the Story is completed in DevLog once AC8
-passes.
+2026-12-02 by the human project owner.** Merged as `17f437a6` (PR #267); AC8
+met live on 2026-12-02 (see the live validation record); completed in DevLog.
 
 Prepared from `origin/main` at `e38e7163` (after Story 0270 was accepted).
-Registered in DevLog (now `IN_PROGRESS`, base `e38e7163`), UUID
+Registered in DevLog (`COMPLETED`, base `e38e7163`, target `17f437a6`), UUID
 `86915079-b5a4-49e3-80bc-fd17349471b3`. The Story closes residual gap **G10**, recorded during the Story 0270 Phase B
 run (`../0270-controlled-free-tier-activation-adr-indexing/phase-b-execution-plan.md`
 §10–§11).
@@ -242,3 +241,37 @@ Not validated: **AC8, the live check**. After merge, the agent redeploys the
 backend (`phase-b-compose.sh`, backup and env diff first) and the MCP jar
 (`deploy.py`), then runs the three checks of the implementation plan, Step 6
 (at most three query embeddings).
+
+## Live validation record — AC8 (2026-12-02, agent-driven)
+
+- **Deployment.** PR #267 merged as `17f437a6`. Verified `pg_dump` before the
+  change (60 of 60 tables, 0 errors; `devlog_ai-pre-0271-*.dump`). The
+  environment diff showed no variable change, only the backend image
+  (`main-17f437a6`, built from a deploy worktree at the merge commit). Only
+  the backend was recreated; it started with no error. The MCP jar was
+  hot-reloaded with `deploy.py --build 17f437a6`: `COMPLETED`, 37 tools,
+  no rollback, no reconnection. The AI Engine (`main-e38e7163`), Postgres,
+  the frontend and Keycloak were not touched. Flags unchanged: ADR semantic
+  on, project-wide semantic off.
+- **Automatic re-index.** The merge synced the source to `17f437a6` and opened
+  ADR generation `a32b7296…`. It completed with 85 of 85 ADRs and 244 of 244
+  chunks and **0 provider calls** (ADRs unchanged, chunks reused).
+
+| Check | Request | Result | Gemini calls |
+|---|---|---|---|
+| 1 | `devlog_story_agent`, unpinned, during the re-index | `ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE` in `freshness.warnings` | 0 |
+| 2 | same question, unpinned, coverage `COMPLETE` at `17f437a6` | `ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_REVISION_MISMATCH:scopeRevision=d5a12ce5…:coverageRevision=17f437a6…` | 0 |
+| 3 | same question, `revision=17f437a6` (the hinted coverage revision) | no omission warning; `REQUESTED_REVISION`, `CONSISTENT`; ADR-010 and ADR-015 with `discoveryChannels=QUESTION_LEXICAL,QUESTION_SEMANTIC` (read from the task snapshot) | 1 (200) |
+| 4 | `get_engineering_context` with `question` and `revision` | query embedding made during the call, so question-driven ADR discovery ran; the evidence list is not visible because the MCP response was size-truncated (`RESPONSE_SIZE_TRUNCATED`, existing bound) | 1 (200) |
+
+Total: 2 query embeddings (Free tier). No question text appears in any
+warning.
+
+**AC8: met**, with one limitation: for check 4 the ADR documents themselves
+are hidden by the existing MCP response size bound. Check 1 also showed a
+case the design did not list explicitly: the warning correctly explains an
+index still rebuilding after a merge.
+
+Observation, out of scope: the MCP client of this session kept the old
+`get_engineering_context` schema after the hot reload, but the new arguments
+were still forwarded and accepted by the server.
