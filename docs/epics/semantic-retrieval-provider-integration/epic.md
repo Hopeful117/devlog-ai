@@ -100,6 +100,12 @@ an embedding provider. No automatic provider fallback is permitted.
    fair share of the document budget; frozen paraphrase hybrid recall@5
    0.65 → 0.861, held-out 0.75 → 0.9375, 0 `BUDGET_EXHAUSTED`, see
    `docs/evaluation/story-0274-adr-document-budget-report.md`).
+10. [Story 0275 — ADR Lexical Relevance Cut-off](../../stories/0275-adr-lexical-relevance-cutoff/story.md)
+   (accepted 2026-12-02: lexical ADR hits must cover half of the question's
+   terms when the semantic channel ran; frozen paraphrase recall@5
+   0.861 → 0.931, negative false positives 1.0 → 0.5, confirmed on a new
+   held-out set; MRR cost recorded, see
+   `docs/evaluation/story-0275-adr-lexical-cutoff-report.md`).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
