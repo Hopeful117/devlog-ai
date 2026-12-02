@@ -2,9 +2,26 @@
 
 ## Status and workflow record
 
-**PHASE A ACCEPTED — 2026-12-01 by the human project owner. PHASE B
-(ACTIVATION) NOT AUTHORIZED. Story remains `IN_PROGRESS` until Phase B is
-executed and accepted, or explicitly closed by the human.**
+**ACCEPTED — 2026-12-02 by the human project owner.** Phase A was accepted on
+2026-12-01, together with its fixes (Phases A2, A3, A3b, A4 and A5). Phase B
+was executed under the signed Activation Decision Record and accepted on
+2026-12-02. All acceptance criteria AC1–AC12 are met; the evidence is in
+`phase-b-execution-plan.md` §9–§11. Operational state at acceptance: 85 ADRs
+indexed (244 chunks, generation `2e69afe4…`, revision `e38e7163`), ADR
+semantic retrieval on, project-wide semantic retrieval off, Free tier with no
+billing (owner-attested).
+
+Residual gaps carried forward: G6 (DevLog record correction API), G7
+(credential provisioning), G8 (billing verification by a human), G9 (runtime
+flags need a redeploy), G10 (the Story Agent defaults to the baseline
+analysis revision, so ADR semantic retrieval stays silently off unless the
+revision is pinned or the baseline is refreshed), and the `tools/devlog_mcp`
+tests are not in CI. Acceptance does not authorize push or merge.
+
+*Earlier status, kept for the record:* PHASE A ACCEPTED — 2026-12-01 by the
+human project owner. PHASE B (ACTIVATION) NOT AUTHORIZED. Story remains
+`IN_PROGRESS` until Phase B is executed and accepted, or explicitly closed by
+the human.
 
 Prepared on 2026-12-01 from `origin/main` at
 `ddd1745f` (PR #259 merged, which includes the accepted Stories 0268 and 0269).

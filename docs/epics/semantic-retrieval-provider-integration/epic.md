@@ -78,8 +78,8 @@ an embedding provider. No automatic provider fallback is permitted.
 4. [Story 0269 — Deterministic Document Chunking and Controlled ADR Indexing](../../stories/0269-deterministic-adr-chunking-controlled-indexing/story.md)
    (accepted 2026-12-01; ADR indexing remains disabled).
 5. [Story 0270 — Controlled Free-Tier Activation and ADR Indexing](../../stories/0270-controlled-free-tier-activation-adr-indexing/story.md)
-   (Phase A guardrails accepted 2026-12-01; Phase B activation needs the
-   completed decision record and a separate authorization).
+   (accepted 2026-12-02; 85 ADRs indexed on the Gemini Free tier with no
+   billing, ADR semantic retrieval on, project-wide semantic retrieval off).
 6. Story — Hybrid Retrieval Functional Evaluation.
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
