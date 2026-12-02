@@ -45,8 +45,13 @@ public class EngineeringContextController {
             @RequestParam String intent,
             @RequestParam(required = false) List<String> files,
             @RequestParam(required = false) UUID storyId,
+            @RequestParam(required = false) String question,
+            @RequestParam(required = false) String revision,
             HttpServletRequest servletRequest
     ) {
+        String effectiveQuestion = blankToNull(question);
+        String effectiveRevision = blankToNull(revision);
+        validate(effectiveQuestion, effectiveRevision);
         if (principalResolver != null) {
             var principal = principalResolver.resolve(servletRequest)
                     .orElseThrow(UnauthenticatedPrincipalException::new);
@@ -60,6 +65,13 @@ public class EngineeringContextController {
         }
         // Convert null files to empty list for consistent behavior
         List<String> effectiveFiles = files != null ? files : List.of();
+        if (effectiveQuestion != null || effectiveRevision != null) {
+            // Story 0271 D4: question-driven and/or revision-pinned context through the same
+            // canonical Core path as the Story Agent; the contract type is unchanged.
+            return ResponseEntity.ok(engineeringContextFacade.getCanonicalEngineeringContext(
+                    projectSlug, intent, effectiveFiles, storyId, effectiveQuestion, effectiveRevision)
+                    .projection());
+        }
         return ResponseEntity.ok(
                 engineeringContextFacade.getEngineeringContext(
                         projectSlug,
@@ -68,5 +80,26 @@ public class EngineeringContextController {
                         storyId
                 )
         );
+    }
+
+    private static final int MAX_QUESTION_LENGTH = 2000;
+    private static final java.util.regex.Pattern COMMIT_SHA =
+            java.util.regex.Pattern.compile("[0-9a-fA-F]{40}|[0-9a-fA-F]{64}");
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
+    }
+
+    private static void validate(String question, String revision) {
+        if (question != null && question.length() > MAX_QUESTION_LENGTH) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "question must not exceed " + MAX_QUESTION_LENGTH + " characters");
+        }
+        if (revision != null && !COMMIT_SHA.matcher(revision).matches()) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "revision must be a full 40- or 64-character commit SHA");
+        }
     }
 }

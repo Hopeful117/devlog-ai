@@ -134,7 +134,11 @@ public class DevLogStoryAgentTool {
             @McpArg(description = "Optional repository file paths", required = false) @Nullable List<String> files,
             @McpArg(description = "Optional human guidance", required = false) @Nullable Map<String, Object> guidance,
             @McpArg(description = "Caller-provided idempotency key required for safe resumption", required = true) String idempotencyKey,
-             @McpArg(description = "Optional full commit SHA pinning the repository revision of this execution", required = false)
+             @McpArg(description = "Optional full commit SHA pinning the repository revision of this execution. "
+                     + "A revision mentioned only in question or guidance is not used. Without it, a run "
+                     + "without a Story target commit analyses at the baseline analysis revision; pin the "
+                     + "revision named by an ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_REVISION_MISMATCH "
+                     + "warning to enable semantic ADR discovery", required = false)
              @Nullable String revision,
              @McpArg(description = "Exact ambiguous operation UUID being confirmed before a new execution", required = false)
              @Nullable UUID confirmedAmbiguousOperationId,

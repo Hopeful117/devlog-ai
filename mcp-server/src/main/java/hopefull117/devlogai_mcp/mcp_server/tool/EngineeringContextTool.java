@@ -71,13 +71,10 @@ public class EngineeringContextTool {
                     projectSlug, intent, files, storyId);
             return boundedJson(objectMapper.writeValueAsString(engineeringContext));
         }
-        return getEngineeringContext(projectSlug, intent, files, storyId, null);
+        return getEngineeringContext(projectSlug, intent, files, storyId, null, null, null);
     }
 
-    @McpTool(
-            name = "get_engineering_context",
-            description = "Returns relevant engineering context for a project and engineering intent"
-    )
+    /** Pre-Story 0271 signature, kept for existing callers: no question, no pinned revision. */
     public String getEngineeringContext(
             String projectSlug,
             String intent,
@@ -85,13 +82,39 @@ public class EngineeringContextTool {
             @Nullable UUID storyId,
             McpSyncRequestContext requestContext
     ) {
+        return getEngineeringContext(projectSlug, intent, files, storyId, null, null, requestContext);
+    }
+
+    @McpTool(
+            name = "get_engineering_context",
+            description = "Returns relevant engineering context for a project and engineering intent. "
+                    + "Pass `question` to enable question-driven ADR discovery (lexical and semantic), "
+                    + "and `revision` (full commit SHA) to pin the repository revision. A revision "
+                    + "mentioned only inside `intent` or `question` is not used."
+    )
+    public String getEngineeringContext(
+            String projectSlug,
+            String intent,
+            List<String> files,
+            @Nullable UUID storyId,
+            @McpArg(description = "Optional natural-language question driving ADR document discovery",
+                    required = false) @Nullable String question,
+            @McpArg(description = "Optional full commit SHA (40 or 64 hex) pinning the repository revision",
+                    required = false) @Nullable String revision,
+            McpSyncRequestContext requestContext
+    ) {
         var principal = principalProvider.currentPrincipal(requestContext)
                 .orElseThrow(() -> ResourceSupport.unauthenticated("Authentication is required"));
         if (principal.bearerToken() == null || principal.bearerToken().isBlank()) {
             throw ResourceSupport.unauthenticated("Authenticated bearer token is required");
         }
-        EngineeringContext engineeringContext =
-                devlogProjectContextClient.getEngineeringContextAuthenticated(
+        boolean questionOrRevision = (question != null && !question.isBlank())
+                || (revision != null && !revision.isBlank());
+        EngineeringContext engineeringContext = questionOrRevision
+                ? devlogProjectContextClient.getEngineeringContextAuthenticatedWithQuestion(
+                        projectSlug, intent, files, storyId, question, revision,
+                        principal.bearerToken(), principal.delegationToken())
+                : devlogProjectContextClient.getEngineeringContextAuthenticated(
                         projectSlug,
                         intent,
                         files,

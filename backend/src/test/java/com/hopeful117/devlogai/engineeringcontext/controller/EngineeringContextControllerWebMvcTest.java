@@ -162,4 +162,59 @@ class EngineeringContextControllerWebMvcTest extends ControllerWebMvcTestSupport
                 null
         );
     }
+
+    // Story 0271 D4: optional question and revision route to the canonical Core path.
+
+    @Test
+    void withoutQuestionOrRevisionTheExistingPathIsUsed() throws Exception {
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/projects/devlog-ai/engineering-context")
+                        .param("intent", "review"))
+                .andExpect(status().isOk());
+        verify(facade).getEngineeringContext(eq("devlog-ai"), eq("review"), eq(List.of()), eq(null));
+        org.mockito.Mockito.verify(facade, org.mockito.Mockito.never()).getCanonicalEngineeringContext(
+                any(), any(), any(), any(), any(), any(String.class));
+    }
+
+    @Test
+    void questionAndRevisionUseTheCanonicalPath() throws Exception {
+        String revision = "e".repeat(40);
+        var canonical = mock(com.hopeful117.devlogai.engineeringcontext.CanonicalEngineeringContext.class);
+        when(facade.getCanonicalEngineeringContext(eq("devlog-ai"), eq("review"), eq(List.of()), eq(null),
+                eq("Which ADR governs throttling?"), eq(revision))).thenReturn(canonical);
+
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/projects/devlog-ai/engineering-context")
+                        .param("intent", "review")
+                        .param("question", "Which ADR governs throttling?")
+                        .param("revision", revision))
+                .andExpect(status().isOk());
+
+        verify(facade).getCanonicalEngineeringContext(eq("devlog-ai"), eq("review"), eq(List.of()), eq(null),
+                eq("Which ADR governs throttling?"), eq(revision));
+        verify(canonical).projection();
+    }
+
+    @Test
+    void questionAloneUsesTheCanonicalPathWithoutRevision() throws Exception {
+        var canonical = mock(com.hopeful117.devlogai.engineeringcontext.CanonicalEngineeringContext.class);
+        when(facade.getCanonicalEngineeringContext(any(), any(), any(), any(), any(),
+                org.mockito.ArgumentMatchers.<String>isNull())).thenReturn(canonical);
+
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/projects/devlog-ai/engineering-context")
+                        .param("intent", "review").param("question", "Why?").param("revision", " "))
+                .andExpect(status().isOk());
+
+        verify(facade).getCanonicalEngineeringContext(eq("devlog-ai"), eq("review"), eq(List.of()), eq(null),
+                eq("Why?"), eq((String) null));
+    }
+
+    @Test
+    void invalidRevisionOrOverlongQuestionIsRejected() throws Exception {
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/projects/devlog-ai/engineering-context")
+                        .param("intent", "review").param("revision", "e38e7163"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(MockMvcRequestBuilders.get("/api/v1/projects/devlog-ai/engineering-context")
+                        .param("intent", "review").param("question", "q".repeat(2001)))
+                .andExpect(status().isBadRequest());
+        org.mockito.Mockito.verifyNoInteractions(facade);
+    }
 }

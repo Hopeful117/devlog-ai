@@ -253,11 +253,23 @@ class RepositoryContextEngineTest {
             List<RepositoryEvidence> collectorCandidates,
             List<RepositoryEvidence> selectorSelected
     ) {
+        return engine(collectorCandidates, selectorSelected, null);
+    }
+
+    private RepositoryContextEngine engine(
+            List<RepositoryEvidence> collectorCandidates,
+            List<RepositoryEvidence> selectorSelected,
+            List<String> collectorWarnings
+    ) {
         ContextIntelligence intelligence = mock(ContextIntelligence.class);
         when(intelligence.plan(any(), any())).thenReturn(contextPlan());
 
         RepositoryContextCollector collector = mock(RepositoryContextCollector.class);
         when(collector.collect(any())).thenReturn(collectorCandidates);
+        if (collectorWarnings != null) {
+            when(collector.collectWithDiagnostics(any())).thenReturn(
+                    new RepositoryContextCollector.CollectionResult(collectorCandidates, collectorWarnings));
+        }
 
         EvidenceRanker ranker = mock(EvidenceRanker.class);
         when(ranker.rank(any(), any())).thenReturn(collectorCandidates);
@@ -423,6 +435,31 @@ class RepositoryContextEngineTest {
         assertNotNull(context);
         assertFalse(context.evidence().isEmpty());
         assertEquals(revisionScope, context.revisionScope());
+    }
+
+    @Test
+    void collectorDiagnosticsReachContextWarningsDeduplicatedAndBounded() {  // Story 0271 D2
+        RepositoryEvidence commitDiff = evidence(
+                RepositoryContextLayer.COMMIT_DIFF, "CHANGED_FILE", "diff:abc123:src/App.java", 85);
+        List<String> warnings = new java.util.ArrayList<>(List.of(
+                "ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE",
+                "ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE"));
+        for (int index = 0; index < 20; index++) warnings.add("ADR_LEXICAL_DISCOVERY_OMITTED:R" + index);
+        RepositoryContextEngine engine = engine(List.of(commitDiff), List.of(commitDiff), warnings);
+        RepositoryRevisionScope revisionScope = new RepositoryRevisionScope(
+                UUID.randomUUID(), UUID.randomUUID(), "abc123",
+                java.nio.file.Path.of("/workspace"), "STORY_TARGET_COMMIT");
+
+        RepositoryContext context = engine.build(
+                mock(AnalysisContext.class), mock(IntentDefinition.class), null, List.of(), List.of(),
+                revisionScope);
+
+        List<String> collected = context.warnings().stream()
+                .filter(value -> value.startsWith("ADR_")).toList();
+        assertEquals(RepositoryContextEngine.MAX_COLLECTOR_DIAGNOSTICS, collected.size());
+        assertEquals("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE", collected.getFirst());
+        assertEquals(1, collected.stream()
+                .filter("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE"::equals).count());
     }
 
     @Test

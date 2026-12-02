@@ -293,3 +293,119 @@ untouched. The Phase B run is halted. Resuming it requires:
    `4e0391d7`.
 3. A renewed go from the owner, because the authorized run stopped on a
    deviation.
+
+## 9. Run log — resumed run, 2026-12-01/02 (agent-driven through MCP)
+
+- **Deployment.** Backend and AI Engine at `c5219d88`, then backend
+  `4535cbe3` (A3b), then AI Engine and backend `e38e7163` (A5). The MCP jar was
+  hot-reloaded each time with `deploy.py`, with no reconnection. Each step was
+  preceded by a verified `pg_dump` (60 of 60 tables) and an environment diff
+  limited to the intended changes. Postgres, the frontend and Keycloak were
+  never touched.
+- **Readiness** (`get_adr_indexing_readiness`, as the MCP agent): `READY`,
+  with all 9 blocking checks green. The plan was 85 ADRs, 244 chunks and 244
+  provider calls, within budget, with no content-guard finding, digest
+  `b072e54c…`.
+- **Indexing (stage 2).** ADR indexing and the admin trigger were enabled.
+  `plan_adr_indexing` confirmed the plan at `4535cbe3`, and
+  `start_adr_indexing` (approved by the owner through tool-call confirmation)
+  opened generation `a41fcf45…`.
+- **Quota episode 1 (2026-12-01T23:22:38Z).** After 58 of 85 ADRs, Gemini
+  returned 429 `RESOURCE_EXHAUSTED`. The scope was suspended, and the jobs
+  were retained without consuming attempts. There was no retry delay (the
+  adapter read only `Retry-After`), so a manual resume was required, and the
+  agent was refused (gap G5-b). This led to Phase A5 (B + C).
+- **Recovery (2026-12-02T00:14:19Z).** After the A5 deployment,
+  `resume_embedding_quota(OPERATOR_REVIEWED)` was called through MCP as the
+  agent, with owner tool-call approval: 202, `manualResumeAuthorized=true`.
+  There was no human REST call.
+- **Quota episode 2 (00:15:00Z).** The single probe received 429 again.
+  The owner confirmed on the Google AI Studio dashboard that the limit reached
+  is the **per-minute token limit (TPM, 30K) of `gemini-embedding-2`**, not a
+  daily quota (an earlier hypothesis of this log, now withdrawn). **A5-D1
+  verified live:** the retry delay was read from the Google body
+  (`eligibleAfter=00:15:59Z`), so recovery switched to automatic probes and
+  `manualResumeRequired=false`.
+- **Sync (00:16:29Z).** The source moved to `e38e7163`, and generation
+  `2e69afe4…` superseded `a41fcf45…`. The ADR content is unchanged, so the
+  chunks already embedded are reused: 78 provider calls were planned instead
+  of 244.
+- **Completion (00:23:14Z).** Generation `2e69afe4…` is **`COMPLETE`**: 85 of
+  85 ADRs and 244 of 244 chunks indexed, 0 failures, queue `DONE` 86, quota
+  `AVAILABLE`. Between 00:10Z and completion the AI Engine logged 90 embedding
+  calls with 200 and one with 429 (the probe above). No human action was
+  needed after the agent resume. **Story 0270 Phase A5 AC4 is met.**
+- **Pacing (A5-P4).** The run kept about 2 calls per second. With a 30K TPM
+  limit, bursts can hit the limit again on a larger corpus or a full
+  re-index; automatic recovery now handles it. Client-side pacing stays out of
+  scope (D7) unless 429 responses recur often.
+- **Next: stage 3** (enable ADR semantic retrieval, verify semantic ADR
+  candidates through `get_engineering_context`, owner billing after-check).
+
+## 10. Run log — stage 3, 2026-12-02 (agent-driven)
+
+- **Deployment (02:14Z).** Verified `pg_dump` before the change (60 of 60
+  tables, 0 errors; `devlog_ai-pre-stage3-*.dump`). The environment diff showed
+  a single change, `RETRIEVAL_ADR_SEMANTIC_ENABLED: false → true`. Only the
+  backend was recreated (`up -d --no-deps --no-build backend`, image
+  `main-e38e7163`); it started in 15.6 s with no error. Project-wide semantic
+  retrieval (`RETRIEVAL_SEMANTIC_ENABLED`) stays `false`.
+- **Plan defect (step 2).** `get_engineering_context` carries no question, and
+  the ADR semantic channel
+  (`SemanticRetrievalContextCollector.discoverAdrCandidates`) runs only for a
+  question-driven request. The call made at 02:16:37Z returned the context
+  but caused **no** query embedding. The question-driven entry point is
+  `devlog_story_agent` (`question`), which was used instead.
+- **Gap G10: the default Story Agent revision is the baseline analysis
+  revision.** Without `revision`, the Story Agent resolved
+  `ANALYSIS_TARGET_REVISION = d5a12ce5` (baseline of 2026-11-28), while the
+  ADR coverage is at `e38e7163`. The channel requires the two to match, so it
+  stayed silent: 0 embedding calls and no ADR document in the context. The
+  check is correct (no candidates from another revision), but the semantic
+  channel is **silently** off until the baseline is refreshed or the revision
+  is pinned.
+- **Verification (AC11, 02:18Z).** `devlog_story_agent` with the paraphrased
+  question *"How should the system behave when the external text
+  vectorization service refuses requests because we sent too much too fast,
+  and who may restart it?"* and `revision=e38e7163`: scope
+  `REQUESTED_REVISION`, revision `CONSISTENT`. The AI Engine logged **one
+  query embedding (200)** at 02:18:23Z, with no content-guard block and no
+  warning. The context contains four ADR documents pinned at `e38e7163`:
+  ADR-010, ADR-014, ADR-015 and ADR-079. The unpinned run on the same
+  question contained none.
+- **Observability limit.** The projection does not say whether an ADR came
+  from the lexical or the semantic channel (both are fused by RRF), and the
+  investigation trace is empty for this run type. The AC12 rehearsal below
+  separates the two channels by toggling the flag.
+- **Step 3 (AC10), 2026-12-02.** The owner checked the Google AI Studio
+  console after the run and confirmed billing is OK: Free tier, no billing
+  account, usage consistent with the plan. Phase B is complete.
+
+## 11. Run log — rollback rehearsal (AC12), 2026-12-02 (agent-driven)
+
+Soft rollback of the ADR semantic channel, exercised live and then reverted.
+Only the backend was recreated each time (image `main-e38e7163`), and each
+environment diff showed only `RETRIEVAL_ADR_SEMANTIC_ENABLED`.
+
+| Step | Time (UTC) | Flag | Question (pinned to `e38e7163`) | Query embeddings | ADR documents in context |
+|---|---|---|---|---|---|
+| Stage 3 | 02:18 | `true` | paraphrase, no ADR keywords | 1 (200) | ADR-010, ADR-014, ADR-015, ADR-079 |
+| Rollback | 02:21:43 restart | `false` | same paraphrase | **0** | **none** |
+| Rollback | 02:22:55 | `false` | keyword question naming ADR-080 | **0** | ADR-080, ADR-015 (lexical) |
+| Restore | 02:24:00 restart | `true` | same paraphrase | 1 (200) | ADR-010, ADR-014, ADR-015, ADR-079 |
+
+- **Semantic channel empty with the flag off:** 0 query embeddings, and none
+  of the four ADRs returned for the paraphrase. All four came from the
+  semantic channel; the lexical channel matches none of them for this
+  question.
+- **Lexical intact:** a keyword question still returns ADR-080 and ADR-015,
+  pinned at `e38e7163`, with no provider call.
+- **Projection preserved:** with the flag off, coverage stays `COMPLETE`
+  (generation `2e69afe4…`, 85 documents, 244 chunks). The database holds 244
+  of 244 chunk vectors (`retrieval_document_chunks`). The queue stays
+  `DONE` 86 and the quota `AVAILABLE`.
+- **Restore:** with the flag back on, the same question again triggers one
+  query embedding and returns the same four ADRs. The final state is stage 3
+  (ADR semantic on, project-wide semantic off).
+- **Not exercised:** the image rollback and the full `pg_restore` (§5). They
+  were not needed, and the soft rollback is the normal path. **AC12 is met.**

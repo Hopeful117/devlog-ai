@@ -30,6 +30,8 @@ import java.util.concurrent.TimeUnit;
 @Service
 public class RepositoryContextEngine implements RepositoryContextService {
     static final String VERSION = "repository-context-engine-v1";
+    /** Story 0271 D2: upper bound on collector diagnostic warnings per request. */
+    static final int MAX_COLLECTOR_DIAGNOSTICS = 8;
     private final List<RepositoryContextCollector> collectors;
     private final ContextIntelligence contextIntelligence;
     private final EvidenceRanker ranker;
@@ -92,8 +94,26 @@ public class RepositoryContextEngine implements RepositoryContextService {
      * The scoped build(...) uses its scoped request and calls here directly.
      */
     private List<RepositoryEvidence> collectCandidates(ContextRequest request) {
+        return collectCandidates(request, new ArrayList<>());
+    }
+
+    /** Story 0271 D2: collector diagnostics are appended to {@code diagnostics}, de-duplicated. */
+    private List<RepositoryEvidence> collectCandidates(ContextRequest request, List<String> diagnostics) {
         List<RepositoryEvidence> candidates = new ArrayList<>();
-        collectors.forEach(collector -> candidates.addAll(collector.collect(request)));
+        for (RepositoryContextCollector collector : collectors) {
+            RepositoryContextCollector.CollectionResult result = collector.collectWithDiagnostics(request);
+            if (result == null) {
+                // Test doubles may not implement the default method; fall back to plain collection.
+                candidates.addAll(collector.collect(request));
+                continue;
+            }
+            candidates.addAll(result.evidence());
+            for (String warning : result.warnings()) {
+                if (!diagnostics.contains(warning) && diagnostics.size() < MAX_COLLECTOR_DIAGNOSTICS) {
+                    diagnostics.add(warning);
+                }
+            }
+        }
         return candidates;
     }
 
@@ -144,16 +164,26 @@ public class RepositoryContextEngine implements RepositoryContextService {
         ContextPlan contextPlan = contextIntelligence.plan(context, intent);
         ContextRequest request = new ContextRequest(
                 context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope, question);
-        List<RepositoryEvidence> candidates = new ArrayList<>(collectCandidates(request));
+        List<String> collectorDiagnostics = new ArrayList<>();
+        List<RepositoryEvidence> candidates = new ArrayList<>(collectCandidates(request, collectorDiagnostics));
         candidates.addAll(additionalCandidates);
         List<RepositoryEvidence> ranked = ranker.rank(candidates, request);
-        return compose(request, candidates, ranked);
+        return compose(request, candidates, ranked, collectorDiagnostics);
     }
 
     private RepositoryContext compose(
             ContextRequest request,
             List<RepositoryEvidence> candidates,
             List<RepositoryEvidence> ranked
+    ) {
+        return compose(request, candidates, ranked, List.of());
+    }
+
+    private RepositoryContext compose(
+            ContextRequest request,
+            List<RepositoryEvidence> candidates,
+            List<RepositoryEvidence> ranked,
+            List<String> collectorDiagnostics
     ) {
         long startNano = System.nanoTime();
         ContextPlan contextPlan = request.contextPlan();
@@ -192,6 +222,7 @@ public class RepositoryContextEngine implements RepositoryContextService {
             warnings.add("EVIDENCE_SUMMARY_TRUNCATED");
         warnings.addAll(symbolEnrichment.warnings());
         warnings.addAll(contentEnrichment.warnings());
+        warnings.addAll(collectorDiagnostics);
         String digest = digest(contextPlan, selected, byLayer, diagnostics,
                 selection, warnings);
         RepositoryContext repositoryContext = new RepositoryContext(VERSION, contextPlan.primaryProfile(),
@@ -225,12 +256,14 @@ public class RepositoryContextEngine implements RepositoryContextService {
         ContextRequest enrichedRequest = new ContextRequest(
                 enrichedContext, enrichedIntent, enrichedGuidance, validatedInsights,
                 contextIntelligence.plan(enrichedContext, enrichedIntent), budget, revisionScope);
-        List<RepositoryEvidence> originalCandidates = lexicalOnly(collectCandidates(originalRequest));
+        List<String> collectorDiagnostics = new ArrayList<>();
+        List<RepositoryEvidence> originalCandidates =
+                lexicalOnly(collectCandidates(originalRequest, collectorDiagnostics));
         List<RepositoryEvidence> enrichedCandidates = lexicalOnly(collectCandidates(enrichedRequest));
         List<RepositoryEvidence> originalRanked = ranker.rank(originalCandidates, originalRequest);
         List<RepositoryEvidence> enrichedRanked = ranker.rank(enrichedCandidates, enrichedRequest);
         List<RepositoryEvidence> fused = queryUnderstandingFusion.fuse(originalRanked, enrichedRanked);
-        return compose(originalRequest, fused, fused);
+        return compose(originalRequest, fused, fused, collectorDiagnostics);
     }
 
     private List<RepositoryEvidence> lexicalOnly(List<RepositoryEvidence> candidates) {

@@ -51,6 +51,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -212,9 +213,10 @@ class DocumentBodyCollectorTest {
         String semanticWinnerPath = adrPath(6);
         UUID semanticWinnerId = AdrRepositoryDocumentInventory.canonicalSourceId(
                 PROJECT_ID, SOURCE_ID, semanticWinnerPath);
-        when(semanticCollector.discoverAdrCandidates(any()))
-                .thenReturn(List.of(new SemanticRetrievalContextCollector.AdrCandidate(
-                        semanticWinnerId, semanticWinnerPath, 0.01)));
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+                .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(
+                        List.of(new SemanticRetrievalContextCollector.AdrCandidate(
+                                semanticWinnerId, semanticWinnerPath, 0.01)), null, null, null));
         collector = new DocumentBodyCollector(
                 contentReader, sourceRepository, workspaceManager, storyRepository,
                 referenceExtractor, new AdrStatusParser(), budgetPolicy,
@@ -231,9 +233,98 @@ class DocumentBodyCollectorTest {
 
         assertEquals(5, result.size());
         assertTrue(paths(result).contains(semanticWinnerPath));
-        assertTrue(result.stream()
+        RepositoryEvidence winner = result.stream()
                 .filter(evidence -> evidence.provenance().originatingFile().equals(semanticWinnerPath))
-                .findFirst().orElseThrow().extractionMetadata().containsKey("adrHybridRrfScore"));
+                .findFirst().orElseThrow();
+        assertTrue(winner.extractionMetadata().containsKey("adrHybridRrfScore"));
+        // Story 0271 D5: both question channels found it; the Story references it too.
+        assertEquals("STORY_RELATION,QUESTION_LEXICAL,QUESTION_SEMANTIC",
+                winner.extractionMetadata().get("discoveryChannels"));
+        assertEquals("STORY_RELATION,QUESTION_LEXICAL", result.stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(1)))
+                .findFirst().orElseThrow().extractionMetadata().get("discoveryChannels"));
+    }
+
+    @Test
+    void semanticRevisionMismatchIsReportedAsContentFreeWarningWithBothRevisions() {  // Story 0271 AC2, AC4
+        String question = "How should throttled vectorization be handled?";
+        prepareWorkspace(null);
+        stubDocuments(Map.of(), Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(), true, null, true, 0));
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        String coverageRevision = "e".repeat(40);
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+                .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(),
+                        SemanticRetrievalContextCollector.AdrOmission.COVERAGE_REVISION_MISMATCH,
+                        REVISION, coverageRevision));
+        collector = withSemantic(semanticCollector);
+
+        var result = collector.collectWithDiagnostics(questionRequest(question));
+
+        assertEquals(List.of("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_REVISION_MISMATCH:scopeRevision="
+                + REVISION + ":coverageRevision=" + coverageRevision), result.warnings());
+        assertTrue(result.warnings().stream().noneMatch(warning -> warning.contains("throttled")));
+        assertTrue(collector.collect(questionRequest(question)).isEmpty());
+    }
+
+    @Test
+    void disabledSemanticChannelProducesNoWarning() {  // Story 0271 AC2, P2
+        String question = "Which ADR answers this?";
+        prepareWorkspace(null);
+        stubDocuments(Map.of(), Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(), true, null, true, 0));
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+                .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(),
+                        SemanticRetrievalContextCollector.AdrOmission.DISABLED, null, null));
+        collector = withSemantic(semanticCollector);
+
+        assertTrue(collector.collectWithDiagnostics(questionRequest(question)).warnings().isEmpty());
+    }
+
+    @Test
+    void lexicalOmissionIsReportedAsWarning() {  // Story 0271 AC3
+        String question = "Which ADR answers this?";
+        prepareWorkspace(null);
+        stubDocuments(Map.of(), Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(), false, "ADR_INDEX_BUILD_TIMEOUT", false, 0));
+
+        var result = collector.collectWithDiagnostics(questionRequest(question));
+
+        assertEquals(List.of("ADR_LEXICAL_DISCOVERY_OMITTED:ADR_INDEX_BUILD_TIMEOUT"), result.warnings());
+    }
+
+    @Test
+    void warningCodesAreSanitizedAndBounded() {  // Story 0271 AC4
+        assertEquals("UNKNOWN", DocumentBodyCollector.warningCode(null));
+        assertEquals("a_b_c", DocumentBodyCollector.warningCode("a b/c"));
+        assertEquals(64, DocumentBodyCollector.warningCode("x".repeat(200)).length());
+        assertNull(DocumentBodyCollector.semanticOmissionWarning(null));
+        assertEquals("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE",
+                DocumentBodyCollector.semanticOmissionWarning(
+                        new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(),
+                                SemanticRetrievalContextCollector.AdrOmission.COVERAGE_NOT_COMPLETE, null, null)));
+    }
+
+    private DocumentBodyCollector withSemantic(SemanticRetrievalContextCollector semanticCollector) {
+        return new DocumentBodyCollector(
+                contentReader, sourceRepository, workspaceManager, storyRepository,
+                referenceExtractor, new AdrStatusParser(), budgetPolicy,
+                priorityComparator, new EvidenceFactory(), adrDiscoveryIndex,
+                semanticCollector, new RetrievalFusionService(1.0, 1.0));
+    }
+
+    private ContextRequest questionRequest(String question) {
+        return new ContextRequest(
+                createAnalysisContext(List.of()), createIntent(), null, List.of(),
+                new ContextPlan("v1", List.of(), Map.of(), List.of(), 0, List.of()),
+                new RepositoryContext.ContextBudget(60, 500, 20, 6000),
+                createScope(), question);
     }
 
     @Test

@@ -60,6 +60,11 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     static final String COLLECTOR_ID = "document-body";
     static final String COLLECTOR_VERSION = "v1";
     static final String SOURCE_TYPE = "REPOSITORY_DOCUMENT";
+    static final String WARNING_ADR_SEMANTIC_OMITTED = "ADR_SEMANTIC_DISCOVERY_OMITTED";
+    static final String WARNING_ADR_LEXICAL_OMITTED = "ADR_LEXICAL_DISCOVERY_OMITTED";
+    static final String CHANNEL_STORY_RELATION = "STORY_RELATION";
+    static final String CHANNEL_QUESTION_LEXICAL = "QUESTION_LEXICAL";
+    static final String CHANNEL_QUESTION_SEMANTIC = "QUESTION_SEMANTIC";
     private static final int DISCOVERY_MAX_CHARACTERS = Integer.MAX_VALUE;
 
     private final SecureRepositoryContentReader contentReader;
@@ -130,6 +135,18 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
     @Override
     public List<RepositoryEvidence> collect(ContextRequest request) {
+        return collect(request, new ArrayList<>());
+    }
+
+    /** Story 0271 D2: ADR discovery omissions are reported as content-free warnings. */
+    @Override
+    public CollectionResult collectWithDiagnostics(ContextRequest request) {
+        List<String> warnings = new ArrayList<>();
+        List<RepositoryEvidence> evidence = collect(request, warnings);
+        return new CollectionResult(evidence, warnings);
+    }
+
+    private List<RepositoryEvidence> collect(ContextRequest request, List<String> warnings) {
         RepositoryRevisionScope scope = request.revisionScope();
         if (scope == null) {
             return List.of();
@@ -303,6 +320,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 log.warn("Question-driven ADR discovery omitted for project/source/revision {} / {} / {}: {}",
                         scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
                         discovery.omissionReason());
+                warnings.add(WARNING_ADR_LEXICAL_OMITTED + ":" + warningCode(discovery.omissionReason()));
             } else {
                 for (AdrDocumentDiscoveryIndex.Hit hit : discovery.hits()) {
                     String normalizedPath = normalizePath(hit.path());
@@ -334,10 +352,18 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 }
             }
 
+            SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticDiscovery =
+                    semanticRetrievalCollector == null
+                            ? null
+                            : semanticRetrievalCollector.discoverAdrCandidatesWithDiagnostics(request);
+            String semanticWarning = semanticOmissionWarning(semanticDiscovery);
+            if (semanticWarning != null) {
+                warnings.add(semanticWarning);
+            }
             for (SemanticRetrievalContextCollector.AdrCandidate hit
-                    : semanticRetrievalCollector == null
+                    : semanticDiscovery == null
                     ? List.<SemanticRetrievalContextCollector.AdrCandidate>of()
-                    : semanticRetrievalCollector.discoverAdrCandidates(request)) {
+                    : semanticDiscovery.candidates()) {
                 String normalizedPath = normalizePath(hit.path());
                 if (!normalizedPath.startsWith("docs/decisions/ADR-")
                         || !normalizedPath.endsWith(".md")) {
@@ -435,6 +461,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             Map<String, String> extractionMeta = buildExtractionMeta(scope, candidate.path(), candidate.kind(),
                     docStatus, supersededBy);
             extractionMeta.put("discoveryModes", discoveryModes(candidate));
+            String channels = discoveryChannels(candidate, lexicalRankedAdrReferences, semanticAdrReferences);
+            if (channels != null) {
+                extractionMeta.put("discoveryChannels", channels);
+            }
             if (candidate.questionDiscovered()) {
                 extractionMeta.put("questionDiscoveryRelevance",
                         Integer.toString(candidate.discoveryRelevance()));
@@ -473,6 +503,44 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             if (candidates.get(index).evidenceRef().equals(reference)) return index;
         }
         return -1;
+    }
+
+    /**
+     * Story 0271 D5 (ADR-085 section 2): the channels that made an ADR eligible, in a fixed order.
+     * Fusion and ranking are unchanged; this is provenance only.
+     */
+    static String discoveryChannels(
+            DocumentCandidate candidate, List<String> lexicalReferences, List<String> semanticReferences) {
+        if (!candidate.kind().equals("ADR_DOCUMENT")) return null;
+        List<String> channels = new ArrayList<>(3);
+        if (candidate.relationshipDiscovered()) channels.add(CHANNEL_STORY_RELATION);
+        if (lexicalReferences.contains(candidate.evidenceRef())) channels.add(CHANNEL_QUESTION_LEXICAL);
+        if (semanticReferences.contains(candidate.evidenceRef())) channels.add(CHANNEL_QUESTION_SEMANTIC);
+        return channels.isEmpty() ? null : String.join(",", channels);
+    }
+
+    /**
+     * Story 0271 D2: maps a semantic omission to a warning. {@code DISABLED} is configuration and
+     * yields none (P2). A revision mismatch names both SHAs so an agent can pin the indexed revision.
+     */
+    static String semanticOmissionWarning(SemanticRetrievalContextCollector.AdrCandidateDiscovery discovery) {
+        if (discovery == null || discovery.omission() == null
+                || discovery.omission() == SemanticRetrievalContextCollector.AdrOmission.DISABLED) {
+            return null;
+        }
+        String warning = WARNING_ADR_SEMANTIC_OMITTED + ":" + discovery.omission().name();
+        if (discovery.omission() == SemanticRetrievalContextCollector.AdrOmission.COVERAGE_REVISION_MISMATCH) {
+            warning += ":scopeRevision=" + warningCode(discovery.scopeRevision())
+                    + ":coverageRevision=" + warningCode(discovery.coverageRevision());
+        }
+        return warning;
+    }
+
+    /** Keeps warnings content-free: reason codes and SHAs only, bounded length. */
+    static String warningCode(String value) {
+        if (value == null || value.isBlank()) return "UNKNOWN";
+        String code = value.replaceAll("[^A-Za-z0-9_]", "_");
+        return code.length() > 64 ? code.substring(0, 64) : code;
     }
 
     private String discoveryModes(DocumentCandidate candidate) {
