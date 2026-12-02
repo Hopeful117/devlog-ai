@@ -1,0 +1,317 @@
+{
+  "corpusId": "story-0276-adr-section-gold",
+  "version": 1,
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "revision": "c51279f38e5220b3cd0d93eddca4c2d27b4b7ed7",
+  "notes": "Section-level gold for the paraphrase questions of the frozen Story 0272 set (P01-P12) and the Story 0275 held-out v2 set (V01-V08). For each expected ADR, any accepted heading counts. A section is delivered when its heading line and the first min(500, section length) characters of its body are inside the admitted text. Drafted by the agent from headings only, before any simulation of excerpt admission; owner-validated on 2026-12-02 before any simulation of excerpt admission.",
+  "questions": [
+    {
+      "id": "P01",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "Who decides whether a machine-generated suggestion becomes part of the trusted project memory?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-006.md",
+          "acceptedHeadings": [
+            "Knowledge Promotion",
+            "Proposal Lifecycle"
+          ]
+        },
+        {
+          "adrPath": "docs/decisions/ADR-004.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P02",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "Why does the language-model service hand its output back by calling the main application later instead of answering immediately?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-010.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Communication Model"
+          ]
+        },
+        {
+          "adrPath": "docs/decisions/ADR-020.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Callback Contract"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P03",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "How do we avoid comparing numeric text representations produced by two different encoding models?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-080.md",
+          "acceptedHeadings": [
+            "D13 — Vector space identity is explicit and owned by Java Core"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P04",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "What should happen when the external text vectorization service refuses requests because we sent too much too fast?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-080.md",
+          "acceptedHeadings": [
+            "D7 — Graceful degradation"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P05",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "Which part of the system is allowed to assemble the material an assistant sees before it answers?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-069.md",
+          "acceptedHeadings": [
+            "15. Java/Python Authority Boundary",
+            "Core invariant"
+          ]
+        },
+        {
+          "adrPath": "docs/decisions/ADR-063.md",
+          "acceptedHeadings": [
+            "2. Five distinct responsibilities",
+            "7. RepositoryContextEngine becomes a composition consumer"
+          ]
+        },
+        {
+          "adrPath": "docs/decisions/ADR-014.md",
+          "acceptedHeadings": [
+            "Context Assembly",
+            "Ownership Principle"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P06",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "How does a user plug in their own paid secret token for the language model, and how is it rotated and revoked?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-076.md",
+          "acceptedHeadings": [
+            "Credential Association",
+            "Revocation and Runtime"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P07",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "When the analysed codebase has moved on since our last look, how do we warn that the information may be outdated?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-059.md",
+          "acceptedHeadings": [
+            "3. DevLog Must Degrade Safely When Knowledge Becomes Suspect"
+          ]
+        },
+        {
+          "adrPath": "docs/decisions/ADR-062.md",
+          "acceptedHeadings": [
+            "5. Reads declare freshness — no silent mixed revisions"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P08",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "How do we stop one request from exceeding what the model can accept, and report when the vendor cut its answer short?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-079.md",
+          "acceptedHeadings": [
+            "Normative Provider-Call Policy",
+            "Normative Failure Semantics"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P09",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "Can an outside coding assistant act on behalf of a person, and how is that power limited?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-077.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Delegation Model"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P10",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "Why are documents cut into pieces of fixed maximum size before being turned into vectors?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-080.md",
+          "acceptedHeadings": [
+            "D14 — ADRs are indexed as deterministic, versioned chunks owned by Java Core"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P11",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "How do we keep two near-identical approved learnings from piling up?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-051.md",
+          "acceptedHeadings": [
+            "5. Upstream Prevention Is The Primary Line Of Defense",
+            "6. Downstream Safeguards Are Still Required"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P12",
+      "sourceCorpus": "story-0272-adr-retrieval-v1",
+      "question": "How may the model cite where a claim came from, and how are pointers from another area rejected?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-068.md",
+          "acceptedHeadings": [
+            "3. Core owns reference creation and resolution",
+            "5. Grounding candidates are structurally isolated"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V01",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "How is every deterministically detected finding stored in one shared record while still carrying data specific to its category?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-008.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Fact Design Principle"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V02",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "Where does an analysed repository attach to the product's top-level aggregate, and can one aggregate own several inputs?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-021.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Project and Source Boundary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V03",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "Why do we trust what actually changed between a revision and its parent more than the author's message describing it?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-036.md",
+          "acceptedHeadings": [
+            "Source Priority",
+            "Message and Diff Divergence"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V04",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "How are class and method declarations pulled out of chosen source files without compiling them, and what limits keep it cheap?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-045.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V05",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "Where can people record goals, constraints and known gaps so later runs take them into account without treating them as validated knowledge?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-052.md",
+          "acceptedHeadings": [
+            "1. Internal Human Context Inputs Are a First-Class Project Resource",
+            "2. Internal Human Context Inputs Are Contextual, Not Automatically Trusted Knowledge"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V06",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "Who maintains the curated list of supported vendors and their recommended engines, and can runtime discovery overwrite a user's configuration?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-074.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Conceptual Boundary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V07",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "When a tool call through the agent protocol fails, how do we decide whether trying again is safe, and why can the message shown to users not drive that choice?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-081.md",
+          "acceptedHeadings": [
+            "2. Taxonomie normative",
+            "3. Retry borne"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "V08",
+      "sourceCorpus": "story-0275-adr-retrieval-heldout-v2",
+      "question": "Who may sign off a prepared provider-calling experiment, and why can that sign-off be used only once?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-083.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    }
+  ]
+}

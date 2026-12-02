@@ -246,7 +246,8 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
                             maxResults, maxDistance));
             return AdrCandidateDiscovery.found(hits.stream()
                     .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
-                    .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance()))
+                    .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance(),
+                            parseChunkHits(hit.getChunks())))
                     .toList());
         } catch (Exception failure) {
             log.warn("[{}] ADR vector query failed for project {}: {}",
@@ -316,7 +317,45 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         return new EvidenceFactory.ContextRequestMetadata(collectorId(), collectorVersion(), "SEMANTIC_RETRIEVAL");
     }
 
-    public record AdrCandidate(UUID sourceId, String path, double distance) {}
+    /** Story 0276 D2 (Q2): at most this many matched chunks per ADR guide the excerpt. */
+    public static final int MAX_CHUNK_HITS_PER_ADR = 2;
+
+    /**
+     * Story 0276 D1: parses {@code ordinal:chunkHash:distance} entries, best first, keeping at most
+     * {@link #MAX_CHUNK_HITS_PER_ADR}. A malformed entry is skipped: chunk hits only guide the
+     * excerpt, and an ADR without hits keeps its prefix.
+     */
+    public static List<ChunkHit> parseChunkHits(String encoded) {
+        if (encoded == null || encoded.isBlank()) return List.of();
+        List<ChunkHit> hits = new ArrayList<>();
+        for (String entry : encoded.split(",")) {
+            if (hits.size() == MAX_CHUNK_HITS_PER_ADR) break;
+            String[] parts = entry.trim().split(":");
+            if (parts.length != 3) continue;
+            try {
+                int ordinal = Integer.parseInt(parts[0]);
+                double distance = Double.parseDouble(parts[2]);
+                if (ordinal < 0 || parts[1].isBlank()) continue;
+                hits.add(new ChunkHit(ordinal, parts[1], distance));
+            } catch (NumberFormatException malformed) {
+                // skipped, see above
+            }
+        }
+        return List.copyOf(hits);
+    }
+
+    /** Story 0276 D1: one matched ADR chunk, identified by its ordinal and hash; never its text. */
+    public record ChunkHit(int ordinal, String chunkHash, double distance) {}
+
+    public record AdrCandidate(UUID sourceId, String path, double distance, List<ChunkHit> chunks) {
+        public AdrCandidate {
+            chunks = chunks == null ? List.of() : List.copyOf(chunks);
+        }
+
+        public AdrCandidate(UUID sourceId, String path, double distance) {
+            this(sourceId, path, distance, List.of());
+        }
+    }
 
     /** Story 0271 D1: why the ADR semantic channel produced no candidates. */
     public enum AdrOmission {

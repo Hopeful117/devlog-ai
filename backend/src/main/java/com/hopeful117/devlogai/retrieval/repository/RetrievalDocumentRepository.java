@@ -159,6 +159,12 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
         UUID getSourceId();
         String getSourcePath();
         double getDistance();
+
+        /**
+         * Story 0276 D1: the pre-fetched chunks of this ADR within the distance bound, best first,
+         * as {@code ordinal:chunkHash:distance} joined by commas. Never chunk text.
+         */
+        String getChunks();
     }
 
     /**
@@ -170,6 +176,8 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
     @Query(value = """
             WITH nearest AS (
                 SELECT ch.source_id AS source_id,
+                       ch.ordinal AS ordinal,
+                       ch.chunk_hash AS chunk_hash,
                        ch.embedding <=> CAST(:queryEmbedding AS vector) AS distance
                   FROM retrieval_document_chunks ch
                   JOIN retrieval_adr_index_coverage c
@@ -199,7 +207,9 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             )
             SELECT n.source_id AS sourceId,
                    d.metadata ->> 'path' AS sourcePath,
-                   min(n.distance) AS distance
+                   min(n.distance) AS distance,
+                   string_agg(n.ordinal || ':' || n.chunk_hash || ':' || n.distance, ','
+                              ORDER BY n.distance, n.ordinal) AS chunks
               FROM nearest n
               JOIN retrieval_documents d
                 ON d.project_id = :projectId

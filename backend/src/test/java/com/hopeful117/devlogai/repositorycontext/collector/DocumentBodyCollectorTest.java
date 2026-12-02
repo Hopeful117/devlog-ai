@@ -17,6 +17,7 @@ import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
 import com.hopeful117.devlogai.repositorycontext.DocumentReferenceExtractor;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
+import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.intelligence.ContextPlan;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
@@ -437,6 +438,85 @@ class DocumentBodyCollectorTest {
         strict.semanticFloorDistance = 0.10;  // ADR-009 at 0.20 is not confident enough
         assertEquals(List.of(adrPath(1), adrPath(2)),
                 strict.collectWithDiagnostics(questionRequest(question)).adrDiscovery().admitted());
+    }
+
+    // --- Story 0276: chunk-aware excerpts ---
+
+    private static final String LONG_ADR = AdrExcerptBuilderTest.adr().replace("Accepted", "**ACCEPTED**");
+
+    private record ExcerptScenario(RepositoryContextCollector.CollectionResult result, RepositoryEvidence adr) {}
+
+    private ExcerptScenario runExcerptScenario(boolean lexical, List<SemanticRetrievalContextCollector.ChunkHit> hits,
+                                               boolean semantic) {
+        String question = "How are excerpts admitted?";
+        prepareWorkspace(null);
+        stubDocuments(Map.of(adrPath(900), LONG_ADR), Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(lexical
+                        ? List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(900), "900", 900, 3))
+                        : List.of(), true, null, true, 4));
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        List<SemanticRetrievalContextCollector.AdrCandidate> candidates = semantic
+                ? List.of(new SemanticRetrievalContextCollector.AdrCandidate(
+                        AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(900)),
+                        adrPath(900), 0.2, hits))
+                : List.of();
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semanticFound(candidates));
+        var result = withSemantic(semanticCollector).collectWithDiagnostics(questionRequest(question));
+        RepositoryEvidence adr = result.evidence().stream()
+                .filter(evidence -> adrPath(900).equals(evidence.provenance().originatingFile()))
+                .findFirst().orElseThrow();
+        return new ExcerptScenario(result, adr);
+    }
+
+    private List<SemanticRetrievalContextCollector.ChunkHit> lastChunkHit() {
+        var chunks = com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker.chunk("900", LONG_ADR);
+        var last = chunks.getLast();
+        return List.of(new SemanticRetrievalContextCollector.ChunkHit(last.ordinal(), last.chunkHash(), 0.2));
+    }
+
+    @Test
+    void oversizedSemanticAdrIsAdmittedAsHeaderPlusMatchedChunk() {  // Story 0276 AC2, AC5, AC6
+        var scenario = runExcerptScenario(false, lastChunkHit(), true);
+        int last = lastChunkHit().getFirst().ordinal();
+
+        var content = scenario.adr().content();
+        assertEquals(RepositoryEvidenceContent.Status.TRUNCATED, content.status());
+        assertEquals("EXCERPT:chunks=" + last, content.reason());
+        assertTrue(content.text().length() <= 4000);
+        assertTrue(content.text().contains("## Amendment D9"));
+        assertFalse(content.text().contains("## Context"));
+        assertEquals("ACCEPTED", scenario.adr().extractionMetadata().get("documentStatus"));
+
+        var trace = scenario.result().adrDiscovery();
+        assertEquals(DocumentBodyCollector.ADMISSION_ADMITTED_EXCERPT, trace.admissions().get(adrPath(900)));
+        assertEquals(4000, trace.shares().get(adrPath(900)));
+        assertEquals(2, trace.excerpts().get(adrPath(900)).size());
+        assertEquals(List.of(new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.ChunkTrace(last, 0.2)),
+                trace.semantic().getFirst().chunks());
+    }
+
+    @Test
+    void lexicalOnlyOrHitlessAdrKeepsThePrefix() {  // Story 0276 AC3
+        for (var scenario : List.of(runExcerptScenario(true, lastChunkHit(), false),
+                runExcerptScenario(false, List.of(), true))) {
+            var content = scenario.adr().content();
+            assertEquals("CONTENT_TRUNCATED", content.reason());
+            assertEquals(LONG_ADR.substring(0, 4000), content.text());
+            assertEquals(DocumentBodyCollector.ADMISSION_ADMITTED_TRUNCATED,
+                    scenario.result().adrDiscovery().admissions().get(adrPath(900)));
+            assertTrue(scenario.result().adrDiscovery().excerpts().isEmpty());
+        }
+    }
+
+    @Test
+    void chunkHashMismatchKeepsThePrefix() {  // Story 0276 AC3
+        int last = lastChunkHit().getFirst().ordinal();
+        var scenario = runExcerptScenario(false,
+                List.of(new SemanticRetrievalContextCollector.ChunkHit(last, "0".repeat(64), 0.2)), true);
+        assertEquals("CONTENT_TRUNCATED", scenario.adr().content().reason());
+        assertEquals(LONG_ADR.substring(0, 4000), scenario.adr().content().text());
     }
 
     private SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticFound(
