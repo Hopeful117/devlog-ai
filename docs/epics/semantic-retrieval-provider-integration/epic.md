@@ -90,10 +90,11 @@ an embedding provider. No automatic provider fallback is permitted.
    finding: composition bottleneck, see
    `docs/evaluation/story-0272-adr-hybrid-retrieval-report.md`).
 8. [Story 0273 — ADR Hybrid Retrieval Composition](../../stories/0273-adr-hybrid-composition/story.md)
-   (Phase A accepted 2026-12-02, measuring run pending; follow-up of the Story
-   0272 finding: admission shortfall explained (Compose budget 20,000/25,000),
-   RRF fed with the lexical top 3, confident semantic hit guaranteed; re-run of
-   the frozen evaluation plus an 8-question held-out set).
+   (accepted 2026-12-02: paraphrase hybrid recall@5 0.29 → 0.65 on the frozen
+   set, 0.75 vs lexical 0.625 on an 8-question held-out set; RRF fed with the
+   lexical top 3 and a 0.30 semantic floor; remaining limit: the Compose
+   document budget admits 1–2 ADRs, see
+   `docs/evaluation/story-0273-adr-hybrid-composition-report.md`).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
