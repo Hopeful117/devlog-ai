@@ -258,4 +258,53 @@ class EngineeringContextToolUnitTest {
                 .contains("EXISTING_WARNING")
                 .contains("RESPONSE_SIZE_TRUNCATED");
     }
+
+    // Story 0271 D4: optional question and revision are forwarded through the dedicated exchange.
+
+    private EngineeringContextTool authenticatedTool() {
+        var principalProvider = mock(hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProvider.class);
+        var principal = new hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProvider.McpPrincipal(
+                "agent-id", hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProvider.PrincipalKind.AI_AGENT,
+                "http://issuer", "Bearer my-token", null);
+        when(principalProvider.currentPrincipal(org.mockito.ArgumentMatchers.any()))
+                .thenReturn(java.util.Optional.of(principal));
+        return new EngineeringContextTool(devlogProjectContextClient,
+                new tools.jackson.databind.ObjectMapper(), principalProvider);
+    }
+
+    @Test
+    void questionAndRevisionUseTheQuestionAwareExchange() {
+        String revision = "e".repeat(40);
+        authenticatedTool().getEngineeringContext("devlog-ai", "review", List.of(), null,
+                "Which ADR governs throttling?", revision, null);
+
+        Mockito.verify(devlogProjectContextClient).getEngineeringContextAuthenticatedWithQuestion(
+                "devlog-ai", "review", List.of(), null, "Which ADR governs throttling?", revision,
+                "Bearer my-token", null);
+        Mockito.verify(devlogProjectContextClient, Mockito.never()).getEngineeringContextAuthenticated(
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    void withoutQuestionOrRevisionTheExistingExchangeIsUsed() {
+        var tool = authenticatedTool();
+        tool.getEngineeringContext("devlog-ai", "review", List.of(), null, " ", null, null);
+        tool.getEngineeringContext("devlog-ai", "review", List.of(), null, null);
+
+        Mockito.verify(devlogProjectContextClient, Mockito.times(2)).getEngineeringContextAuthenticated(
+                "devlog-ai", "review", List.of(), null, "Bearer my-token", null);
+        Mockito.verify(devlogProjectContextClient, Mockito.never()).getEngineeringContextAuthenticatedWithQuestion(
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.any(), Mockito.any());
+    }
+
+    @Test
+    void toolDescriptionStatesTheStructuredRevisionRule() throws Exception {
+        var method = EngineeringContextTool.class.getMethod("getEngineeringContext", String.class, String.class,
+                List.class, UUID.class, String.class, String.class,
+                org.springframework.ai.mcp.annotation.context.McpSyncRequestContext.class);
+        String description = method.getAnnotation(org.springframework.ai.mcp.annotation.McpTool.class).description();
+        assertThat(description).contains("`question`").contains("`revision`")
+                .contains("mentioned only inside `intent` or `question` is not used");
+    }
 }

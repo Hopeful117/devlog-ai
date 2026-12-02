@@ -80,7 +80,12 @@ an embedding provider. No automatic provider fallback is permitted.
 5. [Story 0270 — Controlled Free-Tier Activation and ADR Indexing](../../stories/0270-controlled-free-tier-activation-adr-indexing/story.md)
    (accepted 2026-12-02; 85 ADRs indexed on the Gemini Free tier with no
    billing, ADR semantic retrieval on, project-wide semantic retrieval off).
-6. Story — Hybrid Retrieval Functional Evaluation.
+6. [Story 0271 — ADR Semantic Channel Revision Alignment and Diagnostics](../../stories/0271-adr-semantic-channel-revision-diagnostics/story.md)
+   (implementation accepted 2026-12-02, live check pending; closes gap G10: the ADR semantic channel is
+   silently empty when the analysis revision differs from the index coverage
+   revision).
+7. Story — Hybrid Retrieval Functional Evaluation (depends on 0271's
+   per-candidate discovery channels to measure semantic contribution).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are

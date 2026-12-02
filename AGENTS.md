@@ -552,6 +552,8 @@ DevLog MCP tools operate in one of two transport modes:
 
 7. **Report the preflight.** Final reports must state which DevLog tools were used, what they contributed, whether the context was fresh or bounded, and which conclusions rely only on repository evidence.
 
+8. **Pin revisions structurally.** A revision written only in `intent`, `question` or `guidance` is ignored. Pass it as the `revision` parameter (full commit SHA) of `devlog_story_agent` or `get_engineering_context`. Without it, a run without a Story target commit analyses at the baseline analysis revision. If the response carries `ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_REVISION_MISMATCH:scopeRevision=…:coverageRevision=…`, re-run with `revision` set to the coverage revision to enable semantic ADR discovery (Story 0271).
+
 ---
 
 *Generated from repository evidence. If repository reality contradicts this guide, repository reality wins.*

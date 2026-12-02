@@ -546,4 +546,25 @@ class DevLogStoryAgentToolTest {
                 eq("devlog-ai"), eq((UUID) null), any(), eq("request-rev"), any(), captor.capture());
         assertThat(captor.getValue().revision()).isEqualTo("a".repeat(40));
     }
+
+    @Test
+    void revisionArgumentStatesTheStructuredPinningRule() {  // Story 0271 D3
+        var execute = java.util.Arrays.stream(DevLogStoryAgentTool.class.getMethods())
+                .filter(method -> method.isAnnotationPresent(org.springframework.ai.mcp.annotation.McpTool.class))
+                .filter(method -> method.getName().equals("execute"))
+                .findFirst().orElseThrow();
+        String revisionDescription = java.util.Arrays.stream(execute.getParameters())
+                .filter(parameter -> parameter.getName().equals("revision")
+                        || (parameter.isAnnotationPresent(org.springframework.ai.mcp.annotation.McpArg.class)
+                        && parameter.getAnnotation(org.springframework.ai.mcp.annotation.McpArg.class)
+                        .description().startsWith("Optional full commit SHA")))
+                .map(parameter -> parameter.getAnnotation(org.springframework.ai.mcp.annotation.McpArg.class))
+                .filter(java.util.Objects::nonNull)
+                .map(org.springframework.ai.mcp.annotation.McpArg::description)
+                .findFirst().orElseThrow();
+        assertThat(revisionDescription)
+                .contains("A revision mentioned only in question or guidance is not used")
+                .contains("baseline analysis revision")
+                .contains("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_REVISION_MISMATCH");
+    }
 }

@@ -172,27 +172,51 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
      * the document collector resolves and securely reads the pinned body.
      */
     public List<AdrCandidate> discoverAdrCandidates(ContextRequest request) {
-        if (!adrSemanticEnabled || request.question() == null || request.question().isBlank()
-                || request.revisionScope() == null || adrCoverageRepository == null) {
-            return List.of();
+        return discoverAdrCandidatesWithDiagnostics(request).candidates();
+    }
+
+    /**
+     * Story 0271 D1: same channel, with a typed omission reason when it yields nothing.
+     * Reasons carry codes and revision SHAs only, never question or document text.
+     */
+    public AdrCandidateDiscovery discoverAdrCandidatesWithDiagnostics(ContextRequest request) {
+        if (!adrSemanticEnabled) {
+            return AdrCandidateDiscovery.omitted(AdrOmission.DISABLED);
+        }
+        if (request.question() == null || request.question().isBlank()) {
+            return AdrCandidateDiscovery.omitted(AdrOmission.QUESTION_ABSENT);
+        }
+        if (request.revisionScope() == null) {
+            return AdrCandidateDiscovery.omitted(AdrOmission.REVISION_SCOPE_ABSENT);
+        }
+        if (adrCoverageRepository == null) {
+            return AdrCandidateDiscovery.omitted(AdrOmission.COVERAGE_ABSENT);
         }
         var scope = request.revisionScope();
         var coverage = adrCoverageRepository.findByProjectIdAndSourceRepositoryId(
                 scope.projectId(), scope.sourceId()).orElse(null);
         String model = embeddingClientProperties.defaultModel();
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
+        if (coverage == null) {
+            return AdrCandidateDiscovery.omitted(AdrOmission.COVERAGE_ABSENT);
+        }
+        if (!"COMPLETE".equals(coverage.getStatus())) {
+            return AdrCandidateDiscovery.omitted(AdrOmission.COVERAGE_NOT_COMPLETE);
+        }
+        if (coverage.getTargetRevision() == null
+                || !scope.resolvedRevision().equalsIgnoreCase(coverage.getTargetRevision())) {
+            return new AdrCandidateDiscovery(List.of(), AdrOmission.COVERAGE_REVISION_MISMATCH,
+                    scope.resolvedRevision(), coverage.getTargetRevision());
+        }
         if (vectorSpaceId == null
-                || coverage == null
-                || !"COMPLETE".equals(coverage.getStatus())
-                || !scope.resolvedRevision().equalsIgnoreCase(coverage.getTargetRevision())
                 || !model.equals(coverage.getEmbeddingModel())
                 || !vectorSpaceId.equals(coverage.getVectorSpaceId())
                 || !AdrMarkdownChunker.VERSION.equals(coverage.getChunkerVersion())) {
-            return List.of();
+            return AdrCandidateDiscovery.omitted(AdrOmission.VECTOR_SPACE_MISMATCH);
         }
 
         if (guardBlocks(request.question(), scope.projectId())) {
-            return List.of();
+            return AdrCandidateDiscovery.omitted(AdrOmission.CONTENT_GUARD_BLOCKED);
         }
 
         final float[] vector;
@@ -205,13 +229,13 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
                     || !vectorSpaceResolver.compatible(response.get())) {
                 log.warn("[{}] ADR query embedding unavailable or incompatible for project {}",
                         collectorId(), scope.projectId());
-                return List.of();
+                return AdrCandidateDiscovery.omitted(AdrOmission.QUERY_EMBEDDING_UNAVAILABLE);
             }
             vector = response.get().embeddings().getFirst();
         } catch (Exception failure) {
             log.warn("[{}] ADR query embedding failed for project {}: {}",
                     collectorId(), scope.projectId(), failure.getMessage());
-            return List.of();
+            return AdrCandidateDiscovery.omitted(AdrOmission.QUERY_EMBEDDING_UNAVAILABLE);
         }
 
         try {
@@ -220,14 +244,14 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
                             coverage.getGenerationId(), model, vectorSpaceId, AdrMarkdownChunker.VERSION,
                             toVectorLiteral(vector), RetrievalDocumentRepository.adrChunkPrefetch(maxResults),
                             maxResults, maxDistance));
-            return hits.stream()
+            return AdrCandidateDiscovery.found(hits.stream()
                     .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
                     .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance()))
-                    .toList();
+                    .toList());
         } catch (Exception failure) {
             log.warn("[{}] ADR vector query failed for project {}: {}",
                     collectorId(), scope.projectId(), failure.getMessage());
-            return List.of();
+            return AdrCandidateDiscovery.omitted(AdrOmission.VECTOR_QUERY_FAILED);
         }
     }
 
@@ -293,4 +317,38 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     }
 
     public record AdrCandidate(UUID sourceId, String path, double distance) {}
+
+    /** Story 0271 D1: why the ADR semantic channel produced no candidates. */
+    public enum AdrOmission {
+        /** The channel is switched off; a configured state, never surfaced as a warning (P2). */
+        DISABLED,
+        QUESTION_ABSENT,
+        REVISION_SCOPE_ABSENT,
+        COVERAGE_ABSENT,
+        COVERAGE_NOT_COMPLETE,
+        COVERAGE_REVISION_MISMATCH,
+        VECTOR_SPACE_MISMATCH,
+        CONTENT_GUARD_BLOCKED,
+        QUERY_EMBEDDING_UNAVAILABLE,
+        VECTOR_QUERY_FAILED
+    }
+
+    /**
+     * Candidates, or the omission reason. For {@code COVERAGE_REVISION_MISMATCH} the scope and
+     * coverage revisions are carried so an agent can pin the indexed revision.
+     */
+    public record AdrCandidateDiscovery(
+            List<AdrCandidate> candidates, AdrOmission omission, String scopeRevision, String coverageRevision) {
+        public AdrCandidateDiscovery {
+            candidates = List.copyOf(candidates);
+        }
+
+        static AdrCandidateDiscovery found(List<AdrCandidate> candidates) {
+            return new AdrCandidateDiscovery(candidates, null, null, null);
+        }
+
+        static AdrCandidateDiscovery omitted(AdrOmission omission) {
+            return new AdrCandidateDiscovery(List.of(), omission, null, null);
+        }
+    }
 }

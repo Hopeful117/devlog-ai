@@ -48,6 +48,19 @@ public interface DevlogProjectContextClient {
             @RequestHeader("X-DevLog-Delegation") String delegation
     );
 
+    /** Story 0271 D4: question-driven and/or revision-pinned engineering context. */
+    @GetExchange("/projects/{projectSlug}/engineering-context")
+    EngineeringContext getEngineeringContextAuthenticatedWithQuestion(
+            @PathVariable String projectSlug,
+            @RequestParam("intent") String intent,
+            @RequestParam(value = "files", required = false) List<String> files,
+            @RequestParam(value = "storyId", required = false) UUID storyId,
+            @RequestParam(value = "question", required = false) String question,
+            @RequestParam(value = "revision", required = false) String revision,
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader("X-DevLog-Delegation") String delegation
+    );
+
     @PostExchange("/projects/{projectSlug}/stories/{storyId}/analyze-context")
     AnalyzeContextResponse analyzeStoryContext(
             @PathVariable String projectSlug,
