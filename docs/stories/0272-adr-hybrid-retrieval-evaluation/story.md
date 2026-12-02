@@ -3,12 +3,15 @@
 ## Status and workflow record
 
 **DESIGN VALIDATED — 2026-12-02 by the human project owner**, with the
-recommended options P1–P5 (D1–D5 as written). **Phase A ACCEPTED —
-2026-12-02 by the human project owner** (gold set validated and frozen,
-capture v2, harness). The live run (Phase B) still needs its own
-authorization.
+recommended options P1–P5 (D1–D5 as written). Phase A accepted on
+2026-12-02 (gold set validated and frozen, capture v2, harness); Phase B run
+on 2026-12-02 under the owner's authorization. **Story ACCEPTED — 2026-12-02
+by the human project owner**, with the pre-registered verdict
+`LEXICAL_SUFFICIENT` recorded and the composition bottleneck (lexical
+discovery ranking the whole corpus, 1–2 ADR bodies admitted) documented as the
+finding. AC1–AC6 met.
 
-Registered in DevLog as `REGISTERED`, UUID
+Registered in DevLog (`COMPLETED`, base `4495af4f`, target `8d222f4c`), UUID
 `d2954fab-1335-4321-95dd-5537d4c425e9`. Prepared from `origin/main` at `4495af4f` (Stories 0270 and 0271 accepted and
 merged). Last item of the
 [Semantic Retrieval Provider Integration](../../epics/semantic-retrieval-provider-integration/epic.md)
@@ -254,3 +257,33 @@ Full suites (run one at a time):
 
 AC1 met (gold set validated and frozen). Open gate: the **separate
 authorization of Phase B** (live run and report, AC4–AC5).
+
+## Phase B run log (2026-12-02, agent-driven, owner-authorized)
+
+- **Deployment.** Backend built at `8d222f4c` (PR #269 merge). Verified
+  `pg_dump` (60/60 tables, 0 errors). Environment diff limited to the backend
+  image, `RETRIEVAL_CAPTURE_ENABLED=true` and
+  `RETRIEVAL_CAPTURE_OUTPUT_DIR=/captures`, with a host bind mount in the
+  local overlay only. AI Engine, Postgres, frontend and Keycloak untouched.
+- **Coverage.** The merge triggered re-index generation `2e7378f3…` at
+  `8d222f4c`: `COMPLETE`, 85/85 ADRs, 244/244 chunks, **0 provider calls**.
+- **Run (05:42–05:47Z).** 24 gold questions through
+  `get_engineering_context(question, revision=8d222f4c)`, sequentially:
+  24 v2 captures, **24 query embeddings, all HTTP 200**, quota `AVAILABLE`
+  before and after, no suspension.
+- **Clean-up.** Capture turned off (`RETRIEVAL_CAPTURE_ENABLED=false`, mount
+  removed), backend redeployed, started with no error.
+- **Artifacts.** Reduced captures (paths, ranks, distances; no document text)
+  in `ai-engine/evaluations/captures/story-0272-run1/`; result
+  `ai-engine/evaluations/results/story-0272-adr-retrieval-run1.json`; report
+  `docs/evaluation/story-0272-adr-hybrid-retrieval-report.md`. The harness
+  re-run on the reduced captures gives an identical summary.
+
+**Outcome.** Pre-registered verdict **`LEXICAL_SUFFICIENT`** (paraphrase recall
+gain −8.3 points). The data show why the rule's premise failed: the semantic
+channel alone reaches recall@5 0.94 and first-result accuracy 11/12 on
+paraphrases (lexical 0.38 and 1/12), but the hybrid composition loses it —
+lexical discovery ranks all 85 ADRs, compressing RRF, and only 1–2 ADR bodies
+fit the document budget. The measured bottleneck is composition, not
+retrieval quality (see the report). AC4 and AC5 met; the interpretation and
+any follow-up are for the owner to decide.
