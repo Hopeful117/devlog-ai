@@ -129,4 +129,44 @@ class EmbeddingQuotaScopeControllerWebMvcTest extends ControllerWebMvcTestSuppor
                 new UsernamePasswordAuthenticationToken(
                         "test-user", "n/a", List.of(new SimpleGrantedAuthority(authority))));
     }
+
+    // --- Story 0270 A5-D2: opt-in agent resume ---
+
+    private MockMvc agentMvc(boolean enabled) {
+        var authorization = new com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService(
+                mock(com.hopeful117.devlogai.project.repository.ProjectRepository.class),
+                mock(com.hopeful117.devlogai.authorization.ProjectMembershipRepository.class), "agent-1", "devlog-ai");
+        return mockMvc(new EmbeddingQuotaScopeController(principalResolver, quotaService, authorization, enabled));
+    }
+
+    private org.springframework.test.web.servlet.ResultActions resumeAs(MockMvc target) throws Exception {
+        return target.perform(post(STATUS_PATH + "/resume")
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .content("{\"reason\":\"OPERATOR_REVIEWED\"}"));
+    }
+
+    @Test
+    void configuredAgentMayResumeOnlyWhenOptedIn() throws Exception {
+        when(principalResolver.resolve(any(HttpServletRequest.class))).thenReturn(Optional.of(AGENT));
+        when(quotaService.authorizeManualResume(AGENT, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED, true))
+                .thenReturn(null);
+
+        resumeAs(agentMvc(true)).andExpect(status().isAccepted());
+        verify(quotaService).authorizeManualResume(AGENT, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED, true);
+
+        resumeAs(agentMvc(false)).andExpect(status().isForbidden());
+        verify(quotaService, never()).authorizeManualResume(AGENT, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED);
+    }
+
+    @Test
+    void unknownOrDelegatedAgentCannotResumeEvenWhenOptedIn() throws Exception {
+        var unknown = new AuthenticatedPrincipal("rogue", PrincipalKind.AI_AGENT, "test-issuer");
+        var delegated = new AuthenticatedPrincipal("agent-1", PrincipalKind.AI_AGENT, "test-issuer",
+                "actor", "grant", "project", "scope");
+        for (AuthenticatedPrincipal principal : java.util.List.of(unknown, delegated)) {
+            when(principalResolver.resolve(any(HttpServletRequest.class))).thenReturn(Optional.of(principal));
+            resumeAs(agentMvc(true)).andExpect(status().isForbidden());
+        }
+        verify(quotaService, never()).authorizeManualResume(any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
+    }
 }

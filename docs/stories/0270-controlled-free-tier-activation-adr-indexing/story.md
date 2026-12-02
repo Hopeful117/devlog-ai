@@ -52,6 +52,8 @@ Supporting artifacts:
   (accepted 2026-12-01; jar hot reload, client refresh, rollback, deploy command)
 - [Phase A3b — Agent Authorization for ADR Activation](phase-a3b-agent-authorization.md)
   (accepted 2026-12-02; the configured MCP agent may read and trigger; quota resume stays human, gap G5-b)
+- [Phase A5 — Agent-Drivable Quota Recovery](phase-a5-quota-recovery.md)
+  (accepted 2026-12-02; Google RetryInfo parsing, opt-in agent quota resume; closes G5-b when enabled)
 - [Phase B Execution Plan](phase-b-execution-plan.md) (prepared 2026-12-01 from
   a read-only inspection of the operational stack; not executed)
 
