@@ -14,6 +14,9 @@ import java.util.List;
  *                   ({@code ADMITTED}, {@code ADMITTED_TRUNCATED}, {@code BUDGET_EXHAUSTED},
  *                   {@code SKIPPED:<reason>}, {@code UNAVAILABLE})
  * @param semanticFloorApplied Story 0273 D3: the confident top semantic ADR replaced the lowest-ranked one
+ * @param lexicalEligible Story 0275 D3: lexical ADR paths kept as candidates (all of {@code lexical}
+ *                        when the coverage cut-off did not apply)
+ * @param lexicalCutoffApplied Story 0275 D2: the term-coverage cut-off was applied to lexical hits
  */
 public record AdrDiscoveryTrace(
         List<String> lexical,
@@ -21,9 +24,12 @@ public record AdrDiscoveryTrace(
         List<String> fused,
         List<String> admitted,
         java.util.Map<String, String> admissions,
-        boolean semanticFloorApplied
+        boolean semanticFloorApplied,
+        List<String> lexicalEligible,
+        boolean lexicalCutoffApplied
 ) {
     public AdrDiscoveryTrace {
+        lexicalEligible = lexicalEligible == null ? List.copyOf(lexical) : List.copyOf(lexicalEligible);
         lexical = List.copyOf(lexical);
         semantic = List.copyOf(semantic);
         fused = List.copyOf(fused);
@@ -34,7 +40,13 @@ public record AdrDiscoveryTrace(
 
     public AdrDiscoveryTrace(List<String> lexical, List<SemanticHit> semantic, List<String> fused,
                              List<String> admitted) {
-        this(lexical, semantic, fused, admitted, java.util.Map.of(), false);
+        this(lexical, semantic, fused, admitted, java.util.Map.of(), false, null, false);
+    }
+
+    public AdrDiscoveryTrace(List<String> lexical, List<SemanticHit> semantic, List<String> fused,
+                             List<String> admitted, java.util.Map<String, String> admissions,
+                             boolean semanticFloorApplied) {
+        this(lexical, semantic, fused, admitted, admissions, semanticFloorApplied, null, false);
     }
 
     public record SemanticHit(String path, double distance) {}

@@ -551,6 +551,94 @@ class DocumentBodyCollectorTest {
         assertEquals(12000, totalContentCharacters(result));
     }
 
+    @Test
+    void lexicalHitsBelowTheTermCoverageAreDroppedWhenTheSemanticChannelRan() {  // Story 0275 D1, AC1
+        var collected = runCoverageScenario(semanticFound(adrPath(5)), 0.5);
+
+        assertEquals(List.of(adrPath(1), adrPath(2), adrPath(3)), collected.adrDiscovery().lexical());
+        assertEquals(List.of(adrPath(1), adrPath(3)), collected.adrDiscovery().lexicalEligible());
+        assertTrue(collected.adrDiscovery().lexicalCutoffApplied());
+        assertFalse(paths(collected.evidence()).contains(adrPath(2)));
+        assertTrue(paths(collected.evidence()).containsAll(List.of(adrPath(1), adrPath(3), adrPath(5))));
+    }
+
+    @Test
+    void everyLexicalHitStaysWhenTheSemanticChannelWasOmitted() {  // Story 0275 D2, AC1
+        var collected = runCoverageScenario(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(
+                List.of(), SemanticRetrievalContextCollector.AdrOmission.COVERAGE_REVISION_MISMATCH, null, null), 0.5);
+
+        assertFalse(collected.adrDiscovery().lexicalCutoffApplied());
+        assertEquals(collected.adrDiscovery().lexical(), collected.adrDiscovery().lexicalEligible());
+        assertTrue(paths(collected.evidence()).contains(adrPath(2)));
+    }
+
+    @Test
+    void zeroCoverageRestoresEveryLexicalCandidate() {  // Story 0275 D1, AC2
+        var collected = runCoverageScenario(semanticFound(adrPath(5)), 0.0);
+
+        assertFalse(collected.adrDiscovery().lexicalCutoffApplied());
+        assertTrue(paths(collected.evidence()).contains(adrPath(2)));
+    }
+
+    @Test
+    void storyRelationAdrIsNeverRemovedByTheCutoff() {  // Story 0275 D2, AC3
+        EngineeringStorySnapshot scoped = createStory();
+        RepositoryRevisionScope scope = createScope(scoped.id());
+        prepareWorkspace(null);
+        stubDocuments(Map.of(STORY_PATH, "S".repeat(100), adrPath(1), acceptedAdr(1), adrPath(2), acceptedAdr(2)),
+                Set.of(), references(Set.of("2"), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(scope), eq(workspace), eq("Which ADR answers this?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900, 4),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(2), "002", 800, 1)), true, null, true, 2, 4));
+        collector = coverageCollector(semanticFound(adrPath(1)), 0.5);
+
+        var collected = collector.collectWithDiagnostics(
+                questionRequest(List.of(scoped), scope, "Which ADR answers this?"));
+
+        assertEquals(List.of(adrPath(1)), collected.adrDiscovery().lexicalEligible());
+        RepositoryEvidence related = collected.evidence().stream()
+                .filter(evidence -> evidence.provenance().originatingFile().equals(adrPath(2)))
+                .findFirst().orElseThrow();
+        assertEquals("STORY_RELATION", related.extractionMetadata().get("discoveryChannels"));
+    }
+
+    private RepositoryContextCollector.CollectionResult runCoverageScenario(
+            SemanticRetrievalContextCollector.AdrCandidateDiscovery semantic, double coverage) {
+        prepareWorkspace(null);
+        Map<String, String> documents = new java.util.HashMap<>();
+        for (int number = 1; number <= 5; number++) documents.put(adrPath(number), acceptedAdr(number));
+        stubDocuments(documents, Set.of(), references(Set.of(), Set.of(), false));
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq("Which ADR answers this?")))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900, 3),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(2), "002", 800, 1),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(3), "003", 700, 2)), true, null, true, 5, 4));
+        collector = coverageCollector(semantic, coverage);
+        return collector.collectWithDiagnostics(questionRequest("Which ADR answers this?"));
+    }
+
+    private DocumentBodyCollector coverageCollector(
+            SemanticRetrievalContextCollector.AdrCandidateDiscovery semantic, double coverage) {
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semantic);
+        DocumentBodyCollector built = new DocumentBodyCollector(
+                contentReader, sourceRepository, workspaceManager, storyRepository,
+                referenceExtractor, new AdrStatusParser(), budgetPolicy,
+                priorityComparator, new EvidenceFactory(), adrDiscoveryIndex,
+                semanticCollector, new RetrievalFusionService(1.0, 1.0));
+        built.lexicalMinTermCoverage = coverage;
+        return built;
+    }
+
+    private SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticFound(String path) {
+        return new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(
+                new SemanticRetrievalContextCollector.AdrCandidate(
+                        AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, path), path, 0.2)),
+                null, null, null);
+    }
+
     private ContextRequest questionRequest(
             List<EngineeringStorySnapshot> stories, RepositoryRevisionScope scope, String question) {
         return new ContextRequest(

@@ -77,6 +77,13 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     /** Story 0273 D3: cosine distance at or below which the top semantic ADR is guaranteed (0 = off). */
     @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.fusion.semantic-floor-distance:0.30}")
     double semanticFloorDistance = 0.30;
+
+    /**
+     * Story 0275 D1: minimum share of the question's distinct terms a lexical ADR hit must contain to
+     * stay a candidate, applied only when the semantic channel ran (D2). 0 = off (Story 0260 behaviour).
+     */
+    @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-lexical.min-term-coverage:0.5}")
+    double lexicalMinTermCoverage = 0.5;
     private static final int DISCOVERY_MAX_CHARACTERS = Integer.MAX_VALUE;
 
     private final SecureRepositoryContentReader contentReader;
@@ -192,6 +199,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         // Story 0272 D2: text-free discovery trace (paths and distances only).
         List<String> lexicalAdrPaths = new ArrayList<>();
         List<AdrDiscoveryTrace.SemanticHit> semanticAdrHits = new ArrayList<>();
+        List<String> lexicalEligiblePaths = new ArrayList<>();  // Story 0275 D3
+        boolean lexicalCutoffApplied = false;
 
         // Build main story document candidate and extract references
         String storyPath = currentStory == null ? null : currentStory.storyPath();
@@ -332,6 +341,12 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
 
         if (questionDriven) {
+            // Story 0275 D2: the semantic outcome is needed before lexical hits are filtered.
+            SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticDiscovery =
+                    semanticRetrievalCollector == null
+                            ? null
+                            : semanticRetrievalCollector.discoverAdrCandidatesWithDiagnostics(request);
+            boolean semanticRan = semanticDiscovery != null && semanticDiscovery.omission() == null;
             AdrDocumentDiscoveryIndex.SearchResult discovery =
                     adrDiscoveryIndex.search(scope, resolved.workspace, request.question());
             if (!discovery.complete()) {
@@ -340,13 +355,18 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         discovery.omissionReason());
                 warnings.add(WARNING_ADR_LEXICAL_OMITTED + ":" + warningCode(discovery.omissionReason()));
             } else {
+                lexicalCutoffApplied = semanticRan && lexicalMinTermCoverage > 0 && discovery.questionTerms() > 0;
                 for (AdrDocumentDiscoveryIndex.Hit hit : discovery.hits()) {
                     String normalizedPath = normalizePath(hit.path());
                     DocumentReference docRef =
                             new DocumentReference(scope.sourceId(), normalizedPath, scope.resolvedRevision());
                     String evidenceRef = docRef.toEvidenceReference();
-                    lexicalRankedAdrReferences.add(evidenceRef);
                     lexicalAdrPaths.add(normalizedPath);
+                    if (lexicalCutoffApplied && !coversEnough(hit, discovery.questionTerms())) {
+                        continue;  // Story 0275 D1; a Story-relation candidate for this ADR is kept as is
+                    }
+                    lexicalRankedAdrReferences.add(evidenceRef);
+                    lexicalEligiblePaths.add(normalizedPath);
                     int existing = indexOfReference(docCandidates, evidenceRef);
                     if (existing >= 0) {
                         docCandidates.set(existing,
@@ -371,10 +391,6 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 }
             }
 
-            SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticDiscovery =
-                    semanticRetrievalCollector == null
-                            ? null
-                            : semanticRetrievalCollector.discoverAdrCandidatesWithDiagnostics(request);
             String semanticWarning = semanticOmissionWarning(semanticDiscovery);
             if (semanticWarning != null) {
                 warnings.add(semanticWarning);
@@ -468,7 +484,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             .map(evidence -> evidence.provenance() == null
                                     ? evidence.reference() : evidence.provenance().originatingFile())
                             .toList(),
-                    adrOnly(admissionReasons, docCandidates), semanticFloorApplied));
+                    adrOnly(admissionReasons, docCandidates), semanticFloorApplied,
+                    lexicalEligiblePaths, lexicalCutoffApplied));
         }
         return List.copyOf(selected);
     }
@@ -655,6 +672,12 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 .filter(story -> scope.storyId().equals(story.id()))
                 .findFirst()
                 .orElse(null);
+    }
+
+    /** Story 0275 D1: an unreported matched-term count never excludes a hit. */
+    private boolean coversEnough(AdrDocumentDiscoveryIndex.Hit hit, int questionTerms) {
+        if (hit.matchedTerms() < 0) return true;
+        return hit.matchedTerms() >= lexicalMinTermCoverage * questionTerms;
     }
 
     private static Map<String, String> adrOnly(Map<String, String> reasons, List<DocumentCandidate> candidates) {

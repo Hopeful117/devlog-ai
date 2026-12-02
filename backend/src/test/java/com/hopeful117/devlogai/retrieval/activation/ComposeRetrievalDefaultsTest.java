@@ -36,6 +36,7 @@ class ComposeRetrievalDefaultsTest {
                 .containsEntry("RETRIEVAL_EMBEDDING_QUOTA_AGENT_RESUME_ENABLED", "false")
                 .containsEntry("RETRIEVAL_FUSION_LEXICAL_DEPTH", "3")
                 .containsEntry("RETRIEVAL_FUSION_SEMANTIC_FLOOR_DISTANCE", "0.30")
+                .containsEntry("RETRIEVAL_ADR_LEXICAL_MIN_TERM_COVERAGE", "0.5")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROVIDER", "")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL", "")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROFILE", "")

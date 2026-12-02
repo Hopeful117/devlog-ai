@@ -95,3 +95,26 @@ def test_story_0273_heldout_set_is_paraphrase_only_and_lint_clean() -> None:
             assert (ROOT / path).is_file(), path
             overlap = words & title_words(path)
             assert not overlap, f"{question['id']} reuses {sorted(overlap)} from {path}"
+
+
+HELDOUT_V2 = ROOT / "ai-engine/evaluations/scenarios/story-0275-adr-retrieval-heldout-v2/manifest.json"
+
+
+def test_story_0275_heldout_v2_is_new_lint_clean_and_mixed() -> None:
+    questions = json.loads(HELDOUT_V2.read_text(encoding="utf-8"))["questions"]
+    counts = {cls: sum(1 for q in questions if q["class"] == cls) for cls in ("PARAPHRASE", "NEGATIVE")}
+    assert counts == {"PARAPHRASE": 8, "NEGATIVE": 4} and len(questions) == 12
+    assert len({q["id"] for q in questions}) == 12
+    earlier = {q["question"] for q in load()["questions"]}
+    earlier |= {q["question"] for q in json.loads(HELDOUT.read_text(encoding="utf-8"))["questions"]}
+    for question in questions:
+        assert question["question"] not in earlier, question["id"]
+        assert not any(pattern.search(question["question"]) for pattern in GUARD), question["id"]
+        if question["class"] == "NEGATIVE":
+            assert question["expectedAdrPaths"] == [], question["id"]
+            continue
+        words = set(TOKEN.findall(question["question"].lower()))
+        for path in question["expectedAdrPaths"]:
+            assert (ROOT / path).is_file(), path
+            overlap = words & title_words(path)
+            assert not overlap, f"{question['id']} reuses {sorted(overlap)} from {path}"

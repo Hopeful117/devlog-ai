@@ -163,3 +163,31 @@ def test_paraphrase_only_set_reports_metrics_without_a_verdict(tmp_path: Path) -
 def test_the_heldout_set_loads() -> None:
     questions, cap = ev.load_gold(ev.GOLD_PATH.parents[1] / "story-0273-adr-retrieval-heldout-v1/manifest.json")
     assert cap == 5 and len(questions) == 8
+
+
+def test_story_0275_unfiltered_hybrid_rebuilds_the_order_without_the_cutoff(tmp_path: Path) -> None:
+    caps = tmp_path / "caps"
+    # Production kept only A (eligible); every lexical match would have let D and E in first.
+    capture(caps, "para one", [D, E, A], [(A, 0.2)], [A])
+    raw_file = caps / "para-one.json"
+    raw = json.loads(raw_file.read_text())
+    raw["adrDiscovery"]["lexicalEligible"] = [A]
+    raw["adrDiscovery"]["lexicalCutoffApplied"] = True
+    raw_file.write_text(json.dumps(raw))
+    capture(caps, "para two", [B], [(B, 0.2)], [B])
+    capture(caps, "key one", [C], [], [C])
+    capture(caps, "neg one", [D], [], [])
+    result = run(tmp_path)
+    p1 = next(row for row in result["questions"] if row["id"] == "P1")
+    assert p1["lexicalCutoffApplied"] is True
+    assert (p1["lexicalCount"], p1["lexicalEligibleCount"]) == (3, 1)
+    assert p1["rankings"]["HYBRID"] == [A]
+    assert p1["rankings"]["HYBRID_UNFILTERED"] == [A, D]   # fused A first, then lexical rank; cap 2
+    n1 = next(row for row in result["questions"] if row["id"] == "N1")
+    assert n1["scores"]["HYBRID"]["falsePositive"] == 0.0
+    assert n1["scores"]["HYBRID_UNFILTERED"]["falsePositive"] == 1.0
+
+
+def test_story_0275_heldout_v2_loads() -> None:
+    questions, cap = ev.load_gold(ev.GOLD_PATH.parents[1] / "story-0275-adr-retrieval-heldout-v2/manifest.json")
+    assert cap == 5 and len(questions) == 12
