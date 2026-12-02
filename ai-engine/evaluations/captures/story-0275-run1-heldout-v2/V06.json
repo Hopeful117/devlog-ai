@@ -1,0 +1,154 @@
+{
+ "adrDiscovery": {
+  "admissions": {
+   "docs/decisions/ADR-074.md": "ADMITTED_TRUNCATED",
+   "docs/decisions/ADR-075.md": "ADMITTED_TRUNCATED",
+   "docs/decisions/ADR-080.md": "ADMITTED_TRUNCATED",
+   "docs/decisions/ADR-084.md": "ADMITTED_TRUNCATED",
+   "docs/decisions/ADR-085.md": "ADMITTED_TRUNCATED"
+  },
+  "admitted": [
+   "docs/decisions/ADR-074.md",
+   "docs/decisions/ADR-085.md",
+   "docs/decisions/ADR-080.md",
+   "docs/decisions/ADR-075.md",
+   "docs/decisions/ADR-084.md"
+  ],
+  "fused": [
+   "docs/decisions/ADR-074.md",
+   "docs/decisions/ADR-085.md",
+   "docs/decisions/ADR-080.md",
+   "docs/decisions/ADR-075.md",
+   "docs/decisions/ADR-084.md",
+   "docs/decisions/ADR-030.md",
+   "docs/decisions/ADR-011.md",
+   "docs/decisions/ADR-022.md",
+   "docs/decisions/ADR-063.md",
+   "docs/decisions/ADR-038.md"
+  ],
+  "lexical": [
+   "docs/decisions/ADR-074.md",
+   "docs/decisions/ADR-075.md",
+   "docs/decisions/ADR-007.md",
+   "docs/decisions/ADR-036.md",
+   "docs/decisions/ADR-084.md",
+   "docs/decisions/ADR-085.md",
+   "docs/decisions/ADR-078.md",
+   "docs/decisions/ADR-066.md",
+   "docs/decisions/ADR-060.md",
+   "docs/decisions/ADR-080.md",
+   "docs/decisions/ADR-077.md",
+   "docs/decisions/ADR-039.md",
+   "docs/decisions/ADR-040.md",
+   "docs/decisions/ADR-024.md",
+   "docs/decisions/ADR-064.md",
+   "docs/decisions/ADR-081.md",
+   "docs/decisions/ADR-076.md",
+   "docs/decisions/ADR-030.md",
+   "docs/decisions/ADR-063.md",
+   "docs/decisions/ADR-004.md",
+   "docs/decisions/ADR-082.md",
+   "docs/decisions/ADR-045.md",
+   "docs/decisions/ADR-067.md",
+   "docs/decisions/ADR-021.md",
+   "docs/decisions/ADR-027.md",
+   "docs/decisions/ADR-022.md",
+   "docs/decisions/ADR-041.md",
+   "docs/decisions/ADR-008.md",
+   "docs/decisions/ADR-072.md",
+   "docs/decisions/ADR-035.md",
+   "docs/decisions/ADR-073.md",
+   "docs/decisions/ADR-049.md",
+   "docs/decisions/ADR-028.md",
+   "docs/decisions/ADR-079.md",
+   "docs/decisions/ADR-069.md",
+   "docs/decisions/ADR-016.md",
+   "docs/decisions/ADR-034.md",
+   "docs/decisions/ADR-052.md",
+   "docs/decisions/ADR-038.md",
+   "docs/decisions/ADR-037.md",
+   "docs/decisions/ADR-058.md",
+   "docs/decisions/ADR-048.md",
+   "docs/decisions/ADR-065.md",
+   "docs/decisions/ADR-061.md",
+   "docs/decisions/ADR-033.md",
+   "docs/decisions/ADR-059.md",
+   "docs/decisions/ADR-062.md",
+   "docs/decisions/ADR-031.md",
+   "docs/decisions/ADR-056.md",
+   "docs/decisions/ADR-005.md",
+   "docs/decisions/ADR-044.md",
+   "docs/decisions/ADR-042.md",
+   "docs/decisions/ADR-054.md",
+   "docs/decisions/ADR-043.md",
+   "docs/decisions/ADR-057.md",
+   "docs/decisions/ADR-070.md",
+   "docs/decisions/ADR-029.md",
+   "docs/decisions/ADR-006.md",
+   "docs/decisions/ADR-010.md",
+   "docs/decisions/ADR-013.md",
+   "docs/decisions/ADR-053.md",
+   "docs/decisions/ADR-025.md",
+   "docs/decisions/ADR-014.md",
+   "docs/decisions/ADR-068.md"
+  ],
+  "lexicalCutoffApplied": true,
+  "lexicalEligible": [
+   "docs/decisions/ADR-074.md",
+   "docs/decisions/ADR-085.md",
+   "docs/decisions/ADR-080.md"
+  ],
+  "semantic": [
+   {
+    "distance": 0.3068633929477115,
+    "path": "docs/decisions/ADR-074.md"
+   },
+   {
+    "distance": 0.31676125081930306,
+    "path": "docs/decisions/ADR-075.md"
+   },
+   {
+    "distance": 0.3499707445388911,
+    "path": "docs/decisions/ADR-085.md"
+   },
+   {
+    "distance": 0.3568280252590197,
+    "path": "docs/decisions/ADR-084.md"
+   },
+   {
+    "distance": 0.3602366686219902,
+    "path": "docs/decisions/ADR-030.md"
+   },
+   {
+    "distance": 0.36491387800147435,
+    "path": "docs/decisions/ADR-011.md"
+   },
+   {
+    "distance": 0.36761370431634,
+    "path": "docs/decisions/ADR-022.md"
+   },
+   {
+    "distance": 0.3677309220878192,
+    "path": "docs/decisions/ADR-063.md"
+   },
+   {
+    "distance": 0.36810809062940286,
+    "path": "docs/decisions/ADR-080.md"
+   },
+   {
+    "distance": 0.3689856781044053,
+    "path": "docs/decisions/ADR-038.md"
+   }
+  ],
+  "semanticFloorApplied": false
+ },
+ "adrWarnings": [],
+ "capturedAt": "2026-12-02T21:52:58.609807961Z",
+ "condition": "HYBRID_EXPERIMENT",
+ "goldId": "V06",
+ "latencyMs": 3,
+ "projectSlug": "devlog-ai",
+ "protocolVersion": "story-0272-adr-capture/v2",
+ "question": "Who maintains the curated list of supported vendors and their recommended engines, and can runtime discovery overwrite a user's configuration?",
+ "revision": "f5d4382faa593b0a740988f9f468cd576b467e31"
+}

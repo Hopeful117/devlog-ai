@@ -6,7 +6,12 @@
 written, default threshold 0.5, Story 0260 rule superseded for
 question-driven requests with a live semantic channel; Q2 recommended answer).
 Held-out v2 owner-validated on 2026-12-02. **Phase A accepted — 2026-12-02
-by the human project owner.** Phase B requires a separate authorization.
+by the human project owner.** Phase B run on 2026-12-02 under the owner's
+authorization. **Story ACCEPTED — 2026-12-02 by the human project owner**:
+D4 met (frozen paraphrase hybrid recall@5 0.861 → 0.931, keyword 1.0,
+negative false positives 1.0 → 0.5; held-out v2 recall 1.0 with and without
+the cut-off, negative false positives 1.0 → 0.5), with the held-out v2 MRR
+cost (0.792 → 0.688) recorded.
 Registered in DevLog, UUID `080728bd-2998-4aa4-9893-63bc31b4dbdb`, base
 `5a837749`. Prepared on `claude/story-0275-adr-lexical-cutoff`, stacked on the
 Story 0274 branch (`5a837749`, accepted, not merged: GitHub Actions outage).
@@ -168,6 +173,31 @@ without tuning in the same run.
   `storyRelationAdrIsNeverRemovedByTheCutoff`. Compose defaults. Harness:
   `test_story_0275_unfiltered_hybrid_rebuilds_the_order_without_the_cutoff`,
   `test_story_0275_heldout_v2_loads`.
+
+## Phase B run log (2026-12-02, agent-driven, owner-authorized)
+
+- **Deployment.** Backend built from the Phase A branch commit `a0d9e3e8`
+  (`devlog-ai-backend:story0275-a0d9e3e8`; GitHub Actions outage). Verified
+  `pg_dump` (60/60 tables, 0 errors). Environment diff limited to the image,
+  `RETRIEVAL_ADR_LEXICAL_MIN_TERM_COVERAGE=0.5` and capture on (local overlay
+  only). AI Engine, Postgres, frontend and Keycloak untouched.
+- **Run.** Frozen 24 and H01–H06 pinned to `c51279f3` (coverage `COMPLETE`
+  there). The owner merged PR #272 meanwhile; the sync re-indexed at
+  `f5d4382f` (0 provider calls, ADR files identical). H07 then ran without
+  the semantic channel and was excluded; H08 was not run. Held-out v2 (12)
+  pinned to `f5d4382f`. **42 query embeddings, all HTTP 200**; quota
+  `AVAILABLE` throughout.
+- **Clean-up.** Capture off, mount removed, backend redeployed without error
+  (still the `a0d9e3e8` build until the merge).
+- **Artifacts.** `ai-engine/evaluations/captures/story-0275-run1-{frozen,heldout,heldout-v2}/`,
+  `ai-engine/evaluations/results/story-0275-adr-retrieval-run1-{frozen,heldout-v2,heldout-partial}.json`,
+  report `docs/evaluation/story-0275-adr-lexical-cutoff-report.md`.
+
+**Outcome. D4 met**: frozen paraphrase hybrid recall@5 0.861 → **0.931**,
+keyword 1.0, negative false positives 1.0 → **0.5**; held-out v2 paraphrase
+recall 1.0 with and without the cut-off, negative false positives 1.0 →
+**0.5**. Observed cost: held-out v2 MRR 0.792 → 0.688 (expected ADR one or two
+ranks lower in three questions).
 
 ## Open questions for the owner
 

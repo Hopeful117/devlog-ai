@@ -1,0 +1,177 @@
+{
+ "adrDiscovery": {
+  "admissions": {
+   "docs/decisions/ADR-028.md": "ADMITTED",
+   "docs/decisions/ADR-031.md": "ADMITTED_TRUNCATED",
+   "docs/decisions/ADR-032.md": "ADMITTED",
+   "docs/decisions/ADR-058.md": "ADMITTED_TRUNCATED",
+   "docs/decisions/ADR-079.md": "ADMITTED_TRUNCATED"
+  },
+  "admitted": [
+   "docs/decisions/ADR-031.md",
+   "docs/decisions/ADR-032.md",
+   "docs/decisions/ADR-079.md",
+   "docs/decisions/ADR-058.md",
+   "docs/decisions/ADR-028.md"
+  ],
+  "fused": [
+   "docs/decisions/ADR-031.md",
+   "docs/decisions/ADR-032.md",
+   "docs/decisions/ADR-079.md",
+   "docs/decisions/ADR-058.md",
+   "docs/decisions/ADR-028.md",
+   "docs/decisions/ADR-030.md",
+   "docs/decisions/ADR-060.md",
+   "docs/decisions/ADR-063.md",
+   "docs/decisions/ADR-066.md",
+   "docs/decisions/ADR-068.md",
+   "docs/decisions/ADR-033.md",
+   "docs/decisions/ADR-061.md",
+   "docs/decisions/ADR-069.md",
+   "docs/decisions/ADR-059.md",
+   "docs/decisions/ADR-085.md"
+  ],
+  "lexical": [
+   "docs/decisions/ADR-031.md",
+   "docs/decisions/ADR-079.md",
+   "docs/decisions/ADR-017.md",
+   "docs/decisions/ADR-032.md",
+   "docs/decisions/ADR-058.md",
+   "docs/decisions/ADR-028.md",
+   "docs/decisions/ADR-030.md",
+   "docs/decisions/ADR-013.md",
+   "docs/decisions/ADR-014.md",
+   "docs/decisions/ADR-022.md",
+   "docs/decisions/ADR-007.md",
+   "docs/decisions/ADR-073.md",
+   "docs/decisions/ADR-029.md",
+   "docs/decisions/ADR-034.md",
+   "docs/decisions/ADR-063.md",
+   "docs/decisions/ADR-060.md",
+   "docs/decisions/ADR-065.md",
+   "docs/decisions/ADR-024.md",
+   "docs/decisions/ADR-069.md",
+   "docs/decisions/ADR-054.md",
+   "docs/decisions/ADR-059.md",
+   "docs/decisions/ADR-016.md",
+   "docs/decisions/ADR-061.md",
+   "docs/decisions/ADR-068.md",
+   "docs/decisions/ADR-036.md",
+   "docs/decisions/ADR-075.md",
+   "docs/decisions/ADR-027.md",
+   "docs/decisions/ADR-082.md",
+   "docs/decisions/ADR-077.md",
+   "docs/decisions/ADR-066.md",
+   "docs/decisions/ADR-085.md",
+   "docs/decisions/ADR-083.md",
+   "docs/decisions/ADR-072.md",
+   "docs/decisions/ADR-023.md",
+   "docs/decisions/ADR-039.md",
+   "docs/decisions/ADR-047.md",
+   "docs/decisions/ADR-033.md",
+   "docs/decisions/ADR-050.md",
+   "docs/decisions/ADR-009.md",
+   "docs/decisions/ADR-026.md",
+   "docs/decisions/ADR-052.md",
+   "docs/decisions/ADR-062.md",
+   "docs/decisions/ADR-049.md",
+   "docs/decisions/ADR-051.md",
+   "docs/decisions/ADR-057.md",
+   "docs/decisions/ADR-055.md",
+   "docs/decisions/ADR-080.md",
+   "docs/decisions/ADR-067.md",
+   "docs/decisions/ADR-074.md",
+   "docs/decisions/ADR-084.md",
+   "docs/decisions/ADR-008.md",
+   "docs/decisions/ADR-001.md",
+   "docs/decisions/ADR-011.md",
+   "docs/decisions/ADR-002.md",
+   "docs/decisions/ADR-010.md",
+   "docs/decisions/ADR-046.md",
+   "docs/decisions/ADR-021.md",
+   "docs/decisions/ADR-042.md",
+   "docs/decisions/ADR-006.md",
+   "docs/decisions/ADR-012.md",
+   "docs/decisions/ADR-037.md",
+   "docs/decisions/ADR-056.md",
+   "docs/decisions/ADR-064.md",
+   "docs/decisions/ADR-076.md",
+   "docs/decisions/ADR-015.md",
+   "docs/decisions/ADR-025.md",
+   "docs/decisions/ADR-035.md",
+   "docs/decisions/ADR-038.md",
+   "docs/decisions/ADR-048.md",
+   "docs/decisions/ADR-070.md",
+   "docs/decisions/ADR-078.md",
+   "docs/decisions/ADR-003.md",
+   "docs/decisions/ADR-004.md",
+   "docs/decisions/ADR-043.md",
+   "docs/decisions/ADR-053.md",
+   "docs/decisions/ADR-005.md",
+   "docs/decisions/ADR-019.md",
+   "docs/decisions/ADR-020.md"
+  ],
+  "lexicalCutoffApplied": true,
+  "lexicalEligible": [
+   "docs/decisions/ADR-031.md",
+   "docs/decisions/ADR-079.md",
+   "docs/decisions/ADR-058.md",
+   "docs/decisions/ADR-063.md",
+   "docs/decisions/ADR-069.md",
+   "docs/decisions/ADR-059.md",
+   "docs/decisions/ADR-085.md"
+  ],
+  "semantic": [
+   {
+    "distance": 0.28059184337513554,
+    "path": "docs/decisions/ADR-032.md"
+   },
+   {
+    "distance": 0.31648342746948854,
+    "path": "docs/decisions/ADR-031.md"
+   },
+   {
+    "distance": 0.3266465645974359,
+    "path": "docs/decisions/ADR-030.md"
+   },
+   {
+    "distance": 0.34399954318991643,
+    "path": "docs/decisions/ADR-028.md"
+   },
+   {
+    "distance": 0.35158645479860595,
+    "path": "docs/decisions/ADR-060.md"
+   },
+   {
+    "distance": 0.35439631228292634,
+    "path": "docs/decisions/ADR-063.md"
+   },
+   {
+    "distance": 0.3547951694224194,
+    "path": "docs/decisions/ADR-066.md"
+   },
+   {
+    "distance": 0.35533346273481126,
+    "path": "docs/decisions/ADR-068.md"
+   },
+   {
+    "distance": 0.3554159673921815,
+    "path": "docs/decisions/ADR-061.md"
+   },
+   {
+    "distance": 0.35597012005187634,
+    "path": "docs/decisions/ADR-033.md"
+   }
+  ],
+  "semanticFloorApplied": false
+ },
+ "adrWarnings": [],
+ "capturedAt": "2026-12-02T19:19:15.479041799Z",
+ "condition": "HYBRID_EXPERIMENT",
+ "goldId": "H02",
+ "latencyMs": 5,
+ "projectSlug": "devlog-ai",
+ "protocolVersion": "story-0272-adr-capture/v2",
+ "question": "How do we track which wording of the instructions sent to the model produced a given answer?",
+ "revision": "c51279f38e5220b3cd0d93eddca4c2d27b4b7ed7"
+}
