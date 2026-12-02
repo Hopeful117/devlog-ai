@@ -261,6 +261,15 @@ class RepositoryContextEngineTest {
             List<RepositoryEvidence> selectorSelected,
             List<String> collectorWarnings
     ) {
+        return engine(collectorCandidates, selectorSelected, collectorWarnings, null);
+    }
+
+    private RepositoryContextEngine engine(
+            List<RepositoryEvidence> collectorCandidates,
+            List<RepositoryEvidence> selectorSelected,
+            List<String> collectorWarnings,
+            AdrDiscoveryTrace adrTrace
+    ) {
         ContextIntelligence intelligence = mock(ContextIntelligence.class);
         when(intelligence.plan(any(), any())).thenReturn(contextPlan());
 
@@ -268,7 +277,7 @@ class RepositoryContextEngineTest {
         when(collector.collect(any())).thenReturn(collectorCandidates);
         if (collectorWarnings != null) {
             when(collector.collectWithDiagnostics(any())).thenReturn(
-                    new RepositoryContextCollector.CollectionResult(collectorCandidates, collectorWarnings));
+                    new RepositoryContextCollector.CollectionResult(collectorCandidates, collectorWarnings, adrTrace));
         }
 
         EvidenceRanker ranker = mock(EvidenceRanker.class);
@@ -460,6 +469,29 @@ class RepositoryContextEngineTest {
         assertEquals("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE", collected.getFirst());
         assertEquals(1, collected.stream()
                 .filter("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE"::equals).count());
+    }
+
+    @Test
+    void captureReceivesTheRequestQuestionAndTheAdrTrace() {  // Story 0272 D2
+        RepositoryEvidence commitDiff = evidence(
+                RepositoryContextLayer.COMMIT_DIFF, "CHANGED_FILE", "diff:abc123:src/App.java", 85);
+        var trace = new AdrDiscoveryTrace(List.of("docs/decisions/ADR-080.md"), List.of(),
+                List.of("docs/decisions/ADR-080.md"), List.of("docs/decisions/ADR-080.md"));
+        RepositoryContextEngine engine = engine(List.of(commitDiff), List.of(commitDiff), List.of(), trace);
+        var capture = mock(com.hopeful117.devlogai.repositorycontext.capture.RetrievalCaptureService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(engine, "captureService", capture);
+        IntentDefinition intent = mock(IntentDefinition.class);
+        when(intent.objective()).thenReturn("generic objective");
+        AnalysisContext analysisContext = mock(AnalysisContext.class);
+
+        engine.build(analysisContext, intent, null, List.of(), List.of(),
+                new RepositoryRevisionScope(UUID.randomUUID(), UUID.randomUUID(), "abc123",
+                        java.nio.file.Path.of("/workspace"), "REQUESTED_REVISION"),
+                "Which ADR governs throttling?");
+
+        org.mockito.Mockito.verify(capture).capture(
+                org.mockito.ArgumentMatchers.eq("Which ADR governs throttling?"), any(), any(), any(), any(),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq(trace));
     }
 
     @Test

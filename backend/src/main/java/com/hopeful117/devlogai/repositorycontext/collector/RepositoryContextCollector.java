@@ -23,10 +23,19 @@ public interface RepositoryContextCollector {
         return new CollectionResult(collect(request), List.of());
     }
 
-    record CollectionResult(List<RepositoryEvidence> evidence, List<String> warnings) {
+    /**
+     * @param adrDiscovery Story 0272 D2: optional text-free ADR discovery trace (null when not question-driven)
+     */
+    record CollectionResult(
+            List<RepositoryEvidence> evidence, List<String> warnings,
+            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery) {
         public CollectionResult {
             evidence = List.copyOf(evidence);
             warnings = List.copyOf(warnings);
+        }
+
+        public CollectionResult(List<RepositoryEvidence> evidence, List<String> warnings) {
+            this(evidence, warnings, null);
         }
     }
 }

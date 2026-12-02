@@ -94,11 +94,15 @@ public class RepositoryContextEngine implements RepositoryContextService {
      * The scoped build(...) uses its scoped request and calls here directly.
      */
     private List<RepositoryEvidence> collectCandidates(ContextRequest request) {
-        return collectCandidates(request, new ArrayList<>());
+        return collectCandidates(request, new ArrayList<>(), new ArrayList<>());
     }
 
-    /** Story 0271 D2: collector diagnostics are appended to {@code diagnostics}, de-duplicated. */
-    private List<RepositoryEvidence> collectCandidates(ContextRequest request, List<String> diagnostics) {
+    /**
+     * Story 0271 D2: collector diagnostics are appended to {@code diagnostics}, de-duplicated.
+     * Story 0272 D2: ADR discovery traces are appended to {@code adrTraces} (capture only).
+     */
+    private List<RepositoryEvidence> collectCandidates(
+            ContextRequest request, List<String> diagnostics, List<AdrDiscoveryTrace> adrTraces) {
         List<RepositoryEvidence> candidates = new ArrayList<>();
         for (RepositoryContextCollector collector : collectors) {
             RepositoryContextCollector.CollectionResult result = collector.collectWithDiagnostics(request);
@@ -108,6 +112,9 @@ public class RepositoryContextEngine implements RepositoryContextService {
                 continue;
             }
             candidates.addAll(result.evidence());
+            if (result.adrDiscovery() != null) {
+                adrTraces.add(result.adrDiscovery());
+            }
             for (String warning : result.warnings()) {
                 if (!diagnostics.contains(warning) && diagnostics.size() < MAX_COLLECTOR_DIAGNOSTICS) {
                     diagnostics.add(warning);
@@ -165,10 +172,13 @@ public class RepositoryContextEngine implements RepositoryContextService {
         ContextRequest request = new ContextRequest(
                 context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope, question);
         List<String> collectorDiagnostics = new ArrayList<>();
-        List<RepositoryEvidence> candidates = new ArrayList<>(collectCandidates(request, collectorDiagnostics));
+        List<AdrDiscoveryTrace> adrTraces = new ArrayList<>();
+        List<RepositoryEvidence> candidates = new ArrayList<>(
+                collectCandidates(request, collectorDiagnostics, adrTraces));
         candidates.addAll(additionalCandidates);
         List<RepositoryEvidence> ranked = ranker.rank(candidates, request);
-        return compose(request, candidates, ranked, collectorDiagnostics);
+        return compose(request, candidates, ranked, collectorDiagnostics,
+                adrTraces.isEmpty() ? null : adrTraces.getFirst());
     }
 
     private RepositoryContext compose(
@@ -176,14 +186,15 @@ public class RepositoryContextEngine implements RepositoryContextService {
             List<RepositoryEvidence> candidates,
             List<RepositoryEvidence> ranked
     ) {
-        return compose(request, candidates, ranked, List.of());
+        return compose(request, candidates, ranked, List.of(), null);
     }
 
     private RepositoryContext compose(
             ContextRequest request,
             List<RepositoryEvidence> candidates,
             List<RepositoryEvidence> ranked,
-            List<String> collectorDiagnostics
+            List<String> collectorDiagnostics,
+            AdrDiscoveryTrace adrTrace
     ) {
         long startNano = System.nanoTime();
         ContextPlan contextPlan = request.contextPlan();
@@ -234,8 +245,11 @@ public class RepositoryContextEngine implements RepositoryContextService {
         String revision = request.revisionScope() != null ? request.revisionScope().resolvedRevision() : "";
         String projectSlug = request.analysisContext().project() != null
                 ? request.analysisContext().project().slug() : "";
-        captureService.capture(request.intent().objective(), projectSlug, revision,
-                repositoryContext, ranked, latencyMs);
+        // Story 0272 D2: capture the request question when present (the intent objective otherwise).
+        String captureQuestion = request.question() != null && !request.question().isBlank()
+                ? request.question() : request.intent().objective();
+        captureService.capture(captureQuestion, projectSlug, revision,
+                repositoryContext, ranked, latencyMs, adrTrace);
         return repositoryContext;
     }
 
@@ -257,13 +271,15 @@ public class RepositoryContextEngine implements RepositoryContextService {
                 enrichedContext, enrichedIntent, enrichedGuidance, validatedInsights,
                 contextIntelligence.plan(enrichedContext, enrichedIntent), budget, revisionScope);
         List<String> collectorDiagnostics = new ArrayList<>();
+        List<AdrDiscoveryTrace> adrTraces = new ArrayList<>();
         List<RepositoryEvidence> originalCandidates =
-                lexicalOnly(collectCandidates(originalRequest, collectorDiagnostics));
+                lexicalOnly(collectCandidates(originalRequest, collectorDiagnostics, adrTraces));
         List<RepositoryEvidence> enrichedCandidates = lexicalOnly(collectCandidates(enrichedRequest));
         List<RepositoryEvidence> originalRanked = ranker.rank(originalCandidates, originalRequest);
         List<RepositoryEvidence> enrichedRanked = ranker.rank(enrichedCandidates, enrichedRequest);
         List<RepositoryEvidence> fused = queryUnderstandingFusion.fuse(originalRanked, enrichedRanked);
-        return compose(originalRequest, fused, fused, collectorDiagnostics);
+        return compose(originalRequest, fused, fused, collectorDiagnostics,
+                adrTraces.isEmpty() ? null : adrTraces.getFirst());
     }
 
     private List<RepositoryEvidence> lexicalOnly(List<RepositoryEvidence> candidates) {

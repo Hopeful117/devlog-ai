@@ -111,6 +111,67 @@ class RetrievalCaptureServiceTest {
         ).doesNotThrowAnyException();
     }
 
+    // --- Story 0272 D2: protocol v2 with an ADR discovery trace ---
+
+    @Test
+    void adrTraceWritesProtocolV2WithRankingsWarningsAndNoText() throws IOException {
+        RetrievalCaptureService service = buildService(true, tempDir);
+        ReflectionTestUtils.setField(service, "adrSemanticEnabled", true);
+        RepositoryContext ctx = minimalContext(List.of());
+        when(ctx.warnings()).thenReturn(List.of("REPOSITORY_CONTEXT_BUDGET_APPLIED",
+                "ADR_LEXICAL_DISCOVERY_OMITTED:ADR_INDEX_BUILD_TIMEOUT"));
+        var trace = new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace(
+                List.of("docs/decisions/ADR-080.md"),
+                List.of(new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.SemanticHit(
+                        "docs/decisions/ADR-010.md", 0.21)),
+                List.of("docs/decisions/ADR-010.md", "docs/decisions/ADR-080.md"),
+                List.of("docs/decisions/ADR-010.md"));
+
+        service.capture("Which ADR governs throttling?", "devlog-ai", "rev-002", ctx, List.of(), 40L, trace);
+
+        var json = objectMapper.readTree(Files.readString(Files.list(tempDir).findFirst().orElseThrow()));
+        assertThat(json.get("protocolVersion").asText()).isEqualTo("story-0272-adr-capture/v2");
+        assertThat(json.get("question").asText()).isEqualTo("Which ADR governs throttling?");
+        assertThat(json.get("condition").asText()).isEqualTo("HYBRID_EXPERIMENT");
+        assertThat(json.get("adrDiscovery").get("lexical").get(0).asText()).isEqualTo("docs/decisions/ADR-080.md");
+        assertThat(json.get("adrDiscovery").get("semantic").get(0).get("distance").asDouble()).isEqualTo(0.21);
+        assertThat(json.get("adrDiscovery").get("admitted")).hasSize(1);
+        assertThat(json.get("adrWarnings")).hasSize(1);
+        assertThat(json.get("adrWarnings").get(0).asText()).startsWith("ADR_LEXICAL_DISCOVERY_OMITTED");
+        assertThat(json.toString()).doesNotContain("\"text\"").doesNotContain("\"content\"");
+    }
+
+    @Test
+    void adrFlagOffGivesLexicalControlCondition() throws IOException {
+        RetrievalCaptureService service = buildService(true, true, tempDir);  // project-wide flag on
+        RepositoryContext ctx = minimalContext(List.of());
+        when(ctx.warnings()).thenReturn(List.of());
+        service.capture("q", "p", "r", ctx, List.of(), 1L,
+                new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace(
+                        List.of(), List.of(), List.of(), List.of()));
+
+        var json = objectMapper.readTree(Files.readString(Files.list(tempDir).findFirst().orElseThrow()));
+        assertThat(json.get("condition").asText()).isEqualTo("LEXICAL_CONTROL");
+    }
+
+    @Test
+    void withoutTraceTheV1ProtocolIsUnchanged() throws IOException {
+        RetrievalCaptureService service = buildService(true, tempDir);
+        service.capture("q", "p", "r", minimalContext(List.of()), List.of(), 1L, null);
+
+        var json = objectMapper.readTree(Files.readString(Files.list(tempDir).findFirst().orElseThrow()));
+        assertThat(json.get("protocolVersion").asText()).isEqualTo("story-0206-live-capture/v1");
+        assertThat(json.has("adrDiscovery")).isFalse();
+    }
+
+    @Test
+    void disabledCaptureIgnoresTheTrace() throws IOException {
+        buildService(false, tempDir).capture("q", "p", "r", minimalContext(List.of()), List.of(), 1L,
+                new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace(
+                        List.of("docs/decisions/ADR-001.md"), List.of(), List.of(), List.of()));
+        assertThat(Files.list(tempDir)).isEmpty();
+    }
+
     // --- helpers ---
 
     private RepositoryContext minimalContext(List<RepositoryEvidence> selected) {
