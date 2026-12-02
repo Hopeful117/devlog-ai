@@ -33,6 +33,7 @@ class ComposeRetrievalDefaultsTest {
                 .containsEntry("RETRIEVAL_ADR_BACKFILL_ENABLED", "false")
                 .containsEntry("RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED", "false")
                 .containsEntry("RETRIEVAL_ADR_SEMANTIC_ENABLED", "false")
+                .containsEntry("RETRIEVAL_EMBEDDING_QUOTA_AGENT_RESUME_ENABLED", "false")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROVIDER", "")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL", "")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROFILE", "")

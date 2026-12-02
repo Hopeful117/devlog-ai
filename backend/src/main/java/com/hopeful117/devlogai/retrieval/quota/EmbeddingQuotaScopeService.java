@@ -216,11 +216,26 @@ public class EmbeddingQuotaScopeService {
     @Transactional
     public EmbeddingQuotaStatus authorizeManualResume(
             AuthenticatedPrincipal principal, EmbeddingQuotaResumeReason reason) {
+        return authorizeManualResume(principal, reason, false);
+    }
+
+    /**
+     * Story 0270 A5-D2: {@code configuredAgentAllowed} is true only when the caller is the configured
+     * MCP agent AND {@code devlog.retrieval.embedding.quota.agent-resume-enabled} is on (decided by the
+     * controller). Every other rule — one exclusive probe, valid reason, resumable state, audit — is unchanged.
+     */
+    @Transactional
+    public EmbeddingQuotaStatus authorizeManualResume(
+            AuthenticatedPrincipal principal, EmbeddingQuotaResumeReason reason, boolean configuredAgentAllowed) {
         Instant now = clock.instant();
         ScopeRow scope = lockScope(now);
         releaseExpiredLeases(scope, now);
         scope = readScopeForUpdate();
-        if (principal == null || principal.kind() != com.hopeful117.devlogai.authorization.PrincipalKind.HUMAN) {
+        boolean human = principal != null
+                && principal.kind() == com.hopeful117.devlogai.authorization.PrincipalKind.HUMAN;
+        boolean agent = configuredAgentAllowed && principal != null && !principal.isDelegated()
+                && principal.kind() == com.hopeful117.devlogai.authorization.PrincipalKind.AI_AGENT;
+        if (!human && !agent) {
             throw new IllegalArgumentException("A human operator is required");
         }
         if (reason == null) throw new IllegalArgumentException("A resume reason is required");
@@ -236,7 +251,7 @@ public class EmbeddingQuotaScopeService {
                  WHERE provider = ? AND scope_id = ?
                 """, timestamp(now), timestamp(now), properties.provider(), properties.scopeId());
         insertEvent("MANUAL_RESUME_AUTHORIZED", EmbeddingQuotaState.SUSPENDED,
-                EmbeddingQuotaState.SUSPENDED, "OPERATOR_REQUEST", null,
+                EmbeddingQuotaState.SUSPENDED, human ? "OPERATOR_REQUEST" : "AGENT_REQUEST", null,
                 boundedIdentity(principal.authenticationSource()), boundedIdentity(principal.principalId()),
                 reason.name(),
                 null, null, now);

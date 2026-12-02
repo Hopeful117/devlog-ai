@@ -213,6 +213,44 @@ class EmbeddingQuotaScopeServiceTest {
         assertThat(persistedCode).doesNotContain("AIzaSecretValue");
     }
 
+    /** Story 0270 A5-D2: the configured agent may authorize the single probe only when allowed. */
+    @Test
+    void configuredAgentMayAuthorizeTheSingleProbeOnlyWhenAllowed() {
+        service.recordProviderFailure(service.admit().leaseId(), quotaFailure(null));
+        assertThat(service.status().manualResumeRequired()).isTrue();
+        AuthenticatedPrincipal agent = new AuthenticatedPrincipal(
+                "opencode-agent", PrincipalKind.AI_AGENT, "https://issuer.example");
+        AuthenticatedPrincipal delegatedAgent = new AuthenticatedPrincipal(
+                "opencode-agent", PrincipalKind.AI_AGENT, "https://issuer.example", "actor", "grant", "p", "s");
+
+        assertThatThrownBy(() -> service.authorizeManualResume(agent, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.authorizeManualResume(
+                agent, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED, false))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> service.authorizeManualResume(
+                delegatedAgent, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED, true))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        EmbeddingQuotaStatus authorized = service.authorizeManualResume(
+                agent, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED, true);
+
+        assertThat(authorized.manualResumeAuthorized()).isTrue();
+        assertThatThrownBy(() -> service.authorizeManualResume(
+                agent, EmbeddingQuotaResumeReason.OPERATOR_REVIEWED, true)).isInstanceOf(IllegalStateException.class);
+        EmbeddingQuotaAdmission probe = service.admit();
+        assertThat(probe.kind()).isEqualTo(EmbeddingQuotaAdmissionKind.MANUAL_PROBE);
+        assertThat(service.admit().admitted()).isFalse();
+        service.recordSuccess(probe.leaseId());
+        assertThat(service.status().state()).isEqualTo(EmbeddingQuotaState.AVAILABLE);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM embedding_quota_scope_events
+                 WHERE provider = 'quota-test' AND scope_id = 'default'
+                   AND event_type = 'MANUAL_RESUME_AUTHORIZED' AND reason_code = 'AGENT_REQUEST'
+                   AND actor_subject = 'opencode-agent' AND operator_reason = 'OPERATOR_REVIEWED'
+                """, Integer.class)).isEqualTo(1);
+    }
+
     private static EmbeddingProviderFailure quotaFailure(Double retryAfter) {
         return new EmbeddingProviderFailure(
                 "QUOTA_RATE_LIMIT", "RESOURCE_EXHAUSTED", 429, retryAfter);

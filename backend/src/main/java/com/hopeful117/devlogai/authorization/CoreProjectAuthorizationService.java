@@ -75,6 +75,12 @@ public class CoreProjectAuthorizationService {
                 .orElse(false);
     }
 
+    /** Story 0270 A5-D2: the configured, non-delegated MCP agent principal (no project scope). */
+    public boolean isConfiguredAgent(AuthenticatedPrincipal principal) {
+        return principal != null && !principal.isDelegated() && principal.kind() == PrincipalKind.AI_AGENT
+                && !agentPrincipalId.isBlank() && agentPrincipalId.equals(principal.principalId());
+    }
+
     private boolean hasMembership(AuthenticatedPrincipal principal, UUID projectId) {
         return membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 principal.principalId(), projectId,

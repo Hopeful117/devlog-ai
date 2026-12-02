@@ -346,3 +346,59 @@ async def test_embedding_service_rejects_cardinality_and_non_finite_vectors() ->
                 texts=["one", "two"], model="test-model", role=EmbeddingRole.DOCUMENT
             )
         )
+
+
+# --- Story 0270 Phase A5-D1: retry delay from the 429 body (google.rpc.RetryInfo) ---
+
+def _quota_body(retry_delay: object) -> dict[str, object]:
+    return {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "details": [
+        {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": []},
+        {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": retry_delay},
+    ]}}
+
+
+async def _quota_error(headers: dict[str, str], body: dict[str, object]) -> EmbeddingProviderError:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, headers=headers, json=body)
+
+    provider, client = _provider(handler)
+    try:
+        with pytest.raises(EmbeddingProviderError) as error:
+            await provider.embed_with_metadata(["text"], "gemini-embedding-2", EmbeddingRole.DOCUMENT)
+    finally:
+        await client.aclose()
+    assert error.value.category == "QUOTA_RATE_LIMIT"
+    return error.value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("delay", "expected"), [("33s", 33.0), ("0.5s", 0.5), ("0s", 0.0), ("86400s", 86400.0)])
+async def test_body_retry_info_supplies_the_retry_delay(delay: str, expected: float) -> None:
+    error = await _quota_error({}, _quota_body(delay))
+    assert error.retry_after_seconds == pytest.approx(expected)
+
+
+@pytest.mark.asyncio
+async def test_retry_after_header_takes_precedence_over_body() -> None:
+    error = await _quota_error({"Retry-After": "12"}, _quota_body("33s"))
+    assert error.retry_after_seconds == 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delay", ["-5s", "86401s", "33", "abc", "1.2.3s", 33, None, ""])
+async def test_malformed_or_out_of_range_body_delay_is_ignored(delay: object) -> None:
+    error = await _quota_error({}, _quota_body(delay))
+    assert error.retry_after_seconds is None
+
+
+@pytest.mark.asyncio
+async def test_missing_retry_info_keeps_no_delay() -> None:
+    error = await _quota_error({}, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
+                                              "details": [{"@type": "type.googleapis.com/google.rpc.Help"}]}})
+    assert error.retry_after_seconds is None
+
+
+@pytest.mark.asyncio
+async def test_body_retry_info_is_ignored_when_header_is_invalid_but_body_valid() -> None:
+    error = await _quota_error({"Retry-After": "not-a-number"}, _quota_body("7s"))
+    assert error.retry_after_seconds == 7

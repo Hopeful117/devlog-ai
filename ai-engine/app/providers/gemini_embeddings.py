@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 import httpx
@@ -226,12 +227,36 @@ def _parse_embedding_response(payload: dict[str, Any]) -> list[float]:
     return [float(value) for value in values]
 
 
+_RETRY_DELAY = re.compile(r"^(\d+)(?:\.(\d{1,9}))?s$")
+
+
+def _body_retry_delay(error: Any) -> float | None:
+    """Delay from the first ``google.rpc.RetryInfo`` detail, within [0, 86400] s."""
+    details = error.get("details") if isinstance(error, dict) else None
+    if not isinstance(details, list):
+        return None
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        kind = detail.get("@type")
+        if not isinstance(kind, str) or not kind.endswith("google.rpc.RetryInfo"):
+            continue
+        raw = detail.get("retryDelay")
+        match = _RETRY_DELAY.match(raw.strip()) if isinstance(raw, str) else None
+        if match is None:
+            return None
+        seconds = int(match.group(1)) + (int(match.group(2).ljust(9, "0")) / 1e9 if match.group(2) else 0.0)
+        return seconds if math.isfinite(seconds) and 0 <= seconds <= 86_400 else None
+    return None
+
+
 def _provider_http_error(
     status_code: int,
     headers: httpx.Headers,
     response_body: bytes,
 ) -> EmbeddingProviderError:
     code = "PROVIDER_HTTP_ERROR"
+    error: Any = {}
     try:
         body = json.loads(response_body)
         error = body.get("error", {}) if isinstance(body, dict) else {}
@@ -254,6 +279,10 @@ def _provider_http_error(
                 retry_after = parsed_retry_after
         except ValueError:
             retry_after = None
+    if retry_after is None:
+        # Story 0270 A5-D1: Google states the delay in the 429 body
+        # (google.rpc.RetryInfo.retryDelay); the header still takes precedence.
+        retry_after = _body_retry_delay(error)
 
     if status_code == 429 or code == "RESOURCE_EXHAUSTED":
         return EmbeddingProviderError(
