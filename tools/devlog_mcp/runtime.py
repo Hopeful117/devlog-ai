@@ -42,6 +42,10 @@ DEFAULT_RENEWAL_COOLDOWN_SECONDS = 10
 DEFAULT_MINIMUM_LEASE_SECONDS = 5
 DEFAULT_TOKEN_RETRY_BACKOFF_SECONDS = 1
 MAX_TOKEN_RETRY_BACKOFF_SECONDS = 60
+TOKEN_ENDPOINT_TIMEOUT_SECONDS = 10
+MCP_HANDSHAKE_TIMEOUT_SECONDS = 10
+AUTH_RECOVERY_DRAIN_TIMEOUT_SECONDS = 15
+CHILD_TERMINATION_WAIT_SECONDS = 5
 DEFAULT_RATE_LIMIT_RETRY_BACKOFF_SECONDS = 1
 MAX_RATE_LIMIT_RETRY_SECONDS = 60
 TOOL_SCHEMA_VERSION = "mcp-tool-observability-v1"
@@ -94,6 +98,18 @@ DIAGNOSTIC_CATALOG: dict[str, dict[str, Any]] = {
     "MCP_PROCESS_FAILED": {
         "category": "TRANSIENT_INFRASTRUCTURE", "layer": "TRANSPORT", "retryable": False,
         "action": "RESTART_RUNTIME",
+    },
+    "MCP_RECOVERY_DRAIN_TIMEOUT": {
+        "category": "TIMEOUT", "layer": "TRANSPORT", "retryable": False,
+        "action": "RESTART_RUNTIME",
+    },
+    "MCP_RECOVERY_FAILED": {
+        "category": "TRANSIENT_INFRASTRUCTURE", "layer": "TRANSPORT", "retryable": False,
+        "action": "REAUTHENTICATE_RUNTIME",
+    },
+    "MCP_RECOVERY_OUTCOME_UNKNOWN": {
+        "category": "UNKNOWN", "layer": "TRANSPORT", "retryable": False,
+        "action": "RECONCILE_OPERATION_STATUS",
     },
     "MCP_HANDSHAKE_FAILED": {
         "category": "PROTOCOL", "layer": "PROTOCOL", "retryable": False,
@@ -157,6 +173,8 @@ NON_DIAGNOSTIC_CODES = frozenset({
     "NORMAL_EXIT", "STDIN_CLOSED", "TOKEN_RENEWAL_REQUIRED",
     "INITIALIZE_RESPONSE", "RENEWAL_INITIALIZE_RESPONSE", "TOKEN_RENEWAL",
     "AUTHENTICATION_RETRY", "CHILD_KILL_REQUIRED", "MCP_INSTANCE_STOPPING",
+    "MCP_RECOVERY_IN_PROGRESS", "MCP_RECOVERY_DRAIN_STARTED", "MCP_RECOVERY_SUCCEEDED",
+    "MCP_RECOVERY_JOINED",
     # Story 0270 A4/A3b: jar hot-reload lifecycle codes are informational, not failures.
     "JAR_RELOAD", "JAR_RELOAD_INITIALIZE_RESPONSE", "SESSION_BUSY",
 })
@@ -229,6 +247,12 @@ class ToolOperation:
     rate_limit_retry_count: int = 0
     rate_limit_retry_in_progress: bool = False
     rate_limit_retry_sent: bool = False
+
+
+@dataclass
+class AuthRetryCandidate:
+    operation: ToolOperation
+    replayed: bool = False
 
 
 def state_root() -> Path:
@@ -496,7 +520,7 @@ def acquire_token(configuration: dict[str, str]) -> TokenLease:
         headers={"Content-Type": "application/x-www-form-urlencoded", "Host": "keycloak:8080"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with urllib.request.urlopen(request, timeout=TOKEN_ENDPOINT_TIMEOUT_SECONDS) as response:
             result = json.load(response)
     except (TypeError, ValueError, UnicodeDecodeError, OverflowError) as exception:
         raise RuntimeError("TOKEN_RESPONSE_INVALID") from exception
@@ -652,6 +676,18 @@ class RuntimeSession:
         self.renewal_condition = threading.Condition(self.lock)
         self.renewal_in_progress = False
         self.replacement_failed = threading.Event()
+        self.recovery_condition = threading.Condition(self.lock)
+        self.recovery_in_progress = False
+        self.recovery_accepting_candidates = False
+        self.recovery_abort_reason: str | None = None
+        self.recovery_done = threading.Event()
+        self.recovery_done.set()
+        self.recovery_started_at = 0.0
+        self.recovery_deadline = 0.0
+        self.recovery_drain_deadline = 0.0
+        self.recovery_candidates: dict[str, AuthRetryCandidate] = {}
+        self.recovery_thread: threading.Thread | None = None
+        self.child_recovery_attempted = False
         self.outstanding: dict[str, ToolOperation | int] = {}
         self.operations: dict[str, ToolOperation] = {}
         self.pending_operation_events: list[tuple[ToolOperation, str, str, int, str | None]] = []
@@ -741,6 +777,7 @@ class RuntimeSession:
             TOOL_INTERRUPTED: "MCP_TOOL_INTERRUPTED",
         }[state]
         self.pending_operation_events.append((operation, event_type, state, generation, reason_code))
+        self.recovery_condition.notify_all()
         return True
 
     def _finish_operation(
@@ -979,9 +1016,24 @@ class RuntimeSession:
                     if generation != self.generation:
                         continue
                 auth_failure = self.is_transport_auth_failure(message)
-                if not self.stop_requested.is_set() and auth_failure and self.retry_authentication(message):
+                auth_retry_scheduled = False
+                recovery_abort_requested = False
+                if not self.stop_requested.is_set() and auth_failure:
+                    auth_retry_scheduled = self.retry_authentication(
+                        message,
+                        generation=generation,
+                        wait=False,
+                    )
+                    if not auth_retry_scheduled and not self.stop_requested.is_set():
+                        recovery_abort_requested = self.request_recovery_abort()
+                if auth_retry_scheduled:
                     continue
-                if not self.stop_requested.is_set() and self.is_rate_limited(message) and self.retry_rate_limited(message):
+                if (
+                    not self.stop_requested.is_set()
+                    and not self.recovery_active()
+                    and self.is_rate_limited(message)
+                    and self.retry_rate_limited(message)
+                ):
                     continue
                 with self.lock:
                     if generation != self.generation:
@@ -992,6 +1044,9 @@ class RuntimeSession:
                 if internal:
                     continue
                 self.write_stdout(line + b"\n", generation, message)
+                if auth_failure and not recovery_abort_requested and not self.stop_requested.is_set():
+                    if not self.request_recovery_abort():
+                        self.stop_child("MCP_REAUTH_REQUIRED")
         if buffer:
             self.write_stdout(buffer, generation)
 
@@ -1029,7 +1084,12 @@ class RuntimeSession:
                 return
             terminal_generation = operation.current_generation
             if isinstance(message.get("error"), dict):
-                self._finish_operation_locked(operation, TOOL_FAILED, terminal_generation, self.jsonrpc_diagnostic(message)["code"])
+                self._finish_operation_locked(
+                    operation,
+                    TOOL_FAILED,
+                    terminal_generation,
+                    self.jsonrpc_diagnostic(message)["code"],
+                )
             else:
                 if operation.tool_name in DEVLOG_CORRELATION_TOOLS:
                     operation.response_correlation_id = _extract_devlog_correlation_id(message)
@@ -1079,59 +1139,364 @@ class RuntimeSession:
             return False
         return error.get("code") == -32600 and error.get("message") == "Authentication is required"
 
-    def retry_authentication(self, message: Any) -> bool:
+    def recovery_wait_budget(self) -> float:
+        """Bound STDIN backpressure by drain, token acquisition and handshake budgets."""
+        try:
+            backoff = self.token_retry_backoff
+        except (KeyError, TypeError, ValueError, RuntimeError):
+            backoff = DEFAULT_TOKEN_RETRY_BACKOFF_SECONDS
+        # acquire_token_with_retry makes at most two bounded HTTP requests.
+        return (
+            AUTH_RECOVERY_DRAIN_TIMEOUT_SECONDS
+            + (2 * TOKEN_ENDPOINT_TIMEOUT_SECONDS)
+            + backoff
+            + MCP_HANDSHAKE_TIMEOUT_SECONDS
+            # A failed replacement can require stopping both generations.
+            + (4 * CHILD_TERMINATION_WAIT_SECONDS)
+        )
+
+    def retry_authentication(
+        self,
+        message: Any,
+        generation: int | None = None,
+        *,
+        wait: bool = True,
+    ) -> bool:
+        """Schedule one shared recovery cycle for eligible transport-auth failures.
+
+        The stdout relay uses ``wait=False`` so it remains able to consume
+        responses from operations that are draining. Direct callers may wait
+        for the bounded recovery result.
+        """
         if not self.is_transport_auth_failure(message):
             return False
         identifier = self.request_id(message)
         if identifier is None:
             return False
+        start_worker = False
         terminal_event = False
-        raw: bytes | None = None
-        operation_id: str | None = None
+        accepted = False
+        worker: threading.Thread | None = None
         with self.lock:
             operation = self.outstanding.get(identifier)
             if not isinstance(operation, ToolOperation):
                 return False
-            if not operation.retry_safe:
-                terminal_event = self._finish_operation_locked(
-                    operation, TOOL_FAILED, operation.current_generation, "MCP_RETRY_NOT_IDEMPOTENT"
-                )
-                raw = None
-                operation_id = None
-            elif operation.retry_count >= 1:
+            existing_candidate = self.recovery_candidates.get(operation.operation_id)
+            if existing_candidate is not None and not existing_candidate.replayed:
+                return True
+            if self.recovery_in_progress and not self.recovery_accepting_candidates:
+                self.recovery_abort_reason = "MCP_REAUTH_REQUIRED"
+                self.recovery_condition.notify_all()
+                return False
+            if not operation.retry_safe or operation.retry_count >= 1:
                 terminal_event = self._finish_operation_locked(
                     operation, TOOL_FAILED, operation.current_generation, "MCP_REAUTH_REQUIRED"
                 )
+                if self.recovery_in_progress:
+                    self.recovery_abort_reason = "MCP_REAUTH_REQUIRED"
+                    self.recovery_condition.notify_all()
             else:
+                if self.stop_requested.is_set():
+                    return False
+                if generation is not None and generation != operation.current_generation:
+                    return False
                 operation.retry_count += 1
-                raw = operation.raw_payload
-                operation_id = operation.operation_id
+                self.recovery_candidates[operation.operation_id] = AuthRetryCandidate(
+                    operation=operation,
+                )
+                accepted = True
+                if not self.recovery_in_progress:
+                    self.recovery_in_progress = True
+                    self.recovery_accepting_candidates = True
+                    self.recovery_abort_reason = None
+                    self.recovery_done.clear()
+                    self.recovery_started_at = time.monotonic()
+                    self.recovery_drain_deadline = (
+                        self.recovery_started_at + AUTH_RECOVERY_DRAIN_TIMEOUT_SECONDS
+                    )
+                    self.recovery_deadline = self.recovery_started_at + self.recovery_wait_budget()
+                    self.recovery_thread = threading.Thread(
+                        target=self._run_authentication_recovery,
+                        name=f"mcp-auth-recovery-{getattr(self.writer, 'instance_id', 'session')}",
+                        daemon=True,
+                    )
+                    start_worker = True
+                    self.writer.write(
+                        "MCP_RECOVERY_STARTED",
+                        code="MCP_RECOVERY_IN_PROGRESS",
+                        operationCount=len(self.recovery_candidates),
+                        drainBudgetSeconds=AUTH_RECOVERY_DRAIN_TIMEOUT_SECONDS,
+                    )
+                else:
+                    self.writer.write(
+                        "MCP_RECOVERY_JOINED",
+                        code="MCP_RECOVERY_IN_PROGRESS",
+                        operationCount=len(self.recovery_candidates),
+                    )
+                self.recovery_condition.notify_all()
+                worker = self.recovery_thread
         if terminal_event:
             self.flush_terminal_events()
+        if not accepted:
             return False
-        if raw is None or operation_id is None:
-            return False
-        try:
-            self.renew_if_needed(force=True, retry_operation_id=operation_id)
-            self.forward(raw, json.loads(raw), retry_operation_id=operation_id)
-            self.writer.write("TOKEN_RENEWAL_SUCCEEDED", code="AUTHENTICATION_RETRY")
+        if start_worker:
+            assert worker is not None
+            worker.start()
+        if not wait:
             return True
-        except (OSError, RuntimeError, ValueError, urllib.error.URLError, TimeoutError):
-            terminal_event = False
+        self.recovery_done.wait()
+        with self.lock:
+            return not self.replacement_failed.is_set() and not self.stop_requested.is_set()
+
+    def _active_non_candidate_operations_locked(self) -> list[ToolOperation]:
+        candidates = set(self.recovery_candidates)
+        return [
+            operation
+            for operation in self.operations.values()
+            if operation.state == TOOL_ACTIVE and operation.operation_id not in candidates
+        ]
+
+    def recovery_active(self) -> bool:
+        with self.lock:
+            return self.recovery_in_progress
+
+    def request_recovery_abort(self) -> bool:
+        with self.recovery_condition:
+            if not self.recovery_in_progress:
+                return False
+            self.recovery_abort_reason = "MCP_REAUTH_REQUIRED"
+            self.recovery_condition.notify_all()
+            return True
+
+    def _run_authentication_recovery(self) -> None:
+        try:
+            self.writer.write(
+                "MCP_RECOVERY_DRAIN_STARTED",
+                code="MCP_RECOVERY_IN_PROGRESS",
+                drainBudgetSeconds=AUTH_RECOVERY_DRAIN_TIMEOUT_SECONDS,
+            )
+            with self.recovery_condition:
+                while (
+                    self._active_non_candidate_operations_locked()
+                    and not self.stop_requested.is_set()
+                    and self.recovery_abort_reason is None
+                ):
+                    remaining = self.recovery_drain_deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError("MCP_RECOVERY_DRAIN_TIMEOUT")
+                    self.recovery_condition.wait(timeout=remaining)
+                if self.stop_requested.is_set():
+                    raise RuntimeError("MCP_INSTANCE_STOPPING")
+                if self.recovery_abort_reason is not None:
+                    raise RuntimeError(self.recovery_abort_reason)
+                candidate_ids = set(self.recovery_candidates)
+                if not candidate_ids:
+                    raise RuntimeError("MCP_REAUTH_REQUIRED")
+                # Close candidate admission atomically with the retry snapshot.
+                # Later auth failures fail closed rather than escaping this batch.
+                self.recovery_accepting_candidates = False
+            self.renew_if_needed(force=True, retry_operation_ids=candidate_ids)
             with self.lock:
-                current = self.operations.get(operation_id)
-                if current is not None:
-                    if self.stop_requested.is_set():
-                        state = TOOL_INTERRUPTED
-                        reason_code = "MCP_INSTANCE_STOPPING"
-                    else:
-                        state = TOOL_FAILED
-                        reason_code = "MCP_REAUTH_REQUIRED"
-                    terminal_event = self._finish_operation_locked(current, state, current.current_generation, reason_code)
-            if terminal_event:
-                self.flush_terminal_events()
-            self.stop_child("MCP_REAUTH_REQUIRED")
-            return False
+                if self.recovery_abort_reason is not None:
+                    raise RuntimeError(self.recovery_abort_reason)
+            if time.monotonic() >= self.recovery_deadline:
+                raise RuntimeError("MCP_REAUTH_REQUIRED")
+            with self.lock:
+                candidates = list(self.recovery_candidates.values())
+            for candidate in candidates:
+                if self.stop_requested.is_set():
+                    raise RuntimeError("MCP_INSTANCE_STOPPING")
+                with self.lock:
+                    if self.recovery_abort_reason is not None:
+                        raise RuntimeError(self.recovery_abort_reason)
+                    candidate.replayed = True
+                self._forward(
+                    candidate.operation.raw_payload,
+                    json.loads(candidate.operation.raw_payload),
+                    retry_operation_id=candidate.operation.operation_id,
+                    skip_renewal=True,
+                )
+            with self.lock:
+                if self.recovery_abort_reason is not None:
+                    raise RuntimeError(self.recovery_abort_reason)
+            self.writer.write(
+                "MCP_RECOVERY_SUCCEEDED",
+                code="MCP_RECOVERY_SUCCEEDED",
+                operationCount=len(candidates),
+                generation=self.generation,
+            )
+            with self.recovery_condition:
+                self.recovery_candidates.clear()
+                self.recovery_in_progress = False
+                self.recovery_accepting_candidates = False
+                self.recovery_abort_reason = None
+                self.recovery_condition.notify_all()
+                self.recovery_done.set()
+        except Exception as exception:
+            code = str(exception).split(":", 1)[0]
+            if code not in {"MCP_RECOVERY_DRAIN_TIMEOUT", "MCP_INSTANCE_STOPPING"}:
+                code = "MCP_REAUTH_REQUIRED"
+            self._fail_authentication_recovery(code)
+
+    def _fail_authentication_recovery(self, reason_code: str) -> None:
+        with self.recovery_condition:
+            candidates = list(self.recovery_candidates.values())
+            candidate_by_id = {candidate.operation.operation_id: candidate for candidate in candidates}
+            for operation in list(self.operations.values()):
+                if operation.state != TOOL_ACTIVE:
+                    continue
+                candidate = candidate_by_id.get(operation.operation_id)
+                if reason_code == "MCP_INSTANCE_STOPPING":
+                    terminal_state = TOOL_INTERRUPTED
+                    terminal_reason = "MCP_INSTANCE_STOPPING"
+                elif candidate is not None and not candidate.replayed:
+                    terminal_state = TOOL_FAILED
+                    terminal_reason = (
+                        "MCP_RECOVERY_DRAIN_TIMEOUT"
+                        if reason_code == "MCP_RECOVERY_DRAIN_TIMEOUT"
+                        else "MCP_REAUTH_REQUIRED"
+                    )
+                else:
+                    terminal_state = TOOL_INTERRUPTED
+                    terminal_reason = "MCP_RECOVERY_OUTCOME_UNKNOWN"
+                self._finish_operation_locked(
+                    operation,
+                    terminal_state,
+                    self.generation,
+                    terminal_reason,
+                )
+        self.flush_terminal_events()
+        if reason_code != "MCP_INSTANCE_STOPPING" and not self.stop_requested.is_set():
+            try:
+                self.writer.write(
+                    "MCP_RECOVERY_FAILED",
+                    severity="ERROR",
+                    code=reason_code if reason_code == "MCP_RECOVERY_DRAIN_TIMEOUT" else "MCP_RECOVERY_FAILED",
+                    operationCount=len(candidates),
+                )
+            except Exception:
+                pass
+        try:
+            if reason_code != "MCP_INSTANCE_STOPPING" and not self.stop_requested.is_set():
+                self.stop_child(reason_code)
+        except Exception:
+            # The terminal operation decision is already recorded. Preserve
+            # fail-closed admission and let the owner/supervisor finish cleanup.
+            try:
+                self.writer.write(
+                    "MCP_RECOVERY_FAILED",
+                    severity="ERROR",
+                    code="MCP_RECOVERY_FAILED",
+                    operationCount=len(candidates),
+                )
+            except Exception:
+                pass
+        finally:
+            with self.recovery_condition:
+                self.recovery_candidates.clear()
+                self.recovery_in_progress = False
+                self.recovery_accepting_candidates = False
+                self.recovery_abort_reason = None
+                self.recovery_condition.notify_all()
+                self.recovery_done.set()
+
+    def begin_idle_child_recovery(self, child: subprocess.Popen[bytes]) -> bool:
+        """Schedule one child restart only when no request result can be ambiguous."""
+        with self.recovery_condition:
+            if (
+                self.stop_requested.is_set()
+                or self.recovery_in_progress
+                or self.child_recovery_attempted
+                or self.child is not child
+                or child.poll() is None
+                or not self.stdout_done.is_set()
+                or self.operations
+                or self.outstanding
+                or (self.initialize_raw is not None and not self.ready.is_set())
+            ):
+                return False
+            self.child_recovery_attempted = True
+            self.recovery_in_progress = True
+            self.recovery_done.clear()
+            self.recovery_started_at = time.monotonic()
+            self.recovery_drain_deadline = self.recovery_started_at
+            self.recovery_deadline = self.recovery_started_at + self.recovery_wait_budget()
+            self.recovery_thread = threading.Thread(
+                target=self._run_idle_child_recovery,
+                name=f"mcp-child-recovery-{getattr(self.writer, 'instance_id', 'session')}",
+                daemon=True,
+            )
+            worker = self.recovery_thread
+            self.writer.write(
+                "MCP_RECOVERY_STARTED",
+                code="MCP_RECOVERY_IN_PROGRESS",
+                cause="MCP_PROCESS_FAILED",
+                generation=self.generation,
+                drainBudgetSeconds=0,
+            )
+        worker.start()
+        return True
+
+    def _start_recovered_child(self) -> None:
+        has_initialize = self.initialize_raw is not None
+        with self.lock:
+            self.handshake_deadline = time.monotonic() + MCP_HANDSHAKE_TIMEOUT_SECONDS
+            self.initialize_received.clear()
+            self.child_capabilities = None
+        self.start_child(replay_initialize=has_initialize)
+        if not has_initialize:
+            return
+        self.ensure_ready()
+        with self.lock:
+            if self.stop_requested.is_set():
+                raise RuntimeError("MCP_INSTANCE_STOPPING")
+            child, initialized = self.child, self.initialized_raw
+        if initialized is not None:
+            self.write_child_handshake(child.stdin if child is not None else None, initialized)
+        with self.lock:
+            if self.stop_requested.is_set():
+                raise RuntimeError("MCP_INSTANCE_STOPPING")
+            generation = self.generation
+        if not self.publish_ready("RECOVERY_INITIALIZE_RESPONSE", generation):
+            raise RuntimeError("MCP_INSTANCE_STOPPING")
+        self.suppress_initialize_response = False
+
+    def _run_idle_child_recovery(self) -> None:
+        try:
+            self.renew_if_needed()
+            child = self.child
+            if child is None or child.poll() is not None:
+                self._start_recovered_child()
+            self.writer.write(
+                "MCP_RECOVERY_SUCCEEDED",
+                code="MCP_RECOVERY_SUCCEEDED",
+                cause="MCP_PROCESS_FAILED",
+                generation=self.generation,
+            )
+            with self.recovery_condition:
+                self.recovery_in_progress = False
+                self.recovery_condition.notify_all()
+                self.recovery_done.set()
+        except Exception as exception:
+            code = str(exception).split(":", 1)[0]
+            try:
+                self.writer.write(
+                    "MCP_RECOVERY_FAILED",
+                    severity="ERROR",
+                    code="MCP_RECOVERY_FAILED",
+                    cause=code,
+                )
+            except Exception:
+                pass
+            try:
+                self.stop_child("MCP_PROCESS_FAILED")
+            except Exception:
+                pass
+            finally:
+                with self.recovery_condition:
+                    self.recovery_in_progress = False
+                    self.recovery_condition.notify_all()
+                    self.recovery_done.set()
 
     @staticmethod
     def is_rate_limited(message: Any) -> bool:
@@ -1367,7 +1732,12 @@ class RuntimeSession:
                 return False
             with self.forward_gate:
                 with self.lock:
-                    if not self.renewal_in_progress and not self.outstanding and self.child is not None:
+                    if (
+                        not self.renewal_in_progress
+                        and not self.recovery_in_progress
+                        and not self.outstanding
+                        and self.child is not None
+                    ):
                         with self.lifecycle_lock:
                             if self.stop_requested.is_set():
                                 return False
@@ -1391,7 +1761,7 @@ class RuntimeSession:
                 raise RuntimeError("MCP_INSTANCE_STOPPING")
             self.loaded_jar = jar
             has_initialize = self.initialize_raw is not None
-            self.handshake_deadline = time.monotonic() + 10
+            self.handshake_deadline = time.monotonic() + MCP_HANDSHAKE_TIMEOUT_SECONDS
             self.child_capabilities = None
             self.initialize_received.clear()
         self.start_child(replay_initialize=has_initialize)
@@ -1475,7 +1845,12 @@ class RuntimeSession:
             self._release_replacement()
 
 
-    def renew_if_needed(self, force: bool = False, retry_operation_id: str | None = None) -> None:
+    def renew_if_needed(
+        self,
+        force: bool = False,
+        retry_operation_id: str | None = None,
+        retry_operation_ids: set[str] | None = None,
+    ) -> None:
         if self.stop_requested.is_set():
             raise RuntimeError("MCP_INSTANCE_STOPPING")
         with self.lock:
@@ -1496,10 +1871,15 @@ class RuntimeSession:
             if not force and time.time() + self.renewal_margin < self.lease.expires_at:
                 return
             if self.outstanding:
-                if retry_operation_id is None or len(self.outstanding) != 1:
+                allowed_ids = set(retry_operation_ids or ())
+                if retry_operation_id is not None:
+                    allowed_ids.add(retry_operation_id)
+                if not allowed_ids:
                     raise RuntimeError("MCP_REAUTH_REQUIRED")
-                operation = next(iter(self.outstanding.values()))
-                if not isinstance(operation, ToolOperation) or operation.operation_id != retry_operation_id:
+                if any(
+                    not isinstance(operation, ToolOperation) or operation.operation_id not in allowed_ids
+                    for operation in self.outstanding.values()
+                ):
                     raise RuntimeError("MCP_REAUTH_REQUIRED")
             if time.time() - self.last_renewal_failure < self.renewal_cooldown:
                 raise RuntimeError("MCP_REAUTH_REQUIRED")
@@ -1536,7 +1916,7 @@ class RuntimeSession:
                     raise RuntimeError("MCP_INSTANCE_STOPPING")
                 self.lease = lease
                 has_initialize = self.initialize_raw is not None
-                self.handshake_deadline = time.monotonic() + 10
+                self.handshake_deadline = time.monotonic() + MCP_HANDSHAKE_TIMEOUT_SECONDS
             self.start_child(replay_initialize=has_initialize)
             if has_initialize:
                 self.ensure_ready()
@@ -1583,6 +1963,18 @@ class RuntimeSession:
         # Story 0270 A4: a jar reload can only start between two forwards, so a
         # request can never be written to a child that is being replaced.
         with self.forward_gate:
+            with self.recovery_condition:
+                # The recovery coordinator owns failure cleanup and publishes
+                # the final admission state only after that cleanup completes.
+                # Do not let an admission timeout race it into a second stop
+                # path. The coordinator's drain, token, handshake and shutdown
+                # stages are bounded by this recovery cycle's budget; once that
+                # budget elapses, wait only for its bounded terminal cleanup.
+                while self.recovery_in_progress:
+                    remaining = self.recovery_deadline - time.monotonic()
+                    self.recovery_condition.wait(timeout=remaining if remaining > 0 else None)
+                if self.stop_requested.is_set():
+                    raise RuntimeError("MCP_INSTANCE_STOPPING")
             self._forward(raw, message, retry_operation_id, skip_renewal)
 
     def _forward(
@@ -1703,11 +2095,11 @@ def terminate_child(child: subprocess.Popen[bytes], writer: EventWriter, code: s
     writer.write("MCP_INSTANCE_STOPPED", code=code)
     child.terminate()
     try:
-        child.wait(timeout=5)
+        child.wait(timeout=CHILD_TERMINATION_WAIT_SECONDS)
     except subprocess.TimeoutExpired:
         writer.write("MCP_INSTANCE_STOPPED", severity="WARN", code="CHILD_KILL_REQUIRED")
         child.kill()
-        child.wait(timeout=5)
+        child.wait(timeout=CHILD_TERMINATION_WAIT_SECONDS)
 
 
 def prune_completed_instances(root: Path) -> None:
@@ -1741,13 +2133,24 @@ def supervise_child(
                 session.request_stop()
                 session.writer.write("MCP_PARENT_DISAPPEARED", severity="WARN", code="PARENT_PROCESS_GONE")
                 session.stop_child("PARENT_PROCESS_GONE")
-            with session.lifecycle_lock:
-                child = session.child
-                if session.stop_requested.is_set():
-                    return child
-                if (child is None or child.poll() is not None) and not session.renewal_in_progress:
-                    # Seal the terminal decision before another thread can start a replacement.
-                    session.stop_requested.set()
+            with session.lock:
+                with session.lifecycle_lock:
+                    child = session.child
+                    if session.stop_requested.is_set():
+                        return child
+                    child_exited = child is None or child.poll() is not None
+                    recovery_in_progress = session.recovery_in_progress
+                    renewal_in_progress = session.renewal_in_progress
+            if child_exited and not renewal_in_progress and not recovery_in_progress:
+                if child is not None and session.begin_idle_child_recovery(child):
+                    continue
+                with session.lock:
+                    with session.lifecycle_lock:
+                        if session.stop_requested.is_set():
+                            return session.child
+                        # Seal the terminal decision before another thread can start a replacement.
+                        session.stop_requested.set()
+                    session.recovery_condition.notify_all()
                     return child
             time.sleep(0.25)
     except KeyboardInterrupt:
