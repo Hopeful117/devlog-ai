@@ -241,6 +241,21 @@ reacquire the bearer and retry that same request once. A second authentication
 failure is returned unchanged and is not retried. Authorization, delegation and
 provider errors do not enter this retry path.
 
+During a recognized transport-auth recovery cycle, new STDIN frames wait behind
+bounded local backpressure. The runtime keeps reading child STDOUT while active
+operations drain for at most 15 seconds; additional explicit transport-auth
+failures join the same cycle. It then performs at most one bearer renewal and
+replays only the already-eligible safe requests, sequentially and once each.
+Unresolved operations are not replayed. A drain timeout, renewal/handshake
+failure or repeated authentication failure is terminal and requires a fresh
+client session; the runtime does not promise host reconnection. An unexpectedly
+exited child is restarted at most once only when STDOUT has drained and there
+are no active or unresolved operations. STDIN closure, parent loss, explicit
+stop and uncertain ownership remain terminal. On failed recovery, the runtime
+records terminal operation diagnostics before releasing blocked STDIN callers,
+then ends the session without synthesizing or replaying a response for an
+ambiguous operation; reconcile its status before issuing a replacement request.
+
 If the token endpoint times out or returns `502`, `503` or `504` during a
 renewal, the supervisor performs one additional token acquisition after the
 configured bounded backoff (`DEVLOG_MCP_TOKEN_RETRY_BACKOFF_SECONDS`, default
@@ -297,6 +312,7 @@ issue, prompt, log or escalation.
 | Signal or code | Interpretation | Safe operator action | Escalation condition | Do not do |
 |---|---|---|---|---|
 | `MCP_REAUTH_REQUIRED` | Transport renewal or authentication failed | Run `doctor`, verify local non-secret configuration, then start a fresh MCP session | Escalate with bounded transport diagnostics if a fresh session fails | Replay an ambiguous mutation |
+| `MCP_RECOVERY_OUTCOME_UNKNOWN` | Recovery ended before an active operation's effect could be determined | Reconcile authoritative operation status before considering a new request | Escalate when the operation cannot be reconciled | Treat the interruption as success or replay blindly |
 | `CORE_AUTHENTICATION_FAILED` | Core rejected authentication | Verify the configured Core access path | Escalate if Core continues rejecting valid configured access | Treat it as bearer expiry or repeatedly renew the bearer |
 | `CORE_AUTHORIZATION_FAILED` | Core rejected project or scope authorization | Verify project access and the human delegation scope | Escalate to the project/delegation owner when scope is correct but access remains denied | Bypass or broaden the delegation |
 | `CORE_CONFLICT` | Core reports a conflicting or already-changing operation | Reconcile the operation status using correlation metadata | Escalate when the authoritative operation status cannot be determined | Replay the operation blindly |
