@@ -26,8 +26,13 @@ import java.util.regex.Pattern;
  * <p>The excerpt is the header (start of the file up to the end of the {@code Status} section,
  * bounded) followed by the matched chunks in document order. The budget goes to the best chunk
  * first; a chunk that does not fit is cut. Omitted parts are marked with {@link #SEPARATOR}.
- * When no excerpt applies (no valid hit, the best hit is the first chunk, or the limit is too
- * small) the result is empty and the caller keeps the prefix.
+ *
+ * <p>Story 0277 D1: when chunk 0 is among the valid hits, the prefix up to the end of chunk 0
+ * replaces the header and every range is served in document order, so the prefix comes first and
+ * the other chunks get what remains of the limit.
+ *
+ * <p>When no excerpt applies (no valid hit besides chunk 0, only the prefix got budget, or the
+ * limit is too small) the result is empty and the caller keeps the prefix.
  */
 public final class AdrExcerptBuilder {
 
@@ -63,7 +68,6 @@ public final class AdrExcerptBuilder {
         if (content == null || hits == null || hits.isEmpty() || adrNumber == null) return Optional.empty();
         String normalized = AdrMarkdownChunker.normalize(content);
         if (normalized.length() <= limit) return Optional.empty();
-        if (hits.getFirst().ordinal() == 0) return Optional.empty();
 
         final List<AdrChunk> chunks;
         try {
@@ -73,41 +77,55 @@ public final class AdrExcerptBuilder {
         }
         byte[] bytes = normalized.getBytes(StandardCharsets.UTF_8);
 
+        // Story 0277 D1: a valid hit on chunk 0 makes the prefix (up to the end of chunk 0) one of
+        // the matched ranges, served first; otherwise the Status header opens the excerpt.
+        boolean prefixHit = false;
         int headerEnd = headerEnd(normalized);
-        // Matched chunks, best first, after the header, hash-verified.
+        // Matched chunks, best first, hash-verified.
         List<int[]> matched = new ArrayList<>(); // {ordinal, start, end}
         for (ChunkHit hit : hits) {
-            if (hit.ordinal() <= 0 || hit.ordinal() >= chunks.size()) continue;
+            if (hit.ordinal() < 0 || hit.ordinal() >= chunks.size()) continue;
             AdrChunk chunk = chunks.get(hit.ordinal());
             if (chunk.ordinal() != hit.ordinal() || !chunk.chunkHash().equals(hit.chunkHash())) continue;
-            int start = Math.max(charOffset(bytes, chunk.startByte()), headerEnd);
-            int end = charOffset(bytes, chunk.endByte());
-            if (end <= start) continue;
             if (matched.stream().anyMatch(other -> other[0] == hit.ordinal())) continue;
+            int end = charOffset(bytes, chunk.endByte());
+            if (hit.ordinal() == 0) {
+                prefixHit = true;
+                matched.add(new int[] {0, 0, end});
+                continue;
+            }
+            int start = charOffset(bytes, chunk.startByte());
             matched.add(new int[] {hit.ordinal(), start, end});
         }
-        if (matched.isEmpty()) return Optional.empty();
+        int head = prefixHit ? 0 : headerEnd;
+        matched.removeIf(range -> range[0] != 0 && Math.max(range[1], head) >= range[2]);
+        for (int[] range : matched) {
+            if (range[0] != 0) range[1] = Math.max(range[1], head);
+        }
+        if (matched.stream().noneMatch(range -> range[0] != 0)) return Optional.empty();
 
-        // Budget: header, then the best chunk first; separators are reserved before content.
-        int remaining = limit - headerEnd;
+        // Budget: the header (no prefix hit), then the best chunk first; with a prefix hit, every
+        // range in document order so the prefix is served first. Separators are reserved first.
+        int remaining = limit - head;
         Map<Integer, Integer> allocation = new HashMap<>();
         List<int[]> documentOrder = new ArrayList<>(matched);
         documentOrder.sort(Comparator.comparingInt(range -> range[1]));
-        for (int[] range : matched) {
-            int separatorCost = separatorCost(range, headerEnd, allocation.isEmpty());
+        for (int[] range : prefixHit ? documentOrder : matched) {
+            int separatorCost = separatorCost(range, head, allocation.isEmpty());
             int available = remaining - separatorCost;
             if (available < MIN_CHUNK_CHARACTERS) break;
             int length = Math.min(range[2] - range[1], available);
             allocation.put(range[0], length);
             remaining -= length + separatorCost;
         }
-        if (allocation.isEmpty()) return Optional.empty();
+        // Only the prefix got budget: that is plain prefix admission, not an excerpt.
+        if (allocation.keySet().stream().noneMatch(ordinal -> ordinal != 0)) return Optional.empty();
 
-        StringBuilder text = new StringBuilder(normalized.substring(0, headerEnd));
+        StringBuilder text = new StringBuilder(normalized.substring(0, head));
         List<CharRange> ranges = new ArrayList<>();
-        ranges.add(new CharRange(0, headerEnd));
+        if (head > 0) ranges.add(new CharRange(0, head));
         List<Integer> ordinals = new ArrayList<>();
-        int cursor = headerEnd;
+        int cursor = head;
         for (int[] range : documentOrder) {
             Integer length = allocation.get(range[0]);
             if (length == null) continue;
@@ -131,6 +149,30 @@ public final class AdrExcerptBuilder {
     private static int separatorCost(int[] range, int headerEnd, boolean first) {
         if (!first) return SEPARATOR.length();
         return (range[1] > headerEnd ? SEPARATOR.length() : 0) + SEPARATOR.length();
+    }
+
+    /**
+     * Story 0277 D3: character ranges, in the normalized content, of the hits whose ordinal and hash
+     * match the recomputed chunks. Used only for the trace; never text.
+     */
+    public static Map<Integer, CharRange> verifiedChunkRanges(String content, String adrNumber, List<ChunkHit> hits) {
+        if (content == null || adrNumber == null || hits == null || hits.isEmpty()) return Map.of();
+        String normalized = AdrMarkdownChunker.normalize(content);
+        final List<AdrChunk> chunks;
+        try {
+            chunks = AdrMarkdownChunker.chunk(adrNumber, normalized);
+        } catch (RuntimeException invalid) {
+            return Map.of();
+        }
+        byte[] bytes = normalized.getBytes(StandardCharsets.UTF_8);
+        Map<Integer, CharRange> ranges = new HashMap<>();
+        for (ChunkHit hit : hits) {
+            if (hit.ordinal() < 0 || hit.ordinal() >= chunks.size()) continue;
+            AdrChunk chunk = chunks.get(hit.ordinal());
+            if (chunk.ordinal() != hit.ordinal() || !chunk.chunkHash().equals(hit.chunkHash())) continue;
+            ranges.put(hit.ordinal(), new CharRange(charOffset(bytes, chunk.startByte()), charOffset(bytes, chunk.endByte())));
+        }
+        return Map.copyOf(ranges);
     }
 
     /** End of the {@code Status} section, bounded; else the end of the title block. */

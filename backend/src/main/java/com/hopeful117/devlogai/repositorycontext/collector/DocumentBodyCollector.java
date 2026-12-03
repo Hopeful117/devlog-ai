@@ -86,6 +86,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
      */
     @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-lexical.min-term-coverage:0.5}")
     double lexicalMinTermCoverage = 0.5;
+
+    /** Story 0277 D2: Story 0276 excerpts for oversized semantic ADRs (false = prefix admission). */
+    @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-excerpt.enabled:true}")
+    boolean adrExcerptEnabled = true;
     private static final int DISCOVERY_MAX_CHARACTERS = Integer.MAX_VALUE;
 
     private final SecureRepositoryContentReader contentReader;
@@ -465,9 +469,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         Map<String, String> admissionReasons = new LinkedHashMap<>();
         Map<String, Integer> admissionShares = new LinkedHashMap<>();
         Map<String, List<AdrDiscoveryTrace.CharRange>> admittedExcerpts = new LinkedHashMap<>();
+        Map<String, Map<Integer, AdrDiscoveryTrace.CharRange>> admittedChunkRanges = new LinkedHashMap<>();
         List<RepositoryEvidence> selected = admitWithinBudget(admittedCandidates, scope, resolved,
                 storyDiscoveryResult, occurredAt, lexicalRankedAdrReferences, semanticAdrReferences,
-                admissionReasons, semanticChunkHits, admissionShares, admittedExcerpts);
+                admissionReasons, semanticChunkHits, admissionShares, admittedExcerpts, admittedChunkRanges);
 
         // Story 0273 D3: a confident top semantic hit replaces the lowest-ranked admitted ADR.
         boolean semanticFloorApplied = false;
@@ -478,22 +483,32 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             Map<String, String> retryReasons = new LinkedHashMap<>();
             Map<String, Integer> retryShares = new LinkedHashMap<>();
             Map<String, List<AdrDiscoveryTrace.CharRange>> retryExcerpts = new LinkedHashMap<>();
+            Map<String, Map<Integer, AdrDiscoveryTrace.CharRange>> retryChunkRanges = new LinkedHashMap<>();
             List<RepositoryEvidence> retry = admitWithinBudget(
                     reordered.stream().limit(budgetPolicy.maxSelectedDocuments()).toList(),
                     scope, resolved, storyDiscoveryResult, occurredAt,
                     lexicalRankedAdrReferences, semanticAdrReferences, retryReasons,
-                    semanticChunkHits, retryShares, retryExcerpts);
+                    semanticChunkHits, retryShares, retryExcerpts, retryChunkRanges);
             if (retry.stream().anyMatch(evidence -> floorCandidate.evidenceRef().equals(evidence.reference()))) {
                 selected = retry;
                 admissionReasons = retryReasons;
                 admissionShares = retryShares;
                 admittedExcerpts = retryExcerpts;
+                admittedChunkRanges = retryChunkRanges;
                 semanticFloorApplied = true;
             }
         }
 
         if (questionDriven) {
-            traceOut.set(new AdrDiscoveryTrace(lexicalAdrPaths, semanticAdrHits, fusedAdrPaths,
+            Map<String, Map<Integer, AdrDiscoveryTrace.CharRange>> rangesByPath = admittedChunkRanges;
+            List<AdrDiscoveryTrace.SemanticHit> tracedSemanticHits = semanticAdrHits.stream()
+                    .map(hit -> {
+                        Map<Integer, AdrDiscoveryTrace.CharRange> ranges = rangesByPath.getOrDefault(hit.path(), Map.of());
+                        return ranges.isEmpty() ? hit : new AdrDiscoveryTrace.SemanticHit(hit.path(), hit.distance(),
+                                hit.chunks().stream().map(chunk -> chunk.withRange(ranges.get(chunk.ordinal()))).toList());
+                    })
+                    .toList();
+            traceOut.set(new AdrDiscoveryTrace(lexicalAdrPaths, tracedSemanticHits, fusedAdrPaths,
                     selected.stream()
                             .filter(evidence -> "ADR_DOCUMENT".equals(evidence.kind()))
                             .map(evidence -> evidence.provenance() == null
@@ -522,7 +537,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             Map<String, String> reasons,
             Map<String, List<SemanticRetrievalContextCollector.ChunkHit>> chunkHits,
             Map<String, Integer> shares,
-            Map<String, List<AdrDiscoveryTrace.CharRange>> excerpts
+            Map<String, List<AdrDiscoveryTrace.CharRange>> excerpts,
+            Map<String, Map<Integer, AdrDiscoveryTrace.CharRange>> chunkRanges
     ) {
         int remainingAggregateBudget = budgetPolicy.maxTotalCharacters();
         List<RepositoryEvidence> selected = new ArrayList<>();
@@ -572,10 +588,18 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
             // Story 0276 D2/D3: an oversized semantic ADR becomes header + matched chunks.
             AdrExcerptBuilder.Excerpt excerpt = null;
+            List<SemanticRetrievalContextCollector.ChunkHit> hits = chunkHits.getOrDefault(candidate.path(), List.of());
             if (result.status() == SecureRepositoryContentReader.ReadResult.Status.TRUNCATED
-                    && !candidate.isMainStory() && "ADR_DOCUMENT".equals(candidate.kind())) {
-                excerpt = excerptFor(resolved, candidate.path(),
-                        chunkHits.getOrDefault(candidate.path(), List.of()), effectiveMaxPerDoc);
+                    && !candidate.isMainStory() && "ADR_DOCUMENT".equals(candidate.kind()) && !hits.isEmpty()) {
+                String whole = wholeAdr(resolved, candidate.path());
+                String adrNumber = adrNumber(candidate.path());
+                if (whole != null && adrNumber != null) {
+                    // Story 0277 D3: chunk ranges for the trace, whatever the switch.
+                    chunkRanges.put(candidate.path(), AdrExcerptBuilder.verifiedChunkRanges(whole, adrNumber, hits));
+                    if (adrExcerptEnabled) {
+                        excerpt = AdrExcerptBuilder.build(whole, adrNumber, hits, effectiveMaxPerDoc).orElse(null);
+                    }
+                }
             }
             if (excerpt != null) {
                 contentText = excerpt.text();
@@ -642,24 +666,20 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     }
 
     /**
-     * Story 0276 D2: the excerpt of an oversized semantic ADR, or {@code null} to keep the prefix.
-     * The whole file is read at the resolved revision through the secure reader; the chunk hits
-     * only choose which ranges are admitted.
+     * Story 0276 D2: the whole ADR read at the resolved revision through the secure reader, or
+     * {@code null}. The chunk hits only choose which ranges of this text are admitted.
      */
-    private AdrExcerptBuilder.Excerpt excerptFor(
-            ResolvedWorkspace resolved, String path,
-            List<SemanticRetrievalContextCollector.ChunkHit> hits, int limit) {
-        if (hits.isEmpty()) return null;
-        String fileName = path.substring(path.lastIndexOf('/') + 1);
-        if (!fileName.startsWith("ADR-") || !fileName.endsWith(".md")) return null;
-        String adrNumber = fileName.substring("ADR-".length(), fileName.length() - ".md".length());
+    private String wholeAdr(ResolvedWorkspace resolved, String path) {
         SecureRepositoryContentReader.ReadResult whole =
                 contentReader.read(resolved.workspace, path, DISCOVERY_MAX_CHARACTERS);
-        if (whole == null || whole.status() != SecureRepositoryContentReader.ReadResult.Status.COMPLETE
-                || whole.text() == null) {
-            return null;
-        }
-        return AdrExcerptBuilder.build(whole.text(), adrNumber, hits, limit).orElse(null);
+        if (whole == null || whole.status() != SecureRepositoryContentReader.ReadResult.Status.COMPLETE) return null;
+        return whole.text();
+    }
+
+    private static String adrNumber(String path) {
+        String fileName = path.substring(path.lastIndexOf('/') + 1);
+        if (!fileName.startsWith("ADR-") || !fileName.endsWith(".md")) return null;
+        return fileName.substring("ADR-".length(), fileName.length() - ".md".length());
     }
 
     /** Story 0273 D3: the top semantic ADR when it is confident enough and was not admitted. */

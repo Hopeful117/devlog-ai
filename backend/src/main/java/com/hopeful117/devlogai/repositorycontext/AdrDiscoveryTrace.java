@@ -79,8 +79,20 @@ public record AdrDiscoveryTrace(
         }
     }
 
-    /** Story 0276 D4: one matched chunk of a semantic hit; never its text. */
-    public record ChunkTrace(int ordinal, double distance) {}
+    /**
+     * Story 0276 D4: one matched chunk of a semantic hit; never its text. Story 0277 D3: the chunk's
+     * character range in the line-ending-normalized file when it was hash-verified, else -1.
+     */
+    public record ChunkTrace(int ordinal, double distance, int start, int end) {
+        /** Range unknown (chunk not verified against the admitted file): {@code -1, -1}. */
+        public ChunkTrace(int ordinal, double distance) {
+            this(ordinal, distance, -1, -1);
+        }
+
+        public ChunkTrace withRange(CharRange range) {
+            return range == null ? this : new ChunkTrace(ordinal, distance, range.start(), range.end());
+        }
+    }
 
     /** Story 0276 D4: an admitted character range {@code [start, end)} of an ADR file. */
     public record CharRange(int start, int end) {}

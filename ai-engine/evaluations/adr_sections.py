@@ -5,7 +5,9 @@ captures and the ADR files passed in ``--adr-dir`` (the checkout at the pinned r
 file's SHA-256 is recorded), and derives two variants from each single live run:
 
 - EXCERPT: the ranges actually admitted (Story 0276 excerpt ranges, else the prefix of the share);
-- PREFIX: the prefix of each admitted ADR's share, i.e. the admission without excerpts.
+- PREFIX: the prefix of each admitted ADR's share, i.e. the admission without excerpts;
+- R0 / D1 (Story 0277 D3): the Story 0276 and Story 0277 excerpt rules replayed from the traced
+  chunk ranges; ``None`` for captures without chunk ranges.
 
 A section is delivered when its heading line and the first ``min(500, section length)`` characters
 of its body are inside one admitted range. Pairs whose ADR is not admitted count as not delivered.
@@ -24,7 +26,13 @@ from typing import Any
 
 CAPTURE_PROTOCOL = "story-0272-adr-capture/v2"
 GOLD_PATH = Path(__file__).parent / "scenarios/story-0276-adr-section-gold-v1/manifest.json"
-VARIANTS = ("EXCERPT", "PREFIX")
+VARIANTS = ("EXCERPT", "PREFIX", "R0", "D1")
+# Mirrors AdrExcerptBuilder (Story 0276/0277).
+SEPARATOR = "\n\n[… excerpt: lines omitted …]\n\n"
+MAX_HEADER_CHARACTERS = 800
+MIN_CHUNK_CHARACTERS = 200
+EXCERPT_HEADING = re.compile(r"^ {0,3}#{1,3}[ \t]+(.*)$", re.MULTILINE)
+STATUS = re.compile(r"^(?:\d+\.\s*)?Status\b", re.IGNORECASE)
 BODY_CHARACTERS = 500
 HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*$", re.MULTILINE)
 
@@ -45,6 +53,7 @@ class SectionCapture:
     admitted: tuple[str, ...]
     shares: dict[str, int]
     excerpts: dict[str, tuple[tuple[int, int], ...]]
+    chunk_hits: dict[str, tuple[tuple[int, int, int], ...]] = None  # path -> (ordinal, start, end), best first
 
 
 def load_section_gold(path: Path = GOLD_PATH) -> tuple[SectionPair, ...]:
@@ -80,6 +89,9 @@ def load_section_captures(directories: list[Path]) -> dict[str, SectionCapture]:
                 shares={str(path): int(limit) for path, limit in (trace.get("shares") or {}).items()},
                 excerpts={str(path): tuple((int(r["start"]), int(r["end"])) for r in ranges)
                           for path, ranges in (trace.get("excerpts") or {}).items()},
+                chunk_hits={str(hit["path"]): tuple((int(c["ordinal"]), int(c.get("start", -1)), int(c.get("end", -1)))
+                                                    for c in hit.get("chunks") or [])
+                            for hit in trace.get("semantic", [])},
             )
     return captures
 
@@ -104,7 +116,53 @@ def section_span(text: str, heading: str) -> tuple[int, int]:
     raise KeyError(heading)
 
 
-def admitted_ranges(capture: SectionCapture, path: str, length: int, variant: str) -> tuple[tuple[int, int], ...]:
+def header_end(text: str) -> int:
+    headings = [(m.start(), bool(STATUS.match(m.group(1).strip()))) for m in EXCERPT_HEADING.finditer(text)]
+    for index, (start, is_status) in enumerate(headings):
+        if is_status:
+            end = headings[index + 1][0] if index + 1 < len(headings) else len(text)
+            return min(end, MAX_HEADER_CHARACTERS)
+    return min(headings[1][0] if len(headings) > 1 else 0, MAX_HEADER_CHARACTERS)
+
+
+def replay_excerpt(text: str, hits: tuple[tuple[int, int, int], ...], limit: int,
+                   rule: str) -> tuple[tuple[int, int], ...] | None:
+    """Story 0277 D3: the excerpt ranges of rule R0 (Story 0276) or D1 (Story 0277); None = prefix."""
+    hits = tuple(hit for hit in hits if hit[1] >= 0 and hit[2] > hit[1])
+    if len(text) <= limit or not hits:
+        return None
+    header = header_end(text)
+    if rule == "R0":
+        if hits[0][0] == 0:
+            return None
+        prefix_hit, head = False, header
+        matched = [(o, max(s, head), e) for o, s, e in hits if o > 0]
+    else:
+        prefix_hit = any(o == 0 for o, _, _ in hits)
+        head = 0 if prefix_hit else header
+        matched = [(0, 0, e) if o == 0 else (o, max(s, head), e) for o, s, e in hits]
+    seen: set[int] = set()
+    matched = [m for m in matched if m[2] > m[1] and not (m[0] in seen or seen.add(m[0]))]
+    if not any(o != 0 for o, _, _ in matched):
+        return None
+    document_order = sorted(matched, key=lambda m: m[1])
+    remaining, allocation = limit - head, {}
+    for ordinal, start, end in (document_order if prefix_hit else matched):
+        cost = len(SEPARATOR) if allocation else (len(SEPARATOR) if start > head else 0) + len(SEPARATOR)
+        available = remaining - cost
+        if available < MIN_CHUNK_CHARACTERS:
+            break
+        allocation[ordinal] = min(end - start, available)
+        remaining -= allocation[ordinal] + cost
+    if not any(o != 0 for o in allocation):
+        return None
+    ranges = [(0, head)] if head > 0 else []
+    ranges += [(start, start + allocation[o]) for o, start, _ in document_order if o in allocation]
+    return tuple(ranges)
+
+
+def admitted_ranges(capture: SectionCapture, path: str, length: int, variant: str,
+                    text: str = "") -> tuple[tuple[int, int], ...] | None:
     if path not in capture.admitted:
         return ()
     if path not in capture.shares:
@@ -112,6 +170,11 @@ def admitted_ranges(capture: SectionCapture, path: str, length: int, variant: st
     prefix = ((0, min(length, capture.shares[path])),)
     if variant == "PREFIX":
         return prefix
+    if variant in ("R0", "D1"):
+        hits = (capture.chunk_hits or {}).get(path, ())
+        if hits and any(start < 0 for _, start, _ in hits) and not any(start >= 0 for _, start, _ in hits):
+            return None  # captured before Story 0277: no chunk ranges to replay
+        return replay_excerpt(text, hits, capture.shares[path], variant) or prefix
     return capture.excerpts.get(path, prefix)
 
 
@@ -130,6 +193,7 @@ def evaluate(pairs: tuple[SectionPair, ...], captures: dict[str, SectionCapture]
     for pair in pairs:
         corpus = corpora.setdefault(pair.corpus, {"pairs": 0, "admitted": 0, "missingCaptures": [],
                                                    **{variant: 0 for variant in VARIANTS},
+                                                   "unreplayable": set(), "replayMismatches": [],
                                                    "details": []})
         capture = captures.get(pair.question)
         if capture is None:
@@ -145,9 +209,17 @@ def evaluate(pairs: tuple[SectionPair, ...], captures: dict[str, SectionCapture]
         corpus["admitted"] += int(pair.adr_path in capture.admitted)
         row = {"id": pair.question_id, "adr": pair.adr_path}
         for variant in VARIANTS:
-            ok = delivered(text, pair.headings, admitted_ranges(capture, pair.adr_path, len(text), variant))
+            ranges = admitted_ranges(capture, pair.adr_path, len(text), variant, text)
+            if ranges is None:
+                corpus["unreplayable"].add(variant)
+                row[variant] = None
+                continue
+            ok = delivered(text, pair.headings, ranges)
             corpus[variant] += int(ok)
             row[variant] = ok
+            if variant == "D1" and pair.adr_path in capture.admitted and ranges != admitted_ranges(
+                    capture, pair.adr_path, len(text), "EXCERPT"):
+                corpus["replayMismatches"].append(f"{pair.question_id}:{pair.adr_path}")
         corpus["details"].append(row)
     summary = {}
     for name, corpus in corpora.items():
@@ -156,19 +228,21 @@ def evaluate(pairs: tuple[SectionPair, ...], captures: dict[str, SectionCapture]
             "pairs": pairs_count,
             "admitted": corpus["admitted"],
             "missingCaptures": corpus["missingCaptures"],
-            **{f"sectionDelivered{variant.title()}": round(corpus[variant] / pairs_count, 3) if pairs_count else None
+            **{f"sectionDelivered{variant.title()}": (round(corpus[variant] / pairs_count, 3)
+                                                       if pairs_count and variant not in corpus["unreplayable"] else None)
                for variant in VARIANTS},
+            "replayMismatches": corpus["replayMismatches"] if "D1" not in corpus["unreplayable"] else None,
             "details": corpus["details"],
         }
     return {"summary": summary, "adrSha256": dict(sorted(digests.items()))}
 
 
 def markdown(result: dict[str, Any]) -> str:
-    lines = ["| Corpus | Pairs | ADR admitted | Section delivered@5 (excerpt) | Section delivered@5 (prefix) |",
-             "|---|---|---|---|---|"]
+    lines = ["| Corpus | Pairs | ADR admitted | Excerpt (live) | Prefix | R0 replay | D1 replay |",
+             "|---|---|---|---|---|---|---|"]
     for name, values in result["summary"].items():
-        lines.append(f"| {name} | {values['pairs']} | {values['admitted']} | "
-                     f"{values['sectionDeliveredExcerpt']} | {values['sectionDeliveredPrefix']} |")
+        lines.append(f"| {name} | {values['pairs']} | {values['admitted']} | {values['sectionDeliveredExcerpt']} | "
+                     f"{values['sectionDeliveredPrefix']} | {values['sectionDeliveredR0']} | {values['sectionDeliveredD1']} |")
     return "\n".join(lines) + "\n"
 
 
