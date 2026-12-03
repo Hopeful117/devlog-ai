@@ -1,0 +1,35 @@
+{
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "capturedAt": "2026-12-03T06:56:18.791588912Z",
+  "projectSlug": "devlog-ai",
+  "revision": "4998762c31f7d326e63077d1a9c244e68ed1fa19",
+  "question": "Which coffee machine brand is installed in the kitchen?",
+  "latencyMs": 3,
+  "condition": "HYBRID_EXPERIMENT",
+  "adrDiscovery": {
+    "lexical": [
+      "docs/decisions/ADR-048.md",
+      "docs/decisions/ADR-012.md",
+      "docs/decisions/ADR-049.md",
+      "docs/decisions/ADR-080.md",
+      "docs/decisions/ADR-081.md",
+      "docs/decisions/ADR-050.md",
+      "docs/decisions/ADR-067.md",
+      "docs/decisions/ADR-051.md",
+      "docs/decisions/ADR-084.md",
+      "docs/decisions/ADR-027.md",
+      "docs/decisions/ADR-063.md"
+    ],
+    "semantic": [],
+    "fused": [],
+    "admitted": [],
+    "admissions": {},
+    "semanticFloorApplied": false,
+    "lexicalEligible": [],
+    "lexicalCutoffApplied": true,
+    "shares": {},
+    "excerpts": {}
+  },
+  "adrWarnings": [],
+  "goldId": "Y01"
+}

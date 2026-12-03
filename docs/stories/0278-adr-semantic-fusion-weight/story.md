@@ -9,7 +9,8 @@ simulation (SHA-256 `101b1daa…`). Registered in DevLog, UUID
 `c8e8277d-16d7-4725-b930-1698196fad07`. Phase A authorized by the owner on
 2026-12-03. **Phase A accepted — 2026-12-03 by the human project owner**
 (with the corrected order explanation and the pinned Story 0273 test). Phase B
-not yet authorized. Prepared on `claude/story-0278-adr-admission` from
+authorized and run on 2026-12-03; D3 met. **STORY ACCEPTED — 2026-12-03 by the
+human project owner**, with D1 kept live (ADR semantic weight 1.5). Prepared on `claude/story-0278-adr-admission` from
 `origin/main` at `cffdb04e` (Stories 0276 and 0277 merged; D1 excerpts live).
 This Story targets the larger remaining loss named by the owner after
 Story 0277: ADR **admission**. It belongs to the
@@ -181,6 +182,39 @@ without tuning in the same run.
   - Backend `verify`: 2,279 tests, 0 failures, 2 skipped (unchanged).
   - MCP server: 190, 0 failures.
   - AI Engine: 1,150 passed.
+
+## Phase B run log
+
+Phase B authorized by the owner on 2026-12-03. Report:
+[story-0278-adr-semantic-fusion-weight-report.md](../../evaluation/story-0278-adr-semantic-fusion-weight-report.md).
+
+- **Deployment.**
+  - Image `devlog-ai-backend:story0278-4998762c` (merge revision `4998762c`).
+  - Verified `pg_dump` beforehand (60 tables, 0 errors).
+  - The env diff showed only the image, capture and the new ADR fusion
+    variables (1.5 / 1.0).
+  - Capture ran in the local overlay only.
+  - ADR coverage `COMPLETE` at `4998762c`.
+- **Run.**
+  - 69 questions sent one after another: held-out v4 20, frozen 24,
+    held-out v2 12, held-out v3 13.
+  - 69 embeddings, all HTTP 200; 69 captures, no ADR warnings.
+  - Interrupted once (client usage limit) after 52 questions, then resumed
+    at V09 on the same backend; no duplicates.
+- **D3 met.**
+  - Held-out v4 paraphrase: recall 0.917 = equal weights; MRR 0.618 against
+    0.486. Gained W05, lost W01 (ADR-003, lexical-only).
+  - Held-out v4 keyword 1.0 / 1.0; negative false positives 0.0, same as
+    equal weights.
+  - Frozen 0.944 / 1.0 / 0.5; held-out v2 1.0.
+  - Section delivered: frozen 0.529, held-out v2 1.0.
+  - Held-out v3: recall 1.0 (was 0.769), section delivered 0.462 (was
+    0.385).
+- **After the run.**
+  - Capture turned off; the env diff showed only the capture variables.
+  - Backend redeployed with D1 live (1.5 / 1.0).
+  - Coverage still `COMPLETE` at `4998762c` (85/85, 244 chunks).
+  - Quota `AVAILABLE`.
 
 ## Acceptance criteria
 

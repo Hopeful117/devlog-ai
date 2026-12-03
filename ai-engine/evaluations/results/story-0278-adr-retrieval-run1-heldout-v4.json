@@ -1,0 +1,1885 @@
+{
+  "admissionCap": 5,
+  "distances": {
+    "expected": {
+      "count": 16,
+      "max": 0.344182,
+      "mean": 0.279342,
+      "min": 0.160997
+    },
+    "unexpected": {
+      "count": 144,
+      "max": 0.384455,
+      "mean": 0.333674,
+      "min": 0.253333
+    }
+  },
+  "latencyMs": {
+    "count": 20,
+    "max": 1276,
+    "mean": 251.6,
+    "min": 3
+  },
+  "questions": [
+    {
+      "admissions": {
+        "docs/decisions/ADR-009.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-016.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-026.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-060.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-064.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [],
+      "id": "W01",
+      "latencyMs": 49,
+      "lexicalCount": 85,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 47,
+      "lexicalOnly": [
+        "docs/decisions/ADR-003.md"
+      ],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-060.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-009.md",
+          "docs/decisions/ADR-026.md",
+          "docs/decisions/ADR-064.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-060.md",
+          "docs/decisions/ADR-003.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-022.md",
+          "docs/decisions/ADR-026.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-060.md",
+          "docs/decisions/ADR-003.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-022.md",
+          "docs/decisions/ADR-026.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-060.md",
+          "docs/decisions/ADR-003.md",
+          "docs/decisions/ADR-022.md",
+          "docs/decisions/ADR-064.md",
+          "docs/decisions/ADR-016.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-060.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-009.md",
+          "docs/decisions/ADR-026.md",
+          "docs/decisions/ADR-064.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 0.0,
+          "noise": 1.0,
+          "recall": 0.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 0.0,
+          "noise": 1.0,
+          "recall": 0.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.2543194466158428,
+        0.26575591890972394,
+        0.2901369601895265,
+        0.29379336949072976,
+        0.296250610426149,
+        0.2968886913720723,
+        0.2987913304043681,
+        0.30128758572699055,
+        0.3036031797660137,
+        0.31047486441420746
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-007.md": "ADMITTED",
+        "docs/decisions/ADR-008.md": "ADMITTED",
+        "docs/decisions/ADR-016.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-026.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-061.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.30698122478866463
+      ],
+      "id": "W02",
+      "latencyMs": 10,
+      "lexicalCount": 71,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 9,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-008.md",
+          "docs/decisions/ADR-061.md",
+          "docs/decisions/ADR-026.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-024.md",
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-066.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-024.md",
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-061.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-024.md",
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-066.md",
+          "docs/decisions/ADR-065.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-008.md",
+          "docs/decisions/ADR-061.md",
+          "docs/decisions/ADR-026.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.3077965516558222,
+        0.31456363201139415,
+        0.31846181640255455,
+        0.3217593006513064,
+        0.3234373313373927,
+        0.32442563533269786,
+        0.33460098516350256,
+        0.35148268613528744,
+        0.35285667462010095
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-015.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-058.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-063.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-080.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-085.md": "ADMITTED_EXCERPT"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.31761557285364317
+      ],
+      "id": "W03",
+      "latencyMs": 6,
+      "lexicalCount": 84,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 7,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-063.md",
+          "docs/decisions/ADR-015.md",
+          "docs/decisions/ADR-058.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-063.md",
+          "docs/decisions/ADR-015.md",
+          "docs/decisions/ADR-014.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-014.md",
+          "docs/decisions/ADR-015.md",
+          "docs/decisions/ADR-058.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-014.md",
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-063.md",
+          "docs/decisions/ADR-057.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-015.md",
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-058.md",
+          "docs/decisions/ADR-014.md",
+          "docs/decisions/ADR-080.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 0.25,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.25,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 0.25,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.0,
+          "noise": 1.0,
+          "recall": 0.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [
+        "docs/decisions/ADR-015.md"
+      ],
+      "unexpectedDistances": [
+        0.3580804018210295,
+        0.36048578766665496,
+        0.3627153687564153,
+        0.364468479822347,
+        0.36863104923141476,
+        0.37537074464894016,
+        0.38101030108907985,
+        0.38194752712150104,
+        0.3844547363762886
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-010.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-011.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-017.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-019.md": "ADMITTED",
+        "docs/decisions/ADR-022.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.33851734580864923
+      ],
+      "id": "W04",
+      "latencyMs": 1276,
+      "lexicalCount": 79,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 5,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-019.md",
+          "docs/decisions/ADR-010.md",
+          "docs/decisions/ADR-022.md",
+          "docs/decisions/ADR-017.md",
+          "docs/decisions/ADR-011.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-056.md",
+          "docs/decisions/ADR-019.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-010.md",
+          "docs/decisions/ADR-063.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-019.md",
+          "docs/decisions/ADR-056.md",
+          "docs/decisions/ADR-010.md",
+          "docs/decisions/ADR-057.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-056.md",
+          "docs/decisions/ADR-057.md",
+          "docs/decisions/ADR-005.md",
+          "docs/decisions/ADR-080.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-019.md",
+          "docs/decisions/ADR-010.md",
+          "docs/decisions/ADR-022.md",
+          "docs/decisions/ADR-017.md",
+          "docs/decisions/ADR-011.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.0,
+          "noise": 1.0,
+          "recall": 0.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [
+        "docs/decisions/ADR-019.md"
+      ],
+      "unexpectedDistances": [
+        0.34274460254963357,
+        0.35390182090968647,
+        0.3654729448620999,
+        0.36599437630478115,
+        0.3709418773650006,
+        0.3789960189492456,
+        0.38305304656514083,
+        0.3833920597610002,
+        0.3838189840315678
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-007.md": "ADMITTED",
+        "docs/decisions/ADR-008.md": "ADMITTED",
+        "docs/decisions/ADR-009.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-016.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-026.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.2983814855221242
+      ],
+      "id": "W05",
+      "latencyMs": 4,
+      "lexicalCount": 75,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 7,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-008.md",
+          "docs/decisions/ADR-026.md",
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-009.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-059.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-066.md",
+          "docs/decisions/ADR-008.md",
+          "docs/decisions/ADR-027.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-026.md",
+          "docs/decisions/ADR-054.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-053.md",
+          "docs/decisions/ADR-008.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-054.md",
+          "docs/decisions/ADR-053.md",
+          "docs/decisions/ADR-026.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-059.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-008.md",
+          "docs/decisions/ADR-026.md",
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-009.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.0,
+          "noise": 1.0,
+          "recall": 0.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.2812112839650174,
+        0.28137173228956025,
+        0.3191528168115164,
+        0.3213010611088155,
+        0.3221377316322014,
+        0.3285462656183056,
+        0.3309943871191219,
+        0.3322059306064342,
+        0.3362644718244704
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-016.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-029.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-034.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-040.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-048.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.2744451118179063,
+        0.31478759205711004
+      ],
+      "id": "W06",
+      "latencyMs": 496,
+      "lexicalCount": 83,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 41,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-034.md",
+          "docs/decisions/ADR-029.md",
+          "docs/decisions/ADR-048.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-040.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-034.md",
+          "docs/decisions/ADR-029.md",
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-048.md",
+          "docs/decisions/ADR-016.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-034.md",
+          "docs/decisions/ADR-029.md",
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-048.md",
+          "docs/decisions/ADR-016.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-029.md",
+          "docs/decisions/ADR-034.md",
+          "docs/decisions/ADR-048.md",
+          "docs/decisions/ADR-041.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-048.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-040.md",
+          "docs/decisions/ADR-034.md",
+          "docs/decisions/ADR-049.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.6,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 1.0,
+          "noise": 0.6,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.6,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.6,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.6,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.30600221300169994,
+        0.3082731227223581,
+        0.32218496071188796,
+        0.32297036828965864,
+        0.32659701666903096,
+        0.3273071045255691,
+        0.329744419531696,
+        0.32982456809595295
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-017.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-018.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-041.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-042.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-084.md": "ADMITTED_EXCERPT"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.27082364137031656
+      ],
+      "id": "W07",
+      "latencyMs": 9,
+      "lexicalCount": 63,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 3,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-017.md",
+          "docs/decisions/ADR-041.md",
+          "docs/decisions/ADR-018.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-017.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-017.md",
+          "docs/decisions/ADR-061.md",
+          "docs/decisions/ADR-041.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-061.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-084.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-017.md",
+          "docs/decisions/ADR-041.md",
+          "docs/decisions/ADR-018.md",
+          "docs/decisions/ADR-012.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.30811830211390745,
+        0.346954326240847,
+        0.3511595307398355,
+        0.3512306922765508,
+        0.3562999771922817,
+        0.35969780932739126,
+        0.3643927897470318,
+        0.364574134349823,
+        0.3675699733405945
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-043.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-053.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-059.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-078.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-082.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.3156643870368735
+      ],
+      "id": "W08",
+      "latencyMs": 6,
+      "lexicalCount": 81,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 10,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-059.md",
+          "docs/decisions/ADR-053.md",
+          "docs/decisions/ADR-043.md",
+          "docs/decisions/ADR-082.md",
+          "docs/decisions/ADR-078.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-059.md",
+          "docs/decisions/ADR-053.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-043.md",
+          "docs/decisions/ADR-063.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-059.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-053.md",
+          "docs/decisions/ADR-043.md",
+          "docs/decisions/ADR-042.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-059.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-041.md",
+          "docs/decisions/ADR-045.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-053.md",
+          "docs/decisions/ADR-043.md",
+          "docs/decisions/ADR-082.md",
+          "docs/decisions/ADR-078.md",
+          "docs/decisions/ADR-077.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.25,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 0.25,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.0,
+          "noise": 1.0,
+          "recall": 0.0
+        },
+        "SEMANTIC": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [
+        "docs/decisions/ADR-043.md"
+      ],
+      "unexpectedDistances": [
+        0.31117089457335356,
+        0.3454768224128203,
+        0.34826439085071437,
+        0.3486145707461068,
+        0.35099957755198485,
+        0.3512566895041589,
+        0.352697298734574,
+        0.35357857293507666,
+        0.35610758153791877
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-025.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-044.md": "ADMITTED",
+        "docs/decisions/ADR-046.md": "ADMITTED",
+        "docs/decisions/ADR-057.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-065.md": "ADMITTED_EXCERPT"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.31203458833487197
+      ],
+      "id": "W09",
+      "latencyMs": 5,
+      "lexicalCount": 81,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 4,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-057.md",
+          "docs/decisions/ADR-046.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-025.md",
+          "docs/decisions/ADR-065.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-057.md",
+          "docs/decisions/ADR-046.md",
+          "docs/decisions/ADR-067.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-084.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-046.md",
+          "docs/decisions/ADR-057.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-020.md",
+          "docs/decisions/ADR-025.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-046.md",
+          "docs/decisions/ADR-057.md",
+          "docs/decisions/ADR-020.md",
+          "docs/decisions/ADR-067.md",
+          "docs/decisions/ADR-070.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-046.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-025.md",
+          "docs/decisions/ADR-065.md",
+          "docs/decisions/ADR-057.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.3471257819529434,
+        0.36884989210965646,
+        0.3757289792722188,
+        0.3765260198305663,
+        0.3769113724019707,
+        0.37884515523908757,
+        0.38295781612394486,
+        0.38350846669125604,
+        0.3836331644932831
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-072.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-073.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-075.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-076.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-077.md": "ADMITTED_EXCERPT"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.2884303835795131
+      ],
+      "id": "W10",
+      "latencyMs": 4,
+      "lexicalCount": 84,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 5,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-073.md",
+          "docs/decisions/ADR-076.md",
+          "docs/decisions/ADR-075.md",
+          "docs/decisions/ADR-072.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-073.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-075.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-075.md",
+          "docs/decisions/ADR-076.md",
+          "docs/decisions/ADR-073.md",
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-072.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-075.md",
+          "docs/decisions/ADR-076.md",
+          "docs/decisions/ADR-073.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-012.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-073.md",
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-076.md",
+          "docs/decisions/ADR-075.md",
+          "docs/decisions/ADR-072.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.31975370888335886,
+        0.3199688172284525,
+        0.3491918293213324,
+        0.35452614670046523,
+        0.3613405327822683,
+        0.3662647386630974,
+        0.3675672473133548,
+        0.3696937936726383,
+        0.37289928482114
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-011.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-040.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-077.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-078.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-084.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.34418181319668495
+      ],
+      "id": "W11",
+      "latencyMs": 895,
+      "lexicalCount": 53,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 3,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-078.md",
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-040.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-069.md",
+          "docs/decisions/ADR-078.md",
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-063.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-057.md",
+          "docs/decisions/ADR-078.md",
+          "docs/decisions/ADR-067.md",
+          "docs/decisions/ADR-077.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-057.md",
+          "docs/decisions/ADR-067.md",
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-078.md",
+          "docs/decisions/ADR-056.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-078.md",
+          "docs/decisions/ADR-084.md",
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-040.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 0.3333333333333333,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.25,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.36023605350899635,
+        0.36200987779916494,
+        0.36805656717857305,
+        0.3686185039736579,
+        0.37016240865476124,
+        0.37279993400569744,
+        0.3753244429439926,
+        0.37759996795645145,
+        0.37824010848999023
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-035.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-036.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-050.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-061.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-062.md": "ADMITTED_EXCERPT"
+      },
+      "class": "PARAPHRASE",
+      "expectedDistances": [
+        0.2760205268859812
+      ],
+      "id": "W12",
+      "latencyMs": 3,
+      "lexicalCount": 66,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 17,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-036.md",
+          "docs/decisions/ADR-061.md",
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-050.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-036.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-061.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-036.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-061.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-007.md",
+          "docs/decisions/ADR-042.md",
+          "docs/decisions/ADR-036.md",
+          "docs/decisions/ADR-061.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-035.md",
+          "docs/decisions/ADR-036.md",
+          "docs/decisions/ADR-061.md",
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-050.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.29695088140104087,
+        0.31908778179738306,
+        0.3351754346385233,
+        0.33596793794822,
+        0.34459710523976794,
+        0.3524251648515868,
+        0.3536884508659408,
+        0.3572249199613874,
+        0.3577718865839268
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-002.md": "ADMITTED",
+        "docs/decisions/ADR-016.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-029.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-040.md": "ADMITTED",
+        "docs/decisions/ADR-050.md": "ADMITTED_EXCERPT"
+      },
+      "class": "KEYWORD",
+      "expectedDistances": [
+        0.1609966888714548
+      ],
+      "id": "X01",
+      "latencyMs": 425,
+      "lexicalCount": 84,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 44,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-002.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-050.md",
+          "docs/decisions/ADR-029.md",
+          "docs/decisions/ADR-040.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-002.md",
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-052.md",
+          "docs/decisions/ADR-050.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-002.md",
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-052.md",
+          "docs/decisions/ADR-050.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-002.md",
+          "docs/decisions/ADR-062.md",
+          "docs/decisions/ADR-052.md",
+          "docs/decisions/ADR-021.md",
+          "docs/decisions/ADR-050.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-002.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-050.md",
+          "docs/decisions/ADR-029.md",
+          "docs/decisions/ADR-040.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.2565473670758569,
+        0.2597591393251403,
+        0.2627439903268616,
+        0.263288570128279,
+        0.2689361970729235,
+        0.27210541180865677,
+        0.2738496175181564,
+        0.27468182946194986,
+        0.2750130035040126
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-013.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-037.md": "ADMITTED",
+        "docs/decisions/ADR-038.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-039.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-055.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "KEYWORD",
+      "expectedDistances": [
+        0.23269928326621303
+      ],
+      "id": "X02",
+      "latencyMs": 3,
+      "lexicalCount": 85,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 14,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-039.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-037.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-055.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-039.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-037.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-039.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-037.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-039.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-003.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-039.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-037.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-055.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.2979845759850185,
+        0.30610651628645824,
+        0.31280651703189666,
+        0.31356407550587473,
+        0.3191284752930593,
+        0.3263782262801933,
+        0.32665956020353315,
+        0.3298766613006401,
+        0.3358636912405273
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-002.md": "ADMITTED",
+        "docs/decisions/ADR-013.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-016.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-033.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-038.md": "ADMITTED_TRUNCATED"
+      },
+      "class": "KEYWORD",
+      "expectedDistances": [
+        0.2267080926746936
+      ],
+      "id": "X03",
+      "latencyMs": 448,
+      "lexicalCount": 83,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 69,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-033.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-002.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-033.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-016.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-033.md",
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-016.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-013.md",
+          "docs/decisions/ADR-033.md",
+          "docs/decisions/ADR-011.md",
+          "docs/decisions/ADR-075.md",
+          "docs/decisions/ADR-044.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-033.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-016.md",
+          "docs/decisions/ADR-002.md",
+          "docs/decisions/ADR-044.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 0.5,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.339402158331609,
+        0.34090002558224475,
+        0.3413211674733708,
+        0.3421638764553472,
+        0.34402152157335486,
+        0.34465817340417537,
+        0.34542339824019586,
+        0.34824532403751607,
+        0.34964325419496156
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {
+        "docs/decisions/ADR-021.md": "ADMITTED_EXCERPT",
+        "docs/decisions/ADR-037.md": "ADMITTED",
+        "docs/decisions/ADR-038.md": "ADMITTED_TRUNCATED",
+        "docs/decisions/ADR-040.md": "ADMITTED",
+        "docs/decisions/ADR-044.md": "ADMITTED"
+      },
+      "class": "KEYWORD",
+      "expectedDistances": [
+        0.19118163953551992
+      ],
+      "id": "X04",
+      "latencyMs": 512,
+      "lexicalCount": 85,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 78,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [
+          "docs/decisions/ADR-037.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-021.md",
+          "docs/decisions/ADR-040.md"
+        ],
+        "HYBRID_EQUAL_WEIGHTS": [
+          "docs/decisions/ADR-037.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-040.md",
+          "docs/decisions/ADR-021.md"
+        ],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-037.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-040.md",
+          "docs/decisions/ADR-021.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-037.md",
+          "docs/decisions/ADR-044.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-002.md",
+          "docs/decisions/ADR-045.md"
+        ],
+        "SEMANTIC": [
+          "docs/decisions/ADR-037.md",
+          "docs/decisions/ADR-038.md",
+          "docs/decisions/ADR-021.md",
+          "docs/decisions/ADR-040.md",
+          "docs/decisions/ADR-002.md"
+        ]
+      },
+      "scores": {
+        "HYBRID": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "HYBRID_UNFILTERED": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "LEXICAL": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        },
+        "SEMANTIC": {
+          "mrr": 1.0,
+          "noise": 0.8,
+          "recall": 1.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [
+        0.2533331489562397,
+        0.2579475891899927,
+        0.27070845425602597,
+        0.2744840150031076,
+        0.28047238764806903,
+        0.2808861605349693,
+        0.28928966756056307,
+        0.293910426474307,
+        0.2952495733799858
+      ],
+      "warnings": []
+    },
+    {
+      "admissions": {},
+      "class": "NEGATIVE",
+      "expectedDistances": [],
+      "id": "Y01",
+      "latencyMs": 3,
+      "lexicalCount": 11,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 0,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [],
+        "HYBRID_EQUAL_WEIGHTS": [],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-048.md",
+          "docs/decisions/ADR-012.md",
+          "docs/decisions/ADR-049.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-081.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-048.md",
+          "docs/decisions/ADR-012.md",
+          "docs/decisions/ADR-049.md",
+          "docs/decisions/ADR-080.md",
+          "docs/decisions/ADR-081.md"
+        ],
+        "SEMANTIC": []
+      },
+      "scores": {
+        "HYBRID": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_UNFILTERED": {
+          "falsePositive": 1.0,
+          "returned": 5.0
+        },
+        "LEXICAL": {
+          "falsePositive": 1.0,
+          "returned": 5.0
+        },
+        "SEMANTIC": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [],
+      "warnings": []
+    },
+    {
+      "admissions": {},
+      "class": "NEGATIVE",
+      "expectedDistances": [],
+      "id": "Y02",
+      "latencyMs": 4,
+      "lexicalCount": 3,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 0,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [],
+        "HYBRID_EQUAL_WEIGHTS": [],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-069.md",
+          "docs/decisions/ADR-084.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-077.md",
+          "docs/decisions/ADR-069.md",
+          "docs/decisions/ADR-084.md"
+        ],
+        "SEMANTIC": []
+      },
+      "scores": {
+        "HYBRID": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_UNFILTERED": {
+          "falsePositive": 1.0,
+          "returned": 3.0
+        },
+        "LEXICAL": {
+          "falsePositive": 1.0,
+          "returned": 3.0
+        },
+        "SEMANTIC": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [],
+      "warnings": []
+    },
+    {
+      "admissions": {},
+      "class": "NEGATIVE",
+      "expectedDistances": [],
+      "id": "Y03",
+      "latencyMs": 871,
+      "lexicalCount": 6,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 0,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [],
+        "HYBRID_EQUAL_WEIGHTS": [],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-022.md",
+          "docs/decisions/ADR-079.md",
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-024.md",
+          "docs/decisions/ADR-063.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-022.md",
+          "docs/decisions/ADR-079.md",
+          "docs/decisions/ADR-085.md",
+          "docs/decisions/ADR-024.md",
+          "docs/decisions/ADR-063.md"
+        ],
+        "SEMANTIC": []
+      },
+      "scores": {
+        "HYBRID": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_UNFILTERED": {
+          "falsePositive": 1.0,
+          "returned": 5.0
+        },
+        "LEXICAL": {
+          "falsePositive": 1.0,
+          "returned": 5.0
+        },
+        "SEMANTIC": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [],
+      "warnings": []
+    },
+    {
+      "admissions": {},
+      "class": "NEGATIVE",
+      "expectedDistances": [],
+      "id": "Y04",
+      "latencyMs": 3,
+      "lexicalCount": 3,
+      "lexicalCutoffApplied": true,
+      "lexicalEligibleCount": 0,
+      "lexicalOnly": [],
+      "rankings": {
+        "HYBRID": [],
+        "HYBRID_EQUAL_WEIGHTS": [],
+        "HYBRID_UNFILTERED": [
+          "docs/decisions/ADR-075.md",
+          "docs/decisions/ADR-018.md",
+          "docs/decisions/ADR-077.md"
+        ],
+        "LEXICAL": [
+          "docs/decisions/ADR-075.md",
+          "docs/decisions/ADR-018.md",
+          "docs/decisions/ADR-077.md"
+        ],
+        "SEMANTIC": []
+      },
+      "scores": {
+        "HYBRID": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_EQUAL_WEIGHTS": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        },
+        "HYBRID_UNFILTERED": {
+          "falsePositive": 1.0,
+          "returned": 3.0
+        },
+        "LEXICAL": {
+          "falsePositive": 1.0,
+          "returned": 3.0
+        },
+        "SEMANTIC": {
+          "falsePositive": 0.0,
+          "returned": 0.0
+        }
+      },
+      "semanticFloorApplied": false,
+      "semanticOnly": [],
+      "unexpectedDistances": [],
+      "warnings": []
+    }
+  ],
+  "recommendation": {
+    "keywordRecallDropPoints": 0.0,
+    "paraphraseNoiseRisePoints": -3.333,
+    "paraphraseRecallGainPoints": 16.667,
+    "verdict": "KEEP_HYBRID"
+  },
+  "revision": "4998762c31f7d326e63077d1a9c244e68ed1fa19",
+  "summary": {
+    "KEYWORD": {
+      "HYBRID": {
+        "mrr": 1.0,
+        "noise": 0.8,
+        "recall": 1.0
+      },
+      "HYBRID_EQUAL_WEIGHTS": {
+        "mrr": 1.0,
+        "noise": 0.8,
+        "recall": 1.0
+      },
+      "HYBRID_UNFILTERED": {
+        "mrr": 1.0,
+        "noise": 0.8,
+        "recall": 1.0
+      },
+      "LEXICAL": {
+        "mrr": 0.875,
+        "noise": 0.8,
+        "recall": 1.0
+      },
+      "SEMANTIC": {
+        "mrr": 1.0,
+        "noise": 0.8,
+        "recall": 1.0
+      }
+    },
+    "NEGATIVE": {
+      "HYBRID": {
+        "falsePositive": 0.0,
+        "returned": 0.0
+      },
+      "HYBRID_EQUAL_WEIGHTS": {
+        "falsePositive": 0.0,
+        "returned": 0.0
+      },
+      "HYBRID_UNFILTERED": {
+        "falsePositive": 1.0,
+        "returned": 4.0
+      },
+      "LEXICAL": {
+        "falsePositive": 1.0,
+        "returned": 4.0
+      },
+      "SEMANTIC": {
+        "falsePositive": 0.0,
+        "returned": 0.0
+      }
+    },
+    "PARAPHRASE": {
+      "HYBRID": {
+        "mrr": 0.618056,
+        "noise": 0.8,
+        "recall": 0.916667
+      },
+      "HYBRID_EQUAL_WEIGHTS": {
+        "mrr": 0.486111,
+        "noise": 0.8,
+        "recall": 0.916667
+      },
+      "HYBRID_UNFILTERED": {
+        "mrr": 0.680556,
+        "noise": 0.783333,
+        "recall": 1.0
+      },
+      "LEXICAL": {
+        "mrr": 0.381944,
+        "noise": 0.833333,
+        "recall": 0.75
+      },
+      "SEMANTIC": {
+        "mrr": 0.819444,
+        "noise": 0.8,
+        "recall": 0.916667
+      }
+    }
+  }
+}
