@@ -116,6 +116,14 @@ an embedding provider. No automatic provider fallback is permitted.
    0.385 vs 0.538 for the Story 0276 rule. D1 kept in production by owner
    decision on 2026-12-03, since the two rules are within one pair over 38. See
    `docs/evaluation/story-0277-adr-excerpt-allocation-report.md`).
+13. [Story 0278 — ADR Semantic Fusion Weight](../../stories/0278-adr-semantic-fusion-weight/story.md)
+   (accepted 2026-12-03. The ADR fusion uses semantic weight 1.5 and lexical
+   weight 1.0, and D3 is met:
+   - held-out v4: paraphrase recall 0.917, unchanged; MRR 0.486 → 0.618;
+   - held-out v3: recall 0.769 → 1.0;
+   - frozen: recall 0.931 → 0.944; sections delivered 0.471 → 0.529.
+   Recorded cost: lexical-only ADRs are admitted only after semantic hits. See
+   `docs/evaluation/story-0278-adr-semantic-fusion-weight-report.md`).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
