@@ -1,0 +1,283 @@
+{
+  "corpusId": "story-0279-adr-excerpt-heldout-v5",
+  "version": 1,
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "revision": "4998762c31f7d326e63077d1a9c244e68ed1fa19",
+  "admissionCap": 5,
+  "notes": "Story 0279 held-out v5: 16 new paraphrase questions targeting late sections (starting after 6,500 characters) of 7 long ADRs (027, 054, 055, 056, 058, 066, 085) that are not in any section gold of the diagnosis sets (Story 0276 gold, held-out v3) nor in held-out v4. Drafted by the agent from the ADR text only, before any simulation or run on these questions. Owner-validated on 2026-12-03, together with the decision rule, before any simulation or run on these questions.",
+  "questions": [
+    {
+      "id": "Z01",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "How does the deterministic project profile guarantee that two builds from the same inputs serialize identically, whatever order rows come back from storage?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-027.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-027.md",
+          "acceptedHeadings": [
+            "Stable Ordering"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z02",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "If one step of saving a project profile snapshot fails, can a partially written profile remain stored?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-027.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-027.md",
+          "acceptedHeadings": [
+            "Transaction Boundary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z03",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "In which language is the project profile first rendered, and does adding another language alter the stored snapshot?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-027.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-027.md",
+          "acceptedHeadings": [
+            "Localization"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z04",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "When should the upkeep assistant stay silent rather than report a weak finding?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-054.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-054.md",
+          "acceptedHeadings": [
+            "9. The Agent Must Not Create Noise"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z05",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "What must every judgement of the maintenance assistant be traceable to, and which topics is it forbidden to reason about?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-054.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-054.md",
+          "acceptedHeadings": [
+            "7. The Agent Must Be Bounded and Explainable"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z06",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "What decides whether a new kind of relationship is worth adding to the enriched engineering context?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-055.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-055.md",
+          "acceptedHeadings": [
+            "11. Enrichment Is Driven by Real Consumer Needs"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z07",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "If a supporting item is dropped while trimming the context handed to a consumer, what must happen to the parts that depended on it?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-055.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-055.md",
+          "acceptedHeadings": [
+            "10. Context Projection Must Preserve Grounding Closure"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z08",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "Which tasks stay with the coding assistant's own local tooling instead of going through the project-memory protocol server?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-056.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-056.md",
+          "acceptedHeadings": [
+            "10. MCP Must Not Replace Local Engineering Tools"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z09",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "Which rules keep the protocol adapter module separable so that it could later move to its own repository?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-056.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-056.md",
+          "acceptedHeadings": [
+            "11. The MCP Module Must Remain Extractable"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z10",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "Why must tracing tell apart an item that was generated as a candidate from one that was actually picked for the answer?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-058.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-058.md",
+          "acceptedHeadings": [
+            "9. Lineage Must Distinguish Production From Selection"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z11",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "When a stage in the life of a knowledge item is absent, how do diagnostics tell an acceptable gap from a broken one?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-058.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-058.md",
+          "acceptedHeadings": [
+            "14. Diagnostic Results Must Distinguish Missing From Invalid"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z12",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "Is tracing of the context delivered to outside assistants part of the first lineage implementation?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-058.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-058.md",
+          "acceptedHeadings": [
+            "8. Context Projection Lineage Is Deferred to a Second Phase"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z13",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "Why are broken benchmark inputs checked before any replay, and what must they never be mistaken for?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-066.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-066.md",
+          "acceptedHeadings": [
+            "9. Fixture validity is a first-class result boundary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z14",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "Which outputs of evaluation runs are kept in the repository, and which are deliberately not stored?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-066.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-066.md",
+          "acceptedHeadings": [
+            "14. Persist curated replay evidence, not every invocation"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z15",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "How does a test scenario designate the existing item it expects to be enriched, and why is matching by title rejected?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-066.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-066.md",
+          "acceptedHeadings": [
+            "8. Targets use exact deterministic identity"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Z16",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0279-adr-excerpt-heldout-v5",
+      "question": "Does the question-led document search change the retrieval channel architecture, or allow embeddings and provider calls on its own?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-085.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-085.md",
+          "acceptedHeadings": [
+            "Relationship to ADR-080 and the Retrieval Layer"
+          ]
+        }
+      ]
+    }
+  ]
+}

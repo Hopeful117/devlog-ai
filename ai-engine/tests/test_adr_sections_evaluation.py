@@ -159,3 +159,79 @@ def test_story_0277_whole_admitted_adr_replays_as_the_prefix_without_chunk_range
     pairs, captures, adr_dir = setup(tmp_path, record)
     summary = adr_sections.evaluate(pairs, captures, adr_dir)["summary"]["corpus"]
     assert summary["sectionDeliveredR0"] == summary["sectionDeliveredD1"] == summary["sectionDeliveredPrefix"] == 1.0
+
+
+# Story 0279 D2/D3 ------------------------------------------------------------------------------
+
+def test_story_0279_s4_serves_the_best_chunk_first_unless_chunk_zero_is_near_tied() -> None:
+    amendment = LONG.index("## Amendment")
+    zero_end = LONG.index("## Decision")
+    header = adr_sections.header_end(LONG)
+    hits = ((2, amendment, len(LONG)), (0, 0, zero_end))
+    far = adr_sections.replay_excerpt(LONG, hits, 5000, "S4", {2: 0.29, 0: 0.33})
+    assert far[-1] == (amendment, len(LONG))  # best chunk whole
+    assert far[0][0] == 0 and header < far[0][1] <= zero_end  # remainder extends the header
+    near = adr_sections.replay_excerpt(LONG, hits, 5000, "S4", {2: 0.290, 0: 0.296})
+    assert near == adr_sections.replay_excerpt(LONG, hits, 5000, "D1")
+    disabled = adr_sections.replay_excerpt(LONG, hits, 5000, "S4", {2: 0.29, 0: 0.33}, near_tie=-1.0)
+    assert disabled == adr_sections.replay_excerpt(LONG, hits, 5000, "D1")
+
+
+def test_story_0279_s4_equals_d1_when_chunk_zero_is_first_or_absent() -> None:
+    amendment = LONG.index("## Amendment")
+    zero_end = LONG.index("## Decision")
+    zero_first = ((0, 0, zero_end), (2, amendment, len(LONG)))
+    later_only = ((2, amendment, len(LONG)),)
+    for hits in (zero_first, later_only):
+        assert adr_sections.replay_excerpt(LONG, hits, 5000, "S4", {0: 0.2, 2: 0.4}) == \
+            adr_sections.replay_excerpt(LONG, hits, 5000, "D1")
+
+
+SECTION_V4 = SCENARIOS / "story-0279-adr-section-gold-v4" / "manifest.json"
+V5 = SCENARIOS / "story-0279-adr-excerpt-heldout-v5" / "manifest.json"
+DIAGNOSIS = (SCENARIOS / "story-0276-adr-section-gold-v1" / "manifest.json", V3)
+
+
+def test_story_0279_section_gold_v4_is_validated_and_covers_the_v4_paraphrases() -> None:
+    raw = json.loads(SECTION_V4.read_text(encoding="utf-8"))
+    assert raw["status"] == "OWNER_VALIDATED"
+    v4 = {q["id"]: q for q in json.loads(
+        (SCENARIOS / "story-0278-adr-admission-heldout-v4" / "manifest.json").read_text(encoding="utf-8"))["questions"]}
+    assert [q["id"] for q in raw["questions"]] == [f"W{i:02d}" for i in range(1, 13)]
+    for question in raw["questions"]:
+        assert question["question"] == v4[question["id"]]["question"]
+        assert {s["adrPath"] for s in question["expectedSections"]} == set(v4[question["id"]]["expectedAdrPaths"])
+        for section in question["expectedSections"]:
+            text = adr_sections.normalize((ROOT / section["adrPath"]).read_text(encoding="utf-8"))
+            for heading in section["acceptedHeadings"]:
+                adr_sections.section_span(text, heading)  # raises when missing
+
+
+def test_story_0279_heldout_v5_is_validated_new_and_targets_late_sections() -> None:
+    raw = json.loads(V5.read_text(encoding="utf-8"))
+    assert raw["status"] == "OWNER_VALIDATED" and len(raw["questions"]) == 16
+    diagnosis_adrs, earlier_questions = set(), set()
+    for manifest in DIAGNOSIS + (SECTION_V4,):
+        for question in json.loads(manifest.read_text(encoding="utf-8"))["questions"]:
+            diagnosis_adrs.update(section["adrPath"] for section in question.get("expectedSections", []))
+    for manifest in SCENARIOS.glob("*/manifest.json"):
+        if manifest != V5:
+            earlier_questions.update(q.get("question") for q in json.loads(
+                manifest.read_text(encoding="utf-8")).get("questions", []))
+    for question in raw["questions"]:
+        assert question["class"] == "PARAPHRASE" and question["question"] not in earlier_questions
+        (path,) = question["expectedAdrPaths"]
+        assert path not in diagnosis_adrs, path
+        text = adr_sections.normalize((ROOT / path).read_text(encoding="utf-8"))
+        starts = [adr_sections.section_span(text, heading)[0]
+                  for section in question["expectedSections"] for heading in section["acceptedHeadings"]]
+        assert min(starts) >= 6500, question["id"]
+
+
+def test_story_0279_s4_replay_on_the_heldout_v5_captures() -> None:
+    pairs = adr_sections.load_section_gold(V5)
+    captures = adr_sections.load_section_captures(
+        [ROOT / "ai-engine/evaluations/captures/story-0279-run1-heldout-v5"])
+    summary = adr_sections.evaluate(pairs, captures, DECISIONS)["summary"]["story-0279-adr-excerpt-heldout-v5"]
+    assert summary["replayMismatches"] == []  # live D1 equals the D1 replay
+    assert summary["sectionDeliveredD1"] == 0.312 and summary["sectionDeliveredS4"] == 0.562

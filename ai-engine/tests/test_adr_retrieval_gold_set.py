@@ -128,8 +128,9 @@ def test_story_0278_heldout_v4_is_validated_new_and_covers_the_three_classes() -
     classes = [q["class"] for q in raw["questions"]]
     assert (classes.count("PARAPHRASE"), classes.count("KEYWORD"), classes.count("NEGATIVE")) == (12, 4, 4)
     earlier = set()
-    for manifest in scenarios.glob("*adr*/manifest.json"):
-        if manifest == v4:
+    for manifest in scenarios.glob("story-*adr*/manifest.json"):
+        # Only sets that predate held-out v4 (later Stories may reuse its questions, e.g. Story 0279 sections).
+        if manifest == v4 or int(manifest.parent.name.split("-")[1]) >= 278:
             continue
         for question in json.loads(manifest.read_text(encoding="utf-8")).get("questions", []):
             earlier.update(question.get("expectedAdrPaths", []))

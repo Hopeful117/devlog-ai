@@ -100,6 +100,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     /** Story 0277 D2: Story 0276 excerpts for oversized semantic ADRs (false = prefix admission). */
     @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-excerpt.enabled:true}")
     boolean adrExcerptEnabled = true;
+    /** Story 0279 D1: chunk-0 near-tie distance for best-chunk-first excerpts (negative = Story 0277 D1). */
+    @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-excerpt.near-tie-distance:0.007}")
+    double adrExcerptNearTieDistance = 0.007;
     private static final int DISCOVERY_MAX_CHARACTERS = Integer.MAX_VALUE;
 
     private final SecureRepositoryContentReader contentReader;
@@ -607,7 +610,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                     // Story 0277 D3: chunk ranges for the trace, whatever the switch.
                     chunkRanges.put(candidate.path(), AdrExcerptBuilder.verifiedChunkRanges(whole, adrNumber, hits));
                     if (adrExcerptEnabled) {
-                        excerpt = AdrExcerptBuilder.build(whole, adrNumber, hits, effectiveMaxPerDoc).orElse(null);
+                        excerpt = AdrExcerptBuilder.build(whole, adrNumber, hits, effectiveMaxPerDoc,
+                                adrExcerptNearTieDistance).orElse(null);
                     }
                 }
             }
