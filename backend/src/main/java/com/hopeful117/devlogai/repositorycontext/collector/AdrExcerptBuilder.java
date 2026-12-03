@@ -31,6 +31,10 @@ import java.util.regex.Pattern;
  * replaces the header and every range is served in document order, so the prefix comes first and
  * the other chunks get what remains of the limit.
  *
+ * <p>Story 0279 D1: when chunk 0 is a valid hit but not the best one and is not near-tied with
+ * the best hit (distance gap above the configured threshold), the best chunk is served first after
+ * the Status header and the prefix only gets what remains.
+ *
  * <p>When no excerpt applies (no valid hit besides chunk 0, only the prefix got budget, or the
  * limit is too small) the result is empty and the caller keeps the prefix.
  */
@@ -41,6 +45,8 @@ public final class AdrExcerptBuilder {
     static final int MAX_HEADER_CHARACTERS = 800;
     /** Below this many characters for chunk content, a prefix is more useful than an excerpt. */
     static final int MIN_CHUNK_CHARACTERS = 200;
+    /** Story 0279: a negative near-tie distance disables the best-chunk-first rule. */
+    public static final double DISABLED_NEAR_TIE = -1.0;
 
     private static final Pattern HEADING = Pattern.compile("^ {0,3}#{1,3}[ \\t]+(.*)$", Pattern.MULTILINE);
     private static final Pattern STATUS = Pattern.compile("^(?:\\d+\\.\\s*)?Status\\b.*", Pattern.CASE_INSENSITIVE);
@@ -65,6 +71,17 @@ public final class AdrExcerptBuilder {
     }
 
     public static Optional<Excerpt> build(String content, String adrNumber, List<ChunkHit> hits, int limit) {
+        return build(content, adrNumber, hits, limit, DISABLED_NEAR_TIE);
+    }
+
+    /**
+     * Story 0279 D1: as {@link #build(String, String, List, int)}, but when chunk 0 is a valid hit
+     * that is not the best one and its distance exceeds the best hit's by more than
+     * {@code nearTieDistance}, the best chunk is served first after the Status header and the
+     * prefix only gets the remainder. A negative {@code nearTieDistance} keeps Story 0277 D1.
+     */
+    public static Optional<Excerpt> build(String content, String adrNumber, List<ChunkHit> hits, int limit,
+                                          double nearTieDistance) {
         if (content == null || hits == null || hits.isEmpty() || adrNumber == null) return Optional.empty();
         String normalized = AdrMarkdownChunker.normalize(content);
         if (normalized.length() <= limit) return Optional.empty();
@@ -96,6 +113,9 @@ public final class AdrExcerptBuilder {
             }
             int start = charOffset(bytes, chunk.startByte());
             matched.add(new int[] {hit.ordinal(), start, end});
+        }
+        if (prefixHit && bestChunkFirst(hits, matched, nearTieDistance)) {
+            return bestFirstExcerpt(normalized, matched, headerEnd, limit);
         }
         int head = prefixHit ? 0 : headerEnd;
         matched.removeIf(range -> range[0] != 0 && Math.max(range[1], head) >= range[2]);
@@ -131,6 +151,81 @@ public final class AdrExcerptBuilder {
             if (length == null) continue;
             if (range[1] > cursor) text.append(SEPARATOR);
             int end = range[1] + length;
+            text.append(normalized, range[1], end);
+            ranges.add(new CharRange(range[1], end));
+            ordinals.add(range[0]);
+            cursor = end;
+        }
+        if (cursor < normalized.length()) text.append(SEPARATOR);
+        if (text.length() > limit) return Optional.empty();
+        return Optional.of(new Excerpt(text.toString(), ordinals, ranges));
+    }
+
+    /**
+     * Story 0279 D1: chunk 0 is a valid hit but not the best valid one, and it is not near-tied:
+     * {@code distance(chunk 0) - distance(best) > nearTieDistance}. Always false when the
+     * threshold is negative.
+     */
+    private static boolean bestChunkFirst(List<ChunkHit> hits, List<int[]> matched, double nearTieDistance) {
+        if (nearTieDistance < 0 || matched.isEmpty() || matched.get(0)[0] == 0) return false;
+        Double best = distanceOf(hits, matched.get(0)[0]);
+        Double prefix = distanceOf(hits, 0);
+        return best != null && prefix != null && prefix - best > nearTieDistance;
+    }
+
+    private static Double distanceOf(List<ChunkHit> hits, int ordinal) {
+        for (ChunkHit hit : hits) {
+            if (hit.ordinal() == ordinal) return hit.distance();
+        }
+        return null;
+    }
+
+    /**
+     * Story 0279 D1: the Status header, then the other matched chunks in rank order (best first),
+     * as in Story 0276; what remains extends the opening range toward the end of chunk 0. Ranges
+     * are emitted in document order. Empty when no chunk besides chunk 0 gets budget.
+     */
+    private static Optional<Excerpt> bestFirstExcerpt(String normalized, List<int[]> matched, int head, int limit) {
+        int prefixEnd = 0;
+        List<int[]> others = new ArrayList<>(); // rank order
+        for (int[] range : matched) {
+            if (range[0] == 0) {
+                prefixEnd = range[2];
+                continue;
+            }
+            int start = Math.max(range[1], head);
+            if (start < range[2]) others.add(new int[] {range[0], start, range[2]});
+        }
+        if (others.isEmpty()) return Optional.empty();
+
+        int remaining = limit - head;
+        Map<Integer, Integer> allocation = new HashMap<>();
+        for (int[] range : others) {
+            int separatorCost = separatorCost(range, head, allocation.isEmpty());
+            int available = remaining - separatorCost;
+            if (available < MIN_CHUNK_CHARACTERS) break;
+            int length = Math.min(range[2] - range[1], available);
+            allocation.put(range[0], length);
+            remaining -= length + separatorCost;
+        }
+        if (allocation.isEmpty()) return Optional.empty();
+
+        List<int[]> documentOrder = new ArrayList<>(others);
+        documentOrder.removeIf(range -> !allocation.containsKey(range[0]));
+        documentOrder.sort(Comparator.comparingInt(range -> range[1]));
+        // The remainder extends the header toward the end of chunk 0, never into an admitted range.
+        int openEnd = Math.max(head, Math.min(prefixEnd, head + Math.max(0, remaining)));
+        openEnd = Math.min(openEnd, documentOrder.get(0)[1]);
+
+        StringBuilder text = new StringBuilder(normalized.substring(0, openEnd));
+        List<CharRange> ranges = new ArrayList<>();
+        List<Integer> ordinals = new ArrayList<>();
+        if (openEnd > 0) ranges.add(new CharRange(0, openEnd));
+        if (openEnd > head) ordinals.add(0);
+        int cursor = openEnd;
+        for (int[] range : documentOrder) {
+            int end = range[1] + allocation.get(range[0]);
+            if (range[1] > cursor) text.append(SEPARATOR);
             text.append(normalized, range[1], end);
             ranges.add(new CharRange(range[1], end));
             ordinals.add(range[0]);

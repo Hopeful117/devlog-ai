@@ -38,6 +38,7 @@ class ComposeRetrievalDefaultsTest {
                 .containsEntry("RETRIEVAL_FUSION_SEMANTIC_FLOOR_DISTANCE", "0.30")
                 .containsEntry("RETRIEVAL_ADR_LEXICAL_MIN_TERM_COVERAGE", "0.5")
                 .containsEntry("RETRIEVAL_ADR_EXCERPT_ENABLED", "true")
+                .containsEntry("RETRIEVAL_ADR_EXCERPT_NEAR_TIE_DISTANCE", "0.007")
                 .containsEntry("RETRIEVAL_ADR_FUSION_LEXICAL_WEIGHT", "1.0")
                 .containsEntry("RETRIEVAL_ADR_FUSION_SEMANTIC_WEIGHT", "1.5")
                 .containsEntry("RETRIEVAL_EMBEDDING_SPACE_PROVIDER", "")

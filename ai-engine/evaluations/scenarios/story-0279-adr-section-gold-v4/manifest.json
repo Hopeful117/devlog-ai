@@ -1,0 +1,180 @@
+{
+  "corpusId": "story-0279-adr-section-gold-v4",
+  "version": 1,
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "revision": "4998762c31f7d326e63077d1a9c244e68ed1fa19",
+  "notes": "Section-level gold for the 12 paraphrase questions of the Story 0278 held-out v4 set (W01-W12). For each expected ADR, any accepted heading counts. A section is delivered when its heading line and the first min(500, section length) characters of its body are inside the admitted text. Drafted by the agent from the ADR text only (headings and section bodies), without reading any capture, chunk hit or excerpt range of the held-out v4 run, before any simulation of excerpt rules on it. Owner-validated on 2026-12-03 before any simulation of excerpt rules on it.",
+  "questions": [
+    {
+      "id": "W01",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "Which side of the system owns objective project state, and which side may only interpret it with probabilistic output?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-003.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W02",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "Under which persisted record are the facts and observations of one inspection run grouped beneath a product?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-007.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W03",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "Did the first release look things up only through explicit links and filters, without any similarity search infrastructure?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-015.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W04",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "How does the main service hand a job to the language-model service, and what does it get back immediately?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-019.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Submission Response"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W05",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "How are findings derived by fixed rules about the codebase modelled separately from the raw facts they come from?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-026.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Higher Level Than Facts",
+            "Observation Definition"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W06",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "How are finished documents such as reports produced from validated knowledge without becoming a new source of truth?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-034.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Deterministic Knowledge Boundary"
+          ]
+        },
+        {
+          "adrPath": "docs/decisions/ADR-048.md",
+          "acceptedHeadings": [
+            "1. Knowledge Remains the Source of Truth"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W07",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "How are background automated tasks recorded so that they can be scheduled, retried and observed?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-042.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Agent Job Model"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W08",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "What may unattended helpers change on their own, and what must stay off-limits to them?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-043.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Operational Workspace Updates",
+            "Trusted Knowledge Boundary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W09",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "Why does the endpoint for coding assistants return a slimmer view by default instead of the full internal model?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-046.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W10",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "How is a user's own model credential tied to a specific processing job without the secret ever being passed around?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-073.md",
+          "acceptedHeadings": [
+            "Decision"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W11",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "How are the outside coding tool and the built-in assistant distinguished as separate actors?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-078.md",
+          "acceptedHeadings": [
+            "1. Separate the actors"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "W12",
+      "sourceCorpus": "story-0278-adr-admission-heldout-v4",
+      "question": "How is the evolution of the codebase over time reconstructed from its commit history?",
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-035.md",
+          "acceptedHeadings": [
+            "Decision",
+            "Historical Model"
+          ]
+        }
+      ]
+    }
+  ]
+}
