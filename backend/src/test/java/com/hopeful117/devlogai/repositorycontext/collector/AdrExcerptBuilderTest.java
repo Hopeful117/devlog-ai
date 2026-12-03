@@ -25,6 +25,11 @@ class AdrExcerptBuilderTest {
         return text.toString();
     }
 
+    static int chars(String content, int byteOffset) {
+        return new String(content.getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, byteOffset,
+                java.nio.charset.StandardCharsets.UTF_8).length();
+    }
+
     static ChunkHit hit(List<AdrChunk> chunks, int ordinal, double distance) {
         return new ChunkHit(ordinal, chunks.get(ordinal).chunkHash(), distance);
     }
@@ -76,12 +81,51 @@ class AdrExcerptBuilderTest {
 
         assertThat(AdrExcerptBuilder.build(content, "900",
                 List.of(new ChunkHit(last, "0".repeat(64), 0.2)), 5000)).isEmpty();
+        // Story 0277 D1: chunk 0 alone, or chunk 0 filling the whole limit, is plain prefix admission.
+        assertThat(AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, 0, 0.1)), 5000)).isEmpty();
+        int chunkZeroChars = chars(content, chunks.getFirst().endByte());
         assertThat(AdrExcerptBuilder.build(content, "900",
-                List.of(hit(chunks, 0, 0.1), hit(chunks, last, 0.2)), 5000)).isEmpty();
+                List.of(hit(chunks, 0, 0.1), hit(chunks, last, 0.2)), chunkZeroChars + 100)).isEmpty();
         assertThat(AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), content.length()))
                 .isEmpty();
         assertThat(AdrExcerptBuilder.build(content, "900", List.of(), 5000)).isEmpty();
         assertThat(AdrExcerptBuilder.build(content, "900", List.of(new ChunkHit(99, "x", 0.1)), 5000)).isEmpty();
+    }
+
+    @Test
+    void chunkZeroHitServesThePrefixFirstThenTheOtherChunk() {  // Story 0277 D1, AC1
+        String content = adr();
+        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        int last = chunks.size() - 1;
+        int chunkZeroEnd = chars(content, chunks.getFirst().endByte());
+
+        // The later chunk is the best hit, chunk 0 the second one (Story 0276 V05 shape).
+        var excerpt = AdrExcerptBuilder.build(content, "900",
+                List.of(hit(chunks, last, 0.29), hit(chunks, 0, 0.30)), 5000).orElseThrow();
+
+        assertThat(excerpt.ranges().getFirst()).isEqualTo(new CharRange(0, chunkZeroEnd));
+        assertThat(excerpt.text()).startsWith(content.substring(0, chunkZeroEnd));
+        assertThat(excerpt.text()).contains("## Context").contains("## Amendment D9");
+        assertThat(excerpt.chunkOrdinals()).containsExactly(0, last);
+        assertThat(excerpt.reason()).isEqualTo("EXCERPT:chunks=0," + last);
+        assertThat(excerpt.text().length()).isLessThanOrEqualTo(5000);
+        // The later chunk only gets what the prefix left.
+        CharRange later = excerpt.ranges().get(1);
+        assertThat(later.end() - later.start()).isLessThan(chunks.get(last).endByte() - chunks.get(last).startByte());
+    }
+
+    @Test
+    void chunkZeroWithAnInvalidHashIsIgnoredAndTheStory0276ExcerptApplies() {  // Story 0277 D1, AC2
+        String content = adr();
+        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        int last = chunks.size() - 1;
+
+        var withBadZero = AdrExcerptBuilder.build(content, "900",
+                List.of(hit(chunks, last, 0.2), new ChunkHit(0, "0".repeat(64), 0.21)), 5000).orElseThrow();
+        var withoutZero = AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), 5000)
+                .orElseThrow();
+
+        assertThat(withBadZero).isEqualTo(withoutZero);
     }
 
     @Test

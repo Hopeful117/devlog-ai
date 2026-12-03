@@ -443,6 +443,7 @@ class DocumentBodyCollectorTest {
     // --- Story 0276: chunk-aware excerpts ---
 
     private static final String LONG_ADR = AdrExcerptBuilderTest.adr().replace("Accepted", "**ACCEPTED**");
+    private boolean excerptSwitchOff;
 
     private record ExcerptScenario(RepositoryContextCollector.CollectionResult result, RepositoryEvidence adr) {}
 
@@ -463,7 +464,9 @@ class DocumentBodyCollectorTest {
                         adrPath(900), 0.2, hits))
                 : List.of();
         when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semanticFound(candidates));
-        var result = withSemantic(semanticCollector).collectWithDiagnostics(questionRequest(question));
+        DocumentBodyCollector excerptCollector = withSemantic(semanticCollector);
+        excerptCollector.adrExcerptEnabled = !excerptSwitchOff;
+        var result = excerptCollector.collectWithDiagnostics(questionRequest(question));
         RepositoryEvidence adr = result.evidence().stream()
                 .filter(evidence -> adrPath(900).equals(evidence.provenance().originatingFile()))
                 .findFirst().orElseThrow();
@@ -493,7 +496,11 @@ class DocumentBodyCollectorTest {
         assertEquals(DocumentBodyCollector.ADMISSION_ADMITTED_EXCERPT, trace.admissions().get(adrPath(900)));
         assertEquals(4000, trace.shares().get(adrPath(900)));
         assertEquals(2, trace.excerpts().get(adrPath(900)).size());
-        assertEquals(List.of(new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.ChunkTrace(last, 0.2)),
+        var lastChunk = com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker.chunk("900", LONG_ADR).getLast();
+        int start = AdrExcerptBuilderTest.chars(LONG_ADR, lastChunk.startByte());
+        int end = AdrExcerptBuilderTest.chars(LONG_ADR, lastChunk.endByte());
+        // Story 0277 D3: the traced chunk carries its verified character range.
+        assertEquals(List.of(new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.ChunkTrace(last, 0.2, start, end)),
                 trace.semantic().getFirst().chunks());
     }
 
@@ -507,6 +514,23 @@ class DocumentBodyCollectorTest {
             assertEquals(DocumentBodyCollector.ADMISSION_ADMITTED_TRUNCATED,
                     scenario.result().adrDiscovery().admissions().get(adrPath(900)));
             assertTrue(scenario.result().adrDiscovery().excerpts().isEmpty());
+        }
+    }
+
+    @Test
+    void disabledExcerptSwitchRestoresPrefixAdmission() {  // Story 0277 D2, AC3
+        excerptSwitchOff = true;
+        try {
+            var scenario = runExcerptScenario(false, lastChunkHit(), true);
+            assertEquals("CONTENT_TRUNCATED", scenario.adr().content().reason());
+            assertEquals(LONG_ADR.substring(0, 4000), scenario.adr().content().text());
+            assertEquals(DocumentBodyCollector.ADMISSION_ADMITTED_TRUNCATED,
+                    scenario.result().adrDiscovery().admissions().get(adrPath(900)));
+            assertTrue(scenario.result().adrDiscovery().excerpts().isEmpty());
+            // Story 0277 D3: chunk ranges are traced whatever the switch.
+            assertTrue(scenario.result().adrDiscovery().semantic().getFirst().chunks().getFirst().start() > 0);
+        } finally {
+            excerptSwitchOff = false;
         }
     }
 

@@ -88,3 +88,65 @@ def test_story_0276_captures_without_shares_are_rejected(tmp_path: Path) -> None
     pairs, captures, adr_dir = setup(tmp_path, record)
     with pytest.raises(ValueError, match="no share"):
         adr_sections.evaluate(pairs, captures, adr_dir)
+
+
+# --- Story 0277 D3: R0 / D1 replays and held-out v3 lint ---
+
+LONG = ("# ADR-901 — T\n\n## Status\n\nAccepted\n\n## Context\n\n" + "c" * 4000 + "\n\n## Decision\n\n"
+        + "d" * 4000 + "\n\n## Amendment\n\n" + "a" * 3000 + "\n")
+
+
+def test_story_0277_d1_keeps_the_prefix_first_when_chunk_zero_is_a_hit() -> None:
+    amendment = LONG.index("## Amendment")
+    zero_end = LONG.index("## Decision")
+    hits = ((2, amendment, len(LONG)), (0, 0, zero_end))  # later chunk best, chunk 0 second
+    r0 = adr_sections.replay_excerpt(LONG, hits, 5000, "R0")
+    d1 = adr_sections.replay_excerpt(LONG, hits, 5000, "D1")
+    assert r0[0][0] == 0 and r0[0][1] < 100 and r0[1][0] == amendment  # Status header + amendment chunk
+    assert d1[0] == (0, zero_end)  # prefix up to the end of chunk 0 first
+    assert d1[1][0] == amendment and d1[1][1] - d1[1][0] < len(LONG) - amendment  # amendment gets the rest
+
+
+def test_story_0277_replays_agree_without_chunk_zero_and_fall_back_when_only_the_prefix_fits() -> None:
+    amendment = LONG.index("## Amendment")
+    later_only = ((2, amendment, len(LONG)),)
+    assert adr_sections.replay_excerpt(LONG, later_only, 5000, "R0") == adr_sections.replay_excerpt(
+        LONG, later_only, 5000, "D1")
+    big_zero = ((0, 0, 4900), (2, amendment, len(LONG)))
+    assert adr_sections.replay_excerpt(LONG, big_zero, 5000, "D1") is None  # only the prefix got budget
+
+
+def test_story_0277_captures_without_chunk_ranges_are_not_replayed(tmp_path: Path) -> None:
+    record = capture({"docs/decisions/ADR-900.md": 2000})
+    record["adrDiscovery"]["semantic"] = [{"path": "docs/decisions/ADR-900.md", "distance": 0.2,
+                                           "chunks": [{"ordinal": 1, "distance": 0.2}]}]
+    pairs, captures, adr_dir = setup(tmp_path, record)
+    summary = adr_sections.evaluate(pairs, captures, adr_dir)["summary"]["corpus"]
+    assert summary["sectionDeliveredR0"] is None and summary["sectionDeliveredD1"] is None
+    assert summary["sectionDeliveredPrefix"] is not None and summary["replayMismatches"] is None
+
+
+V3 = SCENARIOS / "story-0277-adr-excerpt-heldout-v3" / "manifest.json"
+
+
+def test_story_0277_heldout_v3_is_validated_new_and_targets_late_sections() -> None:
+    raw = json.loads(V3.read_text(encoding="utf-8"))
+    assert raw["status"] == "OWNER_VALIDATED" and len(raw["questions"]) == 13
+    earlier = set()
+    for manifest in SCENARIOS.glob("*adr*/manifest.json"):
+        if manifest == V3:
+            continue
+        for question in json.loads(manifest.read_text(encoding="utf-8")).get("questions", []):
+            earlier.update(question.get("expectedAdrPaths", []))
+            earlier.update(section["adrPath"] for section in question.get("expectedSections", []))
+    for question in raw["questions"]:
+        assert question["class"] == "PARAPHRASE"
+        (path,) = question["expectedAdrPaths"]
+        assert path not in earlier, path
+        text = adr_sections.normalize((ROOT / path).read_text(encoding="utf-8"))
+        starts = [adr_sections.section_span(text, heading)[0]
+                  for section in question["expectedSections"] for heading in section["acceptedHeadings"]]
+        if question["id"] in ("T12", "T13"):
+            assert min(starts) < 5000, question["id"]
+        else:
+            assert min(starts) >= 5000, question["id"]

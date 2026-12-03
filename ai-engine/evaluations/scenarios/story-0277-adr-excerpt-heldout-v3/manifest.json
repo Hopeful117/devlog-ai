@@ -1,0 +1,236 @@
+{
+  "corpusId": "story-0277-adr-excerpt-heldout-v3",
+  "version": 1,
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "revision": "0526f34ea35b59567448b17fbad6743d64d1b321",
+  "admissionCap": 5,
+  "notes": "Story 0277 held-out v3: 13 new paraphrase questions on long ADRs never used by the frozen, held-out v1 or v2 sets. T01-T11 target a section that starts after the first 5,000 characters; T12-T13 target an early section (prefix-preservation guard). Drafted by the agent from headings only, before any simulation or run on these questions; owner-validated on 2026-12-03 before any simulation or run on these questions.",
+  "questions": [
+    {
+      "id": "T01",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "Once a recorded detection or an approved learning exists, may it be edited in place, or must a correction leave the earlier version intact?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-016.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-016.md",
+          "acceptedHeadings": [
+            "8. Immutability and Historical Integrity"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T02",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "If a repository analysis run breaks halfway, what state is it left in, and what happens when the same run is triggered twice?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-018.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-018.md",
+          "acceptedHeadings": [
+            "Failure Handling",
+            "Idempotency"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T03",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "Which facts are extracted from container build files and multi-service startup files during a repository scan?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-024.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-024.md",
+          "acceptedHeadings": [
+            "4. DockerCollector"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T04",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "When the instructions for the language model are assembled, how is fixed guidance kept apart from per-request material, and what wins when space runs short?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-031.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-031.md",
+          "acceptedHeadings": [
+            "Message Separation",
+            "Priority Order"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T05",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "What happens if only part of an approved suggestion can be turned into stored knowledge?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-049.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-049.md",
+          "acceptedHeadings": [
+            "7. Promotion Must Remain Atomic"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T06",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "Can automated upkeep of project context delete or merge entries on its own, or must a person approve it first?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-053.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-053.md",
+          "acceptedHeadings": [
+            "6. Human Authority Must Remain Explicit for Destructive or Ambiguous Changes"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T07",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "Can the first tools offered to outside coding assistants change anything in a project, or may they only look?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-057.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-057.md",
+          "acceptedHeadings": [
+            "8. Initial Capabilities Are Read-Only"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T08",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "What is recorded when a snapshot of deterministic repository observations cannot be completed?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-061.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-061.md",
+          "acceptedHeadings": [
+            "8. Failure semantics"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T09",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "How does the assembled analysis material keep a usable sense of what happened in which order?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-064.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-064.md",
+          "acceptedHeadings": [
+            "7. Timeline Highlights preserve usable chronology"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T10",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "Which kinds of statements produced by the story assistant must point to supporting evidence, and how strict is that for each kind?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-067.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-067.md",
+          "acceptedHeadings": [
+            "D7 — Strict Grounding by Output Category (Decided)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T11",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "How are sessions from different assistant platforms kept apart, and which security rules apply when DevLog is plugged into them?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-084.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-084.md",
+          "acceptedHeadings": [
+            "Security, Governance and Session Isolation"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T12",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "Why is the narrative summary of an analysis produced separately from the suggestions that may later become knowledge?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-065.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-065.md",
+          "acceptedHeadings": [
+            "Decision",
+            "1. Analysis Synthesis is a new AI output category"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "T13",
+      "class": "PARAPHRASE",
+      "sourceCorpus": "story-0277-adr-excerpt-heldout-v3",
+      "question": "Why are facts established by fixed rules preferred over model guesses, and where does the project still accept probabilistic interpretation?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-060.md"
+      ],
+      "expectedSections": [
+        {
+          "adrPath": "docs/decisions/ADR-060.md",
+          "acceptedHeadings": [
+            "1. Deterministic facts are preferred over probabilistic reconstruction",
+            "Decision"
+          ]
+        }
+      ]
+    }
+  ]
+}
