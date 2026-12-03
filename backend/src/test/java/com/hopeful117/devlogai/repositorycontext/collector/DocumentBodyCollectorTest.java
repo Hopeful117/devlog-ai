@@ -395,6 +395,11 @@ class DocumentBodyCollectorTest {
         full.fusionLexicalDepth = 0;
         DocumentBodyCollector bounded = withSemantic(semanticCollector);
         bounded.fusionLexicalDepth = 2;
+        // Story 0278: this test is about the lexical depth; it keeps the Story 0273 equal weights.
+        for (DocumentBodyCollector equal : List.of(full, bounded)) {
+            equal.adrFusionLexicalWeight = 1.0;
+            equal.adrFusionSemanticWeight = 1.0;
+        }
 
         // ADR-004: lexical rank 4 + semantic rank 1. With depth 2 its lexical rank no longer counts.
         assertTrue(rrfScore(full.collect(questionRequest(question)), adrPath(4)) > 50);
@@ -541,6 +546,45 @@ class DocumentBodyCollectorTest {
                 List.of(new SemanticRetrievalContextCollector.ChunkHit(last, "0".repeat(64), 0.2)), true);
         assertEquals("CONTENT_TRUNCATED", scenario.adr().content().reason());
         assertEquals(LONG_ADR.substring(0, 4000), scenario.adr().content().text());
+    }
+
+    // --- Story 0278: ADR semantic fusion weight ---
+
+    private List<String> admittedWithAdrWeights(double lexicalWeight, double semanticWeight) {
+        String question = "Which ADR answers this?";
+        prepareWorkspace(null);
+        Map<String, String> documents = new java.util.HashMap<>();
+        for (int number : List.of(1, 2, 3, 11, 12, 13)) documents.put(adrPath(number), acceptedAdr(number));
+        stubDocuments(documents, Set.of(), references(Set.of(), Set.of(), false));
+        // Lexical-only ADR-001..003 (eligible, ranks 1-3); semantic-only ADR-011..013 (ranks 1-3).
+        when(adrDiscoveryIndex.search(eq(createScope()), eq(workspace), eq(question)))
+                .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(1), "001", 900),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(2), "002", 800),
+                        new AdrDocumentDiscoveryIndex.Hit(adrPath(3), "003", 700)), true, null, true, 3));
+        SemanticRetrievalContextCollector semanticCollector =
+                org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
+        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semanticFound(List.of(
+                semanticHit(11, 0.31), semanticHit(12, 0.32), semanticHit(13, 0.33))));
+        DocumentBodyCollector weighted = withSemantic(semanticCollector);
+        weighted.semanticFloorDistance = 0;
+        weighted.adrFusionLexicalWeight = lexicalWeight;
+        weighted.adrFusionSemanticWeight = semanticWeight;
+        return weighted.collectWithDiagnostics(questionRequest(question)).adrDiscovery().admitted();
+    }
+
+    @Test
+    void semanticWeightAdmitsTheSemanticRankThreeAheadOfTheLexicalOnlyRankThree() {  // Story 0278 D1, AC2
+        // With 1.5/1.0 a semantic-only ADR outranks every lexical-only ADR of the lexical top 3
+        // (1.5/(60+n) > 1/61 for n < 31): semantic-only first, then lexical-only.
+        List<String> admitted = admittedWithAdrWeights(1.0, 1.5);
+        assertEquals(List.of(adrPath(11), adrPath(12), adrPath(13), adrPath(1), adrPath(2)), admitted);
+    }
+
+    @Test
+    void equalAdrWeightsReproduceTheStory0273Order() {  // Story 0278 D1, AC2
+        List<String> admitted = admittedWithAdrWeights(1.0, 1.0);
+        assertEquals(List.of(adrPath(1), adrPath(11), adrPath(2), adrPath(12), adrPath(3)), admitted);
     }
 
     private SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticFound(

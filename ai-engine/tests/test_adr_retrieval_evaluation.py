@@ -191,3 +191,23 @@ def test_story_0275_unfiltered_hybrid_rebuilds_the_order_without_the_cutoff(tmp_
 def test_story_0275_heldout_v2_loads() -> None:
     questions, cap = ev.load_gold(ev.GOLD_PATH.parents[1] / "story-0275-adr-retrieval-heldout-v2/manifest.json")
     assert cap == 5 and len(questions) == 12
+
+
+def test_story_0278_equal_weight_replay_reproduces_the_story_0277_admitted_lists() -> None:
+    root = Path(__file__).resolve().parents[1] / "evaluations" / "captures"
+    checked = 0
+    for name in ("story-0277-run1-frozen", "story-0277-run1-heldout-v2", "story-0277-run1-heldout-v3"):
+        for capture in ev.load_captures(root / name):
+            replay = ev.ranking(capture, "HYBRID_EQUAL_WEIGHTS", 5)
+            assert set(replay) == set(capture.admitted), capture.question[:60]
+            checked += 1
+    assert checked == 49
+
+
+def test_story_0278_semantic_weight_puts_semantic_only_adrs_before_lexical_only_ones() -> None:
+    capture = ev.Capture(
+        question="q", revision="r", latency_ms=None,
+        lexical=("L1", "L2", "L3"), semantic=(("S1", 0.3), ("S2", 0.31), ("S3", 0.32)),
+        fused=(), admitted=(), warnings=(), lexical_eligible=("L1", "L2", "L3"))
+    assert ev.weighted_hybrid(capture, 5, 1.0, 1.0) == ("L1", "S1", "L2", "S2", "L3")
+    assert ev.weighted_hybrid(capture, 5, 1.0, 1.5) == ("S1", "S2", "S3", "L1", "L2")
