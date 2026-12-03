@@ -1,0 +1,25 @@
+{
+  "adrDiscovery": {
+    "admissions": {},
+    "admitted": [],
+    "excerpts": {},
+    "fused": [],
+    "lexical": [
+      "docs/decisions/ADR-048.md"
+    ],
+    "lexicalCutoffApplied": true,
+    "lexicalEligible": [],
+    "semantic": [],
+    "semanticFloorApplied": false,
+    "shares": {}
+  },
+  "adrWarnings": [],
+  "capturedAt": "2026-12-03T05:40:54.504327960Z",
+  "condition": "HYBRID_EXPERIMENT",
+  "goldId": "N03",
+  "latencyMs": 3,
+  "projectSlug": "devlog-ai",
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "question": "How are office parking spaces allocated?",
+  "revision": "f588d2f4610a6c0fdb0e3363b5ad8e24c7e46bcd"
+}

@@ -111,6 +111,11 @@ an embedding provider. No automatic provider fallback is permitted.
    not met: frozen section delivered@5 0.294 → 0.471, but held-out v2
    1.0 → 0.875; a follow-up Story covers the remaining limits, see
    `docs/evaluation/story-0276-adr-chunk-excerpts-report.md`).
+12. [Story 0277 — ADR Excerpt Allocation with Chunk 0](../../stories/0277-adr-excerpt-allocation/story.md)
+   (Phase A merged; D4 not met on the new held-out v3, where D1 delivers
+   0.385 vs 0.538 for the Story 0276 rule. D1 kept in production by owner
+   decision on 2026-12-03, since the two rules are within one pair over 38. See
+   `docs/evaluation/story-0277-adr-excerpt-allocation-report.md`).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are

@@ -8,7 +8,15 @@ written; Q1–Q3 with the recommended answers: D1 accepted, switch default
 2026-12-03 before any simulation (SHA-256 `6244ed88…`). Registered in DevLog, UUID
 `aaaf398d-8488-40d8-92bd-73b89af0d9e3`. Phase A authorized by the owner on
 2026-12-03. **Phase A accepted — 2026-12-03 by the human project owner**
-(including the rewritten Story 0276 test). Phase B not yet authorized. Prepared on `claude/story-0277-adr-excerpt-allocation` from
+(including the rewritten Story 0276 test). Phase B run on 2026-12-03 under
+the owner's authorization: **D4 not met** (held-out v3: D1 0.385 < R0 0.538),
+Story returned to the owner without tuning.
+**Owner decision — 2026-12-03:** D4 not met, so the Story is not accepted
+against D4. **D1 is kept in production** (`RETRIEVAL_ADR_EXCERPT_ENABLED=true`):
+R0 and D1 are within one pair of each other (22 vs 21 of 38). D1 never
+delivers less than the prefix when chunk 0 is a hit, and when it misses, the
+agent still gets the ADR's beginning. No further allocation tuning; the larger
+remaining loss is admission (held-out v3 hybrid recall@5 0.769). Prepared on `claude/story-0277-adr-excerpt-allocation` from
 `origin/main` at `92d20a96` (Story 0276 Phase A and Phase B merged; Phase A
 kept in production by owner decision on 2026-12-03). This is the follow-up
 Story the owner asked for, in the
@@ -185,6 +193,48 @@ without tuning in the same run.
   - Backend `verify`: 2,276 tests, 0 failures, 2 skipped (unchanged).
   - MCP server: 190, 0 failures.
   - AI Engine: 1,146 passed (1,142 plus 4 new).
+
+## Phase B run log (2026-12-03, agent-driven, owner-authorized)
+
+- **Deployment.**
+  - Backend built from the merge `f588d2f4`
+    (`devlog-ai-backend:story0277-f588d2f4`).
+  - Verified `pg_dump` (60/60 tables, 0 errors).
+  - Environment diff limited to the image, capture on (local overlay) and
+    the new `RETRIEVAL_ADR_EXCERPT_ENABLED=true` (merged Compose default).
+  - AI Engine, Postgres, frontend and Keycloak untouched.
+- **Coverage.** The sync moved coverage to `f588d2f4` (generation
+  `035219db…`, 85/85, 244 chunks, 0 provider calls). The run started only
+  after the re-index was `COMPLETE`.
+- **Run.**
+  - 13 held-out v3, 24 frozen and 12 held-out v2 questions, sent
+    sequentially.
+  - 49 v2 captures with chunk ranges, no ADR warning.
+  - **49 query embeddings, all HTTP 200**; quota `AVAILABLE`.
+- **Clean-up.** Capture off, mount removed, backend redeployed without error
+  (`main` build, D1 live).
+- **Artifacts.**
+  - Captures: `ai-engine/evaluations/captures/story-0277-run1-{frozen,heldout-v2,heldout-v3}/`.
+  - Results: `ai-engine/evaluations/results/story-0277-*.json`.
+  - Report: `docs/evaluation/story-0277-adr-excerpt-allocation-report.md`.
+- **Harness fix (deviation).** An ADR admitted whole was reported as
+  unreplayable. It now replays as the whole file, with a test. Production is
+  unaffected.
+
+**Outcome. D4 not met.**
+
+| Section delivered@5 | Prefix | R0 | D1 (live) |
+|---|---|---|---|
+| Frozen | 0.294 | 0.471 | 0.471 |
+| Held-out v2 | 1.0 | 0.875 | 1.0 |
+| Held-out v3 | 0.154 | 0.538 | 0.385 |
+
+- Java D1 equals the Python replay (0 mismatches).
+- When chunk 0 is the second hit, the answer was in the prefix twice (V05,
+  T13) and in the other chunk three times (T03, T06, T09).
+- Recall, keyword recall and false positives are unchanged.
+- Owner decision required: keep D1, revert to R0, or switch off (see the
+  report).
 
 ## Acceptance criteria
 

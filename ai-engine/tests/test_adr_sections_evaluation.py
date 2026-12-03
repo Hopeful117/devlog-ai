@@ -150,3 +150,12 @@ def test_story_0277_heldout_v3_is_validated_new_and_targets_late_sections() -> N
             assert min(starts) < 5000, question["id"]
         else:
             assert min(starts) >= 5000, question["id"]
+
+
+def test_story_0277_whole_admitted_adr_replays_as_the_prefix_without_chunk_ranges(tmp_path: Path) -> None:
+    record = capture({"docs/decisions/ADR-900.md": len(DOC) + 10})  # admitted whole, hits untraced
+    record["adrDiscovery"]["semantic"] = [{"path": "docs/decisions/ADR-900.md", "distance": 0.2,
+                                           "chunks": [{"ordinal": 1, "distance": 0.2, "start": -1, "end": -1}]}]
+    pairs, captures, adr_dir = setup(tmp_path, record)
+    summary = adr_sections.evaluate(pairs, captures, adr_dir)["summary"]["corpus"]
+    assert summary["sectionDeliveredR0"] == summary["sectionDeliveredD1"] == summary["sectionDeliveredPrefix"] == 1.0
