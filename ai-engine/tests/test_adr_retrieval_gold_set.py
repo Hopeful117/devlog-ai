@@ -118,3 +118,28 @@ def test_story_0275_heldout_v2_is_new_lint_clean_and_mixed() -> None:
             assert (ROOT / path).is_file(), path
             overlap = words & title_words(path)
             assert not overlap, f"{question['id']} reuses {sorted(overlap)} from {path}"
+
+
+def test_story_0278_heldout_v4_is_validated_new_and_covers_the_three_classes() -> None:
+    scenarios = ROOT / "ai-engine/evaluations/scenarios"
+    v4 = scenarios / "story-0278-adr-admission-heldout-v4" / "manifest.json"
+    raw = json.loads(v4.read_text(encoding="utf-8"))
+    assert raw["status"] == "OWNER_VALIDATED"
+    classes = [q["class"] for q in raw["questions"]]
+    assert (classes.count("PARAPHRASE"), classes.count("KEYWORD"), classes.count("NEGATIVE")) == (12, 4, 4)
+    earlier = set()
+    for manifest in scenarios.glob("*adr*/manifest.json"):
+        if manifest == v4:
+            continue
+        for question in json.loads(manifest.read_text(encoding="utf-8")).get("questions", []):
+            earlier.update(question.get("expectedAdrPaths", []))
+            earlier.update(section["adrPath"] for section in question.get("expectedSections", []))
+    for question in raw["questions"]:
+        assert not any(pattern.search(question["question"]) for pattern in GUARD), question["id"]
+        if question["class"] == "NEGATIVE":
+            assert question["expectedAdrPaths"] == [], question["id"]
+            continue
+        assert question["expectedAdrPaths"], question["id"]
+        for path in question["expectedAdrPaths"]:
+            assert (ROOT / path).is_file(), path
+            assert path not in earlier, (question["id"], path)

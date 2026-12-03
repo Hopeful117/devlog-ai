@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -111,6 +112,23 @@ class RetrievalFusionServiceTest {
         assertTrue(scores.containsKey("b"), "shared 'b' should be included");
         assertTrue(scores.containsKey("c"), "semantic-only 'c' should be included");
         assertFalse(scores.containsKey("d"), "unknown 'd' should not be included");
+    }
+
+    @Test
+    void explicitWeightsOverrideTheGlobalOnesWithoutChangingThem() {  // Story 0278 D1, AC1
+        var lexical = List.of("lex-1", "lex-2", "lex-3");
+        var semantic = List.of("sem-1", "sem-2", "sem-3");
+
+        var weighted = fusion.fuseReferences(lexical, semantic, 60, 1.0, 1.5);
+        assertThat(weighted.get("sem-3")).isGreaterThan(weighted.get("lex-3"));
+        assertThat(weighted.get("sem-1")).isGreaterThan(weighted.get("lex-1"));
+
+        // The global (1.0/1.0) path is unchanged and equals the explicit equal-weight call.
+        assertThat(fusion.fuseReferences(lexical, semantic, 60))
+                .isEqualTo(fusion.fuseReferences(lexical, semantic, 60, 1.0, 1.0));
+        assertThat(fusion.fuseReferences(lexical, semantic, 60).get("lex-1"))
+                .isEqualTo(fusion.fuseReferences(lexical, semantic, 60).get("sem-1"));
+        assertThat(fusion.fuseReferences(lexical, List.of(), 60, 1.0, 1.5)).isEmpty();
     }
 
     private RepositoryEvidence evidence(String reference) {

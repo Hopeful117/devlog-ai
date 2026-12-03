@@ -1,0 +1,163 @@
+{
+  "corpusId": "story-0278-adr-admission-heldout-v4",
+  "version": 1,
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "admissionCap": 5,
+  "notes": "Story 0278 held-out v4: 20 new questions (12 paraphrase, 4 keyword, 4 negative) on ADRs never used by the frozen, held-out v1, v2 or v3 sets. Drafted by the agent from ADR titles and decision openings, before any simulation or run on these questions; owner-validated on 2026-12-03 before any simulation or run on these questions.",
+  "questions": [
+    {
+      "id": "W01",
+      "class": "PARAPHRASE",
+      "question": "Which side of the system owns objective project state, and which side may only interpret it with probabilistic output?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-003.md"
+      ]
+    },
+    {
+      "id": "W02",
+      "class": "PARAPHRASE",
+      "question": "Under which persisted record are the facts and observations of one inspection run grouped beneath a product?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-007.md"
+      ]
+    },
+    {
+      "id": "W03",
+      "class": "PARAPHRASE",
+      "question": "Did the first release look things up only through explicit links and filters, without any similarity search infrastructure?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-015.md"
+      ]
+    },
+    {
+      "id": "W04",
+      "class": "PARAPHRASE",
+      "question": "How does the main service hand a job to the language-model service, and what does it get back immediately?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-019.md"
+      ]
+    },
+    {
+      "id": "W05",
+      "class": "PARAPHRASE",
+      "question": "How are findings derived by fixed rules about the codebase modelled separately from the raw facts they come from?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-026.md"
+      ]
+    },
+    {
+      "id": "W06",
+      "class": "PARAPHRASE",
+      "question": "How are finished documents such as reports produced from validated knowledge without becoming a new source of truth?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-034.md",
+        "docs/decisions/ADR-048.md"
+      ]
+    },
+    {
+      "id": "W07",
+      "class": "PARAPHRASE",
+      "question": "How are background automated tasks recorded so that they can be scheduled, retried and observed?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-042.md"
+      ]
+    },
+    {
+      "id": "W08",
+      "class": "PARAPHRASE",
+      "question": "What may unattended helpers change on their own, and what must stay off-limits to them?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-043.md"
+      ]
+    },
+    {
+      "id": "W09",
+      "class": "PARAPHRASE",
+      "question": "Why does the endpoint for coding assistants return a slimmer view by default instead of the full internal model?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-046.md"
+      ]
+    },
+    {
+      "id": "W10",
+      "class": "PARAPHRASE",
+      "question": "How is a user's own model credential tied to a specific processing job without the secret ever being passed around?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-073.md"
+      ]
+    },
+    {
+      "id": "W11",
+      "class": "PARAPHRASE",
+      "question": "How are the outside coding tool and the built-in assistant distinguished as separate actors?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-078.md"
+      ]
+    },
+    {
+      "id": "W12",
+      "class": "PARAPHRASE",
+      "question": "How is the evolution of the codebase over time reconstructed from its commit history?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-035.md"
+      ]
+    },
+    {
+      "id": "X01",
+      "class": "KEYWORD",
+      "question": "What does ADR-002 say about the knowledge-first architecture?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-002.md"
+      ]
+    },
+    {
+      "id": "X02",
+      "class": "KEYWORD",
+      "question": "Context Intelligence: what does it decide about context strategies and context profiles?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-039.md"
+      ]
+    },
+    {
+      "id": "X03",
+      "class": "KEYWORD",
+      "question": "What does the Knowledge Selection Engine select?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-033.md"
+      ]
+    },
+    {
+      "id": "X04",
+      "class": "KEYWORD",
+      "question": "Repository-First Context Extraction: what is the primary source of project knowledge?",
+      "expectedAdrPaths": [
+        "docs/decisions/ADR-037.md"
+      ]
+    },
+    {
+      "id": "Y01",
+      "class": "NEGATIVE",
+      "question": "Which coffee machine brand is installed in the kitchen?",
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "Y02",
+      "class": "NEGATIVE",
+      "question": "What is the procedure for booking a meeting room?",
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "Y03",
+      "class": "NEGATIVE",
+      "question": "Which countries do our sales representatives cover?",
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "Y04",
+      "class": "NEGATIVE",
+      "question": "When is the annual company picnic held?",
+      "expectedAdrPaths": []
+    }
+  ]
+}

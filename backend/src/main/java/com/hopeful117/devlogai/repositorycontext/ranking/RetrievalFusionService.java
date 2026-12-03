@@ -43,6 +43,19 @@ public class RetrievalFusionService {
             List<String> lexicalRanked,
             List<String> semanticRanked,
             int k) {
+        return fuseReferences(lexicalRanked, semanticRanked, k, lexicalWeight, semanticWeight);
+    }
+
+    /**
+     * Story 0278 D1: the same fusion with caller-supplied channel weights, so the ADR fusion can
+     * weight its semantic channel without changing the global weights used for evidence ranking.
+     */
+    public Map<String, Integer> fuseReferences(
+            List<String> lexicalRanked,
+            List<String> semanticRanked,
+            int k,
+            double lexicalWeight,
+            double semanticWeight) {
         if (semanticRanked.isEmpty()) return Map.of();
 
         Map<String, Integer> lexicalRanks = indexReferences(lexicalRanked);

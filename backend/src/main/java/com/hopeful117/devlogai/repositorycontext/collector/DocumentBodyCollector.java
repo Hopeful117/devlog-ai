@@ -87,6 +87,16 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-lexical.min-term-coverage:0.5}")
     double lexicalMinTermCoverage = 0.5;
 
+    /**
+     * Story 0278 D1: channel weights of the question-driven ADR fusion only (the global
+     * devlog.retrieval.fusion.*-weight used by evidence ranking is unchanged). 1.0/1.0 restores the
+     * Story 0273 order.
+     */
+    @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-fusion.lexical-weight:1.0}")
+    double adrFusionLexicalWeight = 1.0;
+    @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-fusion.semantic-weight:1.5}")
+    double adrFusionSemanticWeight = 1.5;
+
     /** Story 0277 D2: Story 0276 excerpts for oversized semantic ADRs (false = prefix admission). */
     @org.springframework.beans.factory.annotation.Value("${devlog.retrieval.adr-excerpt.enabled:true}")
     boolean adrExcerptEnabled = true;
@@ -443,7 +453,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                     ? lexicalRankedAdrReferences.subList(0, Math.min(fusionLexicalDepth, lexicalRankedAdrReferences.size()))
                     : lexicalRankedAdrReferences;
             Map<String, Integer> fusedAdrScores = retrievalFusionService.fuseReferences(
-                    lexicalFusionInput, semanticAdrReferences, 60);
+                    lexicalFusionInput, semanticAdrReferences, 60, adrFusionLexicalWeight, adrFusionSemanticWeight);
             if (!fusedAdrScores.isEmpty()) {
                 for (int index = 0; index < docCandidates.size(); index++) {
                     DocumentCandidate candidate = docCandidates.get(index);

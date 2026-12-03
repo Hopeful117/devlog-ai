@@ -13,6 +13,7 @@ It never accesses a repository, database, provider or production index.
 from __future__ import annotations
 
 import argparse
+import math
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import Any
 
 CAPTURE_PROTOCOL = "story-0272-adr-capture/v2"
 GOLD_PATH = Path(__file__).parent / "scenarios/story-0272-adr-retrieval-v1/manifest.json"
-CONDITIONS = ("LEXICAL", "SEMANTIC", "HYBRID", "HYBRID_UNFILTERED")
+CONDITIONS = ("LEXICAL", "SEMANTIC", "HYBRID", "HYBRID_UNFILTERED", "HYBRID_EQUAL_WEIGHTS")
 # Story 0275 D3: production composition defaults mirrored to rebuild the hybrid without the lexical cut-off.
 FUSION_LEXICAL_DEPTH = 3
 FUSION_K = 60
@@ -117,8 +118,42 @@ def ranking(capture: Capture, condition: str, cap: int) -> tuple[str, ...]:
         return tuple(path for path, _ in capture.semantic)[:cap]
     if condition == "HYBRID_UNFILTERED":
         return unfiltered_hybrid(capture, cap)
+    if condition == "HYBRID_EQUAL_WEIGHTS":
+        return weighted_hybrid(capture, cap, 1.0, 1.0)
     ordered = tuple(path for path in capture.fused if path in set(capture.admitted))
     return ordered[:cap]
+
+
+def weighted_hybrid(capture: Capture, cap: int, lexical_weight: float, semantic_weight: float) -> tuple[str, ...]:
+    """Story 0278 D2: the admitted order the collector gives with the given ADR fusion weights.
+
+    Mirrors DocumentBodyCollector and RetrievalFusionService exactly: RRF (k=60) of the eligible
+    lexical top FUSION_LEXICAL_DEPTH with the semantic ranking, normalized to 0-100 and rounded
+    half-up like Math.round; candidates are the eligible lexical hits and the semantic hits, ordered
+    by fused score, then eligible lexical position, then ADR number. With 1.0/1.0 it reproduces the
+    pre-Story 0278 order; the semantic floor is not replayed.
+    """
+    eligible = list(capture.lexical_eligible if capture.lexical_eligible is not None else capture.lexical)
+    semantic = [path for path, _ in capture.semantic]
+    lexical_input = eligible[:FUSION_LEXICAL_DEPTH]
+    lexical_rank = {path: i for i, path in reversed(list(enumerate(lexical_input, 1)))}
+    semantic_rank = {path: i for i, path in reversed(list(enumerate(semantic, 1)))}
+    fused: dict[str, int] = {}
+    if semantic:
+        maximum = (lexical_weight + semantic_weight) / (FUSION_K + 1)
+        for path in dict.fromkeys(lexical_input + semantic):
+            raw = (lexical_weight / (FUSION_K + lexical_rank[path]) if path in lexical_rank else 0.0) \
+                + (semantic_weight / (FUSION_K + semantic_rank[path]) if path in semantic_rank else 0.0)
+            fused[path] = math.floor(min(100.0, raw / maximum * 100) + 0.5)
+    position = {path: i for i, path in enumerate(eligible)}
+
+    def number(path: str) -> int:
+        digits = "".join(ch for ch in path.rsplit("/", 1)[-1] if ch.isdigit())
+        return int(digits) if digits else 0
+
+    candidates = list(dict.fromkeys(eligible + semantic))
+    candidates.sort(key=lambda path: (-fused.get(path, 0), position.get(path, len(eligible)), number(path), path))
+    return tuple(candidates[:cap])
 
 
 def unfiltered_hybrid(capture: Capture, cap: int) -> tuple[str, ...]:
