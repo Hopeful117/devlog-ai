@@ -1,0 +1,437 @@
+{
+  "adrSha256": {
+    "docs/decisions/ADR-004.md": "817774dd4109795c130bb0c6f19e3222afccb961d63d4c9bc2f0796e1cdd8878",
+    "docs/decisions/ADR-006.md": "61b40f26c44bf588703a9962a7cb055ca710d37f3059538b4861db12792fa817",
+    "docs/decisions/ADR-008.md": "c21a75df48faf99599be91a6f0b0de7d379363cbf2c2ba037c4a40315ed94e07",
+    "docs/decisions/ADR-010.md": "4c3a8bb6566a5ef891e12db61fa7ce41ac8c6801c7c332696fe28925a9614879",
+    "docs/decisions/ADR-014.md": "036f66287c9846a25477355aca2e830c3c9ad7678760c4e76bb3c94c48a07e5d",
+    "docs/decisions/ADR-016.md": "151b1ca51e5a3786c224e0a25bb687d9888fbb9c8f4ab988b41860bdac46216c",
+    "docs/decisions/ADR-018.md": "37cd18c53c218eebf403ae051714bb88192baaed6cf0e2db7eced0a8c8eda0a5",
+    "docs/decisions/ADR-020.md": "29d818ce4779785e7a553d8364a1682aa1fa43afd3c235c5b325d9c5ace67199",
+    "docs/decisions/ADR-021.md": "2a1c5f17a7f98a7136d3605676f6b04e2ebabb6dcb2f95284b5005460e01ddd9",
+    "docs/decisions/ADR-024.md": "ae10513cf50ce5a982f80548488ef63415512ca203b3420db0f56a412c8ee75f",
+    "docs/decisions/ADR-031.md": "c152a41ce557e62fc9561ac3ac52562c29e1fa4f0078ecd28a6698fb706077b5",
+    "docs/decisions/ADR-036.md": "e4de8c1d683d70dde410a5513d2ac74ec53415cbb8f827e431c9e8835e9861e3",
+    "docs/decisions/ADR-045.md": "e745ff5b0732267b9d6beef1e6b7caa3e3d6c6d9c55740ba765e6f470a5df710",
+    "docs/decisions/ADR-049.md": "326baa229686719117bec9708f820f0430c0fa0c6596d6fe7bf7b526c24d966b",
+    "docs/decisions/ADR-051.md": "364de2d6da24f9e60f0e980f09841236dc4d86f595b8014f1126954b29ce7dbf",
+    "docs/decisions/ADR-052.md": "3d1c6fcaba94cbd4919c78a9fb5c50c07da02b0623b2edfbc22f9825bc62aa79",
+    "docs/decisions/ADR-053.md": "f4c64841a5a93f944a62fb57858801d1f74ed2a7d69af7389fd4b6df85c4a60c",
+    "docs/decisions/ADR-057.md": "27558075b9113ced3f9d0f0eeca84c19754589cf56ded2ad9164c2a4a8d5393a",
+    "docs/decisions/ADR-059.md": "d0489b019f82611d4ec4d7e00613f036481b038dbd1c4a4ded6ea34550bd60a2",
+    "docs/decisions/ADR-060.md": "64fd805b40e284e1e1f357e6b356a6f1bd2876b10f6114f4502e44b907a95d5f",
+    "docs/decisions/ADR-061.md": "180feb1be3e91273ae5989b432c4c969694ae20db02499db19890a3e0271a88f",
+    "docs/decisions/ADR-062.md": "d1085423da2cf5ba006311dbd3da88cf3596ebae40d6d4455b040fcd3eaddd1b",
+    "docs/decisions/ADR-063.md": "90f626f9a8bf31176e3931315279752a1dd7b3c3d2c7f873c06f42071dec4004",
+    "docs/decisions/ADR-064.md": "b4b08a124de825e9a3b9cdffff25473256361c47ca087a6f73e0e2de1be3718e",
+    "docs/decisions/ADR-065.md": "fd736a6f1abd250159652cd69793b1696219a264e881bf9b51c479f0e95edf11",
+    "docs/decisions/ADR-067.md": "7cc775a325d8c22988343143dd0f52684f2ca8b9db7fd28a4432f37199632c5d",
+    "docs/decisions/ADR-068.md": "003a1729f1cbf00037956170ac25df7b924afce9f02e1e02ba320560e102b34c",
+    "docs/decisions/ADR-069.md": "63c59a17c4a4a531feff88f898c69d1acd13921c0a465b1511017963c3fdf554",
+    "docs/decisions/ADR-074.md": "3319e2addeb9f8e2fc9d6431f4ebba5ef3d0ee2af11542bae980489f9cc253a2",
+    "docs/decisions/ADR-076.md": "457536b4b5d1a5eac46503791fd03f59dd2cf63ddb8793b75b001dd7271ce539",
+    "docs/decisions/ADR-077.md": "cfdf7d1c7061c18ccdbcd375f3e47c850ba8c573c57a7c4b5f2a02b95ecc4029",
+    "docs/decisions/ADR-079.md": "38d7e29644f8cb8b3b5993ecd4c907953712691cddd20b84557425a32b11d040",
+    "docs/decisions/ADR-080.md": "fd693ab169c2192e1cfe23ad0993a918cf17c30780f5bad17b6ec10e2e2a5681",
+    "docs/decisions/ADR-081.md": "819d2c6b875843438ddfb34010ecd03282b4fcba19157a856735dad16e53b230",
+    "docs/decisions/ADR-083.md": "e4209e89d098d34317baaaaf7c603289067fc279675a69ce64f9ee34438c9811",
+    "docs/decisions/ADR-084.md": "a9f3a76c28a3bc0b85b78f68a275180612c3bfdeeb5a8664f2feab2bee449d43"
+  },
+  "summary": {
+    "story-0272-adr-retrieval-v1": {
+      "admitted": 15,
+      "details": [
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-006.md",
+          "id": "P01"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-004.md",
+          "id": "P01"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-010.md",
+          "id": "P02"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-020.md",
+          "id": "P02"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-080.md",
+          "id": "P03"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-080.md",
+          "id": "P04"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-069.md",
+          "id": "P05"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-063.md",
+          "id": "P05"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-014.md",
+          "id": "P05"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-076.md",
+          "id": "P06"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-059.md",
+          "id": "P07"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-062.md",
+          "id": "P07"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-079.md",
+          "id": "P08"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-077.md",
+          "id": "P09"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-080.md",
+          "id": "P10"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-051.md",
+          "id": "P11"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-068.md",
+          "id": "P12"
+        }
+      ],
+      "missingCaptures": [],
+      "pairs": 17,
+      "replayMismatches": [
+        "P03:docs/decisions/ADR-080.md",
+        "P05:docs/decisions/ADR-063.md",
+        "P09:docs/decisions/ADR-077.md",
+        "P12:docs/decisions/ADR-068.md"
+      ],
+      "replayMismatchesS4": [],
+      "sectionDeliveredD1": 0.529,
+      "sectionDeliveredExcerpt": 0.529,
+      "sectionDeliveredPrefix": 0.353,
+      "sectionDeliveredR0": 0.529,
+      "sectionDeliveredS4": 0.529
+    },
+    "story-0275-adr-retrieval-heldout-v2": {
+      "admitted": 8,
+      "details": [
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-008.md",
+          "id": "V01"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-021.md",
+          "id": "V02"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-036.md",
+          "id": "V03"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-045.md",
+          "id": "V04"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": false,
+          "S4": true,
+          "adr": "docs/decisions/ADR-052.md",
+          "id": "V05"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-074.md",
+          "id": "V06"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-081.md",
+          "id": "V07"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-083.md",
+          "id": "V08"
+        }
+      ],
+      "missingCaptures": [],
+      "pairs": 8,
+      "replayMismatches": [],
+      "replayMismatchesS4": [],
+      "sectionDeliveredD1": 1.0,
+      "sectionDeliveredExcerpt": 1.0,
+      "sectionDeliveredPrefix": 1.0,
+      "sectionDeliveredR0": 0.875,
+      "sectionDeliveredS4": 1.0
+    },
+    "story-0277-adr-excerpt-heldout-v3": {
+      "admitted": 13,
+      "details": [
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-016.md",
+          "id": "T01"
+        },
+        {
+          "D1": false,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-018.md",
+          "id": "T02"
+        },
+        {
+          "D1": false,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-024.md",
+          "id": "T03"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-031.md",
+          "id": "T04"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-049.md",
+          "id": "T05"
+        },
+        {
+          "D1": false,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-053.md",
+          "id": "T06"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-057.md",
+          "id": "T07"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-061.md",
+          "id": "T08"
+        },
+        {
+          "D1": false,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-064.md",
+          "id": "T09"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": false,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-067.md",
+          "id": "T10"
+        },
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-084.md",
+          "id": "T11"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-065.md",
+          "id": "T12"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": false,
+          "S4": true,
+          "adr": "docs/decisions/ADR-060.md",
+          "id": "T13"
+        }
+      ],
+      "missingCaptures": [],
+      "pairs": 13,
+      "replayMismatches": [
+        "T01:docs/decisions/ADR-016.md",
+        "T02:docs/decisions/ADR-018.md",
+        "T03:docs/decisions/ADR-024.md",
+        "T06:docs/decisions/ADR-053.md",
+        "T09:docs/decisions/ADR-064.md"
+      ],
+      "replayMismatchesS4": [],
+      "sectionDeliveredD1": 0.462,
+      "sectionDeliveredExcerpt": 0.769,
+      "sectionDeliveredPrefix": 0.154,
+      "sectionDeliveredR0": 0.692,
+      "sectionDeliveredS4": 0.769
+    }
+  }
+}

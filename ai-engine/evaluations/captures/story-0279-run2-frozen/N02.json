@@ -1,0 +1,71 @@
+{
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "capturedAt": "2026-12-03T11:31:52.821777648Z",
+  "projectSlug": "devlog-ai",
+  "revision": "c7d048d4e92d923f177759ae7b06e326774eaab8",
+  "question": "What is the weekend on-call rotation for the operations team?",
+  "latencyMs": 4,
+  "condition": "HYBRID_EXPERIMENT",
+  "adrDiscovery": {
+    "lexical": [
+      "docs/decisions/ADR-072.md",
+      "docs/decisions/ADR-083.md",
+      "docs/decisions/ADR-080.md",
+      "docs/decisions/ADR-044.md",
+      "docs/decisions/ADR-016.md",
+      "docs/decisions/ADR-010.md",
+      "docs/decisions/ADR-018.md",
+      "docs/decisions/ADR-015.md",
+      "docs/decisions/ADR-009.md",
+      "docs/decisions/ADR-079.md",
+      "docs/decisions/ADR-081.md",
+      "docs/decisions/ADR-065.md",
+      "docs/decisions/ADR-073.md",
+      "docs/decisions/ADR-078.md",
+      "docs/decisions/ADR-024.md",
+      "docs/decisions/ADR-082.md",
+      "docs/decisions/ADR-084.md",
+      "docs/decisions/ADR-057.md",
+      "docs/decisions/ADR-062.md",
+      "docs/decisions/ADR-017.md",
+      "docs/decisions/ADR-019.md",
+      "docs/decisions/ADR-048.md",
+      "docs/decisions/ADR-020.md",
+      "docs/decisions/ADR-070.md",
+      "docs/decisions/ADR-011.md",
+      "docs/decisions/ADR-077.md",
+      "docs/decisions/ADR-085.md",
+      "docs/decisions/ADR-021.md",
+      "docs/decisions/ADR-058.md",
+      "docs/decisions/ADR-069.md",
+      "docs/decisions/ADR-056.md",
+      "docs/decisions/ADR-027.md",
+      "docs/decisions/ADR-031.md",
+      "docs/decisions/ADR-060.md",
+      "docs/decisions/ADR-059.md",
+      "docs/decisions/ADR-066.md",
+      "docs/decisions/ADR-063.md"
+    ],
+    "semantic": [],
+    "fused": [
+      "docs/decisions/ADR-072.md"
+    ],
+    "admitted": [
+      "docs/decisions/ADR-072.md"
+    ],
+    "admissions": {
+      "docs/decisions/ADR-072.md": "ADMITTED"
+    },
+    "semanticFloorApplied": false,
+    "lexicalEligible": [
+      "docs/decisions/ADR-072.md"
+    ],
+    "lexicalCutoffApplied": true,
+    "shares": {
+      "docs/decisions/ADR-072.md": 20000
+    },
+    "excerpts": {}
+  },
+  "adrWarnings": [],
+  "goldId": "N02"
+}

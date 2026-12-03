@@ -1,0 +1,30 @@
+{
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "capturedAt": "2026-12-03T11:39:43.884184025Z",
+  "projectSlug": "devlog-ai",
+  "revision": "c7d048d4e92d923f177759ae7b06e326774eaab8",
+  "question": "Which countries do our sales representatives cover?",
+  "latencyMs": 946,
+  "condition": "HYBRID_EXPERIMENT",
+  "adrDiscovery": {
+    "lexical": [
+      "docs/decisions/ADR-022.md",
+      "docs/decisions/ADR-079.md",
+      "docs/decisions/ADR-085.md",
+      "docs/decisions/ADR-024.md",
+      "docs/decisions/ADR-063.md",
+      "docs/decisions/ADR-080.md"
+    ],
+    "semantic": [],
+    "fused": [],
+    "admitted": [],
+    "admissions": {},
+    "semanticFloorApplied": false,
+    "lexicalEligible": [],
+    "lexicalCutoffApplied": true,
+    "shares": {},
+    "excerpts": {}
+  },
+  "adrWarnings": [],
+  "goldId": "Y03"
+}
