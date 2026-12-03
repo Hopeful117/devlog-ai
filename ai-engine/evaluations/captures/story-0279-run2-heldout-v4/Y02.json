@@ -1,0 +1,27 @@
+{
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "capturedAt": "2026-12-03T11:39:34.902883635Z",
+  "projectSlug": "devlog-ai",
+  "revision": "c7d048d4e92d923f177759ae7b06e326774eaab8",
+  "question": "What is the procedure for booking a meeting room?",
+  "latencyMs": 2,
+  "condition": "HYBRID_EXPERIMENT",
+  "adrDiscovery": {
+    "lexical": [
+      "docs/decisions/ADR-077.md",
+      "docs/decisions/ADR-069.md",
+      "docs/decisions/ADR-084.md"
+    ],
+    "semantic": [],
+    "fused": [],
+    "admitted": [],
+    "admissions": {},
+    "semanticFloorApplied": false,
+    "lexicalEligible": [],
+    "lexicalCutoffApplied": true,
+    "shares": {},
+    "excerpts": {}
+  },
+  "adrWarnings": [],
+  "goldId": "Y02"
+}

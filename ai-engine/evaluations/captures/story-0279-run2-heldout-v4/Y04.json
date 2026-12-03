@@ -1,0 +1,27 @@
+{
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "capturedAt": "2026-12-03T11:39:52.057131887Z",
+  "projectSlug": "devlog-ai",
+  "revision": "c7d048d4e92d923f177759ae7b06e326774eaab8",
+  "question": "When is the annual company picnic held?",
+  "latencyMs": 2,
+  "condition": "HYBRID_EXPERIMENT",
+  "adrDiscovery": {
+    "lexical": [
+      "docs/decisions/ADR-075.md",
+      "docs/decisions/ADR-018.md",
+      "docs/decisions/ADR-077.md"
+    ],
+    "semantic": [],
+    "fused": [],
+    "admitted": [],
+    "admissions": {},
+    "semanticFloorApplied": false,
+    "lexicalEligible": [],
+    "lexicalCutoffApplied": true,
+    "shares": {},
+    "excerpts": {}
+  },
+  "adrWarnings": [],
+  "goldId": "Y04"
+}

@@ -9,7 +9,9 @@
   negative value as the kill switch; Phase B covers 85 questions.
 - Phase A was authorized on 2026-12-03.
 - **Phase A accepted — 2026-12-03 by the human project owner.**
-- Phase B is not yet authorized.
+- Phase B was authorized on 2026-12-03 and run the same day; **D4 met**
+  (see the Phase B run log).
+- **STORY ACCEPTED — 2026-12-03 by the human project owner.**
 
 - Registered in DevLog, UUID `b78ba24d-dc6d-44a0-8fa2-3096779ffd5b`.
 - Prepared on `claude/story-0279-adr-excerpt-split` from `origin/main` at
@@ -226,6 +228,42 @@ Phase A was authorized by the owner on 2026-12-03.
     the backend tests; it was interrupted by an agent session crash. It was
     re-run on its own after `install -DskipTests` of its dependencies.
   - AI Engine: 1,155 passed (1,150 + 5).
+
+## Phase B run log
+
+Phase B was authorized by the owner on 2026-12-03.
+
+- **Deployment.**
+  - `main` at `c7d048d4` (PR #282) was built as
+    `devlog-ai-backend:story0279-c7d048d4`.
+  - Before the run: a verified `pg_dump` (`devlog_ai-pre-0279b-*.dump`,
+    60 tables, 0 errors) and an env diff limited to the image and capture.
+  - Capture was on in the overlay only, written to a mode-777 directory.
+- **Coverage.** `COMPLETE` at `c7d048d4` (85/85 documents, 244 chunks).
+  Every question was pinned to that revision.
+- **Run.**
+  - 85 questions were sent one at a time: frozen 24, held-out v2 12,
+    held-out v3 13, held-out v4 20, held-out v5 16.
+  - 85 captures, each question exactly once, none with ADR warnings.
+  - 85 query embeddings, all HTTP 200.
+- **Results.** Report:
+  [story-0279-adr-excerpt-best-chunk-first-report.md](../../evaluation/story-0279-adr-excerpt-best-chunk-first-report.md).
+
+  | Set | S4 live | D1 replay |
+  |---|---|---|
+  | Diagnosis (38 pairs) | 27 | 23 |
+  | Held-out v4 sections (13) | 12 | 12 |
+  | Held-out v5 (16) | 9 | 5 |
+
+  - Held-out v2 is 1.0, and V05 and T13 are still delivered.
+  - Admission is identical to the Story 0278 run.
+  - 0 S4 replay mismatches.
+- **D4 met.** Story accepted by the owner on 2026-12-03.
+- **After the run.**
+  - Capture was turned off; the backend was redeployed with the same image
+    and S4 live.
+  - Coverage `COMPLETE` (85/85, 244 chunks).
+  - Quota `AVAILABLE`, with no manual resume required.
 
 ## Acceptance criteria
 

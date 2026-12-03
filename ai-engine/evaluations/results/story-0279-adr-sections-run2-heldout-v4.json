@@ -1,0 +1,150 @@
+{
+  "adrSha256": {
+    "docs/decisions/ADR-003.md": "725e46f35ca5cd6d931a33d7facc4214f74b26cec13c0e237f7d8d61b1890227",
+    "docs/decisions/ADR-007.md": "25834fa3d89e2544eaeefc63e28c81818d35cbdbdd2a60c51da915fbb01f8cb8",
+    "docs/decisions/ADR-015.md": "f4a9d3036628180e85252691fc9ef05274cdd9aa781fd3be799e8ef998848285",
+    "docs/decisions/ADR-019.md": "4b6f11563edea93d224f24aa86f4edc1ce9e2b2364fe9cf7922b36ae7e516f21",
+    "docs/decisions/ADR-026.md": "29a68dd380e5eec552821f95323fe3816518c840f536dda1e9b3e570a9cb6c48",
+    "docs/decisions/ADR-034.md": "158a5718019a1871541e47aebfad36ee46eeb7ae73002f04658da39506bb0466",
+    "docs/decisions/ADR-035.md": "ad0f04fe58b894c0cbffb8151966750b3be1eb68ca46bbc144910c5a45b5eaca",
+    "docs/decisions/ADR-042.md": "805f4863152f94785356f27a9a51509da0224a898b85fe6af24105a1f88c6550",
+    "docs/decisions/ADR-043.md": "765d93346e88746158863ca44a50a8d3f06614a480b7051d0d0e8e2d7b39a8e4",
+    "docs/decisions/ADR-046.md": "ed3ca78ad8635cc434ee4b07dacfd144bf0d761610e825f764e0da1ecc31740d",
+    "docs/decisions/ADR-048.md": "3fe7faf7051eb8304915755147d1966fe56e49d575dc19e62b3e3c37813cbad9",
+    "docs/decisions/ADR-073.md": "01badd86969100c6283652f6a6c1e95498c8a5f939e6022103128997be6701d6",
+    "docs/decisions/ADR-078.md": "277b6be14161137dd6f743461843e9c3bfb9fb8155717c4092e9b0b45e648e4f"
+  },
+  "summary": {
+    "story-0278-adr-admission-heldout-v4": {
+      "admitted": 12,
+      "details": [
+        {
+          "D1": false,
+          "EXCERPT": false,
+          "PREFIX": false,
+          "R0": false,
+          "S4": false,
+          "adr": "docs/decisions/ADR-003.md",
+          "id": "W01"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-007.md",
+          "id": "W02"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-015.md",
+          "id": "W03"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-019.md",
+          "id": "W04"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-026.md",
+          "id": "W05"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-034.md",
+          "id": "W06"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-048.md",
+          "id": "W06"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-042.md",
+          "id": "W07"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-043.md",
+          "id": "W08"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-046.md",
+          "id": "W09"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-073.md",
+          "id": "W10"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-078.md",
+          "id": "W11"
+        },
+        {
+          "D1": true,
+          "EXCERPT": true,
+          "PREFIX": true,
+          "R0": true,
+          "S4": true,
+          "adr": "docs/decisions/ADR-035.md",
+          "id": "W12"
+        }
+      ],
+      "missingCaptures": [],
+      "pairs": 13,
+      "replayMismatches": [],
+      "replayMismatchesS4": [],
+      "sectionDeliveredD1": 0.923,
+      "sectionDeliveredExcerpt": 0.923,
+      "sectionDeliveredPrefix": 0.923,
+      "sectionDeliveredR0": 0.923,
+      "sectionDeliveredS4": 0.923
+    }
+  }
+}

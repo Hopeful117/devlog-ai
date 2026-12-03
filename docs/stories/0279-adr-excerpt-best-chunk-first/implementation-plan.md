@@ -1,6 +1,6 @@
 # Story 0279 — Implementation Plan
 
-**Design validated 2026-12-03; Phase A accepted 2026-12-03; Phase B not yet authorized.**
+**Design validated 2026-12-03; Phase A accepted 2026-12-03; Phase B run 2026-12-03, D4 met; Story accepted 2026-12-03.**
 
 ## Before Phase A
 
