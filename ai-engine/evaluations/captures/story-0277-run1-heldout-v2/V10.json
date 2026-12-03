@@ -1,0 +1,27 @@
+{
+  "adrDiscovery": {
+    "admissions": {},
+    "admitted": [],
+    "excerpts": {},
+    "fused": [],
+    "lexical": [
+      "docs/decisions/ADR-062.md",
+      "docs/decisions/ADR-080.md",
+      "docs/decisions/ADR-063.md"
+    ],
+    "lexicalCutoffApplied": true,
+    "lexicalEligible": [],
+    "semantic": [],
+    "semanticFloorApplied": false,
+    "shares": {}
+  },
+  "adrWarnings": [],
+  "capturedAt": "2026-12-03T05:42:37.911787069Z",
+  "condition": "HYBRID_EXPERIMENT",
+  "goldId": "V10",
+  "latencyMs": 3,
+  "projectSlug": "devlog-ai",
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "question": "Which cafeteria menu is served on Fridays?",
+  "revision": "f588d2f4610a6c0fdb0e3363b5ad8e24c7e46bcd"
+}

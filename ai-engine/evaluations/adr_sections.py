@@ -171,9 +171,11 @@ def admitted_ranges(capture: SectionCapture, path: str, length: int, variant: st
     if variant == "PREFIX":
         return prefix
     if variant in ("R0", "D1"):
+        if length <= capture.shares[path]:
+            return prefix  # admitted whole: no excerpt under any rule
         hits = (capture.chunk_hits or {}).get(path, ())
-        if hits and any(start < 0 for _, start, _ in hits) and not any(start >= 0 for _, start, _ in hits):
-            return None  # captured before Story 0277: no chunk ranges to replay
+        if hits and not any(start >= 0 for _, start, _ in hits):
+            return None  # truncated with hits but no traced ranges: captured before Story 0277
         return replay_excerpt(text, hits, capture.shares[path], variant) or prefix
     return capture.excerpts.get(path, prefix)
 
