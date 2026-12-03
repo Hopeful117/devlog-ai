@@ -9,7 +9,13 @@ written; Q1–Q3 with the recommended answers: `TRUNCATED` status with an
 simulation (SHA-256 `9661ac42…`). Registered in DevLog, UUID
 `063491cc-1692-4fb8-bbb9-b51271fc7c07`. Phase A authorized by the owner on
 2026-12-02. **Phase A accepted — 2026-12-03 by the human project owner.**
-Phase B not yet authorized. Prepared on `claude/story-0276-adr-chunk-excerpts` from
+Phase B run on 2026-12-03 under the owner's authorization: **D5 not met**
+(held-out v2 regression guard), Story returned to the owner without tuning.
+**Owner decision — 2026-12-03:** D5 not met, so the Story is not accepted
+against D5. Phase A is **kept in production** (net frozen gain +0.18 on long
+ADRs, one held-out regression). The remaining limits go to a follow-up
+Story: chunk 0 as one hit among others, near-tied hits, the share cut just
+after a heading, measured on new questions. Prepared on `claude/story-0276-adr-chunk-excerpts` from
 `origin/main` at `9775cbaf` (Stories 0274 and 0275 merged and deployed).
 Follow-up of the Story 0274 remaining limit "78 % of admitted ADRs truncated",
 in the
@@ -232,6 +238,46 @@ variant of D4.
     Postgres/pgvector ITs ran.
   - MCP server: 190, 0 failures.
   - AI Engine: 1,142 passed (1,136 plus the 6 new ones).
+
+## Phase B run log (2026-12-03, agent-driven, owner-authorized)
+
+- **Deployment.**
+  - Backend built from the merge `0526f34e`
+    (`devlog-ai-backend:story0276-0526f34e`).
+  - Verified `pg_dump` (60/60 tables, 0 errors).
+  - Environment diff limited to the image and capture on (local overlay
+    only).
+  - AI Engine, Postgres, frontend and Keycloak untouched.
+- **Coverage.** Generation `10c9d359…` at `0526f34e`: `COMPLETE`, 85/85
+  ADRs, 244 chunks, 0 provider calls.
+- **Run.**
+  - 24 frozen and 12 held-out v2 questions through
+    `get_engineering_context(question, revision=0526f34e)`, sent
+    sequentially.
+  - 36 v2 captures, no ADR warning.
+  - **36 query embeddings, all HTTP 200**; quota `AVAILABLE` before and
+    after.
+- **Clean-up.** Capture off, mount removed, backend redeployed without error
+  (`main` build).
+- **Artifacts.**
+  - Captures: `ai-engine/evaluations/captures/story-0276-run1-{frozen,heldout-v2}/`.
+  - Results: `ai-engine/evaluations/results/story-0276-adr-retrieval-run1-{frozen,heldout-v2}.json`,
+    `story-0276-adr-sections-run1.json`.
+  - Report: `docs/evaluation/story-0276-adr-chunk-excerpts-report.md`.
+
+**Outcome. D5 not met.**
+
+- Frozen section delivered@5: 0.294 (prefix) → **0.471** with excerpts
+  (threshold 0.444, met). P03, P09 and P10 gained.
+- Held-out v2: 1.0 → **0.875** (guard not met). V05 / ADR-052 lost: two
+  chunk hits almost tied, the end-of-file chunk won over chunk 0.
+- Recall, keyword and false positives are unchanged (0.931, 1.0, 0.5).
+- Missed gains:
+  - best hit is chunk 0 (P07, P11);
+  - the share cut the excerpt just after the heading (P04);
+  - the semantic chunk is not the gold section (P05, P12).
+- Excerpt admission is live on `main` (no feature flag). Owner decision
+  required: keep, revert, or follow up (see the report).
 
 ## Acceptance criteria
 

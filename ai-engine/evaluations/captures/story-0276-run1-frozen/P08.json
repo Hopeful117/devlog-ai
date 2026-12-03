@@ -1,0 +1,272 @@
+{
+  "adrDiscovery": {
+    "admissions": {
+      "docs/decisions/ADR-046.md": "ADMITTED",
+      "docs/decisions/ADR-059.md": "ADMITTED_TRUNCATED",
+      "docs/decisions/ADR-066.md": "ADMITTED_TRUNCATED",
+      "docs/decisions/ADR-079.md": "ADMITTED_TRUNCATED",
+      "docs/decisions/ADR-082.md": "ADMITTED_TRUNCATED"
+    },
+    "admitted": [
+      "docs/decisions/ADR-082.md",
+      "docs/decisions/ADR-079.md",
+      "docs/decisions/ADR-066.md",
+      "docs/decisions/ADR-046.md",
+      "docs/decisions/ADR-059.md"
+    ],
+    "excerpts": {},
+    "fused": [
+      "docs/decisions/ADR-082.md",
+      "docs/decisions/ADR-079.md",
+      "docs/decisions/ADR-066.md",
+      "docs/decisions/ADR-046.md",
+      "docs/decisions/ADR-059.md",
+      "docs/decisions/ADR-044.md",
+      "docs/decisions/ADR-074.md",
+      "docs/decisions/ADR-085.md",
+      "docs/decisions/ADR-031.md",
+      "docs/decisions/ADR-065.md",
+      "docs/decisions/ADR-063.md",
+      "docs/decisions/ADR-069.md"
+    ],
+    "lexical": [
+      "docs/decisions/ADR-082.md",
+      "docs/decisions/ADR-075.md",
+      "docs/decisions/ADR-066.md",
+      "docs/decisions/ADR-076.md",
+      "docs/decisions/ADR-073.md",
+      "docs/decisions/ADR-077.md",
+      "docs/decisions/ADR-080.md",
+      "docs/decisions/ADR-035.md",
+      "docs/decisions/ADR-059.md",
+      "docs/decisions/ADR-074.md",
+      "docs/decisions/ADR-058.md",
+      "docs/decisions/ADR-065.md",
+      "docs/decisions/ADR-018.md",
+      "docs/decisions/ADR-054.md",
+      "docs/decisions/ADR-063.md",
+      "docs/decisions/ADR-029.md",
+      "docs/decisions/ADR-012.md",
+      "docs/decisions/ADR-048.md",
+      "docs/decisions/ADR-078.md",
+      "docs/decisions/ADR-072.md",
+      "docs/decisions/ADR-062.md",
+      "docs/decisions/ADR-043.md",
+      "docs/decisions/ADR-083.md",
+      "docs/decisions/ADR-028.md",
+      "docs/decisions/ADR-069.md",
+      "docs/decisions/ADR-031.md",
+      "docs/decisions/ADR-057.md",
+      "docs/decisions/ADR-079.md",
+      "docs/decisions/ADR-039.md",
+      "docs/decisions/ADR-017.md",
+      "docs/decisions/ADR-019.md",
+      "docs/decisions/ADR-024.md",
+      "docs/decisions/ADR-006.md",
+      "docs/decisions/ADR-085.md",
+      "docs/decisions/ADR-068.md",
+      "docs/decisions/ADR-021.md",
+      "docs/decisions/ADR-030.md",
+      "docs/decisions/ADR-084.md",
+      "docs/decisions/ADR-061.md",
+      "docs/decisions/ADR-022.md",
+      "docs/decisions/ADR-027.md",
+      "docs/decisions/ADR-011.md",
+      "docs/decisions/ADR-046.md",
+      "docs/decisions/ADR-049.md",
+      "docs/decisions/ADR-009.md",
+      "docs/decisions/ADR-047.md",
+      "docs/decisions/ADR-051.md",
+      "docs/decisions/ADR-045.md",
+      "docs/decisions/ADR-067.md",
+      "docs/decisions/ADR-020.md",
+      "docs/decisions/ADR-055.md",
+      "docs/decisions/ADR-052.md",
+      "docs/decisions/ADR-056.md",
+      "docs/decisions/ADR-016.md",
+      "docs/decisions/ADR-041.md",
+      "docs/decisions/ADR-060.md",
+      "docs/decisions/ADR-034.md",
+      "docs/decisions/ADR-064.md",
+      "docs/decisions/ADR-053.md",
+      "docs/decisions/ADR-044.md",
+      "docs/decisions/ADR-070.md",
+      "docs/decisions/ADR-033.md",
+      "docs/decisions/ADR-023.md",
+      "docs/decisions/ADR-071.md",
+      "docs/decisions/ADR-026.md",
+      "docs/decisions/ADR-036.md",
+      "docs/decisions/ADR-008.md",
+      "docs/decisions/ADR-001.md",
+      "docs/decisions/ADR-007.md",
+      "docs/decisions/ADR-032.md",
+      "docs/decisions/ADR-002.md",
+      "docs/decisions/ADR-010.md",
+      "docs/decisions/ADR-042.md",
+      "docs/decisions/ADR-014.md",
+      "docs/decisions/ADR-037.md",
+      "docs/decisions/ADR-013.md",
+      "docs/decisions/ADR-015.md",
+      "docs/decisions/ADR-025.md",
+      "docs/decisions/ADR-038.md",
+      "docs/decisions/ADR-050.md",
+      "docs/decisions/ADR-003.md",
+      "docs/decisions/ADR-004.md",
+      "docs/decisions/ADR-005.md"
+    ],
+    "lexicalCutoffApplied": true,
+    "lexicalEligible": [
+      "docs/decisions/ADR-082.md",
+      "docs/decisions/ADR-066.md",
+      "docs/decisions/ADR-059.md",
+      "docs/decisions/ADR-063.md"
+    ],
+    "semantic": [
+      {
+        "chunks": [
+          {
+            "distance": 0.28932215658290705,
+            "ordinal": 0
+          },
+          {
+            "distance": 0.3284908124186354,
+            "ordinal": 1
+          }
+        ],
+        "distance": 0.28932215658290705,
+        "path": "docs/decisions/ADR-079.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3588771101466047,
+            "ordinal": 0
+          }
+        ],
+        "distance": 0.3588771101466047,
+        "path": "docs/decisions/ADR-046.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3605699109350605,
+            "ordinal": 0
+          }
+        ],
+        "distance": 0.3605699109350605,
+        "path": "docs/decisions/ADR-044.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3607856797234258,
+            "ordinal": 0
+          }
+        ],
+        "distance": 0.3607856797234258,
+        "path": "docs/decisions/ADR-074.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3619791448581756,
+            "ordinal": 6
+          },
+          {
+            "distance": 0.390251226544965,
+            "ordinal": 1
+          }
+        ],
+        "distance": 0.3619791448581756,
+        "path": "docs/decisions/ADR-085.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3643904712143323,
+            "ordinal": 2
+          },
+          {
+            "distance": 0.3746796992728185,
+            "ordinal": 1
+          }
+        ],
+        "distance": 0.3643904712143323,
+        "path": "docs/decisions/ADR-031.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3650505977928945,
+            "ordinal": 1
+          },
+          {
+            "distance": 0.3758330641189256,
+            "ordinal": 0
+          }
+        ],
+        "distance": 0.3650505977928945,
+        "path": "docs/decisions/ADR-065.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3701231080954047,
+            "ordinal": 0
+          },
+          {
+            "distance": 0.39063229784179887,
+            "ordinal": 1
+          }
+        ],
+        "distance": 0.3701231080954047,
+        "path": "docs/decisions/ADR-082.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3743974676602111,
+            "ordinal": 11
+          },
+          {
+            "distance": 0.392148914871687,
+            "ordinal": 3
+          }
+        ],
+        "distance": 0.3743974676602111,
+        "path": "docs/decisions/ADR-063.md"
+      },
+      {
+        "chunks": [
+          {
+            "distance": 0.3757535815238243,
+            "ordinal": 9
+          },
+          {
+            "distance": 0.3807487941680505,
+            "ordinal": 4
+          }
+        ],
+        "distance": 0.3757535815238243,
+        "path": "docs/decisions/ADR-069.md"
+      }
+    ],
+    "semanticFloorApplied": false,
+    "shares": {
+      "docs/decisions/ADR-046.md": 5000,
+      "docs/decisions/ADR-059.md": 5386,
+      "docs/decisions/ADR-066.md": 5000,
+      "docs/decisions/ADR-079.md": 5000,
+      "docs/decisions/ADR-082.md": 5000
+    }
+  },
+  "adrWarnings": [],
+  "capturedAt": "2026-12-02T23:51:48.032802807Z",
+  "condition": "HYBRID_EXPERIMENT",
+  "goldId": "P08",
+  "latencyMs": 949,
+  "projectSlug": "devlog-ai",
+  "protocolVersion": "story-0272-adr-capture/v2",
+  "question": "How do we stop one request from exceeding what the model can accept, and report when the vendor cut its answer short?",
+  "revision": "0526f34ea35b59567448b17fbad6743d64d1b321"
+}

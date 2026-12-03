@@ -106,6 +106,11 @@ an embedding provider. No automatic provider fallback is permitted.
    0.861 → 0.931, negative false positives 1.0 → 0.5, confirmed on a new
    held-out set; MRR cost recorded, see
    `docs/evaluation/story-0275-adr-lexical-cutoff-report.md`).
+11. [Story 0276 — ADR Chunk-Aware Excerpts](../../stories/0276-adr-chunk-aware-excerpts/story.md)
+   (Phase A merged and kept in production by owner decision 2026-12-03; D5
+   not met: frozen section delivered@5 0.294 → 0.471, but held-out v2
+   1.0 → 0.875; a follow-up Story covers the remaining limits, see
+   `docs/evaluation/story-0276-adr-chunk-excerpts-report.md`).
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
