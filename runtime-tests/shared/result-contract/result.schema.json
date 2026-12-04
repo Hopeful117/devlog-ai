@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "runtime-validation-result/v1",
+  "title": "Runtime Validation Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "runId",
+    "scenario",
+    "runner",
+    "runtime",
+    "evidence",
+    "cleanup",
+    "configurationIntegrity"
+  ],
+  "properties": {
+    "schemaVersion": { "const": "runtime-validation-result/v1" },
+    "runId": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "outcome"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "outcome": {
+          "enum": ["PASS", "FAIL", "INCONCLUSIVE", "NOT_EVALUATED"]
+        },
+        "observation": { "type": "string", "maxLength": 64 },
+        "reasonCode": { "type": "string", "maxLength": 96 }
+      }
+    },
+    "runner": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome"],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "COMPLETED",
+            "FAILED",
+            "TIMED_OUT",
+            "INTERRUPTED",
+            "PREREQUISITE_FAILED"
+          ]
+        },
+        "reasonCode": { "type": "string", "maxLength": 96 },
+        "exitCode": { "type": ["integer", "null"] }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome"],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "NOT_STARTED",
+            "STARTUP_FAILED",
+            "RUNNING",
+            "TERMINATED",
+            "UNEXPECTED_EXIT",
+            "UNKNOWN"
+          ]
+        },
+        "exitCode": { "type": ["integer", "null"] },
+        "signal": { "type": ["string", "null"], "maxLength": 32 },
+        "executable": { "type": "string", "maxLength": 2048 },
+        "version": { "type": "string", "maxLength": 128 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["completeness", "phases"],
+      "properties": {
+        "completeness": { "enum": ["COMPLETE", "PARTIAL", "ABSENT", "UNKNOWN"] },
+        "phases": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": ["OBSERVED", "NOT_OBSERVED", "NOT_SUPPORTED", "UNKNOWN"]
+          }
+        }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome"],
+      "properties": {
+        "outcome": { "enum": ["COMPLETE", "FAILED", "PARTIAL", "UNKNOWN"] },
+        "reasonCode": { "type": "string", "maxLength": 96 }
+      }
+    },
+    "configurationIntegrity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome"],
+      "properties": {
+        "outcome": {
+          "enum": [
+            "VERIFIED_UNCHANGED",
+            "CHANGED",
+            "NOT_CHECKED",
+            "UNKNOWN"
+          ]
+        },
+        "beforeHashes": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 64 } },
+        "afterHashes": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 64 } }
+      }
+    },
+    "configuration": {
+      "type": "object",
+      "description": "Sanitized declared/effective configuration and reproducibility metadata.",
+      "additionalProperties": true
+    }
+  }
+}

@@ -4,7 +4,8 @@
 
 **Owner accepted on 2026-11-27 after implementation and focused Desktop
 validation.** Route change/return was skipped; direct-tool and running-to-
-terminal scenarios remain unvalidated. PR #252 is open; merge is pending.
+terminal scenarios remain unvalidated. PR #252 was merged to `main` at
+`35b2b64277f898befcc3b38584598a4cc1ea87f2`.
 
 ## Repository and governance
 
@@ -151,12 +152,12 @@ cross-route lifecycle result.
 - `git diff --check`: passed.
 - Commit: `403b3b7fa680598fbb613cfc100fd42cff751fe2`.
 - Branch pushed to `origin`: YES.
-- Pull request: #252, open against `main`.
-- Merge performed: NO; GitHub checks are still pending and PR review/merge
-  approval remains outstanding.
+- Pull request: #252, merged to `main` at
+  `35b2b64277f898befcc3b38584598a4cc1ea87f2`.
+- Merge performed: YES (owner-requested delivery; merged PR #252).
 - Active plugin path changed: NO.
 - Desktop reloaded/launched: NO.
 - Real DevLog operations: one read-only `get_engineering_context` operation,
   explicitly authorized for Desktop validation.
 - Owner accepted Story: YES, 2026-11-27.
-- Readiness: **ACCEPTED; READY_FOR_DELIVERY**.
+- Readiness: **ACCEPTED; MERGED**.

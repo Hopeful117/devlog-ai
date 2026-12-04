@@ -6,9 +6,15 @@
 
 Cette Story spécifie une récupération bornée après une défaillance du runtime
 MCP local ou de son processus enfant. L'implémentation autorisée a été acceptée
-par le propriétaire le 2026-12-03. La clôture externe reste en attente : le
-commit dédié est autorisé mais pas encore créé; push, PR et merge requièrent
-des confirmations distinctes.
+par le propriétaire le 2026-12-03. La clôture de livraison reste en attente :
+aucun commit dédié n'existe pour enregistrer une révision cible dans DevLog.
+Au moment de cette mise à jour, aucun commit, push, merge ou PR n'était encore
+autorisé.
+
+Le 2026-12-04, le propriétaire a explicitement autorisé l'assemblage des
+changements résiduels compatibles, le commit de livraison, le push, la création
+d'un PR et sa fusion. Cette autorisation de livraison ne modifie pas
+l'acceptation fonctionnelle de la Story ni les décisions de portée.
 
 Le propriétaire a approuvé le Repository Analysis, puis l'Implementation Plan
 révisé, et a explicitement autorisé l'implémentation le 2026-12-03. L'implémentation
@@ -255,10 +261,10 @@ dans les artefacts correspondants. L'acceptance demeure un gate humain distinct.
 
 ### Gouvernance et limitations
 
-- Acceptance humaine consignée le 2026-12-03; création d'un commit dédié
-  autorisée séparément sur `story/0281-mcp-runtime-recovery`.
-- Push, PR et merge non effectués; leur autorisation reste distincte. DevLog
-  exige la révision du commit d'implémentation pour sa transition `COMPLETED`.
+- Acceptance humaine consignée le 2026-12-03.
+- Aucun commit, push, PR ou merge n'a été effectué. DevLog reste à `IN_PROGRESS`,
+  car sa transition `COMPLETED` exige une révision cible contenant
+  l'implémentation.
 - Les incohérences Epic/Story 0212 restent non résolues et non modifiées.
 - La revue indépendante a relevé deux findings majeurs; les deux ont été
   traités avant la validation finale, avec tests séquencés pour le regroupement

@@ -1,0 +1,12 @@
+{
+  "id": "opencode.gate-positive-delegation",
+  "description": "Separately authorized Story 0249 positive delegation evidence",
+  "modelMode": "subagent-call",
+  "mcpFixtureCase": "synthetic-success",
+  "allowMcpCall": true,
+  "fullCodemode": false,
+  "expectedExposure": null,
+  "runtimeAuthorizationRequired": true,
+  "story0249AuthorizationRequired": true,
+  "timeoutMs": 30000
+}

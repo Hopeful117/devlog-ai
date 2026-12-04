@@ -1,0 +1,14 @@
+{
+  "name": "@devlog-ai/opencode-preflight-gate",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode-specific deterministic enforcement for DevLog preflight handoffs",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/gate.js && node --check src/plugin.js && node --check src/plugin-adapter.js && node --check src/entry.js && node --check scripts/install.mjs && node --check scripts/remove.mjs && node --check scripts/safe-paths.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
