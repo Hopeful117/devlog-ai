@@ -35,9 +35,9 @@ It interprets only the immutable `AnalysisContext` supplied by the Java Core.
 ## Local development
 
 ```bash
-python -m pip install -e ".[dev]"
-uvicorn app.main:app --reload
-pytest
+uv sync --locked --extra dev
+uv run --locked --extra dev uvicorn app.main:app --reload
+uv run --locked --extra dev pytest
 ```
 
 ## Endpoints

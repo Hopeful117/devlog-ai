@@ -199,10 +199,22 @@ jobs:
           path: frontend/playwright-report/
           retention-days: 30
 
+  ai-engine-runtime:
+    name: AI Engine Locked Image Runtime Smoke
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build AI Engine image
+        working-directory: ai-engine
+        run: docker build --tag devlog-ai-ai-engine:ci .
+
   quality-gate:
     name: All Quality Checks Passed
     runs-on: ubuntu-latest
-    needs: [ quality, frontend, frontend-e2e ]
+    needs: [ quality, frontend, frontend-e2e, ai-engine-runtime ]
     if: always()
 
     steps:
