@@ -188,6 +188,7 @@ public class SelectedContentAllocationPolicy {
 
     private Set<String> queryTerms(ContextRequest request) {
         List<String> inputs = new ArrayList<>();
+        addIfPresent(inputs, request.question());
         if (request.intent() != null) {
             addIfPresent(inputs, request.intent().id());
             addIfPresent(inputs, request.intent().objective());

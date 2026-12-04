@@ -158,7 +158,8 @@ class StoryContextAnalysisPromptBuilder:
         # The legacy SelectedKnowledge shape remains supported only for other intents.
         if request.task_type.value == "STORY_CONTEXT_ANALYSIS":
             if request.selected_knowledge.get("contractVersion") not in {
-                "story-context-agent-projection/v1", "story-context-agent-projection/v2"
+                "story-context-agent-projection/v1", "story-context-agent-projection/v2",
+                "story-context-agent-projection/v3",
             }:
                 raise PromptConstructionError("Story Context Analysis requires a supported projection version")
             try:
@@ -293,6 +294,10 @@ class StoryContextAnalysisPromptBuilder:
 
         content = f"{SYSTEM_MESSAGE}\n\n{user_message}"
         content_digest = hashlib.sha256(content.encode()).hexdigest()
+        passage_delivery = self._passage_delivery(
+            projection_value if request.task_type.value == "STORY_CONTEXT_ANALYSIS" else {},
+            knowledge_json,
+        )
         return Prompt(
             prompt_id=str(uuid.uuid5(uuid.NAMESPACE_URL, content_digest)),
             prompt_version=request.intent.prompt_template,
@@ -319,12 +324,49 @@ class StoryContextAnalysisPromptBuilder:
                 freshness=(projection_value.get("freshness") if request.task_type.value == "STORY_CONTEXT_ANALYSIS" else request.metadata.get("freshness")),
                 grounding_digest=request.metadata.get("groundingDigest"),
                 protocol_version=request.metadata.get("protocolVersion"),
+                passage_delivery=passage_delivery,
             ),
             generation_policy=GenerationPolicy(10, 5000, True),
             content_digest=content_digest,
             generation_parameters=request.allowed_parameters,
             model_identifier=request.model_identifier,
         )
+
+    @staticmethod
+    def _passage_delivery(projection: dict[str, Any], serialized: str) -> dict[str, Any] | None:
+        if projection.get("contractVersion") != "story-context-agent-projection/v3":
+            return None
+        evidence = projection.get("context", {}).get("repositoryEvidence", [])
+        counts = {
+            "localizedCount": 0,
+            "admittedCount": 0,
+            "projectedCount": 0,
+            "serializedCount": 0,
+            "evictedCount": 0,
+        }
+        for item in evidence:
+            content = item.get("content") if isinstance(item, dict) else None
+            passage = content.get("passage") if isinstance(content, dict) else None
+            if not isinstance(passage, dict):
+                continue
+            stages = passage.get("stages", [])
+            counts["localizedCount"] += int("PASSAGE_LOCALIZED" in stages)
+            counts["admittedCount"] += int("PASSAGE_ADMITTED" in stages)
+            counts["projectedCount"] += int("PASSAGE_PROJECTED" in stages)
+            text = content.get("text")
+            if not isinstance(text, str) or not text:
+                raise PromptConstructionError("Projected passage text is absent")
+            encoded = json.dumps(text, ensure_ascii=False, separators=(",", ":"))
+            if serialized.count(encoded) != 1:
+                raise PromptConstructionError(
+                    "Projected passage must occur exactly once in serialized knowledge"
+                )
+            counts["serializedCount"] += 1
+        if counts["projectedCount"] != counts["serializedCount"]:
+            raise PromptConstructionError("Not every projected passage was serialized")
+        counts["status"] = "PASSAGE_SERIALIZED"
+        counts["modelUse"] = "UNKNOWN"
+        return counts
 
     def build_investigation(
         self, request: PromptRequest, capability_results: list[dict[str, Any]] | None = None,

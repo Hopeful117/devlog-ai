@@ -120,6 +120,42 @@ class StoryAgentAccounting(ContractModel):
             raise ValueError("usedTokens must not exceed budget")
         return self
 
+class StoryAgentPassageRange(ContractModel):
+    start_line: StrictInt = Field(alias="startLine", ge=1, le=2**31 - 1)
+    end_line: StrictInt = Field(alias="endLine", ge=1, le=2**31 - 1)
+    revision: str = Field(min_length=1, max_length=256)
+    state: Literal["PASSAGE_PROJECTED"]
+    reason: str | None = Field(default=None, max_length=256)
+    stages: list[Literal["PASSAGE_LOCALIZED", "PASSAGE_ADMITTED", "PASSAGE_PROJECTED"]]
+    segments: list[dict[str, StrictInt]] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def ordered_and_reasonless(self):
+        if self.end_line < self.start_line:
+            raise ValueError("passage endLine must be greater than or equal to startLine")
+        if self.reason is not None:
+            raise ValueError("projected passage cannot carry a loss reason")
+        if self.stages != ["PASSAGE_LOCALIZED", "PASSAGE_ADMITTED", "PASSAGE_PROJECTED"]:
+            raise ValueError("projected passage stage history is invalid")
+        previous_line = 0
+        previous_offset = -1
+        for segment in self.segments:
+            required = {"startLine", "endLine", "textStartOffset", "textEndOffset"}
+            if set(segment) != required:
+                raise ValueError("passage segment fields are invalid")
+            start, end = segment["startLine"], segment["endLine"]
+            text_start, text_end = segment["textStartOffset"], segment["textEndOffset"]
+            if start <= previous_line or end < start or text_start <= previous_offset or text_end <= text_start:
+                raise ValueError("passage segments must be ordered and non-overlapping")
+            previous_line = end
+            previous_offset = text_end
+        if self.segments and (
+            self.segments[0]["startLine"] != self.start_line
+            or self.segments[0]["endLine"] != self.end_line
+        ):
+            raise ValueError("primary passage range must match the first segment")
+        return self
+
 class StoryAgentCompatibility(ContractModel):
     selection_digest: str = Field(alias="selectionDigest", min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     selected_knowledge: dict[str, Any] = Field(alias="selectedKnowledge")
@@ -147,8 +183,8 @@ class StoryContextAgentProjectionV1(ContractModel):
     protocol_version: Literal["story-context-agent-protocol/v1"] = Field(
         default="story-context-agent-protocol/v1", alias="protocolVersion"
     )
-    contract_version: Literal["story-context-agent-projection/v1", "story-context-agent-projection/v2"] = Field(alias="contractVersion")
-    projection_version: Literal["sca/v1", "sca/v2"] = Field(alias="projectionVersion")
+    contract_version: Literal["story-context-agent-projection/v1", "story-context-agent-projection/v2", "story-context-agent-projection/v3"] = Field(alias="contractVersion")
+    projection_version: Literal["sca/v1", "sca/v2", "sca/v3"] = Field(alias="projectionVersion")
     context_digest: str = Field(alias="contextDigest", min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     projection_digest: str = Field(alias="projectionDigest", min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     request: dict[str, Any]
@@ -167,6 +203,7 @@ class StoryContextAgentProjectionV1(ContractModel):
         if (self.contract_version, self.projection_version) not in {
             ("story-context-agent-projection/v1", "sca/v1"),
             ("story-context-agent-projection/v2", "sca/v2"),
+            ("story-context-agent-projection/v3", "sca/v3"),
         }:
             raise ValueError("contractVersion and projectionVersion must use the same version")
         digest_input = self.model_dump(by_alias=True, exclude_none=True)
@@ -184,7 +221,7 @@ class StoryContextAgentProjectionV1(ContractModel):
             if self.compatibility.selected_knowledge.get("projectionDigest") != self.projection_digest:
                 raise ValueError("selectedKnowledge.projectionDigest must equal root projectionDigest")
         required = {"projectSlug", "storyId", "intent", "files"}
-        question_aware = self.contract_version.endswith("/v2")
+        question_aware = self.contract_version.endswith(("/v2", "/v3"))
         if question_aware:
             required.add("question")
         if set(self.request) != required or set(self.request_echo) != required:
@@ -214,6 +251,11 @@ class StoryContextAgentProjectionV1(ContractModel):
         if not isinstance(snapshot, list):
             raise ValueError("repositoryEvidence snapshot is required")
         snapshot_by_ref = {item.get("reference"): item for item in snapshot if isinstance(item, dict)}
+        authorized_by_ref = {
+            candidate.get("reference", {}).get("ref"): candidate
+            for candidate in evidence if isinstance(candidate, dict)
+            and isinstance(candidate.get("reference"), dict)
+        }
         revision = self.freshness.source_revision.revision
         for candidate in evidence:
             if (not isinstance(candidate, dict) or not isinstance(candidate.get("source"), dict)
@@ -233,4 +275,52 @@ class StoryContextAgentProjectionV1(ContractModel):
                 raise ValueError("grounding project does not match scope")
             if source.get("revision") not in (None, revision):
                 raise ValueError("grounding revision does not match scope")
+        passage_count = 0
+        for item in snapshot:
+            content = item.get("content") if isinstance(item, dict) else None
+            passage = content.get("passage") if isinstance(content, dict) else None
+            if passage is None:
+                continue
+            if self.contract_version != "story-context-agent-projection/v3":
+                raise ValueError("passage metadata requires projection v3")
+            try:
+                typed_passage = StoryAgentPassageRange.model_validate(passage)
+            except Exception as error:
+                raise ValueError(f"passage range is invalid: {error}") from error
+            if content.get("revision") != typed_passage.revision:
+                raise ValueError("passage revision must match evidence content revision")
+            if not isinstance(content.get("text"), str) or not content["text"]:
+                raise ValueError("projected passage text is required")
+            for segment in typed_passage.segments:
+                if segment["textEndOffset"] > len(content["text"]):
+                    raise ValueError("passage segment exceeds serialized text")
+            if typed_passage.segments and typed_passage.segments[-1]["textEndOffset"] != len(content["text"]):
+                raise ValueError("passage segment offsets must cover serialized text")
+            provenance = item.get("provenance")
+            if not isinstance(provenance, dict) or not provenance.get("originatingFile"):
+                raise ValueError("projected passage provenance path is required")
+            requested_files = self.scope.get("files", [])
+            passage_path = provenance["originatingFile"].replace("\\", "/")
+            if requested_files and not any(
+                passage_path == requested.replace("\\", "/")
+                or passage_path.startswith(requested.replace("\\", "/") + "/")
+                for requested in requested_files
+            ):
+                raise ValueError("projected passage path is outside request file scope")
+            reference = item.get("reference")
+            authorized = authorized_by_ref.get(reference)
+            if authorized is None or authorized.get("trust") not in {
+                "TRUSTED", "HUMAN_AUTHORED", "TECHNICAL_EVIDENCE"
+            }:
+                raise ValueError("projected passage is not authorized for citation")
+            if authorized.get("source", {}).get("provenance") != provenance:
+                raise ValueError("projected passage provenance does not match grounding")
+            source = authorized.get("source", {})
+            if source.get("revision") not in (None, revision):
+                raise ValueError("projected passage source revision does not match scope")
+            if content.get("status") != "COMPLETE" or not item.get("kind"):
+                raise ValueError("projected passage must retain complete artifact identity")
+            passage_count += 1
+        if self.contract_version == "story-context-agent-projection/v3" and passage_count == 0:
+            raise ValueError("projection v3 requires at least one typed passage")
         return self

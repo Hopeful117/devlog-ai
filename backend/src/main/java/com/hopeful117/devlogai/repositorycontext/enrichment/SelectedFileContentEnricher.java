@@ -23,7 +23,8 @@ import java.util.UUID;
 @Component
 public class SelectedFileContentEnricher {
     private static final Set<String> ELIGIBLE_KINDS =
-            Set.of("SOURCE_FILE", "TEST_FILE", "CONFIG_FILE");
+            Set.of("SOURCE_FILE", "TEST_FILE", "CONFIG_FILE", "ADR_DOCUMENT",
+                    "STORY_DOCUMENT", "ROADMAP_DOCUMENT");
     private static final String LIMIT_WARNING =
             "CONTENT_ENRICHMENT_LIMIT_APPLIED";
     private static final String BUDGET_EXHAUSTED =
@@ -34,6 +35,8 @@ public class SelectedFileContentEnricher {
     private final SecureRepositoryContentReader reader;
     private final SourceRepository sourceRepository;
     private final WorkspaceManager workspaceManager;
+    private final QuestionAwarePassageLocator passageLocator =
+            new QuestionAwarePassageLocator();
 
     public SelectedFileContentEnricher(
             RepositoryContentPolicy policy,
@@ -65,26 +68,64 @@ public class SelectedFileContentEnricher {
                 .toList();
         List<SelectedContentAllocationPolicy.Allocation> allocations =
                 allocationPolicy.allocate(eligible, request);
+        boolean questionAware = request.question() != null && !request.question().isBlank();
         int reservedMetadataTokens = allocations.stream()
                 .mapToInt(this::metadataTokenDelta).sum();
         BudgetState state = new BudgetState(
-                selection.usedTokens(), reservedMetadataTokens);
+                selection.selected(), selection.usedTokens(), reservedMetadataTokens,
+                request.budget().maximumTokens(), questionAware);
+        List<SelectedContentAllocationPolicy.Allocation> deferredGeneralContent =
+                new java.util.ArrayList<>();
 
-        for (SelectedContentAllocationPolicy.Allocation allocation : allocations) {
+        for (int index = 0; index < allocations.size(); index++) {
+            SelectedContentAllocationPolicy.Allocation allocation = allocations.get(index);
             RepositoryEvidence evidence = allocation.evidence();
             state.releaseMetadata(metadataTokenDelta(allocation));
             RepositoryEvidence updated = enrichEvidence(
-                    allocation, request, state, workspaces);
+                    allocation, request, state, workspaces,
+                    allocations.size() - index);
+            if (questionAware && updated.content() != null
+                    && "PASSAGE_NOT_LOCALIZED".equals(updated.content().reason())) {
+                // Generic prefixes are deliberately deferred. This keeps the
+                // initial 25% passage reserve available to every targeted
+                // candidate, independent of evidence ordering.
+                deferredGeneralContent.add(allocation);
+                continue;
+            }
             if (!state.fits(evidence, updated, request.budget().maximumTokens())) {
                 updated = evidence;
                 warnings.add("CONTENT_ALLOCATION_METADATA_BUDGET_EXHAUSTED");
             }
             enriched.put(evidence.reference(), updated);
-            state.accountFor(evidence, updated);
+            state.accountFor(evidence, updated,
+                    updated.content() != null && updated.content().passage() != null
+                            && "PASSAGE_ADMITTED".equals(updated.content().passage().state()));
             if (updated.content() != null) {
                 addWarning(updated.content(), warnings);
             }
         }
+
+        state.releaseUnusedPassageReservation();
+        ContextRequest generalRequest = withoutQuestion(request);
+        for (int index = 0; index < deferredGeneralContent.size(); index++) {
+            SelectedContentAllocationPolicy.Allocation allocation =
+                    deferredGeneralContent.get(index);
+            RepositoryEvidence evidence = allocation.evidence();
+            RepositoryEvidence updated = enrichEvidence(
+                    allocation, generalRequest, state, workspaces,
+                    deferredGeneralContent.size() - index);
+            if (!state.fits(evidence, updated, request.budget().maximumTokens())) {
+                updated = evidence.withContent(content(
+                        RepositoryEvidenceContent.Status.SKIPPED, null,
+                        BUDGET_EXHAUSTED, evidence.extractionMetadata().get("resolvedRevision"),
+                        allocation));
+                warnings.add("CONTENT_ALLOCATION_METADATA_BUDGET_EXHAUSTED");
+            }
+            enriched.put(evidence.reference(), updated);
+            state.accountFor(evidence, updated, false);
+            if (updated.content() != null) addWarning(updated.content(), warnings);
+        }
+        state.addAccountingWarnings(warnings);
 
         List<RepositoryEvidence> selected = selection.selected().stream()
                 .map(value -> enriched.getOrDefault(value.reference(), value))
@@ -101,6 +142,12 @@ public class SelectedFileContentEnricher {
                 .mapToInt(RepositoryEvidence::estimatedTokens).sum();
         return new EnrichmentResult(new EvidenceSelector.SelectionResult(
                 selected, decisions, finalUsedTokens), List.copyOf(warnings));
+    }
+
+    private ContextRequest withoutQuestion(ContextRequest request) {
+        return new ContextRequest(request.analysisContext(), request.intent(),
+                request.guidance(), request.validatedInsights(), request.contextPlan(),
+                request.budget(), request.revisionScope(), null);
     }
 
     /** Story 0243: an explicitly requested file is enriched whatever its kind. */
@@ -136,7 +183,8 @@ public class SelectedFileContentEnricher {
             SelectedContentAllocationPolicy.Allocation allocation,
             ContextRequest request,
             BudgetState state,
-            Map<String, Optional<SynchronizedWorkspace>> workspaces
+            Map<String, Optional<SynchronizedWorkspace>> workspaces,
+            int remainingCandidates
     ) {
         RepositoryEvidence evidence = allocation.evidence();
         String revision = evidence.extractionMetadata().get("resolvedRevision");
@@ -145,7 +193,7 @@ public class SelectedFileContentEnricher {
                     null, "ENRICHED_FILE_LIMIT", revision, allocation));
         }
         int maximumCharacters = maximumCharacters(
-                request, state, evidence, allocation, revision);
+                request, state, evidence, allocation, revision, remainingCandidates);
         if (maximumCharacters < 1) {
             return evidence.withContent(content(RepositoryEvidenceContent.Status.SKIPPED,
                     null, BUDGET_EXHAUSTED, revision, allocation));
@@ -157,16 +205,89 @@ public class SelectedFileContentEnricher {
                     RepositoryEvidenceContent.Status.UNAVAILABLE, null,
                     "WORKSPACE_UNAVAILABLE", revision, allocation));
         }
-        SecureRepositoryContentReader.ReadResult result = reader.read(
-                workspace.orElseThrow(), evidence.provenance().originatingFile(),
-                maximumCharacters);
-        RepositoryEvidence updated = evidence.withContent(content(status(result.status()),
-                result.text(), result.reason(), revision, allocation));
+        boolean questionAware = request.question() != null && !request.question().isBlank();
+        SecureRepositoryContentReader.ReadResult result = questionAware
+                ? reader.readComplete(workspace.orElseThrow(),
+                        evidence.provenance().originatingFile(), Integer.MAX_VALUE)
+                : reader.read(workspace.orElseThrow(),
+                        evidence.provenance().originatingFile(), maximumCharacters);
+        List<QuestionAwarePassageLocator.Passage> passages = List.of();
+        if (questionAware
+                && result.text() != null
+                && result.status() == SecureRepositoryContentReader.ReadResult.Status.COMPLETE) {
+            passages = passageLocator.locateComplementary(
+                    result.text(), request, maximumCharacters);
+            if (passages.isEmpty()) {
+                return evidence.withContent(content(RepositoryEvidenceContent.Status.SKIPPED,
+                        null, "PASSAGE_NOT_LOCALIZED", revision, allocation));
+            }
+            result = new SecureRepositoryContentReader.ReadResult(
+                    result.status(), passages.stream()
+                            .map(QuestionAwarePassageLocator.Passage::text)
+                            .collect(java.util.stream.Collectors.joining("\n")),
+                    result.reason());
+        }
+        RepositoryEvidenceContent content = content(status(result.status()),
+                result.text(), result.reason(), revision, allocation);
+        if (!passages.isEmpty()) {
+            content = withPassage(content, passageRange(passages, revision,
+                    "PASSAGE_LOCALIZED", null));
+        }
+        RepositoryEvidence updated = evidence.withContent(content);
         int allowedTokens = request.budget().maximumTokens()
                 - state.usedTokens + evidence.estimatedTokens();
-        if (updated.estimatedTokens() <= allowedTokens) return updated;
-        return evidence.withContent(content(RepositoryEvidenceContent.Status.SKIPPED,
-                null, BUDGET_EXHAUSTED, revision, allocation));
+        if (updated.estimatedTokens() <= allowedTokens) {
+            if (!passages.isEmpty()) {
+                updated = updated.withContent(withPassage(updated.content(),
+                        updated.content().passage().withState("PASSAGE_ADMITTED", null)));
+            }
+            return updated;
+        }
+        RepositoryEvidenceContent rejected = content(RepositoryEvidenceContent.Status.SKIPPED,
+                null, BUDGET_EXHAUSTED, revision, allocation);
+        if (!passages.isEmpty()) {
+            rejected = withPassage(rejected, new RepositoryEvidenceContent.PassageRange(
+                    passages.getFirst().startLine(), passages.getFirst().endLine(), revision,
+                    "PASSAGE_EVICTED", BUDGET_EXHAUSTED,
+                    List.of("PASSAGE_LOCALIZED", "PASSAGE_EVICTED"),
+                    passageSegments(passages)));
+        }
+        return evidence.withContent(rejected);
+    }
+
+    private RepositoryEvidenceContent.PassageRange passageRange(
+            List<QuestionAwarePassageLocator.Passage> passages, String revision,
+            String state, String reason) {
+        QuestionAwarePassageLocator.Passage first = passages.getFirst();
+        return new RepositoryEvidenceContent.PassageRange(
+                first.startLine(), first.endLine(), revision, state, reason,
+                List.of(state), passageSegments(passages));
+    }
+
+    private List<RepositoryEvidenceContent.PassageSegment> passageSegments(
+            List<QuestionAwarePassageLocator.Passage> passages) {
+        List<RepositoryEvidenceContent.PassageSegment> segments =
+                new java.util.ArrayList<>();
+        int offset = 0;
+        for (QuestionAwarePassageLocator.Passage passage : passages) {
+            if (!segments.isEmpty()) offset++; // newline separator in the single text value
+            int end = offset + passage.text().length();
+            segments.add(new RepositoryEvidenceContent.PassageSegment(
+                    passage.startLine(), passage.endLine(), offset, end));
+            offset = end;
+        }
+        return List.copyOf(segments);
+    }
+
+    private RepositoryEvidenceContent withPassage(
+            RepositoryEvidenceContent content,
+            RepositoryEvidenceContent.PassageRange passage
+    ) {
+        return new RepositoryEvidenceContent(content.status(), content.text(),
+                content.reason(), content.policyId(), content.policyVersion(),
+                content.revision(), content.allocationPolicyId(),
+                content.allocationPolicyVersion(), content.allocationRank(),
+                content.allocationReasons(), passage);
     }
 
     private int maximumCharacters(
@@ -174,14 +295,19 @@ public class SelectedFileContentEnricher {
             BudgetState state,
             RepositoryEvidence evidence,
             SelectedContentAllocationPolicy.Allocation allocation,
-            String revision
+            String revision,
+            int remainingCandidates
     ) {
+        int existingContentCharacters = evidence.content() == null
+                || evidence.content().text() == null ? 0 : evidence.content().text().length();
         int remainingCharacters = policy.getMaxTotalCharacters()
-                - state.usedCharacters;
+                - state.usedCharacters + existingContentCharacters;
         int remainingTokens = request.budget().maximumTokens()
-                - state.usedTokens - state.reservedMetadataTokens;
-        int remainingFileSlots = Math.max(1,
-                policy.getMaxEnrichedFiles() - state.enrichedFiles);
+                - state.usedTokens - state.reservedMetadataTokens
+                + (existingContentCharacters + 3) / 4;
+        int remainingFileSlots = Math.max(1, Math.min(
+                policy.getMaxEnrichedFiles() - state.enrichedFiles,
+                remainingCandidates));
         RepositoryEvidence metadataOnly = evidence.withContent(content(
                 RepositoryEvidenceContent.Status.SKIPPED, null,
                 BUDGET_EXHAUSTED, revision, allocation));
@@ -267,10 +393,35 @@ public class SelectedFileContentEnricher {
         private int usedCharacters;
         private int enrichedFiles;
         private int reservedMetadataTokens;
+        private final int passageReservationTargetTokens;
+        private final int passageReservationAvailableTokens;
+        private final boolean passageAwareRequest;
+        private int passageReservationRemainingTokens;
+        private int passageReservationUsedTokens;
+        private int passageGeneralCapacityUsedTokens;
+        private int generalContentUsedTokens;
+        private int releasedPassageReservationTokens;
 
-        private BudgetState(int usedTokens, int reservedMetadataTokens) {
+        private BudgetState(List<RepositoryEvidence> selected,
+                int usedTokens, int reservedMetadataTokens, int maximumTokens,
+                boolean passageAwareRequest) {
             this.usedTokens = usedTokens;
             this.reservedMetadataTokens = reservedMetadataTokens;
+            this.passageAwareRequest = passageAwareRequest;
+            this.passageReservationTargetTokens = passageAwareRequest ? maximumTokens / 4 : 0;
+            int currentlyAvailable = Math.max(0,
+                    maximumTokens - usedTokens - reservedMetadataTokens);
+            this.passageReservationRemainingTokens = Math.min(
+                    passageReservationTargetTokens, currentlyAvailable);
+            this.passageReservationAvailableTokens = passageReservationRemainingTokens;
+            this.usedCharacters = selected.stream().map(RepositoryEvidence::content)
+                    .filter(java.util.Objects::nonNull)
+                    .map(RepositoryEvidenceContent::text)
+                    .filter(java.util.Objects::nonNull)
+                    .mapToInt(String::length).sum();
+            this.enrichedFiles = (int) selected.stream().map(RepositoryEvidence::content)
+                    .filter(java.util.Objects::nonNull)
+                    .filter(content -> content.text() != null).count();
         }
 
         private void releaseMetadata(int tokens) {
@@ -280,13 +431,26 @@ public class SelectedFileContentEnricher {
 
         private void accountFor(
                 RepositoryEvidence original,
-                RepositoryEvidence enriched
+                RepositoryEvidence enriched,
+                boolean admittedPassage
         ) {
-            usedTokens += enriched.estimatedTokens() - original.estimatedTokens();
-            if (enriched.content() != null && enriched.content().text() != null) {
-                enrichedFiles++;
-                usedCharacters += enriched.content().text().length();
+            int tokenDelta = enriched.estimatedTokens() - original.estimatedTokens();
+            usedTokens += tokenDelta;
+            int positiveDelta = Math.max(0, tokenDelta);
+            if (admittedPassage) {
+                int reserved = Math.min(positiveDelta, passageReservationRemainingTokens);
+                passageReservationRemainingTokens -= reserved;
+                passageReservationUsedTokens += reserved;
+                passageGeneralCapacityUsedTokens += positiveDelta - reserved;
+            } else {
+                generalContentUsedTokens += positiveDelta;
             }
+            int previousCharacters = original.content() == null
+                    || original.content().text() == null ? 0 : original.content().text().length();
+            int nextCharacters = enriched.content() == null
+                    || enriched.content().text() == null ? 0 : enriched.content().text().length();
+            usedCharacters += nextCharacters - previousCharacters;
+            enrichedFiles += (nextCharacters > 0 ? 1 : 0) - (previousCharacters > 0 ? 1 : 0);
         }
 
         private boolean fits(
@@ -296,6 +460,26 @@ public class SelectedFileContentEnricher {
         ) {
             return usedTokens + enriched.estimatedTokens()
                     - original.estimatedTokens() <= maximumTokens;
+        }
+
+        private void releaseUnusedPassageReservation() {
+            releasedPassageReservationTokens += passageReservationRemainingTokens;
+            passageReservationRemainingTokens = 0;
+        }
+
+        private void addAccountingWarnings(LinkedHashSet<String> warnings) {
+            if (!passageAwareRequest) return;
+            warnings.add("PASSAGE_BUDGET_TARGET_TOKENS=" + passageReservationTargetTokens);
+            warnings.add("PASSAGE_BUDGET_AVAILABLE_TOKENS="
+                    + passageReservationAvailableTokens);
+            warnings.add("PASSAGE_BUDGET_USED_RESERVED_TOKENS="
+                    + passageReservationUsedTokens);
+            warnings.add("PASSAGE_BUDGET_PASSAGE_TOKENS="
+                    + (passageReservationUsedTokens + passageGeneralCapacityUsedTokens));
+            warnings.add("PASSAGE_BUDGET_USED_GENERAL_TOKENS="
+                    + (passageGeneralCapacityUsedTokens + generalContentUsedTokens));
+            warnings.add("PASSAGE_BUDGET_RELEASED_TOKENS="
+                    + releasedPassageReservationTokens);
         }
     }
 }

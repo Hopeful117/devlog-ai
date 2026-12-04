@@ -94,6 +94,11 @@ class ContextLossLedgerTest {
         assertEquals("PROJECTION_CONTENT_COMPACTED", ledger.entries().stream()
                 .filter(entry -> selectedReference.equals(entry.reference()))
                 .findFirst().orElseThrow().lossReason());
+        Map<?, ?> passageDelivery = (Map<?, ?>) ledger.projection().get("passageDelivery");
+        assertEquals(2L, passageDelivery.get("availableCount"));
+        assertEquals(1L, passageDelivery.get("selectedCount"));
+        assertEquals(0, passageDelivery.get("serializedCount"));
+        assertEquals("NOT_OBSERVED_IN_CORE", passageDelivery.get("serializedObservation"));
         assertTrue(ledger.entries().stream().anyMatch(entry ->
                 "file:missing".equals(entry.reference()) && !entry.selected()));
         assertEquals(1, ledger.evaluationTelemetry().stageCounts().get("SOURCE_FILE:SELECTED"));

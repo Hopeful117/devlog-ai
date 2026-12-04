@@ -37,8 +37,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -159,6 +161,123 @@ class SelectedFileContentEnricherTest {
         assertEquals(RepositoryEvidenceContent.Status.UNAVAILABLE,
                 returned.content().status());
         assertEquals("WORKSPACE_UNAVAILABLE", returned.content().reason());
+    }
+
+    @Test
+    void concurrentSamePathReadsRemainPinnedToTheirOwnRevisions() throws Exception {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        String path = "src/main/java/CallbackService.java";
+        String revisionA = "revision-a";
+        String revisionB = "revision-b";
+        Path workspaceA = workspacePath.resolve("revision-a");
+        Path workspaceB = workspacePath.resolve("revision-b");
+        Files.createDirectories(workspaceA.resolve("src/main/java"));
+        Files.createDirectories(workspaceB.resolve("src/main/java"));
+        Files.writeString(workspaceA.resolve(path),
+                "callback snapshot persistence belongs to revision A\n");
+        Files.writeString(workspaceB.resolve(path),
+                "callback snapshot validation belongs to revision B\n");
+
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, revisionA)).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspaceA, revisionA));
+        when(workspaces.synchronize(source, revisionB)).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspaceB, revisionB));
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                new RepositoryContentPolicy(), new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()), sources, workspaces);
+
+        var resultA = CompletableFuture.supplyAsync(() -> enrichAtRevision(
+                enricher, projectId, sourceId, path, revisionA, workspaceA));
+        var resultB = CompletableFuture.supplyAsync(() -> enrichAtRevision(
+                enricher, projectId, sourceId, path, revisionB, workspaceB));
+        RepositoryEvidence evidenceA = resultA.join();
+        RepositoryEvidence evidenceB = resultB.join();
+
+        assertTrue(evidenceA.content().text().contains("revision A"));
+        assertFalse(evidenceA.content().text().contains("revision B"));
+        assertTrue(evidenceB.content().text().contains("revision B"));
+        assertFalse(evidenceB.content().text().contains("revision A"));
+        assertEquals(revisionA, evidenceA.content().passage().revision());
+        assertEquals(revisionB, evidenceB.content().passage().revision());
+        assertEquals(1, evidenceA.content().passage().startLine());
+        assertEquals(2, evidenceA.content().passage().endLine());
+        assertEquals(1, evidenceB.content().passage().startLine());
+        assertEquals(2, evidenceB.content().passage().endLine());
+        assertEquals(path, evidenceA.provenance().originatingFile());
+        assertEquals(path, evidenceB.provenance().originatingFile());
+    }
+
+    private RepositoryEvidence enrichAtRevision(
+            SelectedFileContentEnricher enricher, UUID projectId, UUID sourceId,
+            String path, String revision, Path workspace) {
+        RepositoryEvidence base = evidence(sourceId, "SOURCE_FILE", path);
+        RepositoryEvidence item = new RepositoryEvidence(base.layer(), base.kind(),
+                "file:" + path + "@" + revision, base.summary(), base.occurredAt(),
+                base.score(), base.relatedReferences(), base.provenance(),
+                Map.of("collectorId", "test", "resolvedRevision", revision),
+                base.estimatedTokens(), base.rankingReasons());
+        ContextRequest baseRequest = request(projectId, 1000);
+        ContextRequest request = new ContextRequest(baseRequest.analysisContext(),
+                baseRequest.intent(), baseRequest.guidance(), baseRequest.validatedInsights(),
+                baseRequest.contextPlan(), baseRequest.budget(),
+                new RepositoryRevisionScope(projectId, sourceId, revision,
+                        workspace, RepositoryRevisionScope.SOURCE_REQUESTED),
+                "callback snapshot");
+        return enricher.enrich(request, selection(List.of(item)))
+                .selection().selected().getFirst();
+    }
+
+    @Test
+    void localizesQuestionRelevantPassageAndCarriesPinnedInclusiveRange() throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        String revision = "abc123";
+        String path = "src/main/java/CallbackService.java";
+        Files.createDirectories(workspacePath.resolve("src/main/java"));
+        Files.writeString(workspacePath.resolve(path), """
+                unrelated opening
+                unrelated second
+                callback persistence contract
+                validate callback identity before save
+                persist the accepted snapshot
+                preserve terminal callback digest
+                return the stored result
+                unrelated ending
+                """);
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, revision)).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, revision));
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                new RepositoryContentPolicy(), new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        ContextRequest base = request(projectId, 1000);
+        ContextRequest question = new ContextRequest(base.analysisContext(),
+                base.intent(), base.guidance(), base.validatedInsights(),
+                base.contextPlan(), base.budget(),
+                new RepositoryRevisionScope(projectId, sourceId, revision,
+                        workspacePath, RepositoryRevisionScope.SOURCE_REQUESTED),
+                "callback persistence accepted snapshot terminal digest");
+
+        var result = enricher.enrich(question, selection(List.of(
+                evidence(sourceId, "SOURCE_FILE", path))));
+        RepositoryEvidence localized = result.selection().selected().getFirst();
+
+        assertTrue(localized.content().text().contains("persist the accepted snapshot"));
+        assertEquals(revision, localized.content().passage().revision());
+        assertEquals("PASSAGE_ADMITTED", localized.content().passage().state());
+        assertTrue(localized.content().passage().startLine() <= 3);
+        assertTrue(localized.content().passage().endLine() >= 6);
     }
 
     @Test
@@ -412,6 +531,175 @@ class SelectedFileContentEnricherTest {
         verify(workspaces, org.mockito.Mockito.times(2)).synchronize(source, revision);
     }
 
+    @Test
+    void unusedPassageReservationReturnsToGenericSelectedContent() throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        Files.createDirectories(workspacePath.resolve("src"));
+        Files.writeString(workspacePath.resolve("src/Generic.java"),
+                "ordinary selected context that does not match the question\n");
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, "abc123")).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, "abc123"));
+        RepositoryContentPolicy policy = new RepositoryContentPolicy();
+        policy.setMaxTotalCharacters(1_000);
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                policy, new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        RepositoryEvidence selected = evidence(sourceId, "SOURCE_FILE",
+                "src/Generic.java");
+        ContextRequest question = questionRequest(projectId, sourceId, "abc123",
+                2_000, "unrelated callback invariant");
+
+        var result = enricher.enrich(question, selection(List.of(selected)));
+
+        RepositoryEvidence generic = result.selection().selected().getFirst();
+        assertEquals(RepositoryEvidenceContent.Status.COMPLETE, generic.content().status());
+        assertEquals("ordinary selected context that does not match the question\n",
+                generic.content().text());
+        assertNull(generic.content().passage());
+        assertTrue(accountingValue(result.warnings(),
+                "PASSAGE_BUDGET_RELEASED_TOKENS") > 0);
+        assertTrue(result.selection().usedTokens() <= question.budget().maximumTokens());
+    }
+
+    @Test
+    void smallPassageReleasesUnusedReserveToGenericSelectedContent()
+            throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        Files.createDirectories(workspacePath.resolve("src"));
+        Files.writeString(workspacePath.resolve("src/Callback.java"), """
+                unrelated setup
+                callback persistence contract
+                preserve accepted snapshot before acknowledgement
+                unrelated teardown
+                """);
+        Files.writeString(workspacePath.resolve("src/Context.java"),
+                "generic context body with independent selected evidence\n");
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, "abc123")).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, "abc123"));
+        RepositoryContentPolicy policy = new RepositoryContentPolicy();
+        policy.setMaxTotalCharacters(1_000);
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                policy, new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        List<RepositoryEvidence> selected = List.of(
+                evidence(sourceId, "SOURCE_FILE", "src/Callback.java", 100, 100),
+                evidence(sourceId, "SOURCE_FILE", "src/Context.java", 40, 0));
+
+        var result = enricher.enrich(questionRequest(projectId, sourceId, "abc123",
+                2_000, "callback persistence accepted snapshot acknowledgement"),
+                selection(selected));
+
+        RepositoryEvidence passage = result.selection().selected().get(0);
+        RepositoryEvidence fallback = result.selection().selected().get(1);
+        assertEquals("PASSAGE_ADMITTED", passage.content().passage().state());
+        assertEquals(RepositoryEvidenceContent.Status.COMPLETE,
+                fallback.content().status());
+        assertTrue(fallback.content().text().contains("generic context body"));
+        assertNull(fallback.content().passage());
+        assertTrue(accountingValue(result.warnings(),
+                "PASSAGE_BUDGET_RELEASED_TOKENS") > 0);
+        assertTrue(result.selection().usedTokens() <= 2_000);
+    }
+
+    @Test
+    void passageCanBorrowGeneralCapacityAfterUsingTheTwentyFivePercentReserve()
+            throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        Files.createDirectories(workspacePath.resolve("src"));
+        String body = java.util.stream.IntStream.range(0, 20)
+                .mapToObj(index -> "callback persistence accepted snapshot "
+                        + index + " " + "x".repeat(150))
+                .collect(java.util.stream.Collectors.joining("\n"));
+        Files.writeString(workspacePath.resolve("src/Callback.java"), body);
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, "abc123")).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, "abc123"));
+        RepositoryContentPolicy policy = new RepositoryContentPolicy();
+        policy.setMaxTotalCharacters(4_000);
+        policy.setMaxCharactersPerFile(4_000);
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                policy, new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        RepositoryEvidence selected = evidence(sourceId, "SOURCE_FILE",
+                "src/Callback.java");
+        ContextRequest question = questionRequest(projectId, sourceId, "abc123",
+                2_000, "callback persistence accepted snapshot");
+        int initialTokens = selection(List.of(selected)).usedTokens();
+
+        var result = enricher.enrich(question, selection(List.of(selected)));
+        int reservation = accountingValue(result.warnings(),
+                "PASSAGE_BUDGET_AVAILABLE_TOKENS");
+        int reservedUsed = accountingValue(result.warnings(),
+                "PASSAGE_BUDGET_USED_RESERVED_TOKENS");
+        int passageTokens = accountingValue(result.warnings(),
+                "PASSAGE_BUDGET_PASSAGE_TOKENS");
+
+        assertEquals("PASSAGE_ADMITTED",
+                result.selection().selected().getFirst().content().passage().state());
+        assertEquals(reservation, reservedUsed);
+        assertTrue(passageTokens > reservation,
+                "useful passage should borrow remaining general capacity");
+        assertTrue(result.selection().usedTokens() <= question.budget().maximumTokens());
+        assertTrue(result.selection().usedTokens() > initialTokens);
+    }
+
+    @Test
+    void globalSaturationNeverExceedsTheExistingBudget() throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        Files.createDirectories(workspacePath.resolve("src"));
+        Files.writeString(workspacePath.resolve("src/Callback.java"),
+                "callback persistence accepted snapshot");
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, "abc123")).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, "abc123"));
+        SelectedFileContentEnricher enricher = new SelectedFileContentEnricher(
+                new RepositoryContentPolicy(), new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        RepositoryEvidence selected = evidence(sourceId, "SOURCE_FILE",
+                "src/Callback.java");
+        int initialTokens = selection(List.of(selected)).usedTokens();
+
+        var result = enricher.enrich(questionRequest(projectId, sourceId, "abc123",
+                initialTokens + 1, "callback persistence accepted snapshot"),
+                selection(List.of(selected)));
+
+        assertTrue(result.selection().usedTokens() <= initialTokens + 1);
+        RepositoryEvidence saturated = result.selection().selected().getFirst();
+        assertTrue(saturated.content() == null || saturated.content().text() == null);
+    }
+
+    private int accountingValue(List<String> warnings, String key) {
+        return warnings.stream().filter(value -> value.startsWith(key + "="))
+                .map(value -> Integer.parseInt(value.substring(key.length() + 1)))
+                .findFirst().orElseThrow(() -> new AssertionError("Missing " + key));
+    }
+
     private Source source(UUID projectId, UUID sourceId) {
         return Source.builder().id(sourceId).active(true)
                 .type(SourceType.GIT_REPOSITORY)
@@ -483,9 +771,14 @@ class SelectedFileContentEnricherTest {
     }
 
     private ContextRequest questionRequest(UUID projectId, UUID sourceId, String revision) {
-        ContextRequest base = request(projectId, 12_000);
-        String question = "engineering story context investigation action orchestration "
-                + "endpoint request integration";
+        return questionRequest(projectId, sourceId, revision, 12_000,
+                "engineering story context investigation action orchestration "
+                        + "endpoint request integration");
+    }
+
+    private ContextRequest questionRequest(UUID projectId, UUID sourceId,
+            String revision, int maximumTokens, String question) {
+        ContextRequest base = request(projectId, maximumTokens);
         EvidencePrecisionPolicy precision = new EvidencePrecisionPolicy(
                 "fixture-precision", "v1", 30, 0, 100, 100, 101);
         var profile = new ContextProfileDefinition("technical-question-fixture",
@@ -500,6 +793,7 @@ class SelectedFileContentEnricherTest {
                 new UserGuidance(question, null, null, null, null, List.of()),
                 List.of(), plan, base.budget(),
                 new RepositoryRevisionScope(projectId, sourceId, revision,
-                        workspacePath, RepositoryRevisionScope.SOURCE_REQUESTED));
+                        workspacePath, RepositoryRevisionScope.SOURCE_REQUESTED),
+                question);
     }
 }

@@ -46,7 +46,9 @@ public class StoryContextCallbackIdentityValidator {
         }
         if (!Objects.equals(expectedProjectionVersion, metadata.projectionVersion())
                 || !Set.of(StoryContextAgentProjectionV1.PROJECTION_VERSION,
-                StoryContextAgentProjectionV1.V2_PROJECTION_VERSION).contains(expectedProjectionVersion)) {
+                StoryContextAgentProjectionV1.V2_PROJECTION_VERSION,
+                StoryContextAgentProjectionV1.V3_PROJECTION_VERSION)
+                .contains(expectedProjectionVersion)) {
             throw new InvalidAiTaskResultException("Projection version mismatch in callback");
         }
         if (!(metadata.scope() instanceof Map<?, ?>) || !Objects.equals(expectedScope, metadata.scope())) {

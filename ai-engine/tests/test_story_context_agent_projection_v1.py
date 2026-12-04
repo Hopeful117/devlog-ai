@@ -140,6 +140,139 @@ def test_question_aware_projection_v2_rejects_missing_or_oversized_question():
         StoryContextAgentProjectionV1.model_validate(oversized)
 
 
+def _passage_projection(trust="HUMAN_AUTHORED"):
+    value = projection()
+    for key in ("request", "requestEcho", "scope"):
+        value[key] = {**value[key], "question": "Where is the callback snapshot persisted?"}
+    value["contractVersion"] = "story-context-agent-projection/v3"
+    value["projectionVersion"] = "sca/v3"
+    value["policy"] = {"compositionVersion": "ctx/v1", "projectionVersion": "sca/v3"}
+    provenance = {
+        "sourceType": "REPOSITORY",
+        "repositoryLocation": "source-1",
+        "originatingFile": "src/Callback.java",
+        "identifier": "src/Callback.java",
+    }
+    value["context"]["repositoryEvidence"] = [{
+        "reference": "evidence:callback",
+        "kind": "SOURCE_FILE",
+        "provenance": provenance,
+        "content": {
+            "status": "COMPLETE",
+            "text": "persist callback snapshot before acknowledgement",
+            "revision": "rev-1",
+            "passage": {
+                "startLine": 21,
+                "endLine": 24,
+                "revision": "rev-1",
+                "state": "PASSAGE_PROJECTED",
+                "stages": [
+                    "PASSAGE_LOCALIZED",
+                    "PASSAGE_ADMITTED",
+                    "PASSAGE_PROJECTED",
+                ],
+            },
+        },
+    }]
+    value["groundingCandidates"]["repositoryEvidence"] = [{
+        "reference": {
+            "type": "REPOSITORY_EVIDENCE",
+            "ref": "evidence:callback",
+            "scope": "PROJECT_REVISION",
+        },
+        "source": {
+            "provenance": provenance,
+            "project": "devlog-ai",
+            "revision": "rev-1",
+        },
+        "trust": trust,
+    }]
+    value["projectionDigest"] = _projection_digest(value)
+    return value
+
+
+def test_v3_passage_requires_authorized_trust_and_exact_pinned_range():
+    parsed = StoryContextAgentProjectionV1.model_validate(_passage_projection())
+    assert parsed.contract_version == "story-context-agent-projection/v3"
+
+    with pytest.raises(ValidationError, match="not authorized"):
+        StoryContextAgentProjectionV1.model_validate(
+            _passage_projection(trust="SYSTEM_METADATA")
+        )
+
+    wrong_revision = _passage_projection()
+    passage = wrong_revision["context"]["repositoryEvidence"][0]["content"]["passage"]
+    passage["revision"] = "other-revision"
+    wrong_revision["projectionDigest"] = _projection_digest(wrong_revision)
+    with pytest.raises(ValidationError, match="passage revision"):
+        StoryContextAgentProjectionV1.model_validate(wrong_revision)
+
+
+def test_v3_complementary_passage_segments_are_ordered_and_bound_to_single_text():
+    text = "persist snapshot\nvalidate digest"
+    value = _passage_projection()
+    content = value["context"]["repositoryEvidence"][0]["content"]
+    content["text"] = text
+    content["passage"]["startLine"] = 21
+    content["passage"]["endLine"] = 21
+    content["passage"]["segments"] = [
+        {"startLine": 21, "endLine": 21, "textStartOffset": 0, "textEndOffset": 16},
+        {"startLine": 40, "endLine": 40, "textStartOffset": 17, "textEndOffset": len(text)},
+    ]
+    value["projectionDigest"] = _projection_digest(value)
+    parsed = StoryContextAgentProjectionV1.model_validate(value)
+    assert len(parsed.context["repositoryEvidence"][0]["content"]["passage"]["segments"]) == 2
+
+    out_of_order = _passage_projection()
+    content = out_of_order["context"]["repositoryEvidence"][0]["content"]
+    content["text"] = text
+    content["passage"]["startLine"] = 40
+    content["passage"]["endLine"] = 40
+    content["passage"]["segments"] = [
+        {"startLine": 40, "endLine": 40, "textStartOffset": 0, "textEndOffset": 16},
+        {"startLine": 21, "endLine": 21, "textStartOffset": 17, "textEndOffset": len(text)},
+    ]
+    out_of_order["projectionDigest"] = _projection_digest(out_of_order)
+    with pytest.raises(ValidationError, match="ordered and non-overlapping"):
+        StoryContextAgentProjectionV1.model_validate(out_of_order)
+
+    overflowing = _passage_projection()
+    content = overflowing["context"]["repositoryEvidence"][0]["content"]
+    content["passage"]["startLine"] = 21
+    content["passage"]["endLine"] = 21
+    content["passage"]["segments"] = [
+        {"startLine": 21, "endLine": 21, "textStartOffset": 0, "textEndOffset": 100},
+    ]
+    overflowing["projectionDigest"] = _projection_digest(overflowing)
+    with pytest.raises(ValidationError, match="exceeds serialized text"):
+        StoryContextAgentProjectionV1.model_validate(overflowing)
+
+
+def test_v3_rejects_passages_outside_requested_path_and_unknown_fields():
+    outside_scope = _passage_projection()
+    outside_scope["scope"]["files"] = ["docs/approved.md"]
+    outside_scope["request"]["files"] = ["docs/approved.md"]
+    outside_scope["requestEcho"]["files"] = ["docs/approved.md"]
+    outside_scope["projectionDigest"] = _projection_digest(outside_scope)
+    with pytest.raises(ValidationError, match="outside request file scope"):
+        StoryContextAgentProjectionV1.model_validate(outside_scope)
+
+    unknown = _passage_projection()
+    unknown["unexpectedV3Field"] = "must fail closed"
+    unknown["projectionDigest"] = _projection_digest(unknown)
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        StoryContextAgentProjectionV1.model_validate(unknown)
+
+
+def test_v3_contract_and_projection_versions_must_match():
+    mixed = _passage_projection()
+    mixed["projectionVersion"] = "sca/v2"
+    mixed["policy"]["projectionVersion"] = "sca/v2"
+    mixed["projectionDigest"] = _projection_digest(mixed)
+    with pytest.raises(ValidationError, match="same version"):
+        StoryContextAgentProjectionV1.model_validate(mixed)
+
+
 def test_projection_rejects_mismatched_contract_and_projection_versions():
     payload = projection(
         contractVersion="story-context-agent-projection/v2",
