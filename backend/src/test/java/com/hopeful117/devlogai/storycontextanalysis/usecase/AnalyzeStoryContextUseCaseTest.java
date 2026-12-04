@@ -31,6 +31,8 @@ import com.hopeful117.devlogai.contracts.engineeringcontext.ContextRequestEcho;
 import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness;
 import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextMetadata;
 import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringEvidence;
+import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringEvidenceContent;
+import com.hopeful117.devlogai.contracts.engineeringcontext.ContextSection;
 import com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef;
 import com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult;
 import com.hopeful117.devlogai.contracts.engineeringcontext.TrustTier;
@@ -1181,6 +1183,189 @@ class AnalyzeStoryContextUseCaseTest {
         assertEquals("MISMATCH", freshness.get("revisionConsistency"));
         assertEquals(Map.of("evidenceRevision", PROJECT_REVISION,
                         "freshnessRevision", "freshness-revision"), freshness.get("revisionMismatch"));
+    }
+
+    @Test
+    void passageProjectionUsesV3AndPreservesTypedRangeAuthorizedReferenceAndTrust() {
+        RepositoryContext base = repositoryContext();
+        RepositoryEvidence baseEvidence = base.evidence().getFirst();
+        RepositoryEvidence.EvidenceProvenance passageProvenance =
+                new RepositoryEvidence.EvidenceProvenance("REPOSITORY",
+                        "00000000-0000-0000-0000-000000000001",
+                        "docs/stories/0119/story.md", PROVENANCE_IDENTIFIER);
+        RepositoryEvidence original = new RepositoryEvidence(baseEvidence.layer(),
+                "STORY_DOCUMENT", baseEvidence.reference(), baseEvidence.summary(),
+                baseEvidence.occurredAt(), baseEvidence.score(),
+                baseEvidence.relatedReferences(), passageProvenance,
+                baseEvidence.extractionMetadata(), baseEvidence.estimatedTokens(),
+                baseEvidence.rankingReasons(), baseEvidence.content(), baseEvidence.symbols());
+        RepositoryEvidenceContent content = original.content();
+        RepositoryEvidenceContent.PassageRange passage =
+                new RepositoryEvidenceContent.PassageRange(12, 17,
+                        PROJECT_REVISION, "PASSAGE_ADMITTED", null,
+                        List.of("PASSAGE_LOCALIZED", "PASSAGE_ADMITTED"));
+        RepositoryEvidence evidence = original.withContent(new RepositoryEvidenceContent(
+                content.status(), "Exact source lines 12 through 17", content.reason(),
+                content.policyId(), content.policyVersion(), PROJECT_REVISION,
+                content.allocationPolicyId(), content.allocationPolicyVersion(),
+                content.allocationRank(), content.allocationReasons(), passage));
+        EngineeringContext baseProjection = engineeringContext();
+        EngineeringEvidence sectionEvidence = new EngineeringEvidence(
+                original.kind(), "PROJECT_DOCUMENTATION", original.summary(),
+                "REPOSITORY", original.provenance().originatingFile(),
+                original.provenance().identifier(), original.reference(), 100,
+                "selected", Instant.EPOCH, List.of(), Map.of(),
+                new EngineeringEvidenceContent("COMPLETE",
+                        "Full generic document body", null, PROJECT_REVISION),
+                null, "devlog://evidence/canonical", TrustTier.HUMAN_AUTHORED);
+        EngineeringContext projectionContext = new EngineeringContext(
+                baseProjection.project(), INTENT_ID, List.of(sectionEvidence),
+                baseProjection.metadata(), List.of(new ContextSection("human_context",
+                TrustTier.HUMAN_AUTHORED, List.of(sectionEvidence), "test")), null);
+        RepositoryContext context = new RepositoryContext(
+                base.contextVersion(), base.profile(), base.activeProfileKeys(),
+                base.contextPlanVersion(), base.contextIntelligenceExplanations(),
+                List.of(evidence), base.selectedByLayer(), base.diagnostics(),
+                base.budget(), base.usedTokens(), base.candidateCount(),
+                base.discardedCount(), base.truncated(), base.selectionDecisions(),
+                base.warnings(), base.contextDigest(), base.candidates());
+        CanonicalEngineeringContext canonical = new CanonicalEngineeringContext(
+                projectionContext, context, CONTEXT_DIGEST, "engineering-context-v2",
+                new ContextRequestEcho(PROJECT_SLUG, INTENT_ID, List.of(), null),
+                Map.of("sourceRevision", Map.of("kind", "PROJECT_REVISION",
+                        "project", PROJECT_SLUG, "revision", PROJECT_REVISION)),
+                Map.of("candidateCount", 1, "selectedCount", 1, "discardedCount", 0,
+                        "usedTokens", 100, "budget", 10000),
+                Map.of(DOCUMENT_REFERENCE, "HUMAN_AUTHORED"),
+                List.of(new EvidenceRef(DOCUMENT_REFERENCE, "devlog://evidence/canonical")));
+
+        Map<String, Object> projection = StoryContextAgentProjectionV1.build(
+                canonical, PROJECT_SLUG, null, INTENT_ID, List.of(), null,
+                "Locate this evidence", new ObjectMapper());
+
+        assertEquals(StoryContextAgentProjectionV1.V3_CONTRACT_VERSION,
+                projection.get("contractVersion"));
+        Map<?, ?> projectedContext = (Map<?, ?>) projection.get("context");
+        Map<?, ?> projectedEvidence = (Map<?, ?>) ((List<?>) projectedContext
+                .get("repositoryEvidence")).getFirst();
+        Map<?, ?> projectedContent = (Map<?, ?>) projectedEvidence.get("content");
+        Map<?, ?> projectedPassage = (Map<?, ?>) projectedContent.get("passage");
+        assertEquals("Exact source lines 12 through 17", projectedContent.get("text"));
+        assertTrue(new ObjectMapper().writeValueAsString(projection)
+                .contains("Exact source lines 12 through 17"));
+        Map<?, ?> projectedRootContext = (Map<?, ?>) projection.get("context");
+        Map<?, ?> projectedSection = (Map<?, ?>) ((List<?>)
+                projectedRootContext.get("sections")).getFirst();
+        Map<?, ?> projectedSectionEvidence = (Map<?, ?>) ((List<?>) projectedSection
+                .get("evidence")).getFirst();
+        assertFalse(((Map<?, ?>) projectedSectionEvidence.get("content")).containsKey("text"));
+        assertEquals(12, projectedPassage.get("startLine"));
+        assertEquals(17, projectedPassage.get("endLine"));
+        assertEquals("PASSAGE_PROJECTED", projectedPassage.get("state"));
+        assertEquals(List.of("PASSAGE_LOCALIZED", "PASSAGE_ADMITTED",
+                "PASSAGE_PROJECTED"), projectedPassage.get("stages"));
+        Map<?, ?> typedGrounding = (Map<?, ?>) ((List<?>) ((Map<?, ?>)
+                projection.get("groundingCandidates")).get("repositoryEvidence")).getFirst();
+        assertEquals(DOCUMENT_REFERENCE,
+                ((Map<?, ?>) typedGrounding.get("reference")).get("ref"));
+        assertEquals("HUMAN_AUTHORED", typedGrounding.get("trust"));
+
+        ContextRequestEcho outOfScopeEcho = new ContextRequestEcho(
+                PROJECT_SLUG, INTENT_ID, List.of("docs/unrelated.md"), null);
+        CanonicalEngineeringContext outOfScope = new CanonicalEngineeringContext(
+                projectionContext, context, CONTEXT_DIGEST, "engineering-context-v2",
+                outOfScopeEcho,
+                Map.of("sourceRevision", Map.of("kind", "PROJECT_REVISION",
+                        "project", PROJECT_SLUG, "revision", PROJECT_REVISION)),
+                Map.of("candidateCount", 1, "selectedCount", 1, "discardedCount", 0,
+                        "usedTokens", 100, "budget", 10000),
+                RepositoryContextDiagnostics.empty(), Map.of(),
+                Map.of(DOCUMENT_REFERENCE, evidence.provenance()),
+                Map.of(DOCUMENT_REFERENCE, "HUMAN_AUTHORED"),
+                List.of(new EvidenceRef(DOCUMENT_REFERENCE, "devlog://evidence/canonical")));
+        Map<String, Object> outOfScopeProjection = StoryContextAgentProjectionV1.build(
+                outOfScope, PROJECT_SLUG, null, INTENT_ID, List.of("docs/unrelated.md"),
+                null, "Locate this evidence", new ObjectMapper());
+        Map<?, ?> outOfScopeProjectedEvidence = (Map<?, ?>) ((List<?>) ((Map<?, ?>)
+                outOfScopeProjection.get("context")).get("repositoryEvidence")).getFirst();
+        Map<?, ?> outOfScopeContent = (Map<?, ?>) outOfScopeProjectedEvidence.get("content");
+        assertNull(outOfScopeContent.get("text"),
+                "passage text from outside the request file scope must not be projected");
+        assertFalse(outOfScopeContent.containsKey("passage"));
+
+        RepositoryEvidence mismatchedPathEvidence = new RepositoryEvidence(
+                evidence.layer(), evidence.kind(), evidence.reference(), evidence.summary(),
+                evidence.occurredAt(), evidence.score(), evidence.relatedReferences(),
+                new RepositoryEvidence.EvidenceProvenance("REPOSITORY",
+                        evidence.provenance().repositoryLocation(), "docs/unrelated.md",
+                        evidence.provenance().identifier()),
+                evidence.extractionMetadata(), evidence.estimatedTokens(),
+                evidence.rankingReasons(), evidence.content(), evidence.symbols());
+        RepositoryContext mismatchedPathContext = new RepositoryContext(
+                context.contextVersion(), context.profile(), context.activeProfileKeys(),
+                context.contextPlanVersion(), context.contextIntelligenceExplanations(),
+                List.of(mismatchedPathEvidence), context.selectedByLayer(), context.diagnostics(),
+                context.budget(), context.usedTokens(), context.candidateCount(),
+                context.discardedCount(), context.truncated(), context.selectionDecisions(),
+                context.warnings(), context.contextDigest(), context.candidates());
+        CanonicalEngineeringContext mismatchedPath = new CanonicalEngineeringContext(
+                projectionContext, mismatchedPathContext, CONTEXT_DIGEST,
+                "engineering-context-v2", outOfScopeEcho,
+                Map.of("sourceRevision", Map.of("kind", "PROJECT_REVISION",
+                        "project", PROJECT_SLUG, "revision", PROJECT_REVISION)),
+                Map.of("candidateCount", 1, "selectedCount", 1, "discardedCount", 0,
+                        "usedTokens", 100, "budget", 10000),
+                RepositoryContextDiagnostics.empty(), Map.of(),
+                Map.of(DOCUMENT_REFERENCE, mismatchedPathEvidence.provenance()),
+                Map.of(DOCUMENT_REFERENCE, "HUMAN_AUTHORED"),
+                List.of(new EvidenceRef(DOCUMENT_REFERENCE, "devlog://evidence/canonical")));
+        Map<String, Object> mismatchedPathProjection = StoryContextAgentProjectionV1.build(
+                mismatchedPath, PROJECT_SLUG, null, INTENT_ID, List.of("docs/unrelated.md"),
+                null, "Locate this evidence", new ObjectMapper());
+        Map<?, ?> mismatchedPathProjectedEvidence = (Map<?, ?>) ((List<?>) ((Map<?, ?>)
+                mismatchedPathProjection.get("context")).get("repositoryEvidence")).getFirst();
+        Map<?, ?> mismatchedPathContent = (Map<?, ?>) mismatchedPathProjectedEvidence.get("content");
+        assertNull(mismatchedPathContent.get("text"),
+                "passage path must agree with the canonical evidence reference");
+        assertFalse(mismatchedPathContent.containsKey("passage"));
+    }
+
+    @Test
+    void passageNotInCoreAllowListIsRemovedBeforeProjection() {
+        RepositoryContext base = repositoryContext();
+        RepositoryEvidence original = base.evidence().getFirst();
+        RepositoryEvidence evidence = original.withContent(new RepositoryEvidenceContent(
+                RepositoryEvidenceContent.Status.COMPLETE, "secret passage", null,
+                null, null, PROJECT_REVISION, null, null, null, List.of(),
+                new RepositoryEvidenceContent.PassageRange(1, 1, PROJECT_REVISION,
+                        "PASSAGE_ADMITTED", null,
+                        List.of("PASSAGE_LOCALIZED", "PASSAGE_ADMITTED"))));
+        RepositoryContext context = new RepositoryContext(
+                base.contextVersion(), base.profile(), base.activeProfileKeys(),
+                base.contextPlanVersion(), base.contextIntelligenceExplanations(),
+                List.of(evidence), base.selectedByLayer(), base.diagnostics(),
+                base.budget(), base.usedTokens(), base.candidateCount(),
+                base.discardedCount(), base.truncated(), base.selectionDecisions(),
+                base.warnings(), base.contextDigest(), base.candidates());
+        CanonicalEngineeringContext canonical = new CanonicalEngineeringContext(
+                engineeringContext(), context, CONTEXT_DIGEST, "engineering-context-v2",
+                new ContextRequestEcho(PROJECT_SLUG, INTENT_ID, List.of(), null),
+                Map.of("sourceRevision", Map.of("kind", "PROJECT_REVISION",
+                        "project", PROJECT_SLUG, "revision", PROJECT_REVISION)),
+                Map.of("candidateCount", 1, "selectedCount", 1,
+                        "discardedCount", 0, "usedTokens", 1, "budget", 10000),
+                Map.of(), List.of());
+
+        Map<String, Object> projection = StoryContextAgentProjectionV1.build(
+                canonical, PROJECT_SLUG, null, INTENT_ID, List.of(), null,
+                "Find the passage", new ObjectMapper());
+        Map<?, ?> projectedEvidence = (Map<?, ?>) ((List<?>) ((Map<?, ?>)
+                projection.get("context")).get("repositoryEvidence")).getFirst();
+
+        assertEquals(StoryContextAgentProjectionV1.V2_CONTRACT_VERSION,
+                projection.get("contractVersion"));
+        assertNull(((Map<?, ?>) projectedEvidence.get("content")).get("text"));
+        assertFalse(((Map<?, ?>) projectedEvidence.get("content")).containsKey("passage"));
     }
 
     @Test

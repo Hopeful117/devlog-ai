@@ -118,6 +118,10 @@ public record ContextLossLedger(
             String enrichmentStatus = item.content() == null ? null : item.content().status().name();
             String enrichmentReason = item.content() == null ? null : item.content().reason();
             String lossReason = enrichmentLossReason(enrichmentStatus, enrichmentReason);
+            if (item.content() != null && item.content().passage() != null
+                    && "PASSAGE_EVICTED".equals(item.content().passage().state())) {
+                lossReason = "PASSAGE_EVICTED";
+            }
             boolean groundedEntry = grounded.contains(item.reference()) && revisionMatchesReference(item);
             if (lossReason == null && decision != null && decision.selected() && !projected.contains(item.reference())) {
                 lossReason = "PROJECTION_EVIDENCE_REMOVED";
@@ -178,7 +182,24 @@ public record ContextLossLedger(
             budget.put("selectionUsedTokens", context.usedTokens());
             budget.put("selectionMaximumTokens", context.budget().maximumTokens());
             budget.put("measurementUnit", "tokens");
-            budget.put("measurementStatus", "EXACT");
+            budget.put("measurementStatus", "ESTIMATED");
+            budget.put("tokenEstimator", "repository-evidence-char-div-4-v1");
+            Map<String, Integer> passageAllocation = passageAllocation(context.warnings());
+            if (!passageAllocation.isEmpty()) {
+                budget.put("passageAllocation", Map.of(
+                        "targetTokens", passageAllocation.getOrDefault("TARGET_TOKENS", 0),
+                        "availableReservedTokens",
+                        passageAllocation.getOrDefault("AVAILABLE_TOKENS", 0),
+                        "usedReservedTokens",
+                        passageAllocation.getOrDefault("USED_RESERVED_TOKENS", 0),
+                        "passageTokens",
+                        passageAllocation.getOrDefault("PASSAGE_TOKENS", 0),
+                        "usedGeneralTokens",
+                        passageAllocation.getOrDefault("USED_GENERAL_TOKENS", 0),
+                        "releasedReservedTokens",
+                        passageAllocation.getOrDefault("RELEASED_TOKENS", 0),
+                        "measurementStatus", "ESTIMATED"));
+            }
         }
         if (preflight != null) {
             budget.put("promptInputEstimate", preflight.inputEstimate());
@@ -188,7 +209,8 @@ public record ContextLossLedger(
             budget.put("providerVisibilityStatus", providerAuthorized
                     ? "AUTHORIZED_NOT_MEASURED" : "NOT_SUBMITTED");
         }
-        Map<String, Object> projectionAccounting = projectionAccounting(projection);
+        Map<String, Object> projectionAccounting = projectionAccounting(
+                projection, evidence, decisions, context);
         Map<String, Object> providerOutcome = Map.of(
                 "status", providerAuthorized ? "AUTHORIZED_NOT_YET_MEASURED" : "NOT_SUBMITTED",
                 "visibility", "UNKNOWN",
@@ -207,6 +229,27 @@ public record ContextLossLedger(
         return new ContextLossLedger(VERSION, MAXIMUM_DETAIL_ENTRIES, counts, reasons,
                 bounded, overflow, budget, projectionAccounting, providerOutcome, telemetry,
                 digest(objectMapper.writeValueAsBytes(identity)));
+    }
+
+    private static Map<String, Integer> passageAllocation(List<String> warnings) {
+        Set<String> fields = Set.of("TARGET_TOKENS", "AVAILABLE_TOKENS",
+                "USED_RESERVED_TOKENS", "PASSAGE_TOKENS",
+                "USED_GENERAL_TOKENS", "RELEASED_TOKENS");
+        Map<String, Integer> values = new LinkedHashMap<>();
+        for (String warning : warnings) {
+            if (warning == null || !warning.startsWith("PASSAGE_BUDGET_")) continue;
+            int separator = warning.indexOf('=');
+            if (separator < 0) continue;
+            String field = warning.substring("PASSAGE_BUDGET_".length(), separator);
+            if (!fields.contains(field)) continue;
+            try {
+                int value = Integer.parseInt(warning.substring(separator + 1));
+                if (value >= 0) values.put(field, value);
+            } catch (NumberFormatException ignored) {
+                // Malformed diagnostic data is not trusted as budget accounting.
+            }
+        }
+        return Map.copyOf(values);
     }
 
     private static EvaluationTelemetry evaluationTelemetry(
@@ -529,7 +572,12 @@ public record ContextLossLedger(
                 && !declarations.isEmpty();
     }
 
-    private static Map<String, Object> projectionAccounting(Map<String, Object> projection) {
+    private static Map<String, Object> projectionAccounting(
+            Map<String, Object> projection,
+            List<RepositoryEvidence> evidence,
+            Map<String, RepositoryContext.SelectionDecision> decisions,
+            RepositoryContext context
+    ) {
         if (projection == null) return Map.of("status", "UNKNOWN");
         Object accounting = projection.get("accounting");
         Map<String, Object> result = new LinkedHashMap<>();
@@ -540,13 +588,51 @@ public record ContextLossLedger(
                 }
             }
         }
-        Object warnings = projection.get("context") instanceof Map<?, ?> context
-                ? context.get("warnings") : null;
+        Object warnings = projection.get("context") instanceof Map<?, ?> projectionContext
+                ? projectionContext.get("warnings") : null;
         result.put("warningCount", warnings instanceof List<?> list ? list.size() : 0);
         if (projection.get("projectionDigest") != null) {
             result.put("projectionDigest", projection.get("projectionDigest"));
         }
         result.put("status", accounting == null ? "UNKNOWN" : "MEASURED");
+        long localized = evidence.stream().filter(item -> item.content() != null
+                && item.content().passage() != null
+                && item.content().passage().stages().contains("PASSAGE_LOCALIZED")).count();
+        long admitted = evidence.stream().filter(item -> item.content() != null
+                && item.content().passage() != null
+                && item.content().passage().stages().contains("PASSAGE_ADMITTED")).count();
+        long evicted = evidence.stream().filter(item -> item.content() != null
+                && item.content().passage() != null
+                && "PASSAGE_EVICTED".equals(item.content().passage().state())).count();
+        Object rawEvidence = projection.get("context") instanceof Map<?, ?> projectionContext
+                ? projectionContext.get("repositoryEvidence") : null;
+        long projected = rawEvidence instanceof List<?> list ? list.stream()
+                .filter(item -> item instanceof Map<?, ?> map
+                        && map.get("content") instanceof Map<?, ?> content
+                        && content.get("passage") instanceof Map<?, ?> passage
+                        && "PASSAGE_PROJECTED".equals(passage.get("state"))).count() : 0;
+        Set<String> passageEligibleKinds = Set.of("SOURCE_FILE", "TEST_FILE",
+                "CONFIG_FILE", "ADR_DOCUMENT", "STORY_DOCUMENT", "ROADMAP_DOCUMENT");
+        long available = context == null ? 0 : context.candidates().stream()
+                .filter(item -> passageEligibleKinds.contains(item.kind()))
+                .map(RepositoryContext.CandidateMetadata::reference)
+                .filter(java.util.Objects::nonNull).distinct().count();
+        long passageSelected = evidence.stream()
+                .filter(item -> passageEligibleKinds.contains(item.kind()))
+                .filter(item -> {
+                    RepositoryContext.SelectionDecision decision = decisions.get(item.reference());
+                    return decision != null && decision.selected();
+                }).count();
+        result.put("passageDelivery", Map.of(
+                "availableCount", available,
+                "selectedCount", passageSelected,
+                "localizedCount", localized,
+                "admittedCount", admitted,
+                "evictedCount", evicted,
+                "projectedCount", projected,
+                "serializedCount", 0,
+                "serializedObservation", "NOT_OBSERVED_IN_CORE",
+                "modelUse", "UNKNOWN"));
         return result;
     }
 

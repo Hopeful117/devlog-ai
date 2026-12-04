@@ -2,10 +2,107 @@ import pytest
 
 from app.prompts.story_context_analysis import PromptConstructionError, StoryContextAnalysisPromptBuilder
 from app.schemas.story_context_analysis import ProviderStoryContextAnalysisResult
+from app.providers.mock import MockLlmProvider
 from evaluations.loader import load_scenario
+from app.schemas.story_context_agent_projection import _projection_digest
 
 
 SCENARIO_ID = "engineering-story-context-analysis-v1"
+
+@pytest.mark.asyncio
+async def test_v3_passage_is_captured_at_mock_provider_boundary_exactly_once() -> None:
+    request = load_scenario(SCENARIO_ID).prompt_request
+    projection = request.selected_knowledge.model_dump(mode="json") if hasattr(
+        request.selected_knowledge, "model_dump"
+    ) else dict(request.selected_knowledge)
+    evidence = projection["context"]["repositoryEvidence"][1]
+    reference = evidence["reference"]
+    path = evidence["originatingFile"]
+    provenance = {
+        "sourceType": "REPOSITORY",
+        "repositoryLocation": "source-1",
+        "originatingFile": path,
+        "identifier": path,
+    }
+    evidence["provenance"] = provenance
+    passage_text = "UNIQUE_PASSAGE: persist accepted callback snapshot before acknowledgement."
+    evidence["content"] = {
+        "status": "COMPLETE",
+        "text": passage_text,
+        "revision": "abc123",
+        "passage": {
+            "startLine": 71,
+            "endLine": 74,
+            "revision": "abc123",
+            "state": "PASSAGE_PROJECTED",
+            "reason": None,
+            "stages": [
+                "PASSAGE_LOCALIZED",
+                "PASSAGE_ADMITTED",
+                "PASSAGE_PROJECTED",
+            ],
+        },
+    }
+    projection["groundingCandidates"]["repositoryEvidence"] = [{
+        "reference": {
+            "type": "REPOSITORY_EVIDENCE",
+            "ref": reference,
+            "scope": "PROJECT_REVISION",
+        },
+        "source": {
+            "provenance": provenance,
+            "project": "test-project",
+            "revision": "abc123",
+        },
+        "trust": "HUMAN_AUTHORED",
+    }]
+    for key in ("request", "requestEcho", "scope"):
+        projection[key]["question"] = "Where is the callback snapshot persisted?"
+    projection["contractVersion"] = "story-context-agent-projection/v3"
+    projection["projectionVersion"] = "sca/v3"
+    projection["policy"] = {
+        "compositionVersion": "repository-context-engine-v1",
+        "projectionVersion": "sca/v3",
+    }
+    projection["projectionDigest"] = _projection_digest(projection)
+    request = request.model_copy(update={
+        "selected_knowledge": projection,
+        "metadata": {**request.metadata, "projectionVersion": "sca/v3"},
+    })
+
+    prompt = StoryContextAnalysisPromptBuilder().build(request)
+    trace = prompt.traceability
+    provider = MockLlmProvider(outputs=[{
+        "objectiveUnderstanding": {},
+        "confidence": "LOW",
+        "provenance": {
+            "contextDigest": trace.context_digest,
+            "promptVersion": prompt.prompt_version,
+            "provider": "mock",
+            "modelIdentifier": "deterministic-v1",
+            "promptContentDigest": prompt.content_digest,
+            "intentId": prompt.intent_id,
+            "intentVersion": prompt.intent_version,
+        },
+    }])
+    await provider.generate_structured(prompt, ProviderStoryContextAnalysisResult)
+
+    captured = provider.requests[0]
+    assert passage_text in captured.user_message
+    assert captured.user_message.count(passage_text) == 1
+    assert '"startLine":71' in captured.user_message
+    assert '"endLine":74' in captured.user_message
+    assert '"revision":"abc123"' in captured.user_message
+    assert '"state":"PASSAGE_PROJECTED"' in captured.user_message
+    assert captured.traceability.passage_delivery == {
+        "localizedCount": 1,
+        "admittedCount": 1,
+        "projectedCount": 1,
+        "serializedCount": 1,
+        "evictedCount": 0,
+        "status": "PASSAGE_SERIALIZED",
+        "modelUse": "UNKNOWN",
+    }
 
 
 def test_story_context_prompt_uses_only_java_authored_grounding_contract() -> None:

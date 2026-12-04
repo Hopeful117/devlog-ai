@@ -67,14 +67,20 @@ public record RepositoryEvidence(
     }
 
     public RepositoryEvidence withContent(RepositoryEvidenceContent value) {
-        int tokens = estimateTokens(value, symbols);
+        int previousContentTokens = content == null ? 0
+                : (contentCharacters(content) + 3) / 4;
+        int baseEstimate = Math.max(1, estimatedTokens - previousContentTokens);
+        int tokens = estimateTokens(value, symbols, baseEstimate);
         return new RepositoryEvidence(layer, kind, reference, summary, occurredAt,
                 score, relatedReferences, provenance, extractionMetadata, tokens,
                 rankingReasons, value, symbols);
     }
 
     public RepositoryEvidence withSymbols(RepositoryEvidenceSymbols value) {
-        int tokens = estimateTokens(content, value);
+        int previousSymbolTokens = symbols == null ? 0
+                : (symbolCharacters(symbols) + 3) / 4;
+        int baseEstimate = Math.max(1, estimatedTokens - previousSymbolTokens);
+        int tokens = estimateTokens(content, value, baseEstimate);
         return new RepositoryEvidence(layer, kind, reference, summary, occurredAt,
                 score, relatedReferences, provenance, extractionMetadata, tokens,
                 rankingReasons, content, value);
@@ -84,9 +90,17 @@ public record RepositoryEvidence(
             RepositoryEvidenceContent contentValue,
             RepositoryEvidenceSymbols symbolValue
     ) {
+        return estimateTokens(contentValue, symbolValue, estimatedTokens);
+    }
+
+    private int estimateTokens(
+            RepositoryEvidenceContent contentValue,
+            RepositoryEvidenceSymbols symbolValue,
+            int minimum
+    ) {
         int characters = summary.length() + reference.length()
                 + contentCharacters(contentValue) + symbolCharacters(symbolValue);
-        return Math.max(estimatedTokens, Math.max(1, (characters + 3) / 4));
+        return Math.max(minimum, Math.max(1, (characters + 3) / 4));
     }
 
     private int contentCharacters(RepositoryEvidenceContent value) {
@@ -97,7 +111,22 @@ public record RepositoryEvidence(
                         value.allocationPolicyId(), value.allocationPolicyVersion())
                 .filter(java.util.Objects::nonNull)
                 .mapToInt(String::length).sum();
-        return total + value.allocationReasons().stream().mapToInt(String::length).sum();
+        total += value.allocationReasons().stream().mapToInt(String::length).sum();
+        if (value.passage() != null) {
+            total += String.valueOf(value.passage().startLine()).length()
+                    + String.valueOf(value.passage().endLine()).length()
+                    + value.passage().revision().length()
+                    + value.passage().state().length()
+                    + value.passage().stages().stream().mapToInt(String::length).sum()
+                    + value.passage().segments().stream().mapToInt(segment ->
+                    String.valueOf(segment.startLine()).length()
+                            + String.valueOf(segment.endLine()).length()
+                            + String.valueOf(segment.textStartOffset()).length()
+                            + String.valueOf(segment.textEndOffset()).length()).sum()
+                    + (value.passage().reason() == null ? 0
+                    : value.passage().reason().length());
+        }
+        return total;
     }
 
     private int symbolCharacters(RepositoryEvidenceSymbols value) {

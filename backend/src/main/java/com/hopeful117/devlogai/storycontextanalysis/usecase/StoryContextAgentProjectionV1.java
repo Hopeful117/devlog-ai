@@ -16,6 +16,10 @@ public final class StoryContextAgentProjectionV1 {
     public static final String PROJECTION_VERSION = "sca/v1";
     public static final String V2_CONTRACT_VERSION = "story-context-agent-projection/v2";
     public static final String V2_PROJECTION_VERSION = "sca/v2";
+    public static final String V3_CONTRACT_VERSION = "story-context-agent-projection/v3";
+    public static final String V3_PROJECTION_VERSION = "sca/v3";
+    private static final Set<String> PASSAGE_KINDS = Set.of("SOURCE_FILE", "TEST_FILE",
+            "CONFIG_FILE", "ADR_DOCUMENT", "STORY_DOCUMENT", "ROADMAP_DOCUMENT");
 
     private StoryContextAgentProjectionV1() { }
 
@@ -62,9 +66,14 @@ public final class StoryContextAgentProjectionV1 {
         }
         Map<String,Object> result = new LinkedHashMap<>();
         result.put("protocolVersion", StoryContextAgentProtocolV1.PROTOCOL_VERSION);
+        boolean passageAware = hasPassage(canonical);
         boolean questionAware = question != null;
-        result.put("contractVersion", questionAware ? V2_CONTRACT_VERSION : CONTRACT_VERSION);
-        result.put("projectionVersion", questionAware ? V2_PROJECTION_VERSION : PROJECTION_VERSION);
+        String contractVersion = passageAware ? V3_CONTRACT_VERSION
+                : questionAware ? V2_CONTRACT_VERSION : CONTRACT_VERSION;
+        String projectionVersion = passageAware ? V3_PROJECTION_VERSION
+                : questionAware ? V2_PROJECTION_VERSION : PROJECTION_VERSION;
+        result.put("contractVersion", contractVersion);
+        result.put("projectionVersion", projectionVersion);
         result.put("contextDigest", requireDigest(canonical.contextDigest(), "contextDigest"));
         result.put("request", request);
         result.put("requestEcho", new LinkedHashMap<>(request));
@@ -78,26 +87,149 @@ public final class StoryContextAgentProjectionV1 {
         result.put("accounting", accounting(canonical));
         result.put("policy", Map.of("compositionVersion",
                 canonical.contextVersion() == null ? "unknown" : canonical.contextVersion(),
-                "projectionVersion", questionAware ? V2_PROJECTION_VERSION : PROJECTION_VERSION));
+                "projectionVersion", projectionVersion));
         result.put("projectionDigest", projectionDigest(result, mapper));
         return Collections.unmodifiableMap(result);
     }
 
+    private static boolean hasPassage(CanonicalEngineeringContext canonical) {
+        Set<String> authorizedReferences = canonical.authorizedReferences().stream()
+                .map(com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef::reference)
+                .collect(java.util.stream.Collectors.toSet());
+        return canonical.repositoryContext() != null
+                && canonical.repositoryContext().evidence().stream()
+                .anyMatch(item -> passageAuthorized(canonical, item, authorizedReferences));
+    }
+
+    private static boolean passageAuthorized(CanonicalEngineeringContext canonical,
+            RepositoryEvidence item, Set<String> authorizedReferences) {
+        if (item == null || item.content() == null || item.content().passage() == null
+                || !"PASSAGE_ADMITTED".equals(item.content().passage().state())
+                || item.content().text() == null || item.content().text().isBlank()
+                || !authorizedReferences.contains(item.reference())
+                || !PASSAGE_KINDS.contains(item.kind())
+                || item.provenance() == null
+                || item.provenance().originatingFile() == null
+                || item.provenance().originatingFile().isBlank()
+                || !withinRequestedFiles(canonical, item.provenance().originatingFile())
+                || !referenceMatchesPassageSource(item)) return false;
+        String trust = canonical.trustByReference().get(item.reference());
+        if (!Set.of("TRUSTED", "HUMAN_AUTHORED", "TECHNICAL_EVIDENCE").contains(trust)) {
+            return false;
+        }
+        String revision = canonicalRevisionOrUnknown(canonical);
+        return revision.equals(item.content().revision())
+                && revision.equals(item.content().passage().revision());
+    }
+
+    private static boolean withinRequestedFiles(CanonicalEngineeringContext canonical, String path) {
+        if (canonical.requestEcho() == null || canonical.requestEcho().files() == null
+                || canonical.requestEcho().files().isEmpty()) return true;
+        String normalized = path.replace('\\', '/');
+        return canonical.requestEcho().files().stream()
+                .filter(Objects::nonNull)
+                .map(file -> file.replace('\\', '/'))
+                .anyMatch(file -> normalized.equals(file) || normalized.startsWith(file + "/"));
+    }
+
+    private static boolean referenceMatchesPassageSource(RepositoryEvidence item) {
+        String reference = item.reference();
+        String path;
+        String sourceId = null;
+        String referenceRevision;
+        if (reference != null && reference.startsWith("document:")) {
+            DocumentReference parsed = DocumentReference.parse(reference);
+            if (parsed == null) return false;
+            path = parsed.normalizedPath();
+            sourceId = parsed.sourceId().toString();
+            referenceRevision = parsed.revision();
+        } else if (reference != null && reference.startsWith("file:")) {
+            int revisionSeparator = reference.lastIndexOf('@');
+            if (revisionSeparator <= "file:".length()) return false;
+            String identity = reference.substring("file:".length(), revisionSeparator);
+            referenceRevision = reference.substring(revisionSeparator + 1);
+            int sourceSeparator = identity.indexOf(':');
+            if (sourceSeparator > 0) {
+                String possibleSourceId = identity.substring(0, sourceSeparator);
+                try {
+                    sourceId = java.util.UUID.fromString(possibleSourceId).toString();
+                    path = identity.substring(sourceSeparator + 1);
+                } catch (IllegalArgumentException notSourceQualified) {
+                    path = identity;
+                }
+            } else {
+                path = identity;
+            }
+        } else {
+            return false;
+        }
+        String provenancePath = item.provenance().originatingFile().replace('\\', '/');
+        if (!path.replace('\\', '/').equals(provenancePath)
+                || !referenceRevision.equals(item.content().revision())) return false;
+        return sourceId == null || sourceId.equals(item.provenance().repositoryLocation());
+    }
+
+    @SuppressWarnings("unchecked")
     private static Map<String,Object> context(CanonicalEngineeringContext c, ObjectMapper m) {
         Map<String,Object> x = new LinkedHashMap<>();
         x.put("project", m.convertValue(c.projection().project(), Map.class));
-        x.put("sections", c.projection().sections() == null ? List.of() : c.projection().sections());
         String revision = canonicalRevisionOrUnknown(c);
+        Set<String> authorizedReferences = c.authorizedReferences().stream()
+                .map(com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef::reference)
+                .collect(java.util.stream.Collectors.toSet());
+        Set<String> passageReferences = c.repositoryContext() == null ? Set.of()
+                : c.repositoryContext().evidence().stream()
+                .filter(item -> passageAuthorized(c, item, authorizedReferences))
+                .map(RepositoryEvidence::reference)
+                .collect(java.util.stream.Collectors.toSet());
+        List<Map<String, Object>> sections = c.projection().sections() == null ? List.of()
+                : c.projection().sections().stream()
+                .map(section -> scrubDuplicatePassageText(
+                        (Map<String, Object>) m.convertValue(section, Map.class),
+                        passageReferences))
+                .toList();
+        x.put("sections", sections);
         x.put("repositoryEvidence", c.repositoryContext() == null || c.repositoryContext().evidence() == null
                 ? List.of() : c.repositoryContext().evidence().stream()
-                .map(evidence -> evidenceSnapshot(evidence, revision, m)).toList());
+                .map(evidence -> evidenceSnapshot(evidence, revision, passageReferences, m)).toList());
         x.put("relations", c.relationsByReference());
         return x;
     }
 
     @SuppressWarnings("unchecked")
+    private static Map<String, Object> scrubDuplicatePassageText(
+            Map<String, Object> section,
+            Set<String> passageReferences
+    ) {
+        Object rawEvidence = section.get("evidence");
+        if (!(rawEvidence instanceof List<?> evidence)) return section;
+        List<Map<String, Object>> compacted = new ArrayList<>();
+        for (Object value : evidence) {
+            if (!(value instanceof Map<?, ?> map)) continue;
+            Map<String, Object> item = new LinkedHashMap<>();
+            map.forEach((key, field) -> {
+                if (key instanceof String stringKey) item.put(stringKey, field);
+            });
+            if (passageReferences.contains(item.get("reference"))
+                    && item.get("content") instanceof Map<?, ?> rawContent) {
+                Map<String, Object> content = new LinkedHashMap<>();
+                rawContent.forEach((key, field) -> {
+                    if (key instanceof String stringKey && !"text".equals(stringKey)) {
+                        content.put(stringKey, field);
+                    }
+                });
+                item.put("content", content);
+            }
+            compacted.add(item);
+        }
+        Map<String, Object> result = new LinkedHashMap<>(section);
+        result.put("evidence", List.copyOf(compacted));
+        return result;
+    }
+
+    @SuppressWarnings("unchecked")
     private static Map<String, Object> evidenceSnapshot(RepositoryEvidence evidence, String revision,
-            ObjectMapper mapper) {
+            Set<String> authorizedReferences, ObjectMapper mapper) {
         Map<String, Object> snapshot = new LinkedHashMap<>(mapper.convertValue(evidence, Map.class));
         Object rawContent = snapshot.get("content");
         Map<?, ?> content = rawContent instanceof Map<?, ?> map ? map : null;
@@ -111,7 +243,52 @@ public final class StoryContextAgentProjectionV1 {
             preservedContent.put("revision", revision);
             snapshot.put("content", preservedContent);
         }
+        Object rawPassage = content == null ? null : content.get("passage");
+        if (rawPassage instanceof Map<?, ?> passage) {
+            Map<String, Object> projectedContent = new LinkedHashMap<>();
+            content.forEach((key, value) -> {
+                if (key instanceof String stringKey) projectedContent.put(stringKey, value);
+            });
+            boolean admitted = "PASSAGE_ADMITTED".equals(passage.get("state"))
+                    && content.get("text") instanceof String text && !text.isBlank();
+            if (!admitted || !authorizedReferences.contains(evidence.reference())) {
+                projectedContent.put("text", null);
+                projectedContent.remove("passage");
+                if (admitted) projectedContent.put("reason", "GROUNDING_NOT_AUTHORIZED");
+                snapshot.put("content", projectedContent);
+                return snapshot;
+            }
+            String passageRevision = passage.get("revision") instanceof String value
+                    ? value : null;
+            Object rawProvenance = snapshot.get("provenance");
+            Object sourcePath = rawProvenance instanceof Map<?, ?> provenance
+                    ? provenance.get("originatingFile") : null;
+            if (!revision.equals(passageRevision) || !revision.equals(snapshotContentRevision(snapshot))
+                    || !(sourcePath instanceof String path) || path.isBlank()) {
+                throw new IllegalArgumentException("Passage source identity is inconsistent");
+            }
+            Map<String, Object> projectedPassage = new LinkedHashMap<>();
+            passage.forEach((key, value) -> {
+                if (key instanceof String stringKey) projectedPassage.put(stringKey, value);
+            });
+            projectedPassage.put("state", "PASSAGE_PROJECTED");
+            Object rawStages = projectedPassage.get("stages");
+            List<String> stages = rawStages instanceof List<?> list
+                    ? list.stream().filter(String.class::isInstance)
+                    .map(String.class::cast).collect(java.util.stream.Collectors.toCollection(ArrayList::new))
+                    : new ArrayList<>();
+            if (!stages.contains("PASSAGE_PROJECTED")) stages.add("PASSAGE_PROJECTED");
+            projectedPassage.put("stages", List.copyOf(stages));
+            projectedContent.put("passage", projectedPassage);
+            snapshot.put("content", projectedContent);
+        }
         return snapshot;
+    }
+
+    private static String snapshotContentRevision(Map<String, Object> snapshot) {
+        Object content = snapshot.get("content");
+        return content instanceof Map<?, ?> map && map.get("revision") instanceof String value
+                ? value : null;
     }
 
     private static Map<String,Object> freshness(CanonicalEngineeringContext c, String project,

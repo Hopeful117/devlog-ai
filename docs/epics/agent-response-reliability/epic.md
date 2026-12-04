@@ -96,6 +96,84 @@ verification ou insuffisante.
 Les Stories 0158, 0173, 0176, 0178 et 0209 sont des dependances ou travaux a
 reconcilier. Elles ne sont pas dupliquees par cette epic.
 
+## Roadmap proposée — reprise après l'évaluation 0280 (2026-12-04)
+
+Cette trajectoire privilégie la livraison de preuves exploitables et l'utilité
+réelle du DevLog Agent. Elle ne modifie pas les critères officiels de clôture
+ci-dessous et n'autorise pas implicitement l'implémentation des Stories;
+chaque Story conserve son propre statut et son gate d'autorisation.
+
+### 1. P0 — Targeted and Traceable Evidence Delivery
+
+**[Story 0282 — Targeted and Traceable Evidence Delivery](../../stories/0282-targeted-and-traceable-evidence-delivery/story.md)
+(enregistrée, `IN_PROGRESS`)** : transmettre des passages exacts et
+traçables depuis des artefacts déjà identifiés et autorisés, sous les budgets
+existants. Préserver source, révision, chemin, plages, type, provenance, trust
+tier et références permises jusqu'à la requête sérialisée. La validation
+provider-free prouve la livraison au boundary simulé, pas l'utilisation par le
+modèle. L'implémentation provider-free est autorisée par la Story; l'acceptance
+humaine reste distincte. Aucune campagne live ni intégration Git n'est autorisée.
+
+### 2. P1 — Question-Driven Evidence Discovery
+
+Évaluer ensuite, uniquement si les preuves manquantes sont encore dues à une
+découverte insuffisante, la sélection d'artefacts guidée par la question.
+Réconcilier d'abord Story 0260 et les mécanismes de découverte documentaire
+existants. Conserver le corpus, les poids, S4 et le retrieval ADR-only; aucune
+optimisation générique ADR supplémentaire n'est incluse.
+
+### 3. P1/P2 — Targeted Agent Investigation
+
+Réutiliser les capacités Core d'investigation bornée et de lecture/recherche
+d'évidence déjà conçues. Décider d'une utilisation multi-tour seulement par
+Story et autorisation distinctes, après avoir mesuré les pertes résiduelles et
+les coûts sous plafonds existants. L'activation est actuellement hors périmètre.
+
+### 4. P2 — Evidence-Grounded Response
+
+Vérifier que les affirmations de réponse sont correctement étayées par les
+références/types/trust tiers livrés, que les limites sont explicites, et que
+l'abstention reste correcte. Réconcilier les Stories 0209, 0210, 0222 et 0265;
+ne pas confondre validité de référence, présence d'un passage et vérité
+sémantique.
+
+### 5. P2 — Project Memory Consolidation
+
+Traiter ensuite les écarts de fraîcheur, de provenance, de révision et de
+cohérence de mémoire qui affectent concrètement les réponses. Reprendre les
+travaux existants et statuts canoniques avant toute consolidation; ne pas
+rafraîchir, ingérer ou réindexer dans le cadre de la présente roadmap.
+
+### 6. P3 — Product Value Validation
+
+Après correction des pertes directement démontrées et approbations humaines,
+préparer une validation de valeur produit indépendante. L'objectif à terme est
+de comparer une investigation technique approfondie menée directement par un
+agent explorant le repository à une investigation assistée par DevLog AI, en
+mesurant notamment la qualité et le coût de redécouverte des connaissances
+déjà acquises. L'investigation architecturale du 2026-12-04 est un cas de
+référence potentiel, pas un benchmark déjà défini ni une tâche de Story 0282.
+
+Garder Story 0280 et son verdict `INCONCLUSIVE` comme évaluation historique
+distincte; la campagne de 72 observations reste un critère de clôture proposé
+et requiert sa propre préparation et autorisation. Aucune campagne live n'est
+autorisée par cette roadmap.
+
+### Travaux transversaux
+
+Les écarts MCP, lifecycle et accounting (dont les statuts 0279/0280/0281 à
+réconcilier) sont transversaux et doivent être priorisés selon leur impact
+établi. Leur correction n'est pas incluse implicitement dans Story 0282 et ne
+justifie aucune transition de registre sans autorisation.
+
+### Garde-fous inchangés
+
+Gemini, le retrieval ADR-only, les pondérations et S4 sont conservés. Query
+Understanding reste désactivé; le retrieval sémantique project-wide reste
+désactivé. Les budgets ne sont pas augmentés. Les responsabilités Java Core /
+AI Engine restent celles des ADR acceptés. Aucun changement de critères de
+clôture n'est proposé ici.
+
 ## Ordre recommande
 
 1. Figer le contrat et la baseline.
