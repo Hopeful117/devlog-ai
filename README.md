@@ -795,6 +795,7 @@ as safe text rather than injected HTML.
 - Java 21
 - PostgreSQL 17 available on `localhost:18082`
 - Python 3.10 or newer
+- uv (Python project manager)
 - Node.js 22 and npm for the Angular frontend
 - Git
 
@@ -806,10 +807,8 @@ Start the AI Engine:
 
 ```bash
 cd ai-engine
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -e ".[dev]"
-LLM_PROVIDER=mock uvicorn app.main:app --reload --port 18081
+uv sync --locked --extra dev
+LLM_PROVIDER=mock uv run --locked --extra dev uvicorn app.main:app --reload --port 18081
 ```
 
 In another terminal, start the Core:
@@ -841,8 +840,7 @@ Backend integration tests require PostgreSQL with the configured development cre
 
 ```bash
 cd ai-engine
-. .venv/bin/activate
-pytest
+uv run --locked --extra dev pytest
 ```
 
 ```bash
