@@ -826,6 +826,8 @@ class RuntimeTests(unittest.TestCase):
             session = runtime.RuntimeSession({}, Path(directory), Mock(), runtime.TokenLease("test", 0))
             session.child = child = Mock()
             child.poll.return_value = 7
+            # An undrained stdout relay may still own an unobserved response.
+            session.stdout_done.clear()
             with (
                 patch.object(runtime.os, "getppid", return_value=42),
                 patch.object(runtime, "process_start_time", return_value="start"),
@@ -1954,6 +1956,451 @@ class RuntimeTests(unittest.TestCase):
             with patch.object(session, "renew_if_needed"):
                 self.assertTrue(session.retry_authentication({**failure, "id": 2}))
 
+    def test_auth_recovery_drains_concurrent_call_then_replays_safe_candidate_once(self) -> None:
+        class Writer:
+            instance_id = "recovery-test"
+
+            def __init__(self):
+                self.events = []
+
+            def write(self, event, **fields):
+                self.events.append((event, fields))
+
+        with tempfile.TemporaryDirectory() as directory:
+            writer = Writer()
+            session = runtime.RuntimeSession(
+                {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+                Path(directory),
+                writer,
+                runtime.TokenLease("token", time.time() + 3600),
+            )
+            child = Mock()
+            child.stdin = io.BytesIO()
+            child.poll.return_value = None
+            session.child = child
+            requests = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {"name": "get_engineering_context", "arguments": {"intent": "test"}},
+                }
+                for request_id in (1, 2, 3)
+            ]
+            for request in requests:
+                session.forward(
+                    json.dumps(request).encode() + b"\n",
+                    request,
+                    skip_renewal=True,
+                )
+            candidate = session.outstanding[json.dumps(1, sort_keys=True)]
+            second_candidate = session.outstanding[json.dumps(2, sort_keys=True)]
+            drained = session.outstanding[json.dumps(3, sort_keys=True)]
+
+            def auth_failure(request_id):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "error": {"code": -32600, "message": "Authentication is required"},
+                }
+
+            with patch.object(session, "renew_if_needed") as renew:
+                for request_id in (1, 2):
+                    failure = auth_failure(request_id)
+                    self.assertTrue(
+                        session.retry_authentication(
+                            failure,
+                            generation=0,
+                            wait=False,
+                        )
+                    )
+                self.assertEqual(len(session.recovery_candidates), 2)
+                self.assertFalse(session.recovery_done.wait(timeout=0.02))
+                session.finish_response(
+                    drained,
+                    {"jsonrpc": "2.0", "id": 3, "result": {"ok": True}},
+                    generation=0,
+                )
+                self.assertTrue(session.recovery_done.wait(timeout=2))
+
+            renew.assert_called_once_with(
+                force=True,
+                retry_operation_ids={candidate.operation_id, second_candidate.operation_id},
+            )
+            self.assertEqual(candidate.retry_count, 1)
+            self.assertEqual(second_candidate.retry_count, 1)
+            self.assertEqual(candidate.state, runtime.TOOL_ACTIVE)
+            self.assertEqual(second_candidate.state, runtime.TOOL_ACTIVE)
+            self.assertEqual(session.outstanding[json.dumps(1, sort_keys=True)].operation_id, candidate.operation_id)
+            self.assertEqual(session.outstanding[json.dumps(2, sort_keys=True)].operation_id, second_candidate.operation_id)
+            self.assertEqual(child.stdin.getvalue().count(b'"id": 1'), 2)
+            self.assertEqual(child.stdin.getvalue().count(b'"id": 2'), 2)
+            self.assertEqual(
+                [json.loads(line)["id"] for line in child.stdin.getvalue().splitlines()],
+                [1, 2, 3, 1, 2],
+            )
+            self.assertEqual(
+                len([event for event, _ in writer.events if event == "MCP_RECOVERY_SUCCEEDED"]),
+                1,
+            )
+
+    def test_idle_child_recovery_restarts_once_without_replaying_operations(self) -> None:
+        class Writer:
+            instance_id = "idle-recovery-test"
+
+            def __init__(self):
+                self.events = []
+
+            def write(self, event, **fields):
+                self.events.append((event, fields))
+
+        with tempfile.TemporaryDirectory() as directory:
+            writer = Writer()
+            session = runtime.RuntimeSession(
+                {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+                Path(directory),
+                writer,
+                runtime.TokenLease("token", time.time() + 3600),
+            )
+            dead_child = Mock()
+            dead_child.poll.return_value = 7
+            replacement = Mock()
+            replacement.poll.return_value = None
+            session.child = dead_child
+            starts = []
+
+            def start_child(replay_initialize=False):
+                starts.append(replay_initialize)
+                session.child = replacement
+
+            with (
+                patch.object(session, "renew_if_needed") as renew,
+                patch.object(session, "start_child", side_effect=start_child),
+            ):
+                self.assertTrue(session.begin_idle_child_recovery(dead_child))
+                self.assertTrue(session.recovery_done.wait(timeout=2))
+
+            renew.assert_called_once_with()
+            self.assertEqual(starts, [False])
+            self.assertIs(session.child, replacement)
+            self.assertEqual(session.operations, {})
+            self.assertEqual(
+                len([event for event, _ in writer.events if event == "MCP_RECOVERY_SUCCEEDED"]),
+                1,
+            )
+            self.assertFalse(session.begin_idle_child_recovery(dead_child))
+
+    def test_failed_replay_does_not_publish_stale_auth_error_as_operation_result(self) -> None:
+        class Writer:
+            instance_id = "ambiguous-replay-test"
+
+            def write(self, event, **fields):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = runtime.RuntimeSession(
+                {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+                Path(directory),
+                Writer(),
+                runtime.TokenLease("token", time.time() + 3600),
+            )
+            child = Mock()
+            child.stdin = io.BytesIO()
+            child.poll.return_value = None
+            session.child = child
+            request = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "get_engineering_context", "arguments": {"intent": "test"}},
+            }
+            raw = json.dumps(request).encode() + b"\n"
+            session.forward(raw, request, skip_renewal=True)
+            operation = session.outstanding[json.dumps(1, sort_keys=True)]
+            candidate = runtime.AuthRetryCandidate(
+                operation=operation,
+                replayed=True,
+            )
+            session.recovery_candidates[operation.operation_id] = candidate
+            session.recovery_in_progress = True
+            with (
+                patch.object(session, "write_stdout") as publish,
+                patch.object(session, "stop_child"),
+            ):
+                session._fail_authentication_recovery("MCP_REAUTH_REQUIRED")
+
+            publish.assert_not_called()
+            self.assertEqual(operation.state, runtime.TOOL_INTERRUPTED)
+
+    def test_auth_failure_after_candidate_admission_closes_aborts_shared_cycle(self) -> None:
+        class Writer:
+            instance_id = "late-auth-failure-test"
+
+            def __init__(self):
+                self.events = []
+
+            def write(self, event, **fields):
+                self.events.append((event, fields))
+
+        with tempfile.TemporaryDirectory() as directory:
+            writer = Writer()
+            session = runtime.RuntimeSession(
+                {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+                Path(directory),
+                writer,
+                runtime.TokenLease("token", time.time() + 3600),
+            )
+            child = Mock()
+            child.stdin = io.BytesIO()
+            child.poll.return_value = None
+            session.child = child
+            requests = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {"name": "get_engineering_context", "arguments": {"intent": "test"}},
+                }
+                for request_id in (1, 2)
+            ]
+            for request in requests:
+                session.forward(
+                    json.dumps(request).encode() + b"\n",
+                    request,
+                    skip_renewal=True,
+                )
+            auth_failure = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {"code": -32600, "message": "Authentication is required"},
+            }
+            with (
+                patch.object(session, "renew_if_needed") as renew,
+                patch.object(session, "stop_child") as stop_child,
+            ):
+                self.assertTrue(
+                    session.retry_authentication(auth_failure, generation=0, wait=False)
+                )
+                with session.recovery_condition:
+                    session.recovery_accepting_candidates = False
+                late_failure = {**auth_failure, "id": 2}
+                self.assertFalse(
+                    session.retry_authentication(late_failure, generation=0, wait=False)
+                )
+                self.assertTrue(session.recovery_done.wait(timeout=2))
+
+            renew.assert_not_called()
+            stop_child.assert_called_once_with("MCP_REAUTH_REQUIRED")
+            self.assertFalse(session.recovery_in_progress)
+            self.assertEqual(session.operations, {})
+            interrupted = [event for event in writer.events if event[0] == "MCP_TOOL_INTERRUPTED"]
+            self.assertEqual(len(interrupted), 1)
+            self.assertEqual(interrupted[0][1]["reasonCode"], "MCP_RECOVERY_OUTCOME_UNKNOWN")
+
+    def test_new_forward_waits_for_recovery_failure_cleanup_even_after_deadline(self) -> None:
+        class Writer:
+            instance_id = "recovery-cleanup-test"
+
+            def write(self, event, **fields):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = runtime.RuntimeSession(
+                {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+                Path(directory),
+                Writer(),
+                runtime.TokenLease("token", time.time() + 3600),
+            )
+            session.recovery_in_progress = True
+            session.recovery_deadline = time.monotonic() - 1
+            stop_started = threading.Event()
+            release_cleanup = threading.Event()
+            cleanup_done = threading.Event()
+            forward_started = threading.Event()
+            forwarded = []
+            failures = []
+
+            def stop_child(_code):
+                session.request_stop()
+                stop_started.set()
+                self.assertTrue(release_cleanup.wait(timeout=2))
+
+            def fail_recovery():
+                session._fail_authentication_recovery("MCP_REAUTH_REQUIRED")
+                cleanup_done.set()
+
+            def forward():
+                forward_started.set()
+                try:
+                    session.forward(
+                        b'{"jsonrpc":"2.0","id":9,"method":"tools/list"}\n',
+                        {"jsonrpc": "2.0", "id": 9, "method": "tools/list"},
+                    )
+                except RuntimeError as exception:
+                    failures.append(str(exception))
+
+            with (
+                patch.object(session, "stop_child", side_effect=stop_child),
+                patch.object(session, "_forward", side_effect=lambda *args: forwarded.append(args)),
+            ):
+                cleanup = threading.Thread(target=fail_recovery)
+                cleanup.start()
+                self.assertTrue(stop_started.wait(timeout=2))
+                waiter = threading.Thread(target=forward)
+                waiter.start()
+                self.assertTrue(forward_started.wait(timeout=2))
+                self.assertTrue(waiter.is_alive())
+                self.assertEqual(forwarded, [])
+
+                release_cleanup.set()
+                cleanup.join(timeout=2)
+                waiter.join(timeout=2)
+
+            self.assertTrue(cleanup_done.is_set())
+            self.assertFalse(cleanup.is_alive())
+            self.assertFalse(waiter.is_alive())
+            self.assertEqual(failures, ["MCP_INSTANCE_STOPPING"])
+            self.assertEqual(forwarded, [])
+            self.assertFalse(session.recovery_in_progress)
+
+    def test_stdin_backpressure_preserves_frame_order_until_recovery_opens(self) -> None:
+        class Writer:
+            instance_id = "ordered-backpressure-test"
+
+            def write(self, event, **fields):
+                pass
+
+        class Input:
+            def __init__(self, payload):
+                self.payload = payload
+                self.read = False
+
+            def read1(self, _size):
+                if self.read:
+                    return b""
+                self.read = True
+                return self.payload
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = runtime.RuntimeSession(
+                {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+                Path(directory),
+                Writer(),
+                runtime.TokenLease("token", time.time() + 3600),
+            )
+            child = Mock()
+            child.stdin = io.BytesIO()
+            child.poll.return_value = None
+            session.child = child
+            initial = {"jsonrpc": "2.0", "id": 0, "method": "tools/list"}
+            session.forward(json.dumps(initial).encode() + b"\n", initial, skip_renewal=True)
+
+            session.recovery_in_progress = True
+            session.recovery_deadline = time.monotonic() + 2
+            second = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            third = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+            input_stream = Input(
+                json.dumps(second).encode() + b"\n" + json.dumps(third).encode() + b"\n"
+            )
+            first_waiting = threading.Event()
+            actual_forward = session.forward
+
+            def tracked_forward(raw, message, *args, **kwargs):
+                if message.get("id") == 1:
+                    first_waiting.set()
+                return actual_forward(raw, message, *args, **kwargs)
+
+            session.pusher = Mock()
+            with (
+                patch.object(runtime.sys, "stdin", Mock(buffer=input_stream)),
+                patch.object(session, "forward", side_effect=tracked_forward),
+                patch.object(session, "stop_child"),
+            ):
+                relay = threading.Thread(target=session.relay_stdin)
+                relay.start()
+                self.assertTrue(first_waiting.wait(timeout=2))
+                self.assertEqual(child.stdin.getvalue().count(b"\n"), 1)
+                with session.recovery_condition:
+                    session.recovery_in_progress = False
+                    session.recovery_condition.notify_all()
+                relay.join(timeout=2)
+
+            self.assertFalse(relay.is_alive())
+            sent = [
+                json.loads(line)["id"]
+                for line in child.stdin.getvalue().splitlines()
+            ]
+            self.assertEqual(sent, [0, 1, 2])
+
+    def test_explicit_stop_during_auth_drain_cancels_recovery_without_replay(self) -> None:
+        class Writer:
+            instance_id = "recovery-stop-test"
+
+            def __init__(self):
+                self.events = []
+
+            def write(self, event, **fields):
+                self.events.append((event, fields))
+
+        with tempfile.TemporaryDirectory() as directory:
+            writer = Writer()
+            session = runtime.RuntimeSession(
+                {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+                Path(directory),
+                writer,
+                runtime.TokenLease("token", time.time() + 3600),
+            )
+            child = Mock()
+            child.stdin = io.BytesIO()
+            child.poll.return_value = None
+
+            def terminate():
+                child.poll.return_value = 143
+
+            child.terminate.side_effect = terminate
+            child.wait.return_value = 143
+            session.child = child
+            requests = [
+                {
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": "tools/call",
+                    "params": {"name": "get_engineering_context", "arguments": {"intent": "test"}},
+                }
+                for request_id in (1, 2)
+            ]
+            for request in requests:
+                session.forward(
+                    json.dumps(request).encode() + b"\n",
+                    request,
+                    skip_renewal=True,
+                )
+            operation = session.outstanding[json.dumps(1, sort_keys=True)]
+            auth_failure = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "error": {"code": -32600, "message": "Authentication is required"},
+            }
+            with patch.object(session, "renew_if_needed") as renew:
+                self.assertTrue(
+                    session.retry_authentication(
+                        auth_failure,
+                        generation=0,
+                        wait=False,
+                    )
+                )
+                session.stop_child("STDIN_CLOSED")
+                self.assertTrue(session.recovery_done.wait(timeout=2))
+
+            renew.assert_not_called()
+            self.assertTrue(session.stop_requested.is_set())
+            self.assertFalse(session.recovery_in_progress)
+            self.assertEqual(session.operations, {})
+            self.assertEqual(operation.retry_count, 1)
+            interrupted = [event for event in writer.events if event[0] == "MCP_TOOL_INTERRUPTED"]
+            self.assertEqual(len(interrupted), 2)
+            self.assertEqual(child.stdin.getvalue().count(b"\n"), 2)
+
     def test_renewal_failure_emits_reauth_failure_and_releases_id(self) -> None:
         class Writer:
             def __init__(self):
@@ -2676,22 +3123,26 @@ class RuntimeTests(unittest.TestCase):
                 "id": 1,
                 "error": {"code": -32600, "message": "Authentication is required"},
             }
-            result = session.retry_authentication(auth_failure)
+            with patch.object(runtime, "AUTH_RECOVERY_DRAIN_TIMEOUT_SECONDS", 0.01):
+                result = session.retry_authentication(auth_failure)
 
-        # renew_if_needed rejects because two ops are outstanding → returns False
+        # The authenticated operation remains a retry candidate, while the
+        # unrelated operation gets the bounded drain window to finish.
         self.assertFalse(result)
         self.assertTrue(session.stop_requested.is_set())
 
-        # Op1 must have terminated as FAILED/MCP_REAUTH_REQUIRED (not yet stopping when finished)
+        # The unresolved candidate is terminalized as an expired recovery, not
+        # replayed with an ambiguous outcome.
         failed = [e for e in writer.events if e[0] == "MCP_TOOL_FAILED"]
         self.assertEqual(len(failed), 1)
         self.assertEqual(failed[0][1]["operationId"], op1_id)
-        self.assertEqual(failed[0][1]["reasonCode"], "MCP_REAUTH_REQUIRED")
+        self.assertEqual(failed[0][1]["reasonCode"], "MCP_RECOVERY_DRAIN_TIMEOUT")
 
-        # stop_child must have interrupted op2 as INTERRUPTED/MCP_INSTANCE_STOPPING
+        # The unresolved operation is explicitly reported as unknown, not as a
+        # successful result or a generic stop alone.
         interrupted = [e for e in writer.events if e[0] == "MCP_TOOL_INTERRUPTED"]
         self.assertEqual(len(interrupted), 1)
-        self.assertEqual(interrupted[0][1]["reasonCode"], "MCP_INSTANCE_STOPPING")
+        self.assertEqual(interrupted[0][1]["reasonCode"], "MCP_RECOVERY_OUTCOME_UNKNOWN")
 
         # Exactly two STARTED events (one per original forward call), no extra ones
         started = [e for e in writer.events if e[0] == "MCP_TOOL_STARTED"]
