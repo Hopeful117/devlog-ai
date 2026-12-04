@@ -1,0 +1,10 @@
+{
+  "id": "opencode.runtime-smoke",
+  "description": "Bounded local model request and normal runtime termination",
+  "modelMode": "static",
+  "mcpFixtureCase": "static",
+  "allowMcpCall": false,
+  "fullCodemode": false,
+  "expectedExposure": null,
+  "timeoutMs": 30000
+}

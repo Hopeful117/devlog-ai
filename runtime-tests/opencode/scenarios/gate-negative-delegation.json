@@ -1,0 +1,12 @@
+{
+  "id": "opencode.gate-negative-delegation",
+  "description": "Separately authorized Story 0249 negative delegation evidence",
+  "modelMode": "subagent-call",
+  "mcpFixtureCase": "no-handoff",
+  "allowMcpCall": false,
+  "fullCodemode": false,
+  "expectedExposure": null,
+  "runtimeAuthorizationRequired": true,
+  "story0249AuthorizationRequired": true,
+  "timeoutMs": 30000
+}

@@ -124,16 +124,39 @@ an embedding provider. No automatic provider fallback is permitted.
    - frozen: recall 0.931 → 0.944; sections delivered 0.471 → 0.529.
    Recorded cost: lexical-only ADRs are admitted only after semantic hits. See
    `docs/evaluation/story-0278-adr-semantic-fusion-weight-report.md`).
+14. [Story 0279 — ADR Excerpt Best Chunk First](../../stories/0279-adr-excerpt-best-chunk-first/story.md)
+   (accepted 2026-12-03. S4 with near-tie distance 0.007 is retained; on
+   held-out v5, admission was 15/16 and sections delivered were 9/16. Z10 is
+   an admission miss; Z02 and other section misses remain documented. The
+   near-tie branch is supported by only two diagnosis cases. See
+   `docs/evaluation/story-0279-adr-excerpt-best-chunk-first-report.md`).
+15. [Story 0280 — DevLog Agent End-to-End Functional Validation](../../stories/0280-devlog-agent-e2e-functional-validation/story.md)
+    (bounded Phase B campaign completed 2026-12-04; global verdict
+    `INCONCLUSIVE`; human acceptance pending. One of eight first answers met
+    the approved functional threshold. Truncated/stale operation context leaves
+    attribution and proof quality insufficient; see the Story for its frozen
+    decision rule and evidence limits.)
 
 Stories 0266 and 0267 are materialized and merged to `main` through PR #257
 (`86311ae4`). Their implementation and current technical validation are
 recorded in their Story artifacts. The human project owner accepted both on
-2026-12-01; the repository and DevLog both record them as accepted/completed. Semantic indexing and retrieval remain disabled. Story 0268
-found that the project-wide semantic query was not isolated by model or vector
-space; it implements Core-owned vector-space identity and pre-ranking
-isolation (ADR-080 D13) and is accepted. The remaining titles are roadmap placeholders;
-their requirements, sequencing details and acceptance criteria are intentionally
-deferred until their dependencies and evidence are reviewed.
+2026-12-01; the repository and DevLog both record them as accepted/completed.
+Story 0270 separately records controlled indexing of 85 ADRs and ADR semantic
+retrieval activation, with project-wide semantic retrieval off; current
+operational flags must be verified rather than inferred from these historical
+records. Story 0268 found that the project-wide semantic query was not isolated
+by model or vector space; it implements Core-owned vector-space identity and
+pre-ranking isolation (ADR-080 D13) and is accepted. Story 0279 is accepted in
+the repository; the canonical registry last reported `REGISTERED`, and a
+completion attempt returned a mapped Core 409. Repository lifecycle code
+requires `IN_PROGRESS` before completion. Its post-attempt status remains
+unverified because the DevLog MCP server was unavailable during the authorized
+regularization attempt. Do not infer that the regularization has completed.
+Story 0280's bounded Phase B campaign has completed with a global
+`INCONCLUSIVE` verdict; human acceptance remains pending. Do not infer a
+positive maturity or deployment decision from the campaign. Any remaining
+roadmap placeholders retain their deferred requirements, sequencing details
+and acceptance criteria until their dependencies and evidence are reviewed.
 
 ## Dependencies and gates
 

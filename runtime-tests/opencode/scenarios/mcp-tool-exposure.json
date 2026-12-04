@@ -1,0 +1,10 @@
+{
+  "id": "opencode.mcp-tool-exposure",
+  "description": "Observe model-facing tools with an explicit full_codemode value",
+  "modelMode": "static",
+  "mcpFixtureCase": "no-call",
+  "allowMcpCall": false,
+  "fullCodemode": null,
+  "expectedExposure": null,
+  "timeoutMs": 30000
+}

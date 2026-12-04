@@ -141,17 +141,16 @@ seconde revue indépendante n’a été effectuée.
 - Changements antérieurs non liés : `tools/devlog_mcp/runtime.py`,
   `tools/devlog_mcp/tests/test_runtime.py`, ADR-084 locale et Story 0246,
   préservés.
-- Branche de livraison : `story/0247-claude-companion-regression-baseline`.
 - Commit d’implémentation : `f38ca0b6`
   (`feat(story-0247): document Claude Companion regression baseline`).
-- Push effectué : oui ; branche publiée sur `origin`.
-- PR : [#248](https://github.com/Hopeful117/devlog-ai/pull/248), ouverte vers
-  `main`, en attente de validation humaine.
-- Merge : non effectué ; les checks GitHub étaient encore en cours à la
-  dernière vérification et la validation humaine de la PR reste requise.
+- Push : oui.
+- PR : [#248](https://github.com/Hopeful117/devlog-ai/pull/248), fusionnée
+  dans `main` le 2026-11-26.
+- Cette livraison ne constitue pas une preuve de compatibilité runtime ni une
+  acceptation humaine de la Story.
 
 ## État
 
-**Implémentation documentaire terminée, prête pour revue indépendante avec
-limites explicites.** La baseline n’atteste aucune compatibilité runtime.
-L’acceptation de Story reste une décision humaine.
+**Implémentation documentaire livrée via PR #248, avec limites explicites.**
+La baseline n’atteste aucune compatibilité runtime. L’acceptation de Story
+reste une décision humaine.

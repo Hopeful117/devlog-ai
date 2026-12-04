@@ -10,9 +10,12 @@ délai de drainage de 15 secondes, le backpressure borné et la révision ciblé
 comportement accepté en Story 0172. Le propriétaire a approuvé cette version du
 plan et explicitement autorisé l'implémentation de Story 0281 le 2026-12-03.
 Cette autorisation ne modifie pas les statuts de l'Epic ou de Story 0212 et
-n'autorisait alors aucun commit, push ou merge. Une autorisation ultérieure
-distincte couvre un commit local dédié uniquement; le push, la PR et le merge
-restent soumis à des gates séparées.
+ne constituait alors aucune autorisation de commit, push, merge ou acceptance.
+
+Le propriétaire a ensuite explicitement autorisé le 2026-12-04 l'assemblage
+des changements résiduels compatibles, le commit de livraison, le push, le PR
+et sa fusion. Cette autorisation distincte ne constitue pas l'acceptation
+fonctionnelle de Story 0281.
 
 ## Objectif de l'implémentation proposée
 

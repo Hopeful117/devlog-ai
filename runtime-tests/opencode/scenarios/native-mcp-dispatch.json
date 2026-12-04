@@ -1,0 +1,10 @@
+{
+  "id": "opencode.native-mcp-dispatch",
+  "description": "One deterministic synthetic MCP dispatch without Gate policy",
+  "modelMode": "tool-call",
+  "mcpFixtureCase": "synthetic-success",
+  "allowMcpCall": true,
+  "fullCodemode": false,
+  "expectedExposure": null,
+  "timeoutMs": 30000
+}
