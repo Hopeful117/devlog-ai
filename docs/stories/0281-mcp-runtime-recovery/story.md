@@ -2,26 +2,26 @@
 
 ## Statut
 
-**ACCEPTED BY OWNER — DELIVERY/DEVLOG CLOSURE PENDING.**
+**ACCEPTED BY OWNER — DELIVERY MERGED; DEVLOG CLOSURE NOT RECHECKED.**
 
 Cette Story spécifie une récupération bornée après une défaillance du runtime
 MCP local ou de son processus enfant. L'implémentation autorisée a été acceptée
-par le propriétaire le 2026-12-03. La clôture de livraison reste en attente :
-aucun commit dédié n'existe pour enregistrer une révision cible dans DevLog.
-Au moment de cette mise à jour, aucun commit, push, merge ou PR n'était encore
-autorisé.
+par le propriétaire le 2026-12-03. Les changements résiduels compatibles et
+documents associés ont été livrés par PR #286, fusionnée le 2026-12-04
+(commit de merge `e779d0233ed114f1bc7789ac22c66b27219109bf`; commit de
+livraison `610e3cc6612885ee238b6b98d4130f23a6efb950`). La dernière information
+DevLog disponible avant cette fusion indiquait `IN_PROGRESS`; son état actuel
+n'a pas été revérifié.
 
-Le 2026-12-04, le propriétaire a explicitement autorisé l'assemblage des
-changements résiduels compatibles, le commit de livraison, le push, la création
-d'un PR et sa fusion. Cette autorisation de livraison ne modifie pas
-l'acceptation fonctionnelle de la Story ni les décisions de portée.
+Le propriétaire a explicitement autorisé le 2026-12-04 l'assemblage, le commit,
+le push et la fusion de ce lot. Cette autorisation ne modifie pas l'acceptation
+fonctionnelle de la Story ni les décisions de portée.
 
 Le propriétaire a approuvé le Repository Analysis, puis l'Implementation Plan
 révisé, et a explicitement autorisé l'implémentation le 2026-12-03. L'implémentation
 a ensuite été acceptée par le propriétaire le 2026-12-03; cette
-autorisation concerne Story 0281 uniquement; elle ne modifie ni l'Epic, ni
-l'autorisation d'autres Stories, ni les gates de commit, push, merge et
-acceptance.
+autorisation concerne Story 0281 uniquement; elle ne modifie ni l'Epic ni
+l'autorisation d'autres Stories. L'acceptation fonctionnelle reste distincte.
 
 ## Objectif
 
@@ -262,9 +262,10 @@ dans les artefacts correspondants. L'acceptance demeure un gate humain distinct.
 ### Gouvernance et limitations
 
 - Acceptance humaine consignée le 2026-12-03.
-- Aucun commit, push, PR ou merge n'a été effectué. DevLog reste à `IN_PROGRESS`,
-  car sa transition `COMPLETED` exige une révision cible contenant
-  l'implémentation.
+- PR #286, qui consolide les résidus compatibles, a été fusionnée le
+  2026-12-04 (`e779d0233ed114f1bc7789ac22c66b27219109bf`). Le statut DevLog
+  n'a pas été revérifié après cette fusion; aucune transition `COMPLETED` n'est
+  revendiquée.
 - Les incohérences Epic/Story 0212 restent non résolues et non modifiées.
 - La revue indépendante a relevé deux findings majeurs; les deux ont été
   traités avant la validation finale, avec tests séquencés pour le regroupement
@@ -273,7 +274,7 @@ dans les artefacts correspondants. L'acceptance demeure un gate humain distinct.
 - Le contexte DevLog était partiellement frais, tronqué et épinglé à la révision
   de base; l'état physique a été vérifié dans le dépôt courant.
 
-**Statut : accepté par le propriétaire; clôture de livraison/DevLog en attente.**
+**Statut : accepté par le propriétaire; livraison fusionnée, clôture DevLog non vérifiée.**
 
 ## Références de dépôt à vérifier pendant le Repository Analysis
 

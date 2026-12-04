@@ -2,7 +2,7 @@
 
 ## Statut
 
-**APPROVED AND IMPLEMENTED — owner accepted 2026-12-03; delivery/DevLog closure pending.**
+**APPROVED AND IMPLEMENTED — owner accepted 2026-12-03; aggregate delivery merged 2026-12-04.**
 
 Le Repository Analysis a été approuvé par le propriétaire le 2026-12-03. Le
 propriétaire a demandé d'inclure les opérations concurrentes et a confirmé un
@@ -16,6 +16,11 @@ Le propriétaire a ensuite explicitement autorisé le 2026-12-04 l'assemblage
 des changements résiduels compatibles, le commit de livraison, le push, le PR
 et sa fusion. Cette autorisation distincte ne constitue pas l'acceptation
 fonctionnelle de Story 0281.
+
+Le lot a été livré par le commit `610e3cc6612885ee238b6b98d4130f23a6efb950`
+dans le PR #286, fusionné le 2026-12-04 par
+`e779d0233ed114f1bc7789ac22c66b27219109bf`. Le statut DevLog n'a pas été
+revérifié après la fusion et aucune clôture `COMPLETED` n'est revendiquée.
 
 ## Objectif de l'implémentation proposée
 
