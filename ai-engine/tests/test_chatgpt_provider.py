@@ -7,9 +7,25 @@ import httpx
 
 from app.prompts.insight import InsightPromptBuilder
 from app.providers.chatgpt import ChatGptProviderError, OpenAiChatGptProvider
+from app.providers.base import GenerationPolicy, Prompt, PromptTraceability
+from app.providers.base import OutputAllowanceError, effective_output_tokens
 from app.schemas.insight import InsightGenerationOutput
 from app.schemas.story_context_investigation import InvestigationDecisionResponse
 from tests.intent_fixtures import prompt_request
+from pydantic import BaseModel
+
+
+@pytest.mark.parametrize("local_ceiling", [0, 255, 32_769, True])
+def test_story_context_rejects_invalid_local_output_ceiling(local_ceiling):
+    request = SimpleNamespace(
+        intent_id="engineering-story-context-analysis",
+        generation_parameters={"maxOutputTokens": 8_192},
+        traceability=SimpleNamespace(ai_task_id="task-1"),
+        evaluation_budget=None,
+    )
+
+    with pytest.raises(OutputAllowanceError, match="local output ceiling is invalid"):
+        effective_output_tokens(request, local_ceiling)
 
 
 @pytest.mark.asyncio
@@ -66,6 +82,66 @@ class FakeClient:
         self.last_headers = headers
         FakeClient.last_headers = headers
         return StreamContext()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("authorized_tokens", "local_ceiling", "expected_tokens"),
+    [(8_192, 2_500, 2_500), (2_500, 8_192, 2_500)],
+)
+async def test_story_context_provider_request_uses_the_strictest_limit(
+    monkeypatch, caplog, authorized_tokens, local_ceiling, expected_tokens
+):
+    caplog.set_level("INFO", logger="app.providers.base")
+    class Resolver:
+        def resolve_for_task(self, _task_id, _provider):
+            return SimpleNamespace(
+                access_token="fixture-token", access_token_expires_at=None,
+                scopes=["openid", "profile", "email"],
+            )
+
+    class Output(BaseModel):
+        ok: bool
+
+    provider = OpenAiChatGptProvider(
+        resolver=Resolver(), endpoint="https://api.openai.com/v1/responses",
+        model="fixture-model", timeout_seconds=1, token_endpoint=None,
+        client_id=None, resource=None, max_output_tokens=local_ceiling,
+    )
+    captured = {}
+
+    async def fake_stream(_token, body, _prompt, _timeout=None):
+        captured["max_output_tokens"] = body["max_output_tokens"]
+        provider._last_usage = {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}
+        return '{"ok":true}'
+
+    monkeypatch.setattr("app.providers.chatgpt.required_scopes_granted", lambda _scopes: True)
+    monkeypatch.setattr(provider, "_stream", fake_stream)
+    prompt = Prompt(
+        prompt_id="prompt", prompt_version="v1",
+        intent_id="engineering-story-context-analysis", intent_version="v1",
+        system_message="system", user_message="user",
+        expected_output_schema={"type": "object"},
+        generation_policy=GenerationPolicy(1, 100),
+        traceability=PromptTraceability(
+            request_id="request", correlation_id="correlation", ai_task_id="00000000-0000-0000-0000-000000000001",
+            analysis_id="analysis", intent_id="engineering-story-context-analysis", intent_version="v1",
+            context_digest="digest", analysis_context_id=None, profile_id=None, profile_version=None,
+        ),
+        content_digest="digest",
+        generation_parameters={"maxOutputTokens": authorized_tokens},
+        model_identifier="fixture-model",
+    )
+
+    await provider.generate_structured_with_trace(prompt, Output)
+
+    assert captured["max_output_tokens"] == expected_tokens
+    resolved = next(
+        record for record in caplog.records
+        if getattr(record, "event", None) == "story_context_output_allowance_resolved"
+    )
+    assert resolved.effectiveOutputTokens == expected_tokens
+    assert resolved.authorizedOutputTokens == authorized_tokens
 
 
 @pytest.mark.asyncio

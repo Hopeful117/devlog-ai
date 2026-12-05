@@ -73,7 +73,8 @@ public class SelectedFileContentEnricher {
                 .mapToInt(this::metadataTokenDelta).sum();
         BudgetState state = new BudgetState(
                 selection.selected(), selection.usedTokens(), reservedMetadataTokens,
-                request.budget().maximumTokens(), questionAware);
+                request.budget().maximumTokens(), questionAware,
+                policy.getMaxTotalCharacters());
         List<SelectedContentAllocationPolicy.Allocation> deferredGeneralContent =
                 new java.util.ArrayList<>();
 
@@ -105,12 +106,29 @@ public class SelectedFileContentEnricher {
             }
         }
 
+        if (questionAware) {
+            reallocatePreloadedContent(selection.selected(), enriched,
+                    state, request.budget().maximumTokens(), warnings);
+        }
         state.releaseUnusedPassageReservation();
         ContextRequest generalRequest = withoutQuestion(request);
         for (int index = 0; index < deferredGeneralContent.size(); index++) {
-            SelectedContentAllocationPolicy.Allocation allocation =
+            SelectedContentAllocationPolicy.Allocation originalAllocation =
                     deferredGeneralContent.get(index);
-            RepositoryEvidence evidence = allocation.evidence();
+            RepositoryEvidence evidence = enriched.getOrDefault(
+                    originalAllocation.evidence().reference(),
+                    originalAllocation.evidence());
+            List<String> allocationReasons = new java.util.ArrayList<>(
+                    originalAllocation.reasons());
+            if (evidence.content() != null
+                    && evidence.content().allocationReasons()
+                            .contains("PASSAGE_RESERVE_REALLOCATION")
+                    && !allocationReasons.contains("PASSAGE_RESERVE_REALLOCATION")) {
+                allocationReasons.add("PASSAGE_RESERVE_REALLOCATION");
+            }
+            SelectedContentAllocationPolicy.Allocation allocation =
+                    new SelectedContentAllocationPolicy.Allocation(
+                            evidence, originalAllocation.rank(), allocationReasons);
             RepositoryEvidence updated = enrichEvidence(
                     allocation, generalRequest, state, workspaces,
                     deferredGeneralContent.size() - index);
@@ -302,6 +320,13 @@ public class SelectedFileContentEnricher {
                 || evidence.content().text() == null ? 0 : evidence.content().text().length();
         int remainingCharacters = policy.getMaxTotalCharacters()
                 - state.usedCharacters + existingContentCharacters;
+        if (request.question() != null && !request.question().isBlank()) {
+            // Convert the existing token reserve using the repository's shared
+            // conservative estimator (four characters per token). This is a
+            // derived counterpart, not an independent character percentage.
+            remainingCharacters = state.passageCharactersAvailable()
+                    + existingContentCharacters;
+        }
         int remainingTokens = request.budget().maximumTokens()
                 - state.usedTokens - state.reservedMetadataTokens
                 + (existingContentCharacters + 3) / 4;
@@ -317,6 +342,75 @@ public class SelectedFileContentEnricher {
                 remainingTokens / remainingFileSlots - metadataTokens);
         return Math.min(policy.getMaxCharactersPerFile(),
                 Math.min(remainingCharacters, contentTokensPerSlot * 4));
+    }
+
+    /**
+     * Passage lookup runs before generic content gets its final share. Once the
+     * admitted passage sizes are known, this reallocates already-collected
+     * generic bodies deterministically into the remainder of the same
+     * character ceiling. No text is hidden from accounting: shortened bodies
+     * carry an explicit reason and the released capacity is available to the
+     * deferred generic-enrichment pass.
+     */
+    private void reallocatePreloadedContent(
+            List<RepositoryEvidence> selected,
+            Map<String, RepositoryEvidence> enriched,
+            BudgetState state,
+            int maximumTokens,
+            LinkedHashSet<String> warnings
+    ) {
+        List<RepositoryEvidence> current = selected.stream()
+                .map(item -> enriched.getOrDefault(item.reference(), item))
+                .toList();
+        int passageCharacters = current.stream()
+                .filter(item -> item.content() != null && item.content().text() != null
+                        && item.content().passage() != null
+                        && "PASSAGE_ADMITTED".equals(item.content().passage().state()))
+                .mapToInt(item -> item.content().text().length()).sum();
+        int remainingGenericCharacters = Math.max(
+                0, policy.getMaxTotalCharacters() - passageCharacters);
+
+        List<RepositoryEvidence> genericWithContent = current.stream()
+                .filter(item -> item.content() != null && item.content().text() != null)
+                .filter(item -> item.content().passage() == null
+                        || !"PASSAGE_ADMITTED".equals(item.content().passage().state()))
+                .toList();
+        int genericCount = genericWithContent.size();
+        boolean reallocated = false;
+        for (RepositoryEvidence item : current) {
+            RepositoryEvidence value = item;
+            RepositoryEvidenceContent content = item.content();
+            if (content != null && content.text() != null
+                    && (content.passage() == null
+                    || !"PASSAGE_ADMITTED".equals(content.passage().state()))) {
+                int fairShare = genericCount == 0 ? 0
+                        : remainingGenericCharacters / genericCount;
+                int retained = Math.min(content.text().length(), fairShare);
+                remainingGenericCharacters -= retained;
+                genericCount--;
+                if (retained < content.text().length()) {
+                    List<String> reasons = new java.util.ArrayList<>(content.allocationReasons());
+                    reasons.add("PASSAGE_RESERVE_REALLOCATION");
+                    RepositoryEvidenceContent shortened = new RepositoryEvidenceContent(
+                            RepositoryEvidenceContent.Status.TRUNCATED,
+                            content.text().substring(0, retained),
+                            "CONTENT_REALLOCATED_FOR_PASSAGE_BUDGET",
+                            content.policyId(), content.policyVersion(), content.revision(),
+                            content.allocationPolicyId(), content.allocationPolicyVersion(),
+                            content.allocationRank(), reasons, null);
+                    value = item.withContent(shortened);
+                    reallocated = true;
+                }
+            }
+            if (!value.equals(item)) enriched.put(item.reference(), value);
+        }
+
+        List<RepositoryEvidence> reconciled = selected.stream()
+                .map(item -> enriched.getOrDefault(item.reference(), item))
+                .toList();
+        state.reconcile(reconciled, maximumTokens);
+        if (reallocated) warnings.add("CONTENT_REALLOCATION_FOR_PASSAGE_BUDGET");
+        state.addCharacterAccountingWarnings(warnings);
     }
 
     private void addWarning(
@@ -401,10 +495,14 @@ public class SelectedFileContentEnricher {
         private int passageGeneralCapacityUsedTokens;
         private int generalContentUsedTokens;
         private int releasedPassageReservationTokens;
+        private int passageCharactersRemaining;
+        private final int passageReservedCharacterBudget;
+        private int passageGeneralCharactersRemaining;
+        private final int passageCharacterBudget;
 
         private BudgetState(List<RepositoryEvidence> selected,
                 int usedTokens, int reservedMetadataTokens, int maximumTokens,
-                boolean passageAwareRequest) {
+                boolean passageAwareRequest, int maximumCharacters) {
             this.usedTokens = usedTokens;
             this.reservedMetadataTokens = reservedMetadataTokens;
             this.passageAwareRequest = passageAwareRequest;
@@ -414,6 +512,17 @@ public class SelectedFileContentEnricher {
             this.passageReservationRemainingTokens = Math.min(
                     passageReservationTargetTokens, currentlyAvailable);
             this.passageReservationAvailableTokens = passageReservationRemainingTokens;
+            this.passageReservedCharacterBudget = Math.min(
+                    maximumCharacters, passageReservationAvailableTokens * 4);
+            int generallyAvailableTokens = Math.max(0,
+                    maximumTokens - usedTokens - reservedMetadataTokens
+                            - passageReservationAvailableTokens);
+            this.passageGeneralCharactersRemaining = Math.min(
+                    maximumCharacters - passageReservedCharacterBudget,
+                    generallyAvailableTokens * 4);
+            this.passageCharacterBudget = passageReservedCharacterBudget
+                    + passageGeneralCharactersRemaining;
+            this.passageCharactersRemaining = passageReservedCharacterBudget;
             this.usedCharacters = selected.stream().map(RepositoryEvidence::content)
                     .filter(java.util.Objects::nonNull)
                     .map(RepositoryEvidenceContent::text)
@@ -442,6 +551,15 @@ public class SelectedFileContentEnricher {
                 passageReservationRemainingTokens -= reserved;
                 passageReservationUsedTokens += reserved;
                 passageGeneralCapacityUsedTokens += positiveDelta - reserved;
+                int passageCharacters = enriched.content() == null
+                        || enriched.content().text() == null ? 0
+                        : enriched.content().text().length();
+                int reservedCharacters = Math.min(
+                        passageCharactersRemaining, passageCharacters);
+                passageCharactersRemaining -= reservedCharacters;
+                passageGeneralCharactersRemaining = Math.max(0,
+                        passageGeneralCharactersRemaining
+                                - (passageCharacters - reservedCharacters));
             } else {
                 generalContentUsedTokens += positiveDelta;
             }
@@ -465,6 +583,41 @@ public class SelectedFileContentEnricher {
         private void releaseUnusedPassageReservation() {
             releasedPassageReservationTokens += passageReservationRemainingTokens;
             passageReservationRemainingTokens = 0;
+        }
+
+        private void reconcile(List<RepositoryEvidence> selected, int maximumTokens) {
+            usedTokens = selected.stream()
+                    .mapToInt(RepositoryEvidence::estimatedTokens).sum();
+            usedCharacters = selected.stream().map(RepositoryEvidence::content)
+                    .filter(java.util.Objects::nonNull)
+                    .map(RepositoryEvidenceContent::text)
+                    .filter(java.util.Objects::nonNull)
+                    .mapToInt(String::length).sum();
+            enrichedFiles = (int) selected.stream().map(RepositoryEvidence::content)
+                    .filter(java.util.Objects::nonNull)
+                    .filter(content -> content.text() != null && !content.text().isEmpty())
+                    .count();
+            if (usedTokens > maximumTokens) {
+                throw new IllegalStateException(
+                        "Content reallocation exceeded the selected token budget");
+            }
+        }
+
+        private void addCharacterAccountingWarnings(LinkedHashSet<String> warnings) {
+            warnings.add("PASSAGE_CHARACTER_BUDGET_TARGET=" + passageCharacterBudget);
+            warnings.add("PASSAGE_CHARACTER_BUDGET_RESERVED="
+                    + passageReservedCharacterBudget);
+            warnings.add("PASSAGE_CHARACTER_BUDGET_USED_RESERVED="
+                    + (passageReservedCharacterBudget - passageCharactersRemaining));
+            warnings.add("PASSAGE_CHARACTER_BUDGET_USED_GENERAL="
+                    + (passageCharacterBudget - passageReservedCharacterBudget
+                            - passageGeneralCharactersRemaining));
+            warnings.add("PASSAGE_CHARACTER_BUDGET_RELEASED="
+                    + (passageCharactersRemaining + passageGeneralCharactersRemaining));
+        }
+
+        private int passageCharactersAvailable() {
+            return passageCharactersRemaining + passageGeneralCharactersRemaining;
         }
 
         private void addAccountingWarnings(LinkedHashSet<String> warnings) {

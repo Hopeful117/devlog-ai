@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.storycontextanalysis.usecase;
 
 import com.hopeful117.devlogai.ai.engine.client.AIEngineClient;
+import com.hopeful117.devlogai.aicatalog.service.AiProviderCatalogService;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultRequest;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultStatus;
 import com.hopeful117.devlogai.ai.engine.dto.AiInteractionTraceRequest;
@@ -163,7 +164,8 @@ class AnalyzeStoryContextUseCaseTest {
                          new StoryContextDigestService(objectMapper),
                          null,
                          aiEngineBindingClient,
-                          taskAuthorizationService, StoryContextTestPolicy.resolver()),
+                           taskAuthorizationService, new AiProviderCatalogService(),
+                           StoryContextTestPolicy.resolver(), new StoryContextOutputTokenCeiling("32768")),
                 analysisRepository,
                 credentialBindingRepository
         );

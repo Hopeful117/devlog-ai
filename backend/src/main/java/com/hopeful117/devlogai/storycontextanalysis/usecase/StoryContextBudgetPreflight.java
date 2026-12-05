@@ -20,12 +20,15 @@ public final class StoryContextBudgetPreflight {
     private final AiProviderCatalogService catalog;
     private final ObjectMapper objectMapper;
     private final StoryContextCompletionPolicyResolver policyResolver;
+    private final StoryContextOutputTokenCeiling operationalCeiling;
 
     public StoryContextBudgetPreflight(AiProviderCatalogService catalog, ObjectMapper objectMapper,
-                                       StoryContextCompletionPolicyResolver policyResolver) {
+                                       StoryContextCompletionPolicyResolver policyResolver,
+                                       StoryContextOutputTokenCeiling operationalCeiling) {
         this.catalog = catalog;
         this.objectMapper = objectMapper;
         this.policyResolver = policyResolver;
+        this.operationalCeiling = java.util.Objects.requireNonNull(operationalCeiling);
     }
 
     public Result check(PromptRequest prompt) {
@@ -62,7 +65,7 @@ public final class StoryContextBudgetPreflight {
         if (capacity == null) {
             return Result.rejected("BUDGET_CAPACITY_UNKNOWN", "Model capacity is not configured");
         }
-        OutputLimit output = maxOutputTokens(allowedParameters, policy);
+        OutputLimit output = maxOutputTokens(allowedParameters, policy, operationalCeiling);
         if (!output.valid()) {
             return Result.rejected(output.code(), output.message(), -1, output.value(), capacity,
                     policy, complexity, output.parameters(), output.source());
@@ -103,28 +106,39 @@ public final class StoryContextBudgetPreflight {
     }
 
     private static OutputLimit maxOutputTokens(Map<String, Object> parameters,
-                                               StoryContextCompletionPolicy policy) {
-        Object value = parameters == null ? null : parameters.get("maxOutputTokens");
-        if (value == null) {
-            int target = policy.getTargetOutputTokens();
-            return new OutputLimit(true, target, null, null,
-                    Map.of("maxOutputTokens", target), "CORE_POLICY");
+                                               StoryContextCompletionPolicy policy,
+                                               StoryContextOutputTokenCeiling operationalCeiling) {
+        int operationalLimit = Integer.MAX_VALUE;
+        if (operationalCeiling != null) {
+            StoryContextOutputTokenCeiling.Resolution resolution = operationalCeiling.resolve();
+            if (!resolution.valid()) {
+                return new OutputLimit(false, -1, resolution.code(), resolution.message(),
+                        Map.of(), "OPERATIONAL_CONFIGURATION");
+            }
+            operationalLimit = resolution.value();
         }
-        if (!(value instanceof Byte || value instanceof Short
+        Object value = parameters == null ? null : parameters.get("maxOutputTokens");
+        if (value != null && !(value instanceof Byte || value instanceof Short
                 || value instanceof Integer || value instanceof Long)) {
             return new OutputLimit(false, -1, "BUDGET_OUTPUT_ALLOWANCE_INVALID",
                     "Configured output allowance is invalid", Map.of(), "USER_CONFIGURATION");
         }
-        Number number = (Number) value;
-        long tokens = number.longValue();
-        if (tokens < 256 || tokens > 32_768) {
-            return new OutputLimit(false, (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, tokens)),
-                    "BUDGET_OUTPUT_ALLOWANCE_INVALID", "Configured output allowance is outside the supported range",
+        int operationLimit = value == null ? Integer.MAX_VALUE : ((Number) value).intValue();
+        if (value != null && (operationLimit < 256 || operationLimit > 32_768)) {
+            return new OutputLimit(false, operationLimit, "BUDGET_OUTPUT_ALLOWANCE_INVALID",
+                    "Configured output allowance is outside the supported range",
                     Map.of(), "USER_CONFIGURATION");
         }
-        int effective = Math.min((int) tokens, policy.getTargetOutputTokens());
-        String source = tokens < policy.getTargetOutputTokens()
-                ? "CORE_POLICY_CAPPED_BY_USER" : "CORE_POLICY";
+        int policyLimit = Math.min(policy.getTargetOutputTokens(), policy.getMaximumOutputTokens());
+        int effective = Math.min(policyLimit, Math.min(operationalLimit, operationLimit));
+        if (effective < policy.getMinimumOutputTokens()) {
+            return new OutputLimit(false, effective, "BUDGET_COMPLETION_ALLOWANCE_INSUFFICIENT",
+                    "Effective output allowance is below the Story Context completion policy",
+                    Map.of("maxOutputTokens", effective), "EFFECTIVE_LIMIT");
+        }
+        String source = effective == policyLimit ? "CORE_POLICY"
+                : effective == operationalLimit ? "CORE_POLICY_CAPPED_BY_OPERATIONAL_CEILING"
+                : "CORE_POLICY_CAPPED_BY_OPERATION";
         return new OutputLimit(true, effective, null, null,
                 Map.of("maxOutputTokens", effective), source);
     }

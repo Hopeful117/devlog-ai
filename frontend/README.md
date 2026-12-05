@@ -181,7 +181,7 @@ LLM_PROVIDER=openai
 LLM_MODEL=gpt-5.6-luna
 LLM_API_KEY=<local secret>
 LLM_TIMEOUT_SECONDS=30
-LLM_MAX_OUTPUT_TOKENS=2000
+LLM_MAX_OUTPUT_TOKENS=2500
 ```
 
 Never commit the API key. Create a new Analysis after changing providers, and verify provider/model

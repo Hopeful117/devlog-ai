@@ -837,7 +837,7 @@ async def test_chatgpt_invalid_plan_retries_once_then_completes_provider_free(mo
     provider = OpenAiChatGptProvider(
         resolver=Resolver(), endpoint="https://api.openai.com/v1/responses",
         model="fixture-model", timeout_seconds=1, token_endpoint=None,
-        client_id=None, resource=None, max_output_tokens=2000,
+        client_id=None, resource=None, max_output_tokens=2500,
     )
 
     async def fake_stream(access_token, body, prompt, timeout_seconds=None):
@@ -876,7 +876,7 @@ async def test_chatgpt_invalid_plan_retries_once_then_completes_provider_free(mo
     assert result.investigation_provider_output_tokens == 1_794
     assert [trace.output_tokens for trace in result.interaction_traces] == [1_194, 300, 300]
     assert result.interaction_traces[0].input_tokens == 39_763
-    assert calls == [4_000, 2_806, 2_506]
+    assert calls == [2_500, 2_500, 2_500]
     assert result.interaction_traces[1].retry_reason == "FORMAT_ERROR"
     assert result.investigation_protocol.events[0].event_type == "PLAN"
     assert result.analysis_result.objective_understanding.grounding.evidence_references[0].reference == reference
@@ -916,7 +916,7 @@ async def test_chatgpt_invalid_plan_exhausts_single_retry_and_sends_accounted_fa
     provider = OpenAiChatGptProvider(
         resolver=Resolver(), endpoint="https://api.openai.com/v1/responses",
         model="fixture-model", timeout_seconds=1, token_endpoint=None,
-        client_id=None, resource=None, max_output_tokens=2000,
+        client_id=None, resource=None, max_output_tokens=2500,
     )
 
     async def fake_stream(access_token, body, prompt, timeout_seconds=None):
@@ -949,7 +949,7 @@ async def test_chatgpt_invalid_plan_exhausts_single_retry_and_sends_accounted_fa
     assert result.investigation_provider_output_tokens == 1_894
     assert [trace.output_tokens for trace in result.interaction_traces] == [1_194, 700]
     assert result.interaction_traces[0].input_tokens == 39_763
-    assert calls == [4_000, 2_806]
+    assert calls == [2_500, 2_500]
     assert result.interaction_traces[1].retry_reason == "FORMAT_ERROR"
     assert callback.actions == []
     assert [event.event_type for event in result.investigation_protocol.events] == ["TERMINAL"]

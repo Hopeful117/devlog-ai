@@ -67,9 +67,10 @@ class StoryAgentFollowUpServiceTest {
         service = new StoryAgentFollowUpService(taskRepository,
                 new CoreProjectAuthorizationService(projectRepository, membershipRepository, "", ""),
                 aiTaskService,
-                aiEngineClient, intentCatalog, new ObjectMapper(), new StoryContextDigestService(new ObjectMapper()),
+                 aiEngineClient, intentCatalog, new ObjectMapper(), new StoryContextDigestService(new ObjectMapper()),
                  Clock.fixed(Instant.parse("2026-10-01T00:00:00Z"), ZoneOffset.UTC),
-                 StoryContextTestPolicy.resolver());
+                 new com.hopeful117.devlogai.aicatalog.service.AiProviderCatalogService(),
+                 StoryContextTestPolicy.resolver(), new StoryContextOutputTokenCeiling("32768"));
         parent = parent();
         lenient().when(taskRepository.findStoryContextSnapshotIdentity(PARENT_ID))
                 .thenReturn(Optional.of(new SnapshotIdentity(PARENT_ID, PROJECT_ID,

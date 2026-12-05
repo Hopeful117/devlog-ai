@@ -16,7 +16,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class StoryContextBudgetPreflightTest {
     private final StoryContextBudgetPreflight preflight = new StoryContextBudgetPreflight(
-            new AiProviderCatalogService(), new ObjectMapper(), StoryContextTestPolicy.resolver());
+            new AiProviderCatalogService(), new ObjectMapper(), StoryContextTestPolicy.resolver(),
+            new StoryContextOutputTokenCeiling("32768"));
 
     @Test
     void acceptsDocumentedModelCapacity() {
@@ -58,7 +59,8 @@ class StoryContextBudgetPreflightTest {
             public Integer contextCapacityTokens(String providerId, String modelIdentifier) {
                 return 5_000;
             }
-        }, new ObjectMapper(), StoryContextTestPolicy.resolver());
+        }, new ObjectMapper(), StoryContextTestPolicy.resolver(),
+                new StoryContextOutputTokenCeiling("32768"));
         var result = constrained.check(prompt(
                 "openai", "gpt-5.6-luna", Map.of("context", "x"), Map.of("maxOutputTokens", 6_000)));
 
@@ -129,6 +131,100 @@ class StoryContextBudgetPreflightTest {
         assertTrue(!result.accepted());
         assertEquals("BUDGET_COMPLETION_ALLOWANCE_INSUFFICIENT", result.code());
         assertEquals(8_192, result.requiredOutputLimit());
+    }
+
+    @Test
+    void operationalCeilingCapsCorePolicyBeforeAuthorization() {
+        var bounded = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "2500");
+
+        var result = bounded.check(prompt("openai", "gpt-5.6-luna",
+                Map.of("accounting", Map.of("truncated", true)),
+                Map.of("maxOutputTokens", 8_192)));
+
+        assertTrue(result.accepted());
+        assertEquals(2_500, result.outputLimit());
+        assertEquals(Map.of("maxOutputTokens", 2_500), result.effectiveParameters());
+        assertEquals("CORE_POLICY_CAPPED_BY_OPERATIONAL_CEILING", result.outputLimitSource());
+    }
+
+    @Test
+    void default2500CeilingAllowsReducedPolicyWithoutExceedingTheCeiling() {
+        var defaultBounded = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "2500");
+        Map<String, Object> reducedProjection =
+                Map.of("accounting", Map.of("truncated", true));
+
+        var result = defaultBounded.check(prompt("openai", "gpt-5.6-luna",
+                reducedProjection, Map.of()));
+
+        assertTrue(result.accepted());
+        assertEquals(2_048, result.requiredOutputLimit());
+        assertEquals(2_500, result.outputLimit());
+        assertEquals(Map.of("maxOutputTokens", 2_500), result.effectiveParameters());
+        assertEquals("CORE_POLICY_CAPPED_BY_OPERATIONAL_CEILING", result.outputLimitSource());
+    }
+
+    @Test
+    void lowerCorePolicyWinsOverOperationalCeiling() {
+        var bounded = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "8000");
+
+        var result = bounded.check(prompt("openai", "gpt-5.6-luna", Map.of(),
+                Map.of("maxOutputTokens", 10_000)));
+
+        assertTrue(result.accepted());
+        assertEquals(6_000, result.outputLimit());
+        assertEquals("CORE_POLICY", result.outputLimitSource());
+    }
+
+    @Test
+    void operationSpecificAllowanceWinsWhenItIsMostRestrictive() {
+        var bounded = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "4000");
+
+        var result = bounded.check(prompt("openai", "gpt-5.6-luna",
+                Map.of("accounting", Map.of("truncated", true)),
+                Map.of("maxOutputTokens", 3_000)));
+
+        assertTrue(result.accepted());
+        assertEquals(3_000, result.outputLimit());
+        assertEquals("CORE_POLICY_CAPPED_BY_OPERATION", result.outputLimitSource());
+    }
+
+    @Test
+    void missingOrInvalidOperationalCeilingFailsClosed() {
+        var missing = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "");
+        var invalid = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "not-a-number");
+
+        var missingResult = missing.check(prompt("openai", "gpt-5.6-luna", Map.of(), Map.of()));
+        var invalidResult = invalid.check(prompt("openai", "gpt-5.6-luna", Map.of(), Map.of()));
+
+        assertEquals("BUDGET_OPERATIONAL_OUTPUT_LIMIT_MISSING", missingResult.code());
+        assertEquals("BUDGET_OPERATIONAL_OUTPUT_LIMIT_INVALID", invalidResult.code());
+    }
+
+    @Test
+    void operationalCeilingBelowPolicyMinimumIsAnExplicitRejection() {
+        var bounded = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "2000");
+
+        var result = bounded.check(prompt("openai", "gpt-5.6-luna", Map.of(), Map.of()));
+
+        assertTrue(!result.accepted());
+        assertEquals("BUDGET_COMPLETION_ALLOWANCE_INSUFFICIENT", result.code());
+        assertEquals(2_000, result.outputLimit());
+        assertEquals("EFFECTIVE_LIMIT", result.outputLimitSource());
+    }
+
+    private static StoryContextBudgetPreflight preflight(
+            AiProviderCatalogService catalog,
+            com.hopeful117.devlogai.storycontextanalysis.policy.StoryContextCompletionPolicyResolver resolver,
+            String ceiling) {
+        return new StoryContextBudgetPreflight(catalog, new ObjectMapper(), resolver,
+                new StoryContextOutputTokenCeiling(ceiling));
     }
 
     private static PromptRequest prompt(String provider, String model,

@@ -82,21 +82,10 @@ public class StoryContextSubmissionService {
             AiTaskRepository aiTaskRepository, AnalysisRepository analysisRepository, ObjectMapper objectMapper,
              StoryContextDigestService digestService, AiCredentialBindingService credentialBindingService,
              AiEngineBindingClient aiEngineBindingClient,
-             AiTaskExecutionAuthorizationService taskAuthorizationService,
-             AiProviderCatalogService providerCatalog,
-             StoryContextCompletionPolicyResolver completionPolicyResolver) {
-        this(intentCatalog, aiTaskService, aiEngineClient, aiTaskRepository, analysisRepository, objectMapper,
-                digestService, credentialBindingService, aiEngineBindingClient, taskAuthorizationService,
-                providerCatalog, completionPolicyResolver, true);
-    }
-
-    private StoryContextSubmissionService(
-            IntentCatalog intentCatalog, AiTaskService aiTaskService, AIEngineClient aiEngineClient,
-            AiTaskRepository aiTaskRepository, AnalysisRepository analysisRepository, ObjectMapper objectMapper,
-             StoryContextDigestService digestService, AiCredentialBindingService credentialBindingService,
-              AiEngineBindingClient aiEngineBindingClient, AiTaskExecutionAuthorizationService taskAuthorizationService,
-              AiProviderCatalogService providerCatalog, StoryContextCompletionPolicyResolver completionPolicyResolver,
-              boolean ignored) {
+            AiTaskExecutionAuthorizationService taskAuthorizationService,
+            AiProviderCatalogService providerCatalog,
+              StoryContextCompletionPolicyResolver completionPolicyResolver,
+              StoryContextOutputTokenCeiling operationalCeiling) {
         this.intentCatalog = intentCatalog;
         this.aiTaskService = aiTaskService;
         this.aiEngineClient = aiEngineClient;
@@ -107,27 +96,8 @@ public class StoryContextSubmissionService {
         this.credentialBindingService = credentialBindingService;
         this.aiEngineBindingClient = aiEngineBindingClient;
         this.taskAuthorizationService = taskAuthorizationService;
-        this.budgetPreflight = new StoryContextBudgetPreflight(providerCatalog, objectMapper, completionPolicyResolver);
-    }
-
-    public StoryContextSubmissionService(
-            IntentCatalog intentCatalog, AiTaskService aiTaskService, AIEngineClient aiEngineClient,
-            AiTaskRepository aiTaskRepository, AnalysisRepository analysisRepository, ObjectMapper objectMapper,
-            StoryContextDigestService digestService, StoryContextCompletionPolicyResolver completionPolicyResolver) {
-        this(intentCatalog, aiTaskService, aiEngineClient, aiTaskRepository, analysisRepository,
-                objectMapper, digestService, null, null, null, new AiProviderCatalogService(), completionPolicyResolver);
-    }
-
-    public StoryContextSubmissionService(
-            IntentCatalog intentCatalog, AiTaskService aiTaskService, AIEngineClient aiEngineClient,
-            AiTaskRepository aiTaskRepository, AnalysisRepository analysisRepository, ObjectMapper objectMapper,
-            StoryContextDigestService digestService, AiCredentialBindingService credentialBindingService,
-             AiEngineBindingClient aiEngineBindingClient,
-             AiTaskExecutionAuthorizationService taskAuthorizationService,
-             StoryContextCompletionPolicyResolver completionPolicyResolver) {
-        this(intentCatalog, aiTaskService, aiEngineClient, aiTaskRepository, analysisRepository,
-                objectMapper, digestService, credentialBindingService, aiEngineBindingClient,
-                taskAuthorizationService, new AiProviderCatalogService(), completionPolicyResolver);
+        this.budgetPreflight = new StoryContextBudgetPreflight(
+                providerCatalog, objectMapper, completionPolicyResolver, operationalCeiling);
     }
 
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)

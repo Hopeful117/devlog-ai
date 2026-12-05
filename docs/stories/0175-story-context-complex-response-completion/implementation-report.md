@@ -84,12 +84,13 @@ code, threshold and provider fallback rule.
 
 ## Known Limitations
 
-- The 4096-token minimum is a bounded policy for the current complex output
+- The 8192-token minimum is a bounded policy for the current complex output
   contract, not evidence that every provider/model will complete successfully.
-- The default 2000-token allowance now fails closed for complex Story Context
-  requests until an explicitly authorized higher allowance is configured.
-- The local `.env` currently configures the AI Engine fallback to `2500`; this is
-  intentionally not treated as Core authorization and was not silently raised.
+- The default output ceiling permits REDUCED Story Context; STANDARD and COMPLEX
+  requests fail closed until an explicitly configured compatible higher
+  allowance is available.
+- The active AI Engine container was observed with a `2500` output ceiling;
+  Core authorization remains independently governed and was not silently raised.
 - A live complete complex response was not validated in this environment.
 - Python behavioral coverage remains unavailable until pytest is installed.
 
@@ -101,3 +102,45 @@ code, threshold and provider fallback rule.
 ## Readiness
 
 READY_FOR_CODE_REVIEW
+
+## Follow-up Addendum — Operational Output Ceiling Governance (2026-12-05)
+
+This later, separately authorized hotfix addresses the distinct case where Core
+authorized the REDUCED policy target of 8,192 tokens while the AI Engine's
+`LLM_MAX_OUTPUT_TOKENS` operational setting was 2,500. Previously, the Story
+Context provider path trusted Core's value and did not apply that local
+ceiling.
+
+Core now computes the per-generation authorization as the minimum of the
+completion-policy target/maximum, the shared operational ceiling, and any
+operation-specific `maxOutputTokens`. `LLM_MAX_OUTPUT_TOKENS` is the single
+operational setting passed to both Core and AI Engine by Docker Compose. Missing,
+invalid, or policy-minimum-incompatible values fail closed before dispatch.
+The AI Engine independently applies the minimum of Core authorization, its
+local configured ceiling, and any existing per-turn investigation allowance;
+it never increases Core's authorization. Corrective generations pass through
+the same clamp.
+
+Provider-free tests reproduced the prior 8,192-token provider payload and now
+assert the mock receives the strictest limit, including corrective attempts.
+The limit is per generation; this hotfix does not add a cumulative operation
+budget. Existing investigation accounting is unchanged.
+
+### Configuration compatibility and residual limits
+
+- The live local AI Engine container was observed with
+  `LLM_MAX_OUTPUT_TOKENS=2500`; the live backend container had no such variable.
+  The checked-out `.env` and deployment `.env` did not contain the setting.
+  Docker Compose now propagates the same variable to both services, with its
+  default of 2,500. No deployment or restart was performed.
+- At 2,500, Core can authorize REDUCED requests (minimum 2,048) while remaining
+  below the operational ceiling. STANDARD (minimum 4,096) and COMPLEX (minimum
+  8,192) requests are rejected at this default; deployments that need those
+  classes must configure a compatible value through the existing
+  `LLM_MAX_OUTPUT_TOKENS` setting. The explicit fail-closed check remains.
+- The provider mock verifies the effective output parameter and the AI Engine
+  trace event; Core preflight tests verify the canonical authorization and
+  accounting source. No external provider call was made for these validations.
+- Input-token estimates remain approximate. Delivery/generation efficacy has
+  not been demonstrated in a live provider run, and no complete economic
+  validation was performed.
