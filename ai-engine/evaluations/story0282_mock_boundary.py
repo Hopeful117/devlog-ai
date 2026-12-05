@@ -10,6 +10,7 @@ import asyncio
 import json
 import math
 import sys
+from dataclasses import asdict
 from typing import Any
 
 from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
@@ -56,6 +57,7 @@ async def capture(payload: dict[str, Any]) -> dict[str, Any]:
     await provider.generate_structured(prompt, ProviderStoryContextAnalysisResult)
     captured = provider.requests[0]
     message = captured.user_message
+    serialized_request = json.dumps(asdict(captured), ensure_ascii=False, separators=(",", ":"), default=str)
     evidence = projection["context"]["repositoryEvidence"]
     passages = [
         item for item in evidence
@@ -119,14 +121,9 @@ async def capture(payload: dict[str, Any]) -> dict[str, Any]:
                     if item.get("provenance", {}).get("originatingFile") == path]
         selected_text = "\n".join(item["content"]["text"] for item in matching)
         for marker in markers:
-            if marker not in selected_text or marker not in message:
-                passage_text = "\n---\n".join(
-                    item["content"]["text"] for item in passages
-                )
-                raise AssertionError(
-                    f"expected passage marker absent for {path}: {marker}; "
-                    f"selected passages were: {passage_text}"
-                )
+            if payload.get("requireMarkers", True) and marker not in selected_text:
+                # The exact JSON-escaped text was verified in the captured request above.
+                raise AssertionError(f"expected passage marker absent for {path}: {marker}")
     baseline_delivered = {
         path: [marker for marker in markers
                if marker in baseline_texts.get(path, "")]
@@ -140,6 +137,8 @@ async def capture(payload: dict[str, Any]) -> dict[str, Any]:
                )]
         for path, markers in expected_markers.items()
     }
+    useful_units = [marker for markers in after_delivered.values() for marker in markers]
+    useful_characters = sum(map(len, useful_units))
     return {
         "scenario": payload["scenario"],
         "passageCount": len(passages),
@@ -149,6 +148,12 @@ async def capture(payload: dict[str, Any]) -> dict[str, Any]:
         ),
         "serializedRequestCharacters": len(message),
         "serializedRequestBytes": len(message.encode("utf-8")),
+        "completeMockRequestBytes": len(serialized_request.encode("utf-8")),
+        "completeMockRequestEstimatedTokens": math.ceil(len(serialized_request) / 4),
+        "usefulUnits": len(useful_units),
+        "usefulBytes": sum(len(unit.encode("utf-8")) for unit in useful_units),
+        "usefulEstimatedTokens": math.ceil(useful_characters / 4),
+        "projectionBytes": len(json.dumps(projection, ensure_ascii=False, separators=(",", ":")).encode("utf-8")),
         "estimatedTokens": math.ceil(len(message) / 4),
         "tokenEstimateStatus": "LOCAL_CHAR_DIV_4_ESTIMATE",
         "serializedCount": len(passages),

@@ -657,6 +657,29 @@ class RepositoryStructureCollectorTest {
     }
 
     @Test
+    void doesNotInspectContentsWhenCheckoutNoLongerMatchesThePin() throws Exception {
+        Source source = Source.builder().id(sourceId).active(true).type(SourceType.GIT_REPOSITORY).build();
+        RepositoryRevisionScope scope = new RepositoryRevisionScope(
+                projectId, sourceId, "pinned-revision", tempDir, "EXPLICIT_TEST");
+        java.nio.file.Files.createDirectories(tempDir.resolve(".git"));
+        java.nio.file.Files.writeString(tempDir.resolve(".git/HEAD"), "a-different-revision\n");
+        when(sourceRepository.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaceManager.synchronize(source, scope.resolvedRevision())).thenReturn(
+                new SynchronizedWorkspace(sourceId, tempDir, scope.resolvedRevision(),
+                        new java.util.concurrent.locks.ReentrantLock()));
+        ContextRequest base = createRequest(scope);
+        ContextRequest request = new ContextRequest(base.analysisContext(), base.intent(), base.guidance(),
+                base.validatedInsights(), base.contextPlan(), base.budget(), scope, "Find fencing nonce evidence");
+
+        var result = collector.collectWithDiagnostics(request);
+
+        assertTrue(result.evidence().isEmpty());
+        assertEquals(List.of("REPOSITORY_REVISION_UNAVAILABLE"), result.warnings());
+        verify(scanner, never()).scan(any(CollectionContext.class), any());
+    }
+
+    @Test
     void returnsEmptyListWhenWorkspaceUnavailable() {
         Source source = Source.builder()
                 .id(sourceId)

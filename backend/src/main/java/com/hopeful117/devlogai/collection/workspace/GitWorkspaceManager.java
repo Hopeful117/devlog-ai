@@ -150,7 +150,7 @@ public class GitWorkspaceManager implements WorkspaceManager, RepositoryStatePor
         git.execute(workspace, List.of("checkout", "--force", "--detach", resolved));
         git.execute(workspace, List.of("reset", "--hard", resolved));
         String head = git.execute(workspace, List.of(REV_PARSE, "HEAD"));
-        return new SynchronizedWorkspace(source.getId(), workspace, head);
+        return new SynchronizedWorkspace(source.getId(), workspace, head, sourceLocks.get(source.getId()));
     }
 
     private String requestedRevision(Source source, String targetRevision) {

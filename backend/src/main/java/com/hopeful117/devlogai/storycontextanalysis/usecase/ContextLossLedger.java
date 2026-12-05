@@ -412,23 +412,33 @@ public record ContextLossLedger(
             Set<String> grounded
     ) {
         if (canonical.requestEcho() == null || canonical.requestEcho().files() == null) return List.of();
+        RepositoryContext context = canonical.repositoryContext();
         List<RequestedFileOutcome> result = new ArrayList<>();
-        for (String raw : canonical.requestEcho().files().stream().limit(32).toList()) {
+        List<String> files = canonical.requestEcho().files().stream().limit(32).toList();
+        for (int index = 0; index < files.size(); index++) {
+            String raw = files.get(index);
             if (raw == null || raw.isBlank()) continue;
             String requested = normalizePath(raw);
-            boolean found = false;
+            boolean found = context.candidates().stream().anyMatch(candidate ->
+                    matchesPath(candidate.originatingFile(), requested));
             boolean selected = false;
             boolean projectedValue = false;
             boolean groundedValue = false;
-            for (RepositoryEvidence item : canonical.repositoryContext().evidence()) {
-                if (!matchesPath(item, requested)) continue;
+            for (RepositoryEvidence item : context.evidence()) {
+                if (item.provenance() == null || !matchesPath(item.provenance().originatingFile(), requested)) continue;
                 found = true;
                 RepositoryContext.SelectionDecision decision = decisions.get(item.reference());
-                selected |= decision != null && decision.selected();
-                projectedValue |= projected.contains(item.reference());
-                groundedValue |= grounded.contains(item.reference()) && revisionMatchesReference(item);
+                boolean itemSelected = decision != null && decision.selected();
+                boolean itemProjected = itemSelected && projected.contains(item.reference());
+                selected |= itemSelected;
+                projectedValue |= itemProjected;
+                groundedValue |= itemProjected && grounded.contains(item.reference()) && revisionMatchesReference(item);
             }
-            String reason = !found ? "REQUESTED_FILE_NOT_FOUND"
+            String missingPrefix = "QUESTION_TARGET_" + index + "=";
+            String reason = !found ? context.warnings().stream()
+                    .filter(warning -> warning.startsWith(missingPrefix))
+                    .map(warning -> "REQUESTED_FILE_" + warning.substring(missingPrefix.length()))
+                    .findFirst().orElse("REQUESTED_FILE_NOT_FOUND")
                     : !selected ? "REQUESTED_FILE_NOT_SELECTED"
                     : !projectedValue ? "REQUESTED_FILE_NOT_PROJECTED"
                     : !groundedValue ? "REQUESTED_FILE_NOT_GROUNDED" : null;
@@ -438,10 +448,10 @@ public record ContextLossLedger(
         return List.copyOf(result);
     }
 
-    private static boolean matchesPath(RepositoryEvidence item, String requested) {
-        return item.provenance() != null && item.provenance().originatingFile() != null
-                && (normalizePath(item.provenance().originatingFile()).equals(requested)
-                || normalizePath(item.provenance().originatingFile()).startsWith(requested + "/"));
+    private static boolean matchesPath(String path, String requested) {
+        if (path == null) return false;
+        String normalized = normalizePath(path);
+        return normalized.equals(requested) || normalized.startsWith(requested + "/");
     }
 
     private static String normalizePath(String value) {

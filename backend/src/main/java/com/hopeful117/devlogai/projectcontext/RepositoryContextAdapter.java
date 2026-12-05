@@ -706,7 +706,8 @@ public class RepositoryContextAdapter {
                 .filter(e -> !isTechnicalEvidence(e) || isRequestedFileEvidence(e, requestedFiles))
                 .toList();
         return withFilteredEvidence(context, nonTechnical,
-                candidate -> !isTechnicalCandidate(candidate));
+                candidate -> !isTechnicalCandidate(candidate)
+                        || isRequestedFile(candidate.kind(), candidate.originatingFile(), requestedFiles));
     }
 
     private RepositoryContext filterContextByCommitSet(
@@ -729,6 +730,7 @@ public class RepositoryContextAdapter {
                 .toList();
         return withFilteredEvidence(context, filtered,
                 candidate -> !isTechnicalCandidate(candidate)
+                        || isRequestedFile(candidate.kind(), candidate.originatingFile(), requestedFiles)
                         || candidate.relatedReferences().stream().map(this::extractCommitSha)
                         .anyMatch(sha -> sha != null && commitHashesInWindow.contains(sha))
                         || commitHashesInWindow.contains(extractCommitSha(candidate.reference())));
@@ -737,11 +739,16 @@ public class RepositoryContextAdapter {
     private static final Set<String> FILE_EVIDENCE_KINDS = Set.of("SOURCE_FILE", "TEST_FILE", "CONFIG_FILE");
 
     private boolean isRequestedFileEvidence(RepositoryEvidence evidence, List<String> requestedFiles) {
-        if (requestedFiles == null || requestedFiles.isEmpty() || !FILE_EVIDENCE_KINDS.contains(evidence.kind())
-                || evidence.provenance() == null || evidence.provenance().originatingFile() == null) {
+        return evidence.provenance() != null
+                && isRequestedFile(evidence.kind(), evidence.provenance().originatingFile(), requestedFiles);
+    }
+
+    private boolean isRequestedFile(String kind, String path, List<String> requestedFiles) {
+        if (requestedFiles == null || requestedFiles.isEmpty() || !FILE_EVIDENCE_KINDS.contains(kind)
+                || path == null) {
             return false;
         }
-        String file = evidence.provenance().originatingFile().replace('\\', '/');
+        String file = path.replace('\\', '/');
         return requestedFiles.stream().filter(java.util.Objects::nonNull).map(value -> value.replace('\\', '/'))
                 .anyMatch(requested -> file.equals(requested) || file.startsWith(requested + "/"));
     }
@@ -891,6 +898,13 @@ public class RepositoryContextAdapter {
                 diagnostics.duplicateCandidateCount());
         Set<String> filteredReferences = filteredEvidence.stream()
                 .map(RepositoryEvidence::reference).collect(java.util.stream.Collectors.toSet());
+        List<RepositoryContext.CandidateMetadata> filteredCandidates = context.candidates().stream()
+                .filter(candidate -> filteredReferences.contains(candidate.reference())
+                        || candidateScope.test(candidate))
+                .toList();
+        Set<String> candidateReferences = filteredCandidates.stream()
+                .map(RepositoryContext.CandidateMetadata::reference)
+                .collect(java.util.stream.Collectors.toSet());
         return new RepositoryContext(
                 context.contextVersion(),
                 context.profile(),
@@ -906,15 +920,12 @@ public class RepositoryContextAdapter {
                 Math.max(0, context.candidateCount() - filteredEvidence.size()),
                 context.truncated(),
                 context.selectionDecisions().stream()
-                        .filter(d -> filteredEvidence.stream()
-                                .anyMatch(e -> e.reference().equals(d.evidenceReference())))
+                        .filter(decision -> filteredReferences.contains(decision.evidenceReference())
+                                || (!decision.selected() && candidateReferences.contains(decision.evidenceReference())))
                         .toList(),
                 context.warnings(),
                 context.contextDigest(),
-                context.candidates().stream()
-                        .filter(candidate -> filteredReferences.contains(candidate.reference())
-                                || candidateScope.test(candidate))
-                        .toList(),
+                filteredCandidates,
                 context.revisionScope()
         );
     }
