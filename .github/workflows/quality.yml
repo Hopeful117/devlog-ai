@@ -218,6 +218,15 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout pinned Trading OS evaluation source
+        uses: actions/checkout@v4
+        with:
+          repository: Hopeful117/trading-os
+          ref: a6d3d118f87aed995ce326d1bb50e1ce9a084a31
+          path: trading-os
 
       - name: Install uv and Python 3.12
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -229,12 +238,26 @@ jobs:
             ai-engine/pyproject.toml
             ai-engine/uv.lock
 
+      - name: Set up JDK 21 and cache Maven dependencies
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Pre-resolve Core bridge test dependencies
+        run: |
+          chmod +x backend/mvnw
+          ./backend/mvnw -pl backend -am -DskipTests test -B
+
       - name: Install locked AI Engine development dependencies
         working-directory: ai-engine
         run: uv sync --locked --extra dev
 
       - name: Run AI Engine tests
         working-directory: ai-engine
+        env:
+          DEVLOG_TRADING_OS_REPOSITORY: ${{ github.workspace }}/trading-os
         run: uv run --locked --extra dev -m pytest -q
 
   quality-gate:
