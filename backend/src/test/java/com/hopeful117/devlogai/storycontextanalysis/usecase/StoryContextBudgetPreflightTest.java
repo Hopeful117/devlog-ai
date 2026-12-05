@@ -149,6 +149,23 @@ class StoryContextBudgetPreflightTest {
     }
 
     @Test
+    void default2500CeilingAllowsReducedPolicyWithoutExceedingTheCeiling() {
+        var defaultBounded = preflight(new AiProviderCatalogService(),
+                StoryContextTestPolicy.resolver(), "2500");
+        Map<String, Object> reducedProjection =
+                Map.of("accounting", Map.of("truncated", true));
+
+        var result = defaultBounded.check(prompt("openai", "gpt-5.6-luna",
+                reducedProjection, Map.of()));
+
+        assertTrue(result.accepted());
+        assertEquals(2_048, result.requiredOutputLimit());
+        assertEquals(2_500, result.outputLimit());
+        assertEquals(Map.of("maxOutputTokens", 2_500), result.effectiveParameters());
+        assertEquals("CORE_POLICY_CAPPED_BY_OPERATIONAL_CEILING", result.outputLimitSource());
+    }
+
+    @Test
     void lowerCorePolicyWinsOverOperationalCeiling() {
         var bounded = preflight(new AiProviderCatalogService(),
                 StoryContextTestPolicy.resolver(), "8000");

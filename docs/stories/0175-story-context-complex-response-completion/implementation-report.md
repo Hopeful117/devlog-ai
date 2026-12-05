@@ -84,12 +84,13 @@ code, threshold and provider fallback rule.
 
 ## Known Limitations
 
-- The 4096-token minimum is a bounded policy for the current complex output
+- The 8192-token minimum is a bounded policy for the current complex output
   contract, not evidence that every provider/model will complete successfully.
-- The default 2000-token allowance now fails closed for complex Story Context
-  requests until an explicitly authorized higher allowance is configured.
-- The local `.env` currently configures the AI Engine fallback to `2500`; this is
-  intentionally not treated as Core authorization and was not silently raised.
+- The default output ceiling permits REDUCED Story Context; STANDARD and COMPLEX
+  requests fail closed until an explicitly configured compatible higher
+  allowance is available.
+- The active AI Engine container was observed with a `2500` output ceiling;
+  Core authorization remains independently governed and was not silently raised.
 - A live complete complex response was not validated in this environment.
 - Python behavioral coverage remains unavailable until pytest is installed.
 
@@ -131,12 +132,12 @@ budget. Existing investigation accounting is unchanged.
   `LLM_MAX_OUTPUT_TOKENS=2500`; the live backend container had no such variable.
   The checked-out `.env` and deployment `.env` did not contain the setting.
   Docker Compose now propagates the same variable to both services, with its
-  existing default of 2,000. No deployment or restart was performed.
-- At 2,000, Core's REDUCED completion minimum of 2,048 is not met, so Core
-  rejects Story Context requests rather than exceeding the operational limit.
-  Standard/complex requests require their corresponding policy minimums.
-  A deployment must provide a compatible value through the existing
-  `LLM_MAX_OUTPUT_TOKENS` setting; this hotfix does not change it.
+  default of 2,500. No deployment or restart was performed.
+- At 2,500, Core can authorize REDUCED requests (minimum 2,048) while remaining
+  below the operational ceiling. STANDARD (minimum 4,096) and COMPLEX (minimum
+  8,192) requests are rejected at this default; deployments that need those
+  classes must configure a compatible value through the existing
+  `LLM_MAX_OUTPUT_TOKENS` setting. The explicit fail-closed check remains.
 - The provider mock verifies the effective output parameter and the AI Engine
   trace event; Core preflight tests verify the canonical authorization and
   accounting source. No external provider call was made for these validations.

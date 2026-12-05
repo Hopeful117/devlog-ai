@@ -24,6 +24,16 @@ def _service(tmp_path, handler):
     return ConfigurationTestService(settings, store, client), client
 
 
+def test_default_output_ceiling_is_2500_when_not_configured(monkeypatch):
+    monkeypatch.delenv("LLM_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    settings = Settings.from_environment()
+
+    assert settings.llm_max_output_tokens == 2_500
+
+
 @pytest.mark.asyncio
 async def test_anthropic_configuration_test_returns_success_without_response_body(tmp_path):
     async def handler(request):

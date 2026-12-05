@@ -14,7 +14,7 @@ class Settings:
     anthropic_workspace_id: str | None = None
     anthropic_user_credentials: bool = False
     llm_timeout_seconds: float = 90.0
-    llm_max_output_tokens: int = 2_000
+    llm_max_output_tokens: int = 2_500
     llm_max_retries: int = 2
     core_base_url: str = "http://localhost:18080"
     public_base_url: str = "http://127.0.0.1:18081"
@@ -85,7 +85,7 @@ class Settings:
             anthropic_user_credentials=os.getenv("ANTHROPIC_USER_CREDENTIALS", "false").lower() == "true",
             llm_timeout_seconds=float(os.getenv("LLM_TIMEOUT_SECONDS", "90")),
             llm_max_output_tokens=int(
-                os.getenv("LLM_MAX_OUTPUT_TOKENS", "2000")
+                os.getenv("LLM_MAX_OUTPUT_TOKENS", "2500")
             ),
             llm_max_retries=int(os.getenv("LLM_MAX_RETRIES", "2")),
             core_base_url=os.getenv("CORE_BASE_URL", "http://localhost:18080"),

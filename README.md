@@ -223,7 +223,7 @@ Main settings:
 | `LLM_API_KEY`                | empty          | Required for API-key providers      |
 | `CHATGPT_OAUTH_ENABLED`      | `true`         | Enables the runtime ChatGPT OAuth provider |
 | `LLM_TIMEOUT_SECONDS`        | `30`           | LLM request timeout                 |
-| `LLM_MAX_OUTPUT_TOKENS`      | `2000`         | Maximum structured output size      |
+| `LLM_MAX_OUTPUT_TOKENS`      | `2500`         | Shared per-generation output ceiling |
 | `CORE_CALLBACK_MAX_ATTEMPTS` | `5`            | Maximum callback attempts           |
 | `BACKEND_LOG_LEVEL_APP`      | `INFO`         | Application log level               |
 | `AI_ENGINE_LOG_LEVEL`        | `INFO`         | AI Engine log level                 |
@@ -234,11 +234,12 @@ Main settings:
 `LLM_MAX_OUTPUT_TOKENS` is the shared per-generation operational ceiling for
 Core authorization and AI Engine provider requests. Story Context fails closed
 when this ceiling is absent, invalid, or below the active completion policy's
-minimum (2,048 tokens for REDUCED; higher for other complexity classes). The
-existing default remains 2,000 and therefore is intentionally insufficient for
-REDUCED Story Context; configure a compatible value through the same variable
-when that operation is required. This is a per-generation ceiling, not a
-cumulative task budget.
+minimum (2,048 tokens for REDUCED, 4,096 for STANDARD, and 8,192 for COMPLEX
+under the current policy). The 2,500 default permits REDUCED Story Context and
+keeps the provider request at or below that ceiling; STANDARD and COMPLEX
+requests fail closed unless a compatible higher value is explicitly configured
+through the same variable. This is a per-generation ceiling, not a cumulative
+task budget.
 
 ### Authentication and credentials
 

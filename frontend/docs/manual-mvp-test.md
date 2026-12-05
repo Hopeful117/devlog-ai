@@ -45,7 +45,7 @@ LLM_PROVIDER=openai
 LLM_MODEL=gpt-5.6-luna
 LLM_API_KEY=<your key>
 LLM_TIMEOUT_SECONDS=30
-LLM_MAX_OUTPUT_TOKENS=2000
+LLM_MAX_OUTPUT_TOKENS=2500
 ```
 
 Rebuild/restart only the AI Engine (`docker compose up -d --build ai-engine`), then create a new
