@@ -85,7 +85,7 @@ public record RepositoryEvidenceContent(
         }
     }
 
-    /** A source-line interval mapped to its exact character span in content.text. */
+    /** A source-line interval mapped to its exact Unicode code-point span in content.text. */
     public record PassageSegment(
             int startLine,
             int endLine,

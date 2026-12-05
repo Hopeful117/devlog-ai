@@ -8,6 +8,7 @@ import com.hopeful117.devlogai.repositorycontext.intelligence.EvidencePrecisionP
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -37,9 +38,11 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
                 kindAllowance(candidates, request, policy),
                 maximumCategoryItems(request, policy));
 
-        selectRequestedFiles(candidates, request, state);
+        boolean questionAware = request.question() != null && !request.question().isBlank();
+        if (questionAware) selectCoreKnowledgeFloor(candidates, request, state);
+        selectRequestedFiles(candidates, request, state, questionAware);
         selectDiverseEvidence(candidates, request, policy, state);
-        selectCoreKnowledgeFloor(candidates, request, state);
+        if (!questionAware) selectCoreKnowledgeFloor(candidates, request, state);
         selectKnowledgeFloor(candidates, request, policy, state);
         selectRelevantTechnicalFiles(candidates, request, policy, state);
         for (RepositoryEvidence candidate : candidates)
@@ -56,11 +59,26 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
     }
 
     private void selectRequestedFiles(List<RepositoryEvidence> candidates,
-            ContextRequest request, SelectionState state) {
+            ContextRequest request, SelectionState state, boolean questionAware) {
         if (request.guidance() == null || request.guidance().priorities().isEmpty()) return;
-        for (RepositoryEvidence candidate : candidates) {
-            if (state.selectedReferences.contains(candidate.reference())
-                    || !matchesRequestedFile(candidate, request.guidance().priorities())) continue;
+        List<String> requested = request.guidance().priorities();
+        List<RepositoryEvidence> requestedCandidates = candidates.stream()
+                .filter(candidate -> matchesRequestedFile(candidate, requested)).toList();
+        if (questionAware) {
+            Set<String> normalized = requested.stream().map(value -> value.replace('\\', '/'))
+                    .collect(java.util.stream.Collectors.toSet());
+            requestedCandidates = requestedCandidates.stream()
+                    .sorted(Comparator.comparing((RepositoryEvidence value) ->
+                            !normalized.contains(value.provenance().originatingFile().replace('\\', '/')))
+                            .thenComparing((left, right) -> {
+                                if (!normalized.contains(left.provenance().originatingFile().replace('\\', '/'))) return 0;
+                                int relevance = Integer.compare(right.relevanceScore(), left.relevanceScore());
+                                return relevance != 0 ? relevance : left.reference().compareTo(right.reference());
+                            }))
+                    .toList();
+        }
+        for (RepositoryEvidence candidate : requestedCandidates) {
+            if (state.selectedReferences.contains(candidate.reference())) continue;
             if (categoryCeilingReached(candidate, state)
                     || !fits(candidate, state, request)) continue;
             add(candidate, "SELECTED_BY_REQUESTED_FILE", state);

@@ -50,9 +50,29 @@ public class SecureRepositoryContentReader {
         return result;
     }
 
+    public long maximumDiscoveryBytes() {
+        return limits.getMaxTotalBytes();
+    }
+
+    public long discoveryDeadline() {
+        return System.nanoTime() + limits.getCollectorTimeout().toNanos();
+    }
+
+    public ReadResult readForDiscovery(
+            SynchronizedWorkspace workspace, String relativePath, long maximumBytes, long deadline
+    ) {
+        return readCompleteFile(workspace, relativePath, maximumBytes, deadline);
+    }
+
     private ReadResult readCompleteFile(
             SynchronizedWorkspace workspace,
             String relativePath
+    ) {
+        return readCompleteFile(workspace, relativePath, limits.getMaxFileSize(), discoveryDeadline());
+    }
+
+    private ReadResult readCompleteFile(
+            SynchronizedWorkspace workspace, String relativePath, long maximumBytes, long deadline
     ) {
         if (relativePath == null || relativePath.isBlank()) {
             return ReadResult.skipped("INVALID_PATH");
@@ -72,10 +92,11 @@ public class SecureRepositoryContentReader {
                 return ReadResult.skipped("SYMLINK_OR_PATH_ESCAPE");
             }
             long size = Files.size(realCandidate);
-            if (size > limits.getMaxFileSize()) {
+            if (size > Math.min(limits.getMaxFileSize(), maximumBytes)) {
                 return ReadResult.skipped("FILE_TOO_LARGE");
             }
-            byte[] bytes = readWithinDeadline(realCandidate);
+            byte[] bytes = readWithinDeadline(realCandidate, deadline, size);
+            if (bytes.length > size) return ReadResult.unavailable("FILE_CHANGED_DURING_READ");
             if (containsNullByte(bytes)) {
                 return ReadResult.skipped("BINARY_CONTENT");
             }
@@ -93,18 +114,20 @@ public class SecureRepositoryContentReader {
         }
     }
 
-    private byte[] readWithinDeadline(Path path)
+    private byte[] readWithinDeadline(Path path, long deadline, long size)
             throws IOException, InterruptedException, TimeoutException {
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) throw new TimeoutException();
         CompletableFuture<byte[]> read = new CompletableFuture<>();
         Thread worker = Thread.startVirtualThread(() -> {
-            try {
-                read.complete(Files.readAllBytes(path));
+            try (var input = Files.newInputStream(path)) {
+                read.complete(input.readNBytes((int) Math.min(Integer.MAX_VALUE, size + 1)));
             } catch (IOException exception) {
                 read.completeExceptionally(exception);
             }
         });
         try {
-            return read.get(limits.getCollectorTimeout().toNanos(), TimeUnit.NANOSECONDS);
+            return read.get(remaining, TimeUnit.NANOSECONDS);
         } catch (ExecutionException exception) {
             Throwable cause = exception.getCause();
             if (cause instanceof IOException ioException) throw ioException;

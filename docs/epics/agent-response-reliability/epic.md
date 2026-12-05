@@ -106,21 +106,27 @@ chaque Story conserve son propre statut et son gate d'autorisation.
 ### 1. P0 — Targeted and Traceable Evidence Delivery
 
 **[Story 0282 — Targeted and Traceable Evidence Delivery](../../stories/0282-targeted-and-traceable-evidence-delivery/story.md)
-(enregistrée, `IN_PROGRESS`)** : transmettre des passages exacts et
+(registre DevLog : `COMPLETED`)** : transmettre des passages exacts et
 traçables depuis des artefacts déjà identifiés et autorisés, sous les budgets
 existants. Préserver source, révision, chemin, plages, type, provenance, trust
-tier et références permises jusqu'à la requête sérialisée. La validation
-provider-free prouve la livraison au boundary simulé, pas l'utilisation par le
-modèle. L'implémentation provider-free est autorisée par la Story; l'acceptance
-humaine reste distincte. Aucune campagne live ni intégration Git n'est autorisée.
+tier et références permises jusqu'à la requête sérialisée. AC-9 reste
+`PARTIALLY_DEMONSTRATED`. Le [Q5 bis post-hotfix](../../stories/0283-question-driven-evidence-discovery/repository-analysis.md#q5-bis-post-hotfix--established-observations)
+a montré un passage projeté, mais une preuve complémentaire omise et une
+réponse `NOT_ESTABLISHED`. Le plafond de 2 500 a été démontré pour la
+génération observée. Ces résultats ne valident pas la fiabilité globale.
 
 ### 2. P1 — Question-Driven Evidence Discovery
 
-Évaluer ensuite, uniquement si les preuves manquantes sont encore dues à une
-découverte insuffisante, la sélection d'artefacts guidée par la question.
-Réconcilier d'abord Story 0260 et les mécanismes de découverte documentaire
-existants. Conserver le corpus, les poids, S4 et le retrieval ADR-only; aucune
-optimisation générique ADR supplémentaire n'est incluse.
+**[Story 0283 — Question-Driven Evidence Discovery](../../stories/0283-question-driven-evidence-discovery/story.md)
+(`IN_PROGRESS` dans DevLog)** : prolonger la découverte bornée de
+Story 0260 vers le code, les tests et la documentation éligible. Intégrer les
+garanties minimales de livraison : décision explicite pour les fichiers
+ciblés, unités de sens intactes ou omission expliquée, et mesure du volume
+utile et total. Prouver séparément l'arrivée de candidats auparavant absents
+et leur livraison au test double. Q5 bis reste un scénario de non-régression.
+Conserver le retrieval sémantique ADR-only, S4, les poids et tous les plafonds.
+L'extension documentaire non-ADR est encadrée par
+[ADR-086](../../decisions/ADR-086.md). Aucune campagne live n'est autorisée.
 
 ### 3. P1/P2 — Targeted Agent Investigation
 

@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.repositorycontext.intelligence.IntentTerms;
 import java.util.List;
 import java.util.Locale;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -18,6 +19,100 @@ import java.util.regex.Pattern;
  */
 final class QuestionAwarePassageLocator {
     private static final Pattern QUOTED_PHRASE = Pattern.compile("[\"']([^\"']{3,})[\"']");
+    private static final Pattern TECHNICAL_IDENTIFIER = Pattern.compile("\\b[a-zA-Z]+[0-9]+\\b");
+    private final RepositoryPassageUnits units = new RepositoryPassageUnits();
+
+    UnitSelection locateUnits(
+            String path, String source, ContextRequest request, int maximumCharacters, boolean firstOnly
+    ) {
+        String[] lines = source.split("\\R", -1);
+        String question = request.question();
+        List<String> terms = IntentTerms.extract(question);
+        List<String> phrases = quotedPhrases(question);
+        Set<String> identifiers = TECHNICAL_IDENTIFIER.matcher(question).results()
+                .map(result -> result.group().toLowerCase(Locale.ROOT))
+                .collect(java.util.stream.Collectors.toSet());
+        List<MatchedUnit> matching = units.identify(path, source, lines).stream()
+                .map(unit -> matchUnit(unit, lines, terms, phrases, identifiers))
+                .filter(unit -> !unit.terms().isEmpty() || !unit.phrases().isEmpty() || unit.anchored())
+                .toList();
+        if (matching.isEmpty()) return new UnitSelection(List.of(), "NO_COMPLETE_MATCHING_UNIT");
+
+        Set<String> coveredTerms = new HashSet<>();
+        Set<String> coveredPhrases = new HashSet<>();
+        Set<RepositoryPassageUnits.Range> selected = new LinkedHashSet<>();
+        List<MatchedUnit> remainder = new ArrayList<>(matching);
+        int used = 0;
+        while (!remainder.isEmpty()) {
+            int remaining = maximumCharacters - used;
+            MatchedUnit next = remainder.stream()
+                    .filter(unit -> cost(unit, selected) <= remaining)
+                    .max(Comparator.comparingLong((MatchedUnit unit) ->
+                                    newMatches(unit.phrases(), coveredPhrases))
+                            .thenComparingLong(unit -> newMatches(unit.terms(), coveredTerms))
+                            .thenComparing(MatchedUnit::anchored)
+                            .thenComparingInt(unit -> unit.terms().size())
+                            .thenComparingInt(unit -> -cost(unit, selected))
+                            .thenComparingInt(unit -> -unit.body().start()))
+                    .orElse(null);
+            if (next == null) break;
+            boolean contributes = newMatches(next.terms(), coveredTerms) > 0
+                    || newMatches(next.phrases(), coveredPhrases) > 0;
+            // A result table row can answer a different part of a question even when
+            // its terms also occur in explanatory prose elsewhere in the artifact.
+            if (contributes || next.anchored() || (next.header() != null
+                    && selected.stream().noneMatch(range -> range.equals(next.header())))) {
+                used += cost(next, selected);
+                if (next.header() != null) selected.add(next.header());
+                selected.add(next.body());
+                coveredTerms.addAll(next.terms());
+                coveredPhrases.addAll(next.phrases());
+                if (firstOnly) break;
+            }
+            remainder.remove(next);
+            remainder.removeIf(unit -> selected.stream().anyMatch(range -> overlaps(unit.body(), range)));
+        }
+        if (selected.isEmpty()) return new UnitSelection(List.of(), "COMPLETE_UNIT_EXCEEDS_BUDGET");
+        return new UnitSelection(selected.stream().sorted(Comparator.comparingInt(RepositoryPassageUnits.Range::start))
+                .map(range -> new Passage(text(lines, range), range.start() + 1, range.end()))
+                .toList(), null);
+    }
+
+    private MatchedUnit matchUnit(
+            RepositoryPassageUnits.Unit unit, String[] lines, List<String> terms, List<String> phrases,
+            Set<String> identifiers
+    ) {
+        String text = text(lines, unit.body());
+        String body = normalize(text.replaceAll("([a-z0-9])([A-Z])", "$1 $2"));
+        String raw = normalize(text);
+        return new MatchedUnit(unit.body(), unit.header(), text.length(),
+                unit.header() == null ? 0 : text(lines, unit.header()).length(),
+                terms.stream().filter(term -> body.contains(term) || raw.contains(term))
+                        .collect(java.util.stream.Collectors.toSet()),
+                phrases.stream().filter(phrase -> raw.contains(normalize(phrase)))
+                        .collect(java.util.stream.Collectors.toSet()),
+                TECHNICAL_IDENTIFIER.matcher(raw).results().anyMatch(result -> identifiers.contains(result.group())));
+    }
+
+    private boolean overlaps(RepositoryPassageUnits.Range a, RepositoryPassageUnits.Range b) {
+        return a.start() < b.end() && b.start() < a.end();
+    }
+
+    private int cost(MatchedUnit unit, Set<RepositoryPassageUnits.Range> selected) {
+        int characters = unit.bodyCharacters() + (selected.isEmpty() ? 0 : 1);
+        if (unit.header() != null && !selected.contains(unit.header())) {
+            characters += unit.headerCharacters() + 1;
+        }
+        return characters;
+    }
+
+    private static String text(String[] lines, RepositoryPassageUnits.Range range) {
+        return String.join("\n", java.util.Arrays.copyOfRange(lines, range.start(), range.end()));
+    }
+
+    private long newMatches(Set<String> candidates, Set<String> covered) {
+        return candidates.stream().filter(value -> !covered.contains(value)).count();
+    }
     Passage locate(String source, ContextRequest request, int maximumCharacters) {
         List<Passage> passages = locateComplementary(source, request, maximumCharacters);
         return passages.stream()
@@ -182,6 +277,11 @@ final class QuestionAwarePassageLocator {
     }
 
     record Passage(String text, int startLine, int endLine) {}
+    record UnitSelection(List<Passage> passages, String reason) {}
+    private record MatchedUnit(
+            RepositoryPassageUnits.Range body, RepositoryPassageUnits.Range header,
+            int bodyCharacters, int headerCharacters,
+            Set<String> terms, Set<String> phrases, boolean anchored) {}
     private record Window(int start, int end, int characters,
             Set<String> coverage, Set<String> phraseCoverage, int contextDistance) {}
 

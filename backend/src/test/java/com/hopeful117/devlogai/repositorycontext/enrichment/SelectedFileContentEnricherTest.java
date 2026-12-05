@@ -706,6 +706,79 @@ class SelectedFileContentEnricherTest {
                 .project(Project.builder().id(projectId).build()).build();
     }
 
+    @Test
+    void exactTargetsHaveFirstOpportunityAndReportTheResourceThatStoppedDelivery() throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        String revision = "abc123";
+        String first = "docs/first.md";
+        String second = "docs/second.md";
+        String generic = "docs/generic.md";
+        String paragraph = "The fencing nonce is required before issuing a write lease,\n"
+                + "except when the lease is read-only. " + "The caller keeps the original nonce. ".repeat(9);
+        Files.createDirectories(workspacePath.resolve("docs"));
+        Files.writeString(workspacePath.resolve(first), paragraph);
+        Files.writeString(workspacePath.resolve(second), paragraph.replace("caller", "issuer"));
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, revision)).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, revision));
+        var preload = evidence(sourceId, "ADR_DOCUMENT", generic, 100, 100)
+                .withContent(new RepositoryEvidenceContent(RepositoryEvidenceContent.Status.COMPLETE,
+                        "Optional generic body. ".repeat(20), null, "document", "v1", revision));
+        var firstFile = evidence(sourceId, "CONFIG_FILE", first, 80, 80);
+        var secondFile = evidence(sourceId, "CONFIG_FILE", second, 80, 80);
+        var selected = selection(List.of(preload, secondFile, firstFile));
+        String question = "When does the fencing nonce apply to a lease?";
+        int bothDeliveredTokens = 0;
+        for (String limit : List.of("FITS", "ENRICHED_FILE_LIMIT", "CONTENT_CHARACTER_LIMIT", "CONTENT_TOKEN_LIMIT")) {
+            RepositoryContentPolicy policy = new RepositoryContentPolicy();
+            policy.setMaxEnrichedFiles("ENRICHED_FILE_LIMIT".equals(limit) ? 1 : 2);
+            policy.setMaxTotalCharacters("CONTENT_CHARACTER_LIMIT".equals(limit)
+                    ? paragraph.length() + 16 : 12_000);
+            int tokens = "CONTENT_TOKEN_LIMIT".equals(limit)
+                    ? bothDeliveredTokens - paragraph.length() / 8 : 12_000;
+            ContextRequest base = questionRequest(projectId, sourceId, revision, tokens, question);
+            ContextRequest targeted = new ContextRequest(base.analysisContext(), base.intent(),
+                    new UserGuidance(question, null, null, null, null, List.of("docs", second, first)),
+                    base.validatedInsights(), base.contextPlan(), base.budget(), base.revisionScope(), question);
+            var enricher = new SelectedFileContentEnricher(policy, new SelectedContentAllocationPolicy(),
+                    new SecureRepositoryContentReader(new CollectorLimits()), sources, workspaces);
+
+            var result = enricher.enrich(targeted, selected);
+            var content = result.selection().selected().stream()
+                    .filter(item -> !generic.equals(item.provenance().originatingFile()))
+                    .collect(java.util.stream.Collectors.toMap(
+                            item -> item.provenance().originatingFile(), RepositoryEvidence::content));
+            assertEquals(paragraph, content.get(first).text(), limit);
+            if ("FITS".equals(limit)) {
+                assertEquals(paragraph.replace("caller", "issuer"), content.get(second).text());
+                bothDeliveredTokens = result.selection().usedTokens();
+            } else {
+                assertNull(content.get(second).text(), limit);
+                assertEquals(limit, content.get(second).reason());
+            }
+            assertTrue(result.selection().usedTokens() <= tokens);
+            assertTrue(result.warnings().stream().anyMatch(value -> value.startsWith("PASSAGE_BUDGET_RELEASED_TOKENS=")));
+        }
+
+        var metadataOnly = selection(List.of(firstFile, secondFile));
+        ContextRequest base = questionRequest(projectId, sourceId, revision, metadataOnly.usedTokens(), question);
+        ContextRequest targeted = new ContextRequest(base.analysisContext(), base.intent(),
+                new UserGuidance(question, null, null, null, null, List.of(first, second)),
+                base.validatedInsights(), base.contextPlan(), base.budget(), base.revisionScope(), question);
+        var enricher = new SelectedFileContentEnricher(new RepositoryContentPolicy(),
+                new SelectedContentAllocationPolicy(), new SecureRepositoryContentReader(new CollectorLimits()),
+                sources, workspaces);
+        var exhausted = enricher.enrich(targeted, metadataOnly);
+        assertTrue(exhausted.warnings().contains("QUESTION_TARGET_0_UNSTORED_CONTENT=CONTENT_TOKEN_LIMIT"));
+        assertTrue(exhausted.warnings().contains("QUESTION_TARGET_1_UNSTORED_CONTENT=CONTENT_TOKEN_LIMIT"));
+        assertEquals(metadataOnly.usedTokens(), exhausted.selection().usedTokens());
+    }
+
     private ContextRequest request(UUID projectId, int maximumTokens) {
         AnalysisContext context = new AnalysisContext(
                 new AnalysisContext.ProjectSnapshot(projectId, "DevLog", "devlog",

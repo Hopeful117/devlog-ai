@@ -3,6 +3,8 @@ package com.hopeful117.devlogai.repositorycontext.collector;
 import com.hopeful117.devlogai.collection.collector.CollectionContext;
 import com.hopeful117.devlogai.collection.collector.RepositoryFile;
 import com.hopeful117.devlogai.collection.collector.RepositoryScan;
+import com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReader;
+import com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReader.ReadResult;
 import com.hopeful117.devlogai.collection.collector.SecureRepositoryScanner;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
@@ -23,7 +25,9 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -67,14 +71,14 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
     private final WorkspaceManager workspaceManager;
     private final EvidenceFactory evidenceFactory;
     /** Story 0243 (R5): reads requested file content to rank it; optional. */
-    private com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReader contentReader;
+    private SecureRepositoryContentReader contentReader;
 
     static final String REQUESTED_SCOPE_RELEVANCE = "requestedScopeRelevance";
     private static final int MAX_RANKED_REQUESTED_READS = 200;
     private static final long MAX_RANKED_READ_BYTES = 96_000;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    void setContentReader(com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReader contentReader) {
+    void setContentReader(SecureRepositoryContentReader contentReader) {
         this.contentReader = contentReader;
     }
 
@@ -102,12 +106,20 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
 
     @Override
     public List<RepositoryEvidence> collect(ContextRequest request) {
+        return collectWithDiagnostics(request).evidence();
+    }
+
+    @Override
+    public CollectionResult collectWithDiagnostics(ContextRequest request) {
         UUID projectId = request.analysisContext().project().id();
         try {
             RepositoryRevisionScope revisionScope = request.revisionScope();
             Source source;
             SynchronizedWorkspace workspace;
             if (revisionScope != null) {
+                if (!projectId.equals(revisionScope.projectId())) {
+                    return new CollectionResult(List.of(), List.of("REPOSITORY_SCOPE_UNAVAILABLE"));
+                }
                 source = sourceRepository.findByIdAndProject_IdAndActiveTrue(
                                 revisionScope.sourceId(), projectId)
                         .orElseThrow(() -> new SourceSelectionException(
@@ -116,6 +128,10 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
                                 "Explicit repository source is unavailable for project "
                                         + projectId + ": " + revisionScope.sourceId()));
                 workspace = workspaceManager.synchronize(source, revisionScope.resolvedRevision());
+                if (!source.getId().equals(workspace.sourceId())
+                        || !revisionScope.resolvedRevision().equals(workspace.resolvedRevision())) {
+                    return new CollectionResult(List.of(), List.of("REPOSITORY_REVISION_UNAVAILABLE"));
+                }
             } else {
                 List<Source> sources = sourceRepository
                         .findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId);
@@ -148,32 +164,56 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
                     Instant.now()
             );
 
-            RepositoryScan scan = scanner.scan(collectionContext, path -> false);
-
-            List<RepositoryEvidence> evidence = new ArrayList<>();
-            // Aggregate evidence (existing)
-            evidence.add(moduleSummaryEvidence(scan, source.getId().toString(), request));
-            evidence.addAll(sourceDirectoryEvidence(scan, source.getId().toString(), request));
-            evidence.addAll(testDirectoryEvidence(scan, source.getId().toString(), request));
-            evidence.addAll(configurationFileEvidence(scan, source.getId().toString(), request));
-            evidence.addAll(fileExtensionEvidence(scan, source.getId().toString(), request));
-
-            // File-level evidence (new)
-            evidence.addAll(produceModuleEvidence(scan, source.getId().toString(), request));
-            evidence.addAll(produceFileLevelEvidence(scan, source.getId().toString(),
-                    workspace.resolvedRevision(), request, workspace));
-
-            return evidence.stream()
-                    .map(item -> withReferenceSemantics(item, source.getId().toString(),
-                            workspace.resolvedRevision()))
-                    .toList();
+            return workspace.readPinned(
+                    () -> collectFromWorkspace(collectionContext, source.getId().toString(), request, workspace),
+                    () -> new CollectionResult(List.of(), List.of("REPOSITORY_REVISION_UNAVAILABLE")));
         } catch (SourceSelectionException e) {
             throw e;
         } catch (Exception e) {
             log.warn("Repository structure collection failed for project {}: {}",
                     projectId, e.getMessage());
-            return List.of();
+            return new CollectionResult(List.of(), List.of("REPOSITORY_STRUCTURE_UNAVAILABLE"));
         }
+    }
+
+    private CollectionResult collectFromWorkspace(
+            CollectionContext context, String sourceId, ContextRequest request,
+            SynchronizedWorkspace workspace
+    ) {
+        boolean discover = request.revisionScope() != null
+                && request.question() != null && !request.question().isBlank();
+        long deadline = discover && contentReader != null ? contentReader.discoveryDeadline() : 0;
+        RepositoryScan scan = scanner.scan(context, path -> false);
+        Set<String> warnings = new LinkedHashSet<>();
+        if (discover) scan.warnings().forEach(warning -> warnings.add("QUESTION_DISCOVERY_" + warning.code()));
+
+        List<RepositoryEvidence> evidence = new ArrayList<>();
+        evidence.add(moduleSummaryEvidence(scan, sourceId, request));
+        evidence.addAll(sourceDirectoryEvidence(scan, sourceId, request));
+        evidence.addAll(testDirectoryEvidence(scan, sourceId, request));
+        evidence.addAll(configurationFileEvidence(scan, sourceId, request));
+        evidence.addAll(fileExtensionEvidence(scan, sourceId, request));
+        evidence.addAll(produceModuleEvidence(scan, sourceId, request));
+
+        var candidates = collectFileCandidates(scan, sourceId, workspace.resolvedRevision(), request);
+        sortFileCandidates(candidates, extractQueryTerms(request));
+        Set<String> exactTargets = Set.of();
+        if (discover) {
+            exactTargets = Set.copyOf(priorities(request));
+            if (request.revisionScope().storyId() != null && exactTargets.isEmpty()) {
+                warnings.add("QUESTION_DISCOVERY_NO_AUTHORIZED_DIRECT_FILE_SCOPE");
+            } else {
+                discoverQuestionMatches(candidates, scan, request, workspace, deadline, warnings);
+            }
+        } else {
+            rankRequestedCandidates(candidates, scan, request, workspace);
+        }
+        List<RepositoryEvidence> allocated = allocateFileCandidates(candidates, exactTargets);
+        evidence.addAll(allocated);
+        if (discover) recordDiscoveryOutcome(candidates, allocated, priorities(request), scan, warnings);
+        return new CollectionResult(evidence.stream()
+                .map(item -> withReferenceSemantics(item, sourceId, workspace.resolvedRevision()))
+                .toList(), List.copyOf(warnings));
     }
 
     private RepositoryEvidence moduleSummaryEvidence(
@@ -455,19 +495,134 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
 
     // --- File-level evidence production ---
 
-    private List<RepositoryEvidence> produceFileLevelEvidence(
-            RepositoryScan scan,
-            String sourceId,
-            String resolvedRevision,
-            com.hopeful117.devlogai.repositorycontext.ContextRequest request,
-            SynchronizedWorkspace workspace
+    private void discoverQuestionMatches(
+            Map<FileEvidenceKind, List<RepositoryEvidence>> candidates,
+            RepositoryScan scan, ContextRequest request, SynchronizedWorkspace workspace,
+            long deadline, Set<String> warnings
     ) {
-        Set<String> queryTerms = extractQueryTerms(request);
-        Map<FileEvidenceKind, List<RepositoryEvidence>> candidates =
-                collectFileCandidates(scan, sourceId, resolvedRevision, request);
-        sortFileCandidates(candidates, queryTerms);
-        rankRequestedCandidates(candidates, scan, request, workspace);
-        return allocateFileCandidates(candidates);
+        Set<String> terms = RequestedScopeRelevance.stems(request.question(), true);
+        if (terms.isEmpty()) {
+            warnings.add("QUESTION_DISCOVERY_NO_SEARCH_TERMS");
+            return;
+        }
+        List<String> priorities = priorities(request);
+        boolean scoped = !priorities.isEmpty();
+        Map<String, Long> sizes = new HashMap<>();
+        scan.files().forEach(file -> sizes.put(file.relativePath(), file.size()));
+        List<RepositoryEvidence> search = candidates.values().stream().flatMap(List::stream)
+                .filter(item -> discoverable(path(item), request, scoped))
+                .sorted(Comparator.comparing((RepositoryEvidence item) -> !priorities.contains(path(item)))
+                        .thenComparing(Comparator.comparingInt((RepositoryEvidence item) ->
+                                RequestedScopeRelevance.score(path(item), terms, null)).reversed())
+                        .thenComparing(RepositoryStructureCollector::path))
+                .toList();
+        Map<String, Integer> matches = new HashMap<>();
+        Set<String> objectiveTerms = RequestedScopeRelevance.queryStems(
+                request.intent() == null ? null : request.intent().objective());
+        Map<String, Integer> requestedScores = new HashMap<>();
+        for (RepositoryEvidence item : candidates.get(FileEvidenceKind.REQUESTED)) {
+            requestedScores.put(path(item), RequestedScopeRelevance.score(path(item), objectiveTerms, null));
+        }
+        int reads = 0;
+        int unmatched = 0;
+        int notSearched = 0;
+        long remainingBytes = contentReader == null ? 0 : contentReader.maximumDiscoveryBytes();
+        long initialBytes = remainingBytes;
+        for (RepositoryEvidence item : search) {
+            String path = path(item);
+            long size = sizes.getOrDefault(path, Long.MAX_VALUE);
+            String omission = readOmission(size, remainingBytes, reads, deadline);
+            if (omission != null) {
+                warnings.add("QUESTION_DISCOVERY_" + omission);
+                notSearched++;
+                continue;
+            }
+            reads++;
+            remainingBytes -= size;
+            var result = contentReader.readForDiscovery(workspace, path, size, deadline);
+            if (result.status() != ReadResult.Status.COMPLETE) {
+                warnings.add("QUESTION_DISCOVERY_" + result.reason());
+                notSearched++;
+                continue;
+            }
+            int score = RequestedScopeRelevance.score(path, terms, result.text());
+            if (requestedScores.containsKey(path)) {
+                requestedScores.put(path, RequestedScopeRelevance.score(path, objectiveTerms, result.text()));
+            }
+            if (score > 0) matches.put(path, score);
+            else unmatched++;
+        }
+        Comparator<RepositoryEvidence> byMatch = Comparator.comparingInt(
+                (RepositoryEvidence item) -> matches.getOrDefault(path(item), 0)).reversed();
+        for (List<RepositoryEvidence> items : candidates.values()) {
+            items.replaceAll(item -> {
+                String path = path(item);
+                boolean matched = matches.containsKey(path);
+                boolean requested = !objectiveTerms.isEmpty() && requestedScores.containsKey(path);
+                if (!matched && !requested) return item;
+                Map<String, String> metadata = new LinkedHashMap<>(item.extractionMetadata());
+                if (matched) metadata.put("questionDiscovery", "LEXICAL_MATCH");
+                if (requested) metadata.put(REQUESTED_SCOPE_RELEVANCE, requestedScores.get(path).toString());
+                return item.withExtractionMetadata(metadata);
+            });
+            items.sort(byMatch);
+        }
+        warnings.add("QUESTION_DISCOVERY_READS=" + reads);
+        warnings.add("QUESTION_DISCOVERY_READ_CAP=" + MAX_RANKED_REQUESTED_READS);
+        warnings.add("QUESTION_DISCOVERY_FILE_BYTE_CAP=" + MAX_RANKED_READ_BYTES);
+        warnings.add("QUESTION_DISCOVERY_TOTAL_BYTE_CAP=" + initialBytes);
+        warnings.add("QUESTION_DISCOVERY_CANDIDATE_CAP=" + MAX_FILE_EVIDENCE_ITEMS);
+        warnings.add("QUESTION_DISCOVERY_READ_BYTES=" + (initialBytes - remainingBytes));
+        warnings.add("QUESTION_DISCOVERY_NOT_SEARCHED=" + notSearched);
+        warnings.add("QUESTION_DISCOVERY_NO_MATCH=" + unmatched);
+        warnings.add("QUESTION_DISCOVERY_MATCHED=" + matches.size());
+    }
+
+    private String readOmission(long size, long remainingBytes, int reads, long deadline) {
+        if (contentReader == null) return "READER_UNAVAILABLE";
+        if (System.nanoTime() >= deadline) return "TIME_LIMIT";
+        if (reads >= MAX_RANKED_REQUESTED_READS) return "READ_COUNT_LIMIT";
+        if (size > MAX_RANKED_READ_BYTES) return "FILE_BYTE_LIMIT";
+        if (size > remainingBytes) return "TOTAL_BYTE_LIMIT";
+        return null;
+    }
+
+    private boolean discoverable(String path, ContextRequest request, boolean scoped) {
+        boolean requested = matchesRequestedFile(path, request);
+        if (scoped && !requested) return false;
+        if (isSourceFile(path) || isTestFile(path)) return true;
+        return requested && path.toLowerCase(java.util.Locale.ROOT).endsWith(".md")
+                && !path.matches("docs/decisions/ADR-[0-9]{3,}\\.md");
+    }
+
+    private void recordDiscoveryOutcome(
+            Map<FileEvidenceKind, List<RepositoryEvidence>> candidates,
+            List<RepositoryEvidence> allocated, List<String> priorities, RepositoryScan scan,
+            Set<String> warnings
+    ) {
+        Set<String> nominated = new java.util.HashSet<>();
+        allocated.forEach(item -> nominated.add(path(item)));
+        List<RepositoryEvidence> requested = candidates.get(FileEvidenceKind.REQUESTED);
+        long omittedMatches = candidates.values().stream().flatMap(List::stream)
+                .filter(item -> item.extractionMetadata().containsKey("questionDiscovery"))
+                .filter(item -> !nominated.contains(path(item))).count();
+        if (omittedMatches > 0) warnings.add("QUESTION_DISCOVERY_CANDIDATE_LIMIT=" + omittedMatches);
+        boolean incompleteScan = scan.warnings().stream().anyMatch(warning ->
+                warning.code().startsWith("MAX_") || "COLLECTOR_TIMEOUT".equals(warning.code())
+                        || "DIRECTORY_READ_FAILED".equals(warning.code()));
+        for (int index = 0; index < Math.min(32, priorities.size()); index++) {
+            String target = priorities.get(index);
+            if (nominated.contains(target)) continue;
+            if (requested.stream().anyMatch(item -> target.equals(path(item)))) {
+                warnings.add("QUESTION_TARGET_" + index + "=CANDIDATE_LIMIT");
+            } else if (scan.files().stream().noneMatch(file -> file.relativePath().startsWith(target + "/"))) {
+                warnings.add("QUESTION_TARGET_" + index + (incompleteScan ? "=NOT_INSPECTED" : "=UNAVAILABLE"));
+            }
+        }
+    }
+
+    private static String path(RepositoryEvidence evidence) {
+        return evidence.provenance().originatingFile();
     }
 
     /**
@@ -544,12 +699,15 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
     }
 
     private boolean matchesRequestedFile(String path, ContextRequest request) {
-        if (request.guidance() == null || request.guidance().priorities().isEmpty()) return false;
         String normalizedPath = path.replace('\\', '/');
-        return request.guidance().priorities().stream()
-                .map(value -> value.replace('\\', '/'))
+        return priorities(request).stream()
                 .anyMatch(requested -> normalizedPath.equals(requested)
                         || normalizedPath.startsWith(requested + "/"));
+    }
+
+    private List<String> priorities(ContextRequest request) {
+        return request.guidance() == null ? List.of() : request.guidance().priorities().stream()
+                .map(value -> value.replace('\\', '/')).toList();
     }
 
     private void sortFileCandidates(
@@ -565,16 +723,20 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
     }
 
     private List<RepositoryEvidence> allocateFileCandidates(
-            Map<FileEvidenceKind, List<RepositoryEvidence>> candidates
+            Map<FileEvidenceKind, List<RepositoryEvidence>> candidates, Set<String> exactTargets
     ) {
-        List<RepositoryEvidence> allocated = new ArrayList<>();
+        List<RepositoryEvidence> exact = candidates.get(FileEvidenceKind.REQUESTED).stream()
+                .filter(item -> exactTargets.contains(path(item))).toList();
+        List<RepositoryEvidence> allocated = new ArrayList<>(exact.stream().limit(MAX_FILE_EVIDENCE_ITEMS).toList());
         for (int index = 0; allocated.size() < MAX_FILE_EVIDENCE_ITEMS; index++) {
             boolean added = false;
             for (FileEvidenceKind kind : FileEvidenceKind.values()) {
                 List<RepositoryEvidence> values = candidates.get(kind);
                 if (index < values.size()) {
-                    allocated.add(values.get(index));
                     added = true;
+                    RepositoryEvidence item = values.get(index);
+                    if (exactTargets.contains(path(item))) continue;
+                    allocated.add(item);
                     if (allocated.size() == MAX_FILE_EVIDENCE_ITEMS) break;
                 }
             }
