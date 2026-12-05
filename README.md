@@ -231,6 +231,15 @@ Main settings:
 | `POSTGRES_USER`              | `devlog`       | Database user                       |
 | `POSTGRES_PASSWORD`          | `devlog`       | Local database password             |
 
+`LLM_MAX_OUTPUT_TOKENS` is the shared per-generation operational ceiling for
+Core authorization and AI Engine provider requests. Story Context fails closed
+when this ceiling is absent, invalid, or below the active completion policy's
+minimum (2,048 tokens for REDUCED; higher for other complexity classes). The
+existing default remains 2,000 and therefore is intentionally insufficient for
+REDUCED Story Context; configure a compatible value through the same variable
+when that operation is required. This is a per-generation ceiling, not a
+cumulative task budget.
+
 ### Authentication and credentials
 
 Local application authentication is provided by Keycloak. The Compose realm is imported from

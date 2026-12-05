@@ -211,10 +211,36 @@ jobs:
         working-directory: ai-engine
         run: docker build --tag devlog-ai-ai-engine:ci .
 
+  ai-engine-tests:
+    name: AI Engine Provider-Free Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv and Python 3.12
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: 0.13.12
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: |
+            ai-engine/pyproject.toml
+            ai-engine/uv.lock
+
+      - name: Install locked AI Engine development dependencies
+        working-directory: ai-engine
+        run: uv sync --locked --extra dev
+
+      - name: Run AI Engine tests
+        working-directory: ai-engine
+        run: uv run --locked --extra dev -m pytest -q
+
   quality-gate:
     name: All Quality Checks Passed
     runs-on: ubuntu-latest
-    needs: [ quality, frontend, frontend-e2e, ai-engine-runtime ]
+    needs: [ quality, frontend, frontend-e2e, ai-engine-runtime, ai-engine-tests ]
     if: always()
 
     steps:

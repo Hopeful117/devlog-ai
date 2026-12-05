@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.ai.engine.client.AIEngineClient;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskSubmissionResponse;
 import com.hopeful117.devlogai.ai.engine.dto.PromptRequest;
 import com.hopeful117.devlogai.ai.engine.exception.AIEngineCommunicationException;
+import com.hopeful117.devlogai.aicatalog.service.AiProviderCatalogService;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskType;
@@ -57,7 +58,8 @@ class StoryContextSubmissionServiceTest {
         StoryContextSubmissionService service = new StoryContextSubmissionService(
                 intentCatalog, aiTaskService, aiEngineClient, aiTaskRepository, analysisRepository,
                 objectMapper, new StoryContextDigestService(objectMapper), null, aiEngineBindingClient,
-                 authorizationService, StoryContextTestPolicy.resolver());
+                 authorizationService, new AiProviderCatalogService(),
+                 StoryContextTestPolicy.resolver(), new StoryContextOutputTokenCeiling("32768"));
         UUID projectId = UUID.randomUUID();
         UUID taskId = UUID.randomUUID();
         UUID bindingId = UUID.randomUUID();
@@ -121,7 +123,8 @@ class StoryContextSubmissionServiceTest {
         StoryContextSubmissionService service = new StoryContextSubmissionService(
                 intentCatalog, aiTaskService, aiEngineClient, aiTaskRepository, analysisRepository,
                 objectMapper, new StoryContextDigestService(objectMapper), null, aiEngineBindingClient,
-                 authorizationService, StoryContextTestPolicy.resolver());
+                 authorizationService, new AiProviderCatalogService(),
+                 StoryContextTestPolicy.resolver(), new StoryContextOutputTokenCeiling("32768"));
         Project project = mock(Project.class);
         lenient().when(project.getId()).thenReturn(UUID.randomUUID());
         Map<String, Object> projection = Map.of(
@@ -274,7 +277,8 @@ class StoryContextSubmissionServiceTest {
                         Map.of("maxOutputTokens", 4096)));
         return new SubmissionFixture(new StoryContextSubmissionService(intentCatalog, aiTaskService, aiEngineClient,
                 aiTaskRepository, analysisRepository, objectMapper, new StoryContextDigestService(objectMapper), null,
-                aiEngineBindingClient, authorizationService, StoryContextTestPolicy.resolver()), prepared, task);
+                 aiEngineBindingClient, authorizationService, new AiProviderCatalogService(),
+                 StoryContextTestPolicy.resolver(), new StoryContextOutputTokenCeiling("32768")), prepared, task);
     }
 
     private Map<String, Object> validInvestigationBudget() {
@@ -334,6 +338,7 @@ class StoryContextSubmissionServiceTest {
         return new StoryContextSubmissionService(
                 intentCatalog, aiTaskService, aiEngineClient, aiTaskRepository, analysisRepository,
                 objectMapper, new StoryContextDigestService(objectMapper), null, aiEngineBindingClient,
-                authorizationService, StoryContextTestPolicy.resolver());
+                 authorizationService, new AiProviderCatalogService(),
+                 StoryContextTestPolicy.resolver(), new StoryContextOutputTokenCeiling("32768"));
     }
 }

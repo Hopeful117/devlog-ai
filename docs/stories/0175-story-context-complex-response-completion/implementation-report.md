@@ -101,3 +101,45 @@ code, threshold and provider fallback rule.
 ## Readiness
 
 READY_FOR_CODE_REVIEW
+
+## Follow-up Addendum — Operational Output Ceiling Governance (2026-12-05)
+
+This later, separately authorized hotfix addresses the distinct case where Core
+authorized the REDUCED policy target of 8,192 tokens while the AI Engine's
+`LLM_MAX_OUTPUT_TOKENS` operational setting was 2,500. Previously, the Story
+Context provider path trusted Core's value and did not apply that local
+ceiling.
+
+Core now computes the per-generation authorization as the minimum of the
+completion-policy target/maximum, the shared operational ceiling, and any
+operation-specific `maxOutputTokens`. `LLM_MAX_OUTPUT_TOKENS` is the single
+operational setting passed to both Core and AI Engine by Docker Compose. Missing,
+invalid, or policy-minimum-incompatible values fail closed before dispatch.
+The AI Engine independently applies the minimum of Core authorization, its
+local configured ceiling, and any existing per-turn investigation allowance;
+it never increases Core's authorization. Corrective generations pass through
+the same clamp.
+
+Provider-free tests reproduced the prior 8,192-token provider payload and now
+assert the mock receives the strictest limit, including corrective attempts.
+The limit is per generation; this hotfix does not add a cumulative operation
+budget. Existing investigation accounting is unchanged.
+
+### Configuration compatibility and residual limits
+
+- The live local AI Engine container was observed with
+  `LLM_MAX_OUTPUT_TOKENS=2500`; the live backend container had no such variable.
+  The checked-out `.env` and deployment `.env` did not contain the setting.
+  Docker Compose now propagates the same variable to both services, with its
+  existing default of 2,000. No deployment or restart was performed.
+- At 2,000, Core's REDUCED completion minimum of 2,048 is not met, so Core
+  rejects Story Context requests rather than exceeding the operational limit.
+  Standard/complex requests require their corresponding policy minimums.
+  A deployment must provide a compatible value through the existing
+  `LLM_MAX_OUTPUT_TOKENS` setting; this hotfix does not change it.
+- The provider mock verifies the effective output parameter and the AI Engine
+  trace event; Core preflight tests verify the canonical authorization and
+  accounting source. No external provider call was made for these validations.
+- Input-token estimates remain approximate. Delivery/generation efficacy has
+  not been demonstrated in a live provider run, and no complete economic
+  validation was performed.

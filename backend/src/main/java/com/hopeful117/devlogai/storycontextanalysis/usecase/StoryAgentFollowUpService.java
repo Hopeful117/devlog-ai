@@ -60,7 +60,8 @@ public class StoryAgentFollowUpService {
              AiTaskService aiTaskService, AIEngineClient aiEngineClient, IntentCatalog intentCatalog,
              ObjectMapper objectMapper, StoryContextDigestService digestService, Clock clock,
              AiProviderCatalogService providerCatalog,
-             StoryContextCompletionPolicyResolver completionPolicyResolver) {
+             StoryContextCompletionPolicyResolver completionPolicyResolver,
+             StoryContextOutputTokenCeiling operationalCeiling) {
         this.aiTaskRepository = aiTaskRepository;
         this.authorizationService = authorizationService;
         this.aiTaskService = aiTaskService;
@@ -69,16 +70,8 @@ public class StoryAgentFollowUpService {
         this.objectMapper = objectMapper;
         this.digestService = digestService;
         this.clock = clock;
-        this.budgetPreflight = new StoryContextBudgetPreflight(providerCatalog, objectMapper, completionPolicyResolver);
-    }
-
-    public StoryAgentFollowUpService(
-            AiTaskRepository aiTaskRepository, CoreProjectAuthorizationService authorizationService,
-            AiTaskService aiTaskService, AIEngineClient aiEngineClient, IntentCatalog intentCatalog,
-            ObjectMapper objectMapper, StoryContextDigestService digestService, Clock clock,
-            StoryContextCompletionPolicyResolver completionPolicyResolver) {
-        this(aiTaskRepository, authorizationService, aiTaskService, aiEngineClient, intentCatalog,
-                objectMapper, digestService, clock, new AiProviderCatalogService(), completionPolicyResolver);
+         this.budgetPreflight = new StoryContextBudgetPreflight(
+                 providerCatalog, objectMapper, completionPolicyResolver, operationalCeiling);
     }
 
     @Transactional

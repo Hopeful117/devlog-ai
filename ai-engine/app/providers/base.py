@@ -51,7 +51,20 @@ def effective_output_tokens(request: "Prompt", fallback: int) -> int:
                 },
             )
             raise OutputAllowanceError("Story Context output allowance was not authorized by Core")
-        effective = value
+        if isinstance(fallback, bool) or not isinstance(fallback, int) or not 256 <= fallback <= 32_768:
+            logger.warning(
+                "Story Context local output ceiling is invalid",
+                extra={
+                    "event": "story_context_output_allowance_rejected",
+                    "taskId": task_id,
+                    "intent": request.intent_id,
+                    "authorizedOutputTokens": value,
+                    "configuredOutputTokens": fallback,
+                    "outputParameterSource": "ENGINE_CONFIGURATION",
+                },
+            )
+            raise OutputAllowanceError("Story Context local output ceiling is invalid")
+        effective = min(value, fallback)
         investigation_limit = request.generation_parameters.get(
             "investigationRemainingOutputTokens"
         )
@@ -74,9 +87,14 @@ def effective_output_tokens(request: "Prompt", fallback: int) -> int:
                 "taskId": task_id,
                 "intent": request.intent_id,
                 "authorizedOutputTokens": value,
+                "configuredOutputTokens": fallback,
                 "investigationRemainingOutputTokens": investigation_limit,
                 "effectiveOutputTokens": effective,
-                "outputParameterSource": "CORE_AUTHORIZED",
+                "outputParameterSource": (
+                    "CORE_AUTHORIZED"
+                    if effective == value
+                    else "CORE_AUTHORIZED_CAPPED_BY_ENGINE_CONFIGURATION"
+                ),
             },
         )
         return effective
