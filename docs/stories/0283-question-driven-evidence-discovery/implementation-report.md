@@ -186,6 +186,11 @@ model used the evidence or that all repositories/questions will behave alike.
   character-length approximation, not provider usage. No live quality,
   latency, economics, model use, or causal improvement is established.
 
-No external provider call, embedding, ingestion, reindexing, live
-campaign, configuration change, deployment or Git integration. Story
-0283 remains open for human review.
+At the provider-free validation checkpoint, no external provider call,
+embedding, ingestion, reindexing, live campaign, configuration change,
+deployment or Git integration had occurred. For the current delivery state,
+the implementation is committed and pushed on
+`story/0283-question-driven-evidence-discovery`; PR
+[#291](https://github.com/Hopeful117/devlog-ai/pull/291) is open toward
+`main`. No merge or deployment has occurred. Story 0283 remains
+`IN_PROGRESS` pending PR checks and human authorization to close it.
