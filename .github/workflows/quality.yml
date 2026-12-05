@@ -227,6 +227,7 @@ jobs:
           repository: Hopeful117/trading-os
           ref: a6d3d118f87aed995ce326d1bb50e1ce9a084a31
           path: trading-os
+          fetch-depth: 0
 
       - name: Install uv and Python 3.12
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -248,7 +249,7 @@ jobs:
       - name: Pre-resolve Core bridge test dependencies
         run: |
           chmod +x backend/mvnw
-          ./backend/mvnw -pl backend -am -DskipTests test -B
+          ./backend/mvnw -pl backend -am -Dtest=CoreV2EvaluationBridgeTest -Dsurefire.failIfNoSpecifiedTests=false test -B
 
       - name: Install locked AI Engine development dependencies
         working-directory: ai-engine
