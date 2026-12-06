@@ -19,6 +19,25 @@ def main() -> None:
 
     env = os.environ.copy()
     env["LOG_LEVEL"] = "DEBUG"
+    # This build-time smoke test verifies provider-independent startup, not
+    # whatever provider credentials happen to exist in the build environment.
+    for name in (
+        "LLM_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENROUTER_API_KEY",
+        "EMBEDDING_API_KEY",
+        "CHATGPT_CLIENT_ID",
+        "CHATGPT_EXT_AGENT_HOST_ID",
+        "DEVLOG_CREDENTIAL_ENCRYPTION_KEY",
+        "DEVLOG_SERVICE_AUTH_SECRET",
+        "SCA_CALLBACK_SECRET",
+    ):
+        env.pop(name, None)
+    env["LLM_PROVIDER"] = ""
+    env["EMBEDDING_PROVIDER"] = ""
+    env["CHATGPT_OAUTH_ENABLED"] = "false"
     process = subprocess.Popen(
         [
             sys.executable,
@@ -51,7 +70,13 @@ def main() -> None:
                     body = json.loads(response.read())
                     if (
                         response.status != 200
-                        or body != {"status": "healthy"}
+                        or body
+                        != {
+                            "status": "healthy",
+                            "generationCapability": "NOT_CONFIGURED",
+                            "embeddingCapability": "NOT_CONFIGURED",
+                            "chatgptEnrollment": "NOT_CONFIGURED",
+                        }
                         or response.headers.get("X-Correlation-ID") != "runtime-smoke"
                     ):
                         raise RuntimeError("AI Engine health response was invalid")

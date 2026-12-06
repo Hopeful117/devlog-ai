@@ -55,6 +55,19 @@ def test_settings_default_llm_timeout(monkeypatch) -> None:
     assert settings.llm_timeout_seconds == 90.0
 
 
+def test_missing_or_blank_llm_provider_is_unconfigured_not_mock(monkeypatch) -> None:
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    assert Settings.from_environment().llm_provider is None
+
+    monkeypatch.setenv("LLM_PROVIDER", "  ")
+    assert Settings.from_environment().llm_provider is None
+
+
+def test_explicit_mock_provider_is_preserved(monkeypatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    assert Settings.from_environment().llm_provider == "mock"
+
+
 def test_chatgpt_defaults_match_open_source_flow(monkeypatch) -> None:
     for name in (
         "CHATGPT_AUTHORIZATION_ENDPOINT",

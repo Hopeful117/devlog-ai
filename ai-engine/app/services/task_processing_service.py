@@ -36,7 +36,7 @@ class AiTaskProcessingService:
         submission: AiTaskSubmissionRequest,
         external_job_id: UUID,
     ) -> None:
-        if submission.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS:
+        if submission.credential_binding_id is not None:
             self.authorize_submission(submission)
         if submission.task_type == AiTaskType.INSIGHT_GENERATION:
             await self._insight_generation_service.process(
@@ -86,9 +86,9 @@ class AiTaskProcessingService:
         self._binding_registry.resolve(
             submission.credential_binding_id, submission.ai_task_id, provider
         )
-        configured_provider = getattr(self._story_context_analysis_service, "provider", None)
+        configured_provider = getattr(self._insight_generation_service, "_provider", None)
         if configured_provider is not None:
             if engine_provider(configured_provider.provider_name) != provider:
-                raise ValueError("Core-authorized provider does not match the configured provider")
+                raise ValueError("Core-authorized provider does not match the task provider")
             if configured_provider.model_identifier != submission.model_identifier:
-                raise ValueError("Core-authorized model does not match the configured provider")
+                raise ValueError("Core-authorized model does not match the task model")

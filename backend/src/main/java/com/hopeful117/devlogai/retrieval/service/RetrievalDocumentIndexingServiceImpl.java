@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.retrieval.service;
 
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
+import com.hopeful117.devlogai.retrieval.client.EmbeddingCapabilityUnavailableException;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
@@ -60,11 +61,16 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
             return persisted ? IndexingResult.SKIPPED : IndexingResult.STALE;
         }
 
-        Optional<EmbeddingResponse> embeddingResponse = embeddingClient.embed(
-                List.of(document.content()),
-                requestedModel,
-                EmbeddingRole.DOCUMENT
-        );
+        Optional<EmbeddingResponse> embeddingResponse;
+        try {
+            embeddingResponse = embeddingClient.embed(
+                    List.of(document.content()),
+                    requestedModel,
+                    EmbeddingRole.DOCUMENT
+            );
+        } catch (EmbeddingCapabilityUnavailableException unavailable) {
+            return IndexingResult.DEFERRED;
+        }
 
         if (embeddingResponse.isEmpty()) {
             log.warn("Embedding failed for sourceType={} sourceId={}", document.sourceType(), document.sourceId());

@@ -85,6 +85,10 @@ public class RetrievalDocumentBackfillJob {
                         case EMBEDDING_FAILED -> failed++;
                         case STALE -> failed++;
                         case DISABLED -> skipped++;
+                        case DEFERRED -> {
+                            log.info("Retrieval backfill deferred; embedding capability is not configured");
+                            return new BackfillStats(indexed, skipped, failed);
+                        }
                     }
                 } catch (Exception e) {
                     log.warn("Failed to index document sourceType={} projectId={}", doc.sourceType(), projectId, e);

@@ -71,6 +71,10 @@ public class RestEmbeddingClient implements EmbeddingClient {
             return Optional.of(response);
         } catch (RestClientResponseException exception) {
             EmbeddingProviderFailure failure = parseProviderFailure(exception);
+            if ("EMBEDDING_PROVIDER_NOT_CONFIGURED".equals(failure.providerCode())) {
+                quotaScopeService.releaseUnattemptedAdmission(admission.leaseId());
+                throw new EmbeddingCapabilityUnavailableException();
+            }
             quotaScopeService.recordProviderFailure(admission.leaseId(), failure);
             if ("QUOTA_RATE_LIMIT".equalsIgnoreCase(failure.category())) {
                 throw new EmbeddingQuotaSuspendedException(admission.provider(), admission.scopeId());

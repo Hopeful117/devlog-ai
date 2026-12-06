@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.retrieval.job;
 
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
+import com.hopeful117.devlogai.retrieval.client.EmbeddingCapabilityUnavailableException;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
@@ -140,6 +141,26 @@ class RetrievalIndexingQueueProcessorTest {
         assertThat(saved.getAttempts()).isZero();
         assertThat(saved.getClaimedAt()).isNull();
         assertThat(saved.getLastError()).isEqualTo("EMBEDDING_QUOTA_SUSPENDED");
+        assertThat(documentRepository.findByProjectIdAndSourceTypeAndSourceId(
+                projectId, "INSIGHT", insightId)).isEmpty();
+    }
+
+    @Test
+    void missingEmbeddingCapabilityKeepsQueuePendingWithoutConsumingAttempts() {
+        UUID projectId = insertProject();
+        UUID insightId = insertInsight(projectId);
+        RetrievalIndexingQueueEntry entry = insertPendingEntry(projectId, "INSIGHT", insightId);
+
+        when(embeddingClient.embed(anyList(), anyString(), any()))
+                .thenThrow(new EmbeddingCapabilityUnavailableException());
+
+        delegate.processEntry(entry);
+
+        RetrievalIndexingQueueEntry saved = queueRepository.findById(entry.getId()).orElseThrow();
+        assertThat(saved.getStatus()).isEqualTo("PENDING");
+        assertThat(saved.getAttempts()).isZero();
+        assertThat(saved.getClaimedAt()).isNull();
+        assertThat(saved.getLastError()).isEqualTo("EMBEDDING_PROVIDER_NOT_CONFIGURED");
         assertThat(documentRepository.findByProjectIdAndSourceTypeAndSourceId(
                 projectId, "INSIGHT", insightId)).isEmpty();
     }
