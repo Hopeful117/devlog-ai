@@ -1,9 +1,11 @@
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime
 import logging
 from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel
+from app.core.story_context_timing import require_time
 
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
 
@@ -16,6 +18,7 @@ class OutputAllowanceError(ValueError):
 
 
 def reserve_provider_attempt(request: "Prompt", *, retry: bool = False) -> float | None:
+    require_time(request.logical_deadline)
     budget = request.evaluation_budget
     if budget is None:
         return None
@@ -25,6 +28,7 @@ def reserve_provider_attempt(request: "Prompt", *, retry: bool = False) -> float
 
 
 def record_provider_network_attempt(request: "Prompt") -> None:
+    require_time(request.logical_deadline)
     if request.evaluation_budget is not None:
         request.evaluation_budget.reserve_network_attempt()
 
@@ -32,6 +36,14 @@ def record_provider_network_attempt(request: "Prompt") -> None:
 def mark_provider_output_unknown(request: "Prompt") -> None:
     if request.evaluation_budget is not None:
         request.evaluation_budget.mark_output_unknown()
+
+
+async def credential_io(request: "Prompt", operation, *args):
+    """Keep local credential-store waits outside the v3 event loop."""
+    if request.logical_deadline is None:
+        return operation(*args)
+    require_time(request.logical_deadline)
+    return await asyncio.to_thread(operation, *args)
 
 
 def effective_output_tokens(request: "Prompt", fallback: int) -> int:
@@ -173,6 +185,7 @@ class Prompt:
     generation_parameters: dict[str, Any] = field(default_factory=dict)
     model_identifier: str | None = None
     evaluation_budget: Any | None = None
+    logical_deadline: float | None = None
 
 
 class LlmProvider(Protocol):

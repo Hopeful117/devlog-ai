@@ -8,6 +8,7 @@ import json
 import os
 import re
 import logging
+from time import monotonic
 from typing import Any, Awaitable, Callable
 from uuid import UUID, uuid4
 
@@ -17,6 +18,7 @@ from pydantic import ValidationError
 from app.providers.base import LlmProvider, Prompt, ProviderGenerationResult
 from app.schemas.interaction_trace import AiInteractionTrace
 from app.services.q1_evaluation_budget import Q1EvaluationBudget
+from app.core.story_context_timing import LogicalDeadlineExceeded, logical_operation, require_time
 
 
 _SECRET_PATTERNS = (
@@ -113,6 +115,7 @@ class InteractionTraceCollector:
 
     def __post_init__(self) -> None:
         self.traces: list[AiInteractionTrace] = []
+        self.serialized_prompt_utf8_bytes: list[int] = []
         self._retry_reason: str | None = None
         self._accounted_provider_generations = 0
         self.evaluation_budget = Q1EvaluationBudget.from_submission_metadata(
@@ -165,6 +168,7 @@ class InteractionTraceCollector:
         validator: Callable[[BaseModel], None],
     ) -> BaseModel:
         started_at = datetime.now(timezone.utc)
+        started_monotonic = monotonic()
         attempt = len(self.traces) + 1
         interaction_type = "INITIAL_GENERATION" if attempt == 1 else "CORRECTIVE_RETRY"
         generation: ProviderGenerationResult | None = None
@@ -180,6 +184,9 @@ class InteractionTraceCollector:
         if budget is not None:
             budget.reserve_model_turn()
             budget.remaining_seconds()
+        self.serialized_prompt_utf8_bytes.append(
+            len((prompt.system_message + "\n\n" + prompt.user_message).encode("utf-8"))
+        )
         try:
             logger.info(
                 "AI provider generation started",
@@ -194,13 +201,14 @@ class InteractionTraceCollector:
                     "phase": "PROVIDER",
                 },
             )
-            if budget is None:
-                generation = await self._generate(prompt, response_model)
-            else:
-                budget_prompt = dataclass_replace(prompt, evaluation_budget=budget)
-                async with asyncio.timeout(budget.remaining_seconds()):
-                    generation = await self._generate(budget_prompt, response_model)
-                budget.record_output_tokens(generation.output_tokens)
+            async with logical_operation(prompt.logical_deadline):
+                if budget is None:
+                    generation = await self._generate(prompt, response_model)
+                else:
+                    budget_prompt = dataclass_replace(prompt, evaluation_budget=budget)
+                    async with asyncio.timeout(budget.remaining_seconds()):
+                        generation = await self._generate(budget_prompt, response_model)
+                    budget.record_output_tokens(generation.output_tokens)
             try:
                 parsed = response_model.model_validate(generation.output)
             except Exception:
@@ -208,6 +216,7 @@ class InteractionTraceCollector:
                 status = "PARSING_FAILED"
                 failure_category = "FORMAT_ERROR"
                 failure_code = "FORMAT_ERROR"
+                require_time(prompt.logical_deadline)
                 raise
             try:
                 validator(parsed)
@@ -216,7 +225,9 @@ class InteractionTraceCollector:
                 status = "VALIDATION_FAILED"
                 failure_category = _failure_category(validation_error)
                 failure_code = _failure_code(validation_error)
+                require_time(prompt.logical_deadline)
                 raise
+            require_time(prompt.logical_deadline)
             logger.info(
                 "AI provider generation completed",
                 extra={
@@ -231,6 +242,14 @@ class InteractionTraceCollector:
                 },
             )
             return parsed
+        except asyncio.CancelledError:
+            if prompt.logical_deadline is not None:
+                status = "PROVIDER_FAILED"
+                failure_category = "PROVIDER_ERROR"
+                failure_code = "CANCELLED"
+                if budget is not None and generation is None:
+                    budget.mark_output_unknown()
+            raise
         except Exception as error:
             measured_usage = getattr(error, "usage", None)
             if generation is None and isinstance(measured_usage, dict):
@@ -252,7 +271,8 @@ class InteractionTraceCollector:
                 # accounting is required.
                 budget.mark_output_unknown()
             failure_message = _failure_message(error)
-            failure_code = failure_code or _failure_code(error)
+            failure_code = (_failure_code(error) if isinstance(error, LogicalDeadlineExceeded)
+                            else failure_code or _failure_code(error))
             provider_status = getattr(error, "provider_status", None)
             incomplete_reason = getattr(error, "incomplete_reason", None)
             if failure_category is None:
@@ -301,6 +321,8 @@ class InteractionTraceCollector:
                     execution_phase,
                     provider_status,
                     incomplete_reason,
+                    (max(0, int((monotonic() - started_monotonic) * 1000))
+                     if prompt.logical_deadline is not None else None),
                 )
             )
             self._retry_reason = None
@@ -342,6 +364,7 @@ class InteractionTraceCollector:
         execution_phase: str,
         provider_status: str | None,
         incomplete_reason: str | None,
+        monotonic_duration_ms: int | None = None,
     ) -> AiInteractionTrace:
         knowledge = self.submission.selected_knowledge
         diagnostic = self.diagnostic
@@ -357,7 +380,8 @@ class InteractionTraceCollector:
             prompt_version=prompt.prompt_version,
             started_at=started_at,
             completed_at=completed_at,
-            duration_ms=max(0, int((completed_at - started_at).total_seconds() * 1000)),
+            duration_ms=(monotonic_duration_ms if monotonic_duration_ms is not None
+                         else max(0, int((completed_at - started_at).total_seconds() * 1000))),
             validation_status=status,
             failure_category=failure_category,
             failure_code=failure_code,

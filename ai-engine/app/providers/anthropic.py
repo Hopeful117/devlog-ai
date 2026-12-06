@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from anthropic import AsyncAnthropic
 
 from app.providers.base import (
-    Prompt, ProviderGenerationResult, StructuredOutput, effective_output_tokens,
+    Prompt, ProviderGenerationResult, StructuredOutput, credential_io, effective_output_tokens,
     record_provider_network_attempt, reserve_provider_attempt,
 )
 from uuid import UUID
@@ -102,7 +102,9 @@ class AnthropicLlmProvider:
         )
         client = self._client
         if self._resolver is not None:
-            credential = self._resolver.resolve_for_task(UUID(request.traceability.ai_task_id), "anthropic")
+            credential = await credential_io(
+                request, self._resolver.resolve_for_task, UUID(request.traceability.ai_task_id), "anthropic"
+            )
             client = AsyncAnthropic(api_key=credential.access_token, timeout=self._timeout_seconds, max_retries=0)
         if client is None:
             raise ValueError("Anthropic credential is not configured")

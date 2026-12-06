@@ -26,6 +26,7 @@ import com.hopeful117.devlogai.proposal.repository.ValidatableProposalRepository
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.storycontextanalysis.usecase.AnalyzeStoryContextUseCase;
 import com.hopeful117.devlogai.storycontextanalysis.repository.StoryContextAnalysisRepository;
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextTemporalEnvelope;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -605,6 +606,7 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
             );
         }
 
+        StoryContextTemporalEnvelope.requireLive(task, Instant.now());
         if (request.status() == AiTaskResultStatus.FAILED) {
             failTask(task, request);
             task.setTerminalCallbackDigest(callbackDigest);
@@ -615,6 +617,7 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
                     task.getCorrelationId(), request.error().code());
             analyzeStoryContextUseCase.handleCallback(task.getCorrelationId(), request);
             persistInteractionTraces(task, request);
+            StoryContextTemporalEnvelope.requireLive(task, Instant.now());
             return acknowledgement(task, false);
         }
 
@@ -642,6 +645,7 @@ public class AiTaskResultServiceImpl implements AiTaskResultService {
         resolveStoryContextOperation(task, true);
         persistInteractionTraces(task, request);
 
+        StoryContextTemporalEnvelope.requireLive(task, Instant.now());
         return acknowledgement(task, false);
     }
 

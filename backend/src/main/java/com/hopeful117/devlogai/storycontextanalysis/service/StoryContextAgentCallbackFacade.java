@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.storycontextanalysis.service;
 
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultAcknowledgement;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultRequest;
+import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultStatus;
 import com.hopeful117.devlogai.ai.engine.service.AiTaskResultService;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import com.hopeful117.devlogai.ai.task.repository.AiTaskRepository;
@@ -13,9 +14,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.Set;
 
@@ -40,12 +43,13 @@ public class StoryContextAgentCallbackFacade {
                 metrics.increment("sca_validation_failure_total");
             }
         });
-        AiTask task = aiTaskRepository.findById(aiTaskId)
+        AiTask task = aiTaskRepository.findByIdForUpdate(aiTaskId)
                 .orElseThrow(() -> new EntityNotFoundException("AI task", aiTaskId));
         if (task.getId() == null || !task.getId().equals(aiTaskId)) {
             metrics.increment("sca_digest_mismatch_total");
             throw new IllegalArgumentException("snapshotId must equal aiTaskId");
         }
+        if (!task.getStatus().isTerminal()) StoryContextTemporalEnvelope.requireLive(task, Instant.now());
         persistEvaluationAccounting(task, request);
         accountFinalInvestigationGeneration(task, request);
         persistInvestigationProtocol(task, request);
@@ -158,7 +162,7 @@ public class StoryContextAgentCallbackFacade {
             if (state.isEmpty() && task.getContextSnapshot() != null) {
                 state = map(task.getContextSnapshot().get("investigation"));
             }
-            state.put("protocolTraceVersion", "story-context-investigation-trace/v1");
+            state.put("protocolTraceVersion", traceVersion(task));
             state.put("protocolTraceStatus", "INCOMPLETE");
             state.put("protocolTraceIssue", "PROTOCOL_VALIDATION_FAILED");
             state.put("protocolEvents", List.of());
@@ -168,17 +172,25 @@ public class StoryContextAgentCallbackFacade {
 
     private void persistValidatedInvestigationProtocol(
             AiTask task, AiTaskResultRequest request, Map<String, Object> protocol) {
-        if (!protocol.keySet().equals(Set.of(
-                "contractVersion", "aiTaskId", "executionId", "correlationId", "events"))) {
+        Map<String, Object> snapshot = task.getContextSnapshot();
+        Map<String, Object> initial = map(snapshot == null ? null : snapshot.get("investigation"));
+        boolean v3 = "story-context-agent-protocol/v3".equals(initial.get("protocolVersion"));
+        Set<String> requiredProtocolFields = Set.of(
+                "contractVersion", "aiTaskId", "executionId", "correlationId", "events");
+        if (!protocol.keySet().containsAll(requiredProtocolFields)
+                || !Set.of("contractVersion", "aiTaskId", "executionId", "correlationId", "events",
+                "serializationAccounting", "attemptAccounting").containsAll(protocol.keySet())
+                || !v3 && (protocol.containsKey("serializationAccounting")
+                || protocol.containsKey("attemptAccounting"))) {
             throw new ConflictException("Investigation protocol trace fields are invalid");
         }
-        if (!"story-context-investigation-trace/v1".equals(protocol.get("contractVersion"))
+        String expectedTraceVersion = v3 ? "story-context-investigation-trace/v2"
+                : "story-context-investigation-trace/v1";
+        if (!expectedTraceVersion.equals(protocol.get("contractVersion"))
                 || !task.getId().toString().equals(protocol.get("aiTaskId"))
                 || !task.getCorrelationId().toString().equals(protocol.get("correlationId"))) {
             throw new ConflictException("Investigation protocol trace identity is invalid");
         }
-        Map<String, Object> snapshot = task.getContextSnapshot();
-        Map<String, Object> initial = map(snapshot == null ? null : snapshot.get("investigation"));
         Map<String, Object> state = map(task.getInvestigationState());
         if (state.isEmpty()) state = initial;
         if (initial.containsKey("budget")) state.put("budget", initial.get("budget"));
@@ -203,7 +215,10 @@ public class StoryContextAgentCallbackFacade {
                 .collect(java.util.stream.Collectors.toSet());
         Set<String> observedActionIds = new java.util.HashSet<>();
         Set<String> rejectedActionIds = new java.util.HashSet<>();
+        Map<String, String> proposedCapabilities = new LinkedHashMap<>();
         Map<String, String> dispatchedCapabilities = new LinkedHashMap<>();
+        Map<String, String> skippedCapabilities = new LinkedHashMap<>();
+        boolean temporal = StoryContextTemporalEnvelope.enabled(task);
         Set<String> terminalReasons = Set.of("COMPLETED", "SUFFICIENT_EVIDENCE", "BUDGET_EXHAUSTED",
                 "NO_RELEVANT_EVIDENCE", "REVISION_INVALID", "ACTION_REJECTED",
                 "PROVIDER_INCOMPLETE", "VALIDATION_FAILED");
@@ -215,14 +230,19 @@ public class StoryContextAgentCallbackFacade {
                     .containsAll(event.keySet())
                     || !(sequenceValue instanceof Number sequence)
                     || sequence.doubleValue() != index
-                    || !Set.of("PLAN", "ACTION_DISPATCHED", "ACTION_REJECTED", "FINAL", "TERMINAL")
-                    .contains(eventType)) {
+                    || !(Set.of("PLAN", "ACTION_DISPATCHED", "ACTION_REJECTED", "FINAL", "TERMINAL")
+                    .contains(eventType) || v3 && "ACTION_PROPOSED".equals(eventType)
+                    || temporal && "ACTION_SKIPPED".equals(eventType))) {
                 throw new ConflictException("Investigation protocol trace ordering or event type is invalid");
+            }
+            if (v3 && "PLAN".equals(eventType)) {
+                throw new ConflictException("Protocol v3 must record the first FINAL or ACTION decision, not a PLAN");
             }
             if ("ACTION_DISPATCHED".equals(eventType)) {
                 String actionId = event.get("actionId") instanceof String value ? value : null;
                 String capability = event.get("capability") instanceof String value ? value : null;
-                if (actionId == null || !coreActionIds.contains(actionId) || !observedActionIds.add(actionId)) {
+                if (actionId == null || !coreActionIds.contains(actionId) || skippedCapabilities.containsKey(actionId)
+                        || !observedActionIds.add(actionId)) {
                     throw new ConflictException("Investigation protocol trace action correlation is invalid");
                 }
                 if (!Set.of("SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE").contains(capability)
@@ -230,6 +250,25 @@ public class StoryContextAgentCallbackFacade {
                     throw new ConflictException("Investigation protocol trace capability is invalid");
                 }
                 dispatchedCapabilities.put(actionId, capability);
+            } else if ("ACTION_SKIPPED".equals(eventType)) {
+                String actionId = event.get("actionId") instanceof String value ? value : null;
+                String capability = event.get("capability") instanceof String value ? value : null;
+                if (actionId == null || capability == null || coreActionIds.contains(actionId)
+                        || !capability.equals(proposedCapabilities.get(actionId))
+                        || skippedCapabilities.putIfAbsent(actionId, capability) != null
+                        || !"BUDGET_EXHAUSTED".equals(event.get("stopReason"))
+                        || event.containsKey("rejectionCode")) {
+                    throw new ConflictException("Investigation skipped action correlation is invalid");
+                }
+            } else if ("ACTION_PROPOSED".equals(eventType)) {
+                String actionId = event.get("actionId") instanceof String value ? value : null;
+                String capability = event.get("capability") instanceof String value ? value : null;
+                if (!v3 || actionId == null
+                        || proposedCapabilities.putIfAbsent(actionId, capability) != null
+                        || !Set.of("SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE").contains(capability)
+                        || event.containsKey("stopReason") || event.containsKey("rejectionCode")) {
+                    throw new ConflictException("Investigation protocol proposed action correlation is invalid");
+                }
             } else if ("ACTION_REJECTED".equals(eventType)) {
                 String actionId = event.get("actionId") instanceof String value ? value : null;
                 String rejectionCode = event.get("rejectionCode") instanceof String value ? value : null;
@@ -268,20 +307,117 @@ public class StoryContextAgentCallbackFacade {
                 if ("FINAL".equals(type)) finalIndex = index;
                 if ("TERMINAL".equals(type)) terminalIndex = index;
             }
-            if (!"PLAN".equals(first.get("eventType"))
+            boolean validFirst = v3
+                    ? Set.of("ACTION_PROPOSED", "FINAL", "TERMINAL").contains(first.get("eventType"))
+                    : "PLAN".equals(first.get("eventType"));
+            boolean terminalEventOnlyAtEnd = (finalIndex < 0 || finalIndex == events.size() - 1)
+                    && (terminalIndex < 0 || terminalIndex == events.size() - 1);
+            if (!validFirst
                     || !Set.of("FINAL", "TERMINAL").contains(last.get("eventType"))
                     || finalCount > 1 || terminalCount > 1 || finalCount + terminalCount == 0
+                    || !terminalEventOnlyAtEnd
                     || finalIndex >= 0 && terminalIndex >= 0 && finalIndex >= terminalIndex) {
                 throw new ConflictException("Investigation protocol trace terminal ordering is invalid");
             }
         }
-        state.put("protocolTraceVersion", "story-context-investigation-trace/v1");
+        Map<String, String> handledCapabilities = new LinkedHashMap<>(dispatchedCapabilities);
+        handledCapabilities.putAll(skippedCapabilities);
+        if (v3 && (!proposedCapabilities.entrySet().containsAll(handledCapabilities.entrySet())
+                || !events.isEmpty()
+                && "FINAL".equals(map(events.getLast()).get("eventType"))
+                && !proposedCapabilities.equals(handledCapabilities))) {
+            throw new ConflictException("Core dispatches do not match proposed v3 actions");
+        }
+        state.put("protocolTraceVersion", expectedTraceVersion);
         state.put("protocolTraceStatus", "RECEIVED");
         state.put("protocolEvents", events.stream().map(this::map).toList());
+        if (protocol.containsKey("serializationAccounting")) {
+            state.put("serializationAccounting", validateSerializationAccounting(
+                    protocol.get("serializationAccounting")));
+        }
+        if (protocol.containsKey("attemptAccounting")) {
+            state.put("attemptAccounting", validateAttemptAccounting(protocol.get("attemptAccounting")));
+        }
         if (request.investigationStopReason() != null) {
             state.put("stopReason", request.investigationStopReason());
         }
         task.setInvestigationState(state);
+    }
+
+    private Map<String, Object> validateSerializationAccounting(Object raw) {
+        Map<String, Object> accounting = map(raw);
+        if (!accounting.keySet().equals(Set.of(
+                "measure", "measurementStatus", "perGeneration", "cumulative"))
+                || !"SERIALIZED_PROMPT_UTF8_BYTES".equals(accounting.get("measure"))) {
+            throw new ConflictException("Investigation serialization accounting is invalid");
+        }
+        String status = accounting.get("measurementStatus") instanceof String value ? value : null;
+        if ("UNKNOWN".equals(status)) {
+            if (accounting.get("perGeneration") != null || accounting.get("cumulative") != null) {
+                throw new ConflictException("Unknown serialization accounting must remain null");
+            }
+            return accounting;
+        }
+        if (!"MEASURED".equals(status) || !(accounting.get("perGeneration") instanceof List<?> values)
+                || values.isEmpty() || values.size() > 256
+                || !(accounting.get("cumulative") instanceof Number cumulative)) {
+            throw new ConflictException("Investigation serialization accounting is incomplete");
+        }
+        long sum = 0;
+        try {
+            for (Object value : values) {
+                if (!(value instanceof Number number) || number.doubleValue() != number.longValue()
+                        || number.longValue() < 0) {
+                    throw new ConflictException("Investigation serialized prompt measurement is invalid");
+                }
+                sum = Math.addExact(sum, number.longValue());
+            }
+        } catch (ArithmeticException exception) {
+            throw new ConflictException("Investigation serialized prompt accounting overflowed");
+        }
+        if (cumulative.doubleValue() != sum) {
+            throw new ConflictException("Cumulative serialized prompt bytes do not match per-generation values");
+        }
+        return accounting;
+    }
+
+    private Map<String, Object> validateAttemptAccounting(Object raw) {
+        Map<String, Object> accounting = map(raw);
+        Set<String> names = Set.of(
+                "logicalGenerations", "providerCalls", "providerRetries", "networkAttempts",
+                "oauthRefreshAttempts", "callbackAttempts", "providerElapsedMillis",
+                "coreActionRoundTripElapsedMillis", "cumulativeElapsedMillis",
+                "providerInputTokens", "providerOutputTokens");
+        if (!accounting.keySet().equals(names)) {
+            throw new ConflictException("Investigation attempt accounting fields are invalid");
+        }
+        for (String name : names) {
+            Map<String, Object> metric = map(accounting.get(name));
+            if (!metric.keySet().equals(Set.of("value", "measurementStatus"))) {
+                throw new ConflictException("Investigation attempt accounting metric is invalid");
+            }
+            String status = metric.get("measurementStatus") instanceof String value ? value : null;
+            Object value = metric.get("value");
+            if ("UNKNOWN".equals(status)) {
+                if (value != null) {
+                    throw new ConflictException("Unknown investigation attempt metric must remain null");
+                }
+            } else if (!(status instanceof String)
+                    || !Set.of("MEASURED", "DETERMINISTIC_TEST_FIXTURE").contains(status)
+                    || !(value instanceof Number number) || number.doubleValue() < 0
+                    || number.doubleValue() != number.longValue()) {
+                throw new ConflictException("Investigation attempt metric measurement is invalid");
+            }
+        }
+        return accounting;
+    }
+
+    private String traceVersion(AiTask task) {
+        Map<String, Object> snapshot = task.getContextSnapshot();
+        Map<String, Object> investigation = map(snapshot == null ? null : snapshot.get("investigation"));
+        return "story-context-agent-protocol/v3".equals(investigation.get("protocolVersion"))
+                ? "story-context-investigation-trace/v2"
+                : "story-context-investigation-trace/v1";
     }
 
     private List<Map<String, Object>> mapList(Object value) {
@@ -313,33 +449,47 @@ public class StoryContextAgentCallbackFacade {
         }
         long accountedProviderElapsed = number(investigation, "accountedProviderElapsedMillis");
         long accountedProviderOutput = number(usage, "providerOutputTokens");
+        boolean timedOutWithUnknownOutput = StoryContextTemporalEnvelope.enabled(task)
+                && request.status() == AiTaskResultStatus.FAILED && request.error() != null
+                && "INVESTIGATION_LOGICAL_DEADLINE_EXCEEDED".equals(request.error().code())
+                && request.investigationProviderOutputTokens() == null;
         if (request.investigationProviderElapsedMillis() == null
-                || request.investigationProviderOutputTokens() == null
                 || request.investigationProviderElapsedMillis() < accountedProviderElapsed
-                || request.investigationProviderOutputTokens() < accountedProviderOutput) {
+                || !timedOutWithUnknownOutput && (request.investigationProviderOutputTokens() == null
+                || request.investigationProviderOutputTokens() < accountedProviderOutput)) {
             throw new ConflictException("Investigation provider accounting totals are incomplete");
         }
         long outputTokens = 0;
         long elapsed = 0;
+        boolean hasUnknownOutput = false;
         for (int index = accounted; index < request.interactionTraces().size(); index++) {
             var trace = request.interactionTraces().get(index);
             if (trace.outputTokens() == null) {
-                throw new ConflictException("Investigation provider output token measurement is missing");
+                if (!timedOutWithUnknownOutput
+                        || !"INVESTIGATION_LOGICAL_DEADLINE_EXCEEDED".equals(trace.failureCode())
+                        || index != request.interactionTraces().size() - 1) {
+                    throw new ConflictException("Investigation provider output token measurement is missing");
+                }
+                hasUnknownOutput = true;
+            } else {
+                outputTokens = add(outputTokens, trace.outputTokens());
             }
-            outputTokens = add(outputTokens, trace.outputTokens());
             elapsed = add(elapsed, trace.durationMs());
         }
-        if (outputTokens != request.investigationProviderOutputTokens() - accountedProviderOutput
+        if (timedOutWithUnknownOutput != hasUnknownOutput
+                || !timedOutWithUnknownOutput
+                && outputTokens != request.investigationProviderOutputTokens() - accountedProviderOutput
                 || elapsed != request.investigationProviderElapsedMillis() - accountedProviderElapsed) {
             throw new ConflictException("Investigation provider accounting does not match interaction traces");
         }
-        long providerOutput = request.investigationProviderOutputTokens();
+        long providerOutput = add(accountedProviderOutput, outputTokens);
         long elapsedTotal = add(number(usage, "elapsedMillis"), elapsed);
         if (providerOutput > number(budget, "maximumProviderOutputTokens")
                 || elapsedTotal > number(budget, "maximumElapsedMillis")) {
             throw new ConflictException("Investigation final provider generation exceeds the remaining budget");
         }
         usage.put("providerOutputTokens", providerOutput);
+        if (hasUnknownOutput) investigation.put("providerOutputMeasurementStatus", "UNKNOWN");
         usage.put("elapsedMillis", elapsedTotal);
         investigation.put("usage", usage);
         investigation.put("accountedProviderGenerationCount", request.interactionTraces().size());

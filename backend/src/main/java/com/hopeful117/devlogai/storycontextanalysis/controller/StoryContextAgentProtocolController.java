@@ -367,7 +367,8 @@ public class StoryContextAgentProtocolController {
             throw new IllegalArgumentException("required action fields missing");
         }
          String protocolVersion = requiredString(body, "protocolVersion");
-         if (!"story-context-agent-protocol/v2".equals(protocolVersion)) throw new IllegalArgumentException("unsupported protocolVersion");
+          if (!Set.of("story-context-agent-protocol/v2", "story-context-agent-protocol/v3")
+                  .contains(protocolVersion)) throw new IllegalArgumentException("unsupported protocolVersion");
          UUID executionId = UUID.fromString(requiredString(body, "executionId"));
          UUID parentTaskId = UUID.fromString(requiredString(body, "parentTaskId"));
          UUID correlationId = UUID.fromString(requiredString(body, "correlationId"));

@@ -533,6 +533,7 @@ class StoryContextCoreIntegrationTest {
                 List.of("docs/q1.md"), q1EvaluationGuidance(investigationGuidance()), "q1-c-integration",
                 fixture.principal, PROVIDER);
         AiTask task = aiTaskRepository.findById(taskId).orElseThrow();
+        preserveHistoricalV2Investigation(task);
         Map<String, Object> submittedSnapshot = new LinkedHashMap<>(task.getContextSnapshot());
         String submittedSnapshotJson = objectMapper.writeValueAsString(task.getContextSnapshot());
         String submittedContextDigest = task.getContextDigest();
@@ -683,6 +684,10 @@ class StoryContextCoreIntegrationTest {
                 q1EvaluationGuidance(investigationGuidance("docs", 4, 8_000)),
                 "q1-c-" + scenario, fixture.principal, PROVIDER);
         AiTask submitted = aiTaskRepository.findById(taskId).orElseThrow();
+        // Q1 C replays the historical PLAN-first v2 contract. Keep that
+        // compatibility fixture explicitly versioned rather than exercising
+        // the newly Core-selected v3 Story 0284 path.
+        preserveHistoricalV2Investigation(submitted);
         String submittedSnapshotJson = objectMapper.writeValueAsString(submitted.getContextSnapshot());
         String submittedContextDigest = submitted.getContextDigest();
         String submittedProjectionDigest = submitted.getProjectionDigest();
@@ -784,6 +789,148 @@ class StoryContextCoreIntegrationTest {
     }
 
     @Test
+    void story0284IndependentFixtureDiscoversReadsAndGroundsOnlyAtPinnedRevision(
+            @TempDir Path workspace) throws Exception {
+        Assumptions.assumeTrue(selected("story0284"));
+        Map<String, Object> independent = readStory0284Fixture();
+        String path = String.valueOf(independent.get("sourcePath"));
+        String sourceContent = String.valueOf(independent.get("sourceContent"));
+        Map<?, ?> oracle = (Map<?, ?>) independent.get("oracle");
+        String requiredText = String.valueOf(oracle.get("requiredEvidenceText"));
+        String question = String.valueOf(independent.get("question"));
+
+        GitFixture gitFixture = gitFixture(workspace, path, sourceContent);
+        assertThat(gitFixture.revision()).matches("[0-9a-f]{40,64}");
+        Fixture fixture = fixture(
+                workspace, true, gitFixture.remote().toUri().toString(), gitFixture.revision());
+        GitWorkspaceManager pinnedWorkspaces = new GitWorkspaceManager(
+                workspace.resolve("story0284-pinned-workspaces").toString(),
+                new ProcessGitCommandExecutor());
+        doAnswer(invocation -> pinnedWorkspaces.synchronize(
+                invocation.getArgument(0), invocation.getArgument(1)))
+                .when(workspaceManager).synchronize(any(), any());
+
+        Map<String, Object> guidance = investigationGuidance(
+                "src/main/java/fixture/cache", 3, 20_000, 600_000);
+        guidance.put("focus", question);
+        UUID taskId = useCase.execute(
+                fixture.projectSlug(), fixture.story().getId(),
+                "engineering-story-context-analysis", List.of(), guidance,
+                "story0284-independent-cache-staleness", fixture.principal(), PROVIDER,
+                gitFixture.revision());
+        AiTask submitted = aiTaskRepository.findById(taskId).orElseThrow();
+        PromptRequest submittedRequest = aiEngineClient.lastRequest;
+        assertThat(submittedRequest).isNotNull();
+        Map<?, ?> initializedInvestigation =
+                (Map<?, ?>) submittedRequest.metadata().get("investigation");
+        assertThat(initializedInvestigation.get("protocolVersion"))
+                .isEqualTo("story-context-agent-protocol/v3");
+        assertThat(initializedInvestigation.get("requiredEvidence")).isEqualTo(false);
+        Map<?, ?> timing = (Map<?, ?>) initializedInvestigation.get("temporalEnvelope");
+        assertThat(timing.get("contractVersion")).isEqualTo("story-context-temporal-envelope/v1");
+        assertThat(Instant.parse((String) timing.get("deadlineAt"))).isEqualTo(submitted.getDeadlineAt());
+        assertThat(Instant.parse((String) timing.get("permissionsExpireAt"))).isAfter(submitted.getDeadlineAt());
+        assertThat(Instant.parse((String) timing.get("issuedAt"))).isBefore(submitted.getDeadlineAt());
+        assertThat(submittedRequest.metadata()).doesNotContainKey("lossDiagnostics");
+        assertThat(submittedRequest.metadata().toString()).doesNotContain(requiredText);
+        assertThat(submitted.getContextSnapshot().toString()).doesNotContain(requiredText);
+        Map<String, Object> submittedSnapshot = new LinkedHashMap<>(submitted.getContextSnapshot());
+        String submittedSnapshotJson = objectMapper.writeValueAsString(submittedSnapshot);
+        String submittedContextDigest = submitted.getContextDigest();
+        String submittedProjectionDigest = submitted.getProjectionDigest();
+        String submittedSubmissionDigest = submitted.getSubmissionDigest();
+        assertThat(submitted.getContextSnapshot().toString()).doesNotContain(path);
+
+        Path changedHeadSource = gitFixture.remote().resolve(path);
+        Files.writeString(changedHeadSource,
+                sourceContent + "\n// HEAD_ONLY_CHANGE_MUST_NOT_BE_USED\n");
+        git(gitFixture.remote(), "add", path);
+        git(gitFixture.remote(), "commit", "-m", "Change only the current HEAD fixture");
+        String changedHeadRevision = git(gitFixture.remote(), "rev-parse", "HEAD");
+        assertThat(changedHeadRevision).isNotEqualTo(gitFixture.revision());
+
+        Map<String, Object> pythonArtifact = runPythonInvestigation(
+                submitted, workspace, "story0284");
+        assertThat(pythonArtifact).containsEntry("providerCalls", 3)
+                .containsEntry("callbackStatus", "COMPLETED")
+                .containsEntry("providerOutputTokens", 300)
+                .containsEntry("externalProviderCalls", 0)
+                .containsEntry("externalNetworkCalls", 0);
+        List<?> decisions = (List<?>) pythonArtifact.get("decisions");
+        assertThat(decisions).hasSize(3);
+        assertThat(((Map<?, ?>) decisions.get(0)).get("phase")).isEqualTo("ACTION");
+        assertThat(((Map<?, ?>) decisions.get(1)).get("phase")).isEqualTo("ACTION");
+        assertThat(((Map<?, ?>) decisions.get(2)).get("phase")).isEqualTo("FINAL");
+
+        List<?> events = (List<?>) pythonArtifact.get("events");
+        List<?> requested = events.stream()
+                .filter(Map.class::isInstance).map(Map.class::cast)
+                .filter(event -> "PYTHON_ACTION_REQUESTED".equals(event.get("event")))
+                .toList();
+        assertThat(requested).hasSize(2);
+        List<?> requestedKinds = requested.stream().map(raw ->
+                ((Map<?, ?>) ((Map<?, ?>) raw).get("action")).get("kind")).toList();
+        assertThat(String.join(",", requestedKinds.stream().map(String::valueOf).toList()))
+                .isEqualTo("SEARCH_EVIDENCE,READ_EVIDENCE_RANGE");
+        List<?> returned = events.stream()
+                .filter(Map.class::isInstance).map(Map.class::cast)
+                .filter(event -> "PYTHON_EVIDENCE_RECEIVED".equals(event.get("event")))
+                .map(event -> (Map<?, ?>) ((Map<?, ?>) event.get("result")).get("result"))
+                .toList();
+        assertThat(returned).hasSize(2);
+        Map<?, ?> searchResult = (Map<?, ?>) returned.get(0);
+        Map<?, ?> readResult = (Map<?, ?>) returned.get(1);
+        assertThat(searchResult.get("outcome")).isEqualTo("RESULTS");
+        List<?> discovered = (List<?>) searchResult.get("evidence");
+        assertThat(discovered.stream().map(raw -> (Map<?, ?>) raw)
+                .anyMatch(item -> path.equals(item.get("path"))
+                        && gitFixture.revision().equals(item.get("revision")))).isTrue();
+        assertThat(readResult.get("outcome")).isEqualTo("RESULTS");
+        assertThat(readResult.get("path")).isEqualTo(path);
+        assertThat(readResult.get("revision")).isEqualTo(gitFixture.revision());
+        assertThat(readResult.get("startLine")).isEqualTo(4);
+        assertThat(readResult.get("endLine")).isEqualTo(4);
+        Map<?, ?> readEvidence = (Map<?, ?>) ((List<?>) readResult.get("evidence")).getFirst();
+        assertThat(readEvidence.get("content").toString()).contains(requiredText);
+        assertThat(readEvidence.get("content").toString()).doesNotContain("HEAD_ONLY_CHANGE_MUST_NOT_BE_USED");
+        assertThat(readEvidence.get("citable")).isEqualTo(true);
+        String canonicalReference = String.valueOf(readEvidence.get("reference"));
+        assertThat(canonicalReference).contains(path).contains(gitFixture.revision());
+
+        AiTask completed = aiTaskRepository.findById(taskId).orElseThrow();
+        assertThat(completed.getStatus().name()).isEqualTo("COMPLETED");
+        assertThat(objectMapper.writeValueAsString(completed.getContextSnapshot()))
+                .isEqualTo(submittedSnapshotJson);
+        assertThat(completed.getContextDigest()).isEqualTo(submittedContextDigest);
+        assertThat(completed.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+        assertThat(completed.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
+        assertThat(((List<?>) completed.getInvestigationState().get("actions"))).hasSize(2);
+        String persistedInvestigation = objectMapper.writeValueAsString(completed.getInvestigationState());
+        assertThat(persistedInvestigation).contains(requiredText, canonicalReference, gitFixture.revision());
+        StoryContextAnalysis persistedAnalysis = storyContextAnalysisRepository.findAll().stream()
+                .filter(value -> value.getAiTask().getId().equals(taskId))
+                .findFirst().orElseThrow();
+        String persistedAnalysisJson = objectMapper.writeValueAsString(persistedAnalysis.getAnalysisSnapshot());
+        assertThat(persistedAnalysisJson).contains(
+                "The configured maximum stale-cache duration is 45 seconds.",
+                canonicalReference, requiredText, gitFixture.revision());
+
+        Map<?, ?> protocol = (Map<?, ?>) pythonArtifact.get("investigationProtocol");
+        Map<?, ?> attempts = (Map<?, ?>) protocol.get("attemptAccounting");
+        Map<?, ?> inputTokens = (Map<?, ?>) attempts.get("providerInputTokens");
+        assertThat(inputTokens.get("measurementStatus")).isEqualTo("UNKNOWN");
+        assertThat(inputTokens.get("value")).isNull();
+        Map<?, ?> serialization = (Map<?, ?>) protocol.get("serializationAccounting");
+        assertThat(serialization.get("measurementStatus")).isEqualTo("MEASURED");
+        List<?> generationBytes = (List<?>) serialization.get("perGeneration");
+        assertThat(generationBytes).hasSize(3);
+        long summedBytes = generationBytes.stream().mapToLong(value -> ((Number) value).longValue()).sum();
+        assertThat(((Number) serialization.get("cumulative")).longValue()).isEqualTo(summedBytes);
+        assertThat(pythonArtifact).containsEntry("sourceRevision", gitFixture.revision())
+                .containsEntry("canonicalEvidenceReference", canonicalReference);
+    }
+
+    @Test
     void dynamicallyReadRangeIsPersistedGroundedByCallbackAndTaskScoped(
             @TempDir Path workspace) throws Exception {
         String path = "docs/q1.md";
@@ -815,9 +962,17 @@ class StoryContextCoreIntegrationTest {
                 fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
                 List.of(), guidance, "dynamic-range-grounding", fixture.principal, PROVIDER);
         AiTask task = aiTaskRepository.findById(taskId).orElseThrow();
+        preserveHistoricalV2Investigation(task);
         Map<String, Object> submittedSnapshot = new LinkedHashMap<>(task.getContextSnapshot());
         String submittedDigest = task.getContextDigest();
-        assertThat(objectMapper.writeValueAsString(submittedSnapshot)).doesNotContain(marker);
+        String submittedProjectionDigest = task.getProjectionDigest();
+        String submittedSubmissionDigest = task.getSubmissionDigest();
+        String submittedSnapshotJson = objectMapper.writeValueAsString(submittedSnapshot);
+        assertThat(submittedSnapshotJson).doesNotContain(marker);
+        Map<?, ?> initialGrounding = (Map<?, ?>) submittedSnapshot.get("groundingContract");
+        List<?> initialReferences = (List<?>) initialGrounding.get("allowedGroundingReferences");
+        assertThat(initialReferences).isNotEmpty();
+        String initialGroundingJson = objectMapper.writeValueAsString(initialGrounding);
 
         Map<?, ?> investigation = (Map<?, ?>) submittedSnapshot.get("investigation");
         UUID executionId = UUID.fromString(String.valueOf(investigation.get("executionId")));
@@ -850,6 +1005,14 @@ class StoryContextCoreIntegrationTest {
         assertThat(investigated.getContextSnapshot()).isEqualTo(submittedSnapshot);
         assertThat(investigated.getContextDigest()).isEqualTo(submittedDigest);
         assertThat(objectMapper.writeValueAsString(investigated.getInvestigationState())).contains(marker);
+        assertThat(objectMapper.writeValueAsString(investigated.getInvestigationState()))
+                .contains(generatedReference);
+        for (Object initialReference : initialReferences) {
+            assertThat(initialGroundingJson).contains(String.valueOf(((Map<?, ?>) initialReference).get("ref")));
+        }
+        assertThat(objectMapper.writeValueAsString(
+                investigated.getContextSnapshot().get("groundingContract")))
+                .isEqualTo(initialGroundingJson);
         long knowledgeEventsBeforeCallback = knowledgeEventRepository.findByProjectId(fixture.projectId()).size();
 
         AiTaskResultRequest callback = dynamicRangeCallback(
@@ -881,6 +1044,8 @@ class StoryContextCoreIntegrationTest {
         assertThat(completed.getStatus().name()).isEqualTo("COMPLETED");
         assertThat(completed.getContextSnapshot()).isEqualTo(submittedSnapshot);
         assertThat(completed.getContextDigest()).isEqualTo(submittedDigest);
+        assertThat(completed.getProjectionDigest()).isEqualTo(submittedProjectionDigest);
+        assertThat(completed.getSubmissionDigest()).isEqualTo(submittedSubmissionDigest);
         StoryContextAnalysis persisted = storyContextAnalysisRepository.findAll().stream()
                 .filter(value -> value.getAiTask().getId().equals(taskId))
                 .findFirst().orElseThrow();
@@ -904,6 +1069,7 @@ class StoryContextCoreIntegrationTest {
                 List.of(path), secondGuidance, "dynamic-range-grounding-second", fixture.principal, PROVIDER);
         assertThat(secondTaskId).isNotEqualTo(taskId);
         AiTask secondTask = aiTaskRepository.findById(secondTaskId).orElseThrow();
+        preserveHistoricalV2Investigation(secondTask);
         String secondSnapshotJson = objectMapper.writeValueAsString(secondTask.getContextSnapshot());
         assertThat(secondTask.getStatus().name()).isNotEqualTo("COMPLETED");
         assertThat(secondTask.getInvestigationState() == null
@@ -963,13 +1129,32 @@ class StoryContextCoreIntegrationTest {
         assertThat(independentlyCompleted.getContextDigest()).isEqualTo(secondTask.getContextDigest());
         assertThat(knowledgeEventRepository.findByProjectId(fixture.projectId()))
                 .hasSize((int) knowledgeEventsBeforeCallback);
+
+        UUID v3TaskId = useCase.execute(
+                fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
+                List.of(path), secondGuidance, "dynamic-range-grounding-v3-forgery",
+                fixture.principal, PROVIDER);
+        AiTask v3Task = aiTaskRepository.findById(v3TaskId).orElseThrow();
+        Map<?, ?> v3Investigation = (Map<?, ?>) v3Task.getContextSnapshot().get("investigation");
+        assertThat(v3Investigation.get("protocolVersion"))
+                .isEqualTo("story-context-agent-protocol/v3");
+        String forgedReference = "file:" + fixture.projectId() + ":" + path + "@" + gitFixture.revision();
+        String v3SnapshotBeforeForgery = objectMapper.writeValueAsString(v3Task.getContextSnapshot());
+        assertThatThrownBy(() -> useCase.handleCallback(v3Task.getCorrelationId(),
+                dynamicRangeCallback(v3Task, forgedReference, path, 200, 200)))
+                .isInstanceOf(RuntimeException.class)
+                .hasMessageContaining("references unauthorized evidence");
+        AiTask v3AfterForgery = aiTaskRepository.findById(v3TaskId).orElseThrow();
+        assertThat(v3AfterForgery.getStatus().name()).isNotEqualTo("COMPLETED");
+        assertThat(objectMapper.writeValueAsString(v3AfterForgery.getContextSnapshot()))
+                .isEqualTo(v3SnapshotBeforeForgery);
+        assertThat(storyContextAnalysisRepository.findAll())
+                .noneMatch(value -> value.getAiTask().getId().equals(v3TaskId));
     }
 
     private GitFixture gitFixture(Path root, String relativePath, String content) throws Exception {
-        Path remote = root.resolve("evidence-source.git");
         Path author = root.resolve("evidence-author");
         Files.createDirectories(author);
-        git(root, "init", "--bare", "--initial-branch=main", remote.toString());
         git(author, "init", "--initial-branch=main");
         git(author, "config", "user.name", "Core integration fixture");
         git(author, "config", "user.email", "core-fixture@example.test");
@@ -979,11 +1164,18 @@ class StoryContextCoreIntegrationTest {
         git(author, "add", ".");
         git(author, "commit", "-m", "Add pinned evidence fixture");
         String revision = git(author, "rev-parse", "HEAD");
-        git(author, "remote", "add", "origin", remote.toUri().toString());
-        git(author, "push", "origin", "main");
-        assertThat(git(remote, "show", revision + ":" + relativePath))
-                .contains("LINE-200", "DYNAMIC_RANGE_GROUNDING_MARKER");
-        return new GitFixture(remote, revision);
+        assertThat(git(author, "show", revision + ":" + relativePath)).isEqualTo(content.stripTrailing());
+        return new GitFixture(author, revision);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readStory0284Fixture() throws Exception {
+        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
+        if (!Files.isDirectory(root.resolve("ai-engine"))) root = root.getParent();
+        if (root == null) throw new IllegalStateException("DevLog AI repository root is unavailable");
+        return objectMapper.readValue(
+                Files.readString(root.resolve("ai-engine/tests/fixtures/story0284-targeted-investigation.json")),
+                Map.class);
     }
 
     private String git(Path cwd, String... arguments) throws Exception {
@@ -1105,19 +1297,25 @@ class StoryContextCoreIntegrationTest {
         assertThat(artifact).containsEntry("scenario", scenario);
         int expectedProviderCalls = switch (scenario) {
             case "invalid-plan-failure" -> 2;
-            case "invalid-plan-recovery", "nominal" -> 3;
+            case "invalid-plan-recovery", "nominal", "story0284" -> 3;
             default -> throw new IllegalArgumentException("Unsupported Q1-C lifecycle scenario");
         };
         int expectedEventCount = switch (scenario) {
             case "invalid-plan-failure" -> 2;
             case "invalid-plan-recovery" -> 4;
-            case "nominal" -> 6;
+            case "nominal", "story0284" -> 6;
             default -> throw new IllegalArgumentException("Unsupported Q1-C lifecycle scenario");
         };
         assertThat((List<?>) artifact.get("decisions")).hasSize(expectedProviderCalls);
         assertThat((List<?>) artifact.get("events")).hasSize(expectedEventCount);
         assertThat(artifact).containsEntry("externalProviderCalls", 0);
         assertThat(artifact).containsEntry("externalNetworkCalls", 0);
+        if (scenario.equals("story0284")) {
+            assertThat(artifact.get("sourceRevision")).isInstanceOf(String.class)
+                    .asString().matches("[0-9a-f]{40,64}");
+            assertThat(artifact.get("canonicalEvidenceReference")).isInstanceOf(String.class)
+                    .asString().contains("CacheRefreshPolicy.java");
+        }
         String outputPath = System.getProperty("q1.core.output");
         if (outputPath != null && !outputPath.isBlank()) {
             Path destination = Path.of(outputPath).resolveSibling("python-" + scenario + ".json");
@@ -1179,6 +1377,41 @@ class StoryContextCoreIntegrationTest {
         return fixture(workspace, investigation, "file:///q1-test", REVISION);
     }
 
+    @SuppressWarnings("unchecked")
+    private void preserveHistoricalV2Investigation(AiTask task) {
+        Map<String, Object> snapshot = new LinkedHashMap<>(task.getContextSnapshot());
+        Map<String, Object> investigation = new LinkedHashMap<>(
+                (Map<String, Object>) snapshot.get("investigation"));
+        investigation.put("protocolVersion", "story-context-agent-protocol/v2");
+        investigation.put("requiredEvidence", true);
+        investigation.remove("temporalEnvelope");
+        snapshot.put("investigation", investigation);
+        task.setContextSnapshot(snapshot);
+        aiTaskRepository.save(task);
+
+        // These Q1 fixtures intentionally replay the historical v2 contract.
+        // Submission captures the request before the test invokes the Python
+        // harness, so keep its captured immutable metadata aligned as well.
+        if (aiEngineClient.lastRequest != null
+                && task.getId().equals(aiEngineClient.lastRequest.aiTaskId())) {
+            Map<String, Object> metadata = new LinkedHashMap<>(aiEngineClient.lastRequest.metadata());
+            Map<String, Object> requestInvestigation = new LinkedHashMap<>(
+                    (Map<String, Object>) metadata.get("investigation"));
+            requestInvestigation.put("protocolVersion", "story-context-agent-protocol/v2");
+            requestInvestigation.put("requiredEvidence", true);
+            requestInvestigation.remove("temporalEnvelope");
+            metadata.put("investigation", requestInvestigation);
+            var request = aiEngineClient.lastRequest;
+            aiEngineClient.lastRequest = new com.hopeful117.devlogai.ai.engine.dto.PromptRequest(
+                    request.requestId(), request.correlationId(), request.analysisId(), request.aiTaskId(),
+                    request.taskType(), request.intent(), request.userGuidance(), request.selectedKnowledge(),
+                    request.expectedOutputContract(), request.groundingContract(), metadata,
+                    request.contextDigest(), request.selectionDigest(), request.projectionDigest(),
+                    request.credentialBindingId(), request.provider(), request.modelIdentifier(),
+                    request.allowedParameters());
+        }
+    }
+
     private Fixture fixture(Path workspace, boolean investigation, String repositoryUrl,
                             String targetRevision) throws Exception {
         Files.createDirectories(workspace.resolve("docs"));
@@ -1218,7 +1451,8 @@ class StoryContextCoreIntegrationTest {
         UUID bindingId = UUID.randomUUID();
         when(taskAuthorizationService.authorizeAndIssue(any(), any())).thenReturn(
                 new AiTaskExecutionAuthorizationService.AuthorizedExecution(
-                        AiCredentialBinding.builder().id(bindingId).build(), PROVIDER, MODEL,
+                        AiCredentialBinding.builder().id(bindingId)
+                                .expiresAt(Instant.now().plusSeconds(900)).build(), PROVIDER, MODEL,
                         Map.of("maxOutputTokens", 4096)));
         return new Fixture(projectSlug, story, delegatedPrincipal(project.getId()), investigation, project.getId());
     }
@@ -1238,11 +1472,17 @@ class StoryContextCoreIntegrationTest {
 
     private Map<String, Object> investigationGuidance(
             String allowedPathPrefix, int maximumSteps, int maximumProviderOutputTokens) {
+        return investigationGuidance(allowedPathPrefix, maximumSteps, maximumProviderOutputTokens, 30_000);
+    }
+
+    private Map<String, Object> investigationGuidance(
+            String allowedPathPrefix, int maximumSteps, int maximumProviderOutputTokens,
+            int maximumElapsedMillis) {
         return new LinkedHashMap<>(Map.of("investigation", Map.of("enabled", true,
                 "allowedPathPrefixes", List.of(allowedPathPrefix), "budget", Map.of(
                         "maximumSteps", maximumSteps, "maximumRetrievalCalls", 2, "maximumEvidenceItems", 10,
                         "maximumBytes", 20_000, "maximumTokens", 5_000,
-                        "maximumElapsedMillis", 30_000,
+                        "maximumElapsedMillis", maximumElapsedMillis,
                         "maximumProviderOutputTokens", maximumProviderOutputTokens))));
     }
 

@@ -29,6 +29,7 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.storycontextanalysis.policy.StoryContextCompletionPolicyResolver;
 import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextOperationService;
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextTemporalEnvelope;
 import com.hopeful117.devlogai.shared.evidence.EvidencePathValidator;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -36,6 +37,7 @@ import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +52,7 @@ public class StoryContextSubmissionService {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
     private static final String INTENT_VERSION = "v1";
-    private static final String INVESTIGATION_PROTOCOL_VERSION = "story-context-agent-protocol/v2";
+    private static final String INVESTIGATION_PROTOCOL_VERSION = "story-context-agent-protocol/v3";
     private static final int MAX_INVESTIGATION_STEPS = 100;
     private static final int MAX_INVESTIGATION_RETRIEVAL_CALLS = 100;
     private static final int MAX_INVESTIGATION_EVIDENCE_ITEMS = 1_000;
@@ -166,6 +168,7 @@ public class StoryContextSubmissionService {
                 contextDigest, groundingContract, projectSlug, storyId, files, operationLease);
         Map<String, Object> snapshot = task.getContextSnapshot();
         UUID bindingId = null;
+        Instant permissionsExpireAt = null;
         String authorizedProvider = null;
         String authorizedModel = null;
         Map<String, Object> authorizedParameters = Map.of();
@@ -175,6 +178,7 @@ public class StoryContextSubmissionService {
             }
             var authorization = taskAuthorizationService.authorizeAndIssue(principal, task);
             bindingId = authorization.binding().getId();
+            permissionsExpireAt = authorization.binding().getExpiresAt();
             authorizedProvider = authorization.provider();
             authorizedModel = authorization.model();
             authorizedParameters = authorization.allowedParameters();
@@ -206,9 +210,11 @@ public class StoryContextSubmissionService {
             snapshot.put("q1Evaluation", metadata.get("q1Evaluation"));
         }
         Object investigation = snapshot.get("investigation");
+        Map<String, Object> investigationMetadata = null;
         if (investigation instanceof Map<?, ?> initialized
                 && Boolean.TRUE.equals(initialized.get("initialized"))) {
-            metadata.put("investigation", investigation);
+            investigationMetadata = valueMap(investigation);
+            metadata.put("investigation", investigationMetadata);
         }
         if (bindingId != null) {
             metadata.put("credentialBindingId", bindingId.toString());
@@ -230,8 +236,13 @@ public class StoryContextSubmissionService {
                 canonicalContext, projection, budget, objectMapper, task.getId().toString());
         Map<String, Object> lossAccounting = objectMapper.convertValue(lossLedger, Map.class);
         snapshot.put("lossAccounting", lossAccounting);
+        if (investigationMetadata != null) {
+            applyInvestigationDeadline(task, investigationMetadata);
+            investigationMetadata.put(StoryContextTemporalEnvelope.KEY, StoryContextTemporalEnvelope.metadata(
+                    Instant.now(), task.getDeadlineAt(), permissionsExpireAt));
+            snapshot.put("investigation", investigationMetadata);
+        }
         task.setContextSnapshot(snapshot);
-        applyInvestigationDeadline(task, snapshot.get("investigation"));
         aiTaskRepository.save(task);
         if (!budget.accepted()) {
             aiTaskService.failSubmission(task.getId(),
@@ -386,7 +397,7 @@ public class StoryContextSubmissionService {
         }
         long budgetSeconds = Math.min(elapsed.longValue(), MAX_INVESTIGATION_ELAPSED_MILLIS) / 1000L;
         long seconds = Math.max(taskTimeoutSeconds, budgetSeconds + INVESTIGATION_DEADLINE_MARGIN_SECONDS);
-        task.setDeadlineAt(java.time.Instant.now().plusSeconds(seconds));
+        task.setDeadlineAt(Instant.now().plusSeconds(seconds).truncatedTo(ChronoUnit.MILLIS));
     }
 
     private Map<String, Object> budgetAccounting(StoryContextBudgetPreflight.Result budget) {
@@ -608,8 +619,9 @@ public class StoryContextSubmissionService {
         investigation.put("usage", Map.of("steps", 0, "retrievalCalls", 0, "evidenceItems", 0,
                 "bytes", 0, "tokens", 0, "elapsedMillis", 0, "providerOutputTokens", 0));
         investigation.put("actions", List.of());
-        investigation.put("ledger", Map.of("actionCount", 0, "results", 0, "empty", 0, "rejected", 0));
-        investigation.put("requiredEvidence", true);
+        investigation.put("ledger", Map.of("actionCount", 0, "results", 0, "empty", 0,
+                "rejected", 0, "duplicates", 0));
+        investigation.put("requiredEvidence", false);
         investigation.put("initialized", true);
         snapshot.put("investigation", investigation);
     }

@@ -212,7 +212,8 @@ class StoryContextSubmissionServiceTest {
         fixture.submit(guidance);
 
         Map<?, ?> investigation = (Map<?, ?>) fixture.task.getContextSnapshot().get("investigation");
-        assertEquals("story-context-agent-protocol/v2", investigation.get("protocolVersion"));
+        assertEquals("story-context-agent-protocol/v3", investigation.get("protocolVersion"));
+        assertEquals(false, investigation.get("requiredEvidence"));
         assertNotNull(investigation.get("executionId"));
         assertEquals(fixture.task.getId().toString(), investigation.get("parentTaskId"));
         assertEquals(true, investigation.get("initialized"));
