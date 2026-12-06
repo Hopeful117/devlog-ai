@@ -1265,7 +1265,8 @@ class StoryContextCoreIntegrationTest {
         Path pythonArtifact = workspace.resolve("q1-c-python.json");
         objectMapper.writeValue(prompt.toFile(), aiEngineClient.lastRequest);
         ProcessBuilder processBuilder = new ProcessBuilder(
-                "uv", "run", "--project", root.resolve("ai-engine").toString(), "python", "-m",
+                "uv", "run", "--locked", "--extra", "dev",
+                "--project", root.resolve("ai-engine").toString(), "python", "-m",
                 "evaluations.devlog_ai_abc_runner.q1_c_binding",
                 "--prompt-file", prompt.toString(),
                 "--core-url", "http://127.0.0.1:" + localServerPort,
