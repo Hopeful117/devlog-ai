@@ -13,6 +13,7 @@ from evaluations.loader import (
     load_replay,
     load_scenario,
     resolve_scenario_directory,
+    validate_scenario,
 )
 from evaluations.models import (
     Correctness,
@@ -314,7 +315,7 @@ def test_foreign_grounding_reference_is_trust_violation() -> None:
 
 
 def test_valid_minimal_scenario_and_replay_load() -> None:
-    scenario = load_scenario(SCENARIO_ID)
+    scenario = load_scenario(SCENARIO_ID, verify_current_contract=False)
     replay = load_replay(scenario)
     assert scenario.prompt_request.intent.id == "architecture-overview"
     assert replay.output.proposals[0].delta_type == KnowledgeDeltaType.ENRICHES
@@ -439,6 +440,21 @@ def test_reproducibility_mismatch_is_rejected(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize("capture_field", ["promptContentDigest", "schemaDigest"])
+def test_historical_replay_still_rejects_mismatched_captured_contract(
+    tmp_path: Path, capture_field: str
+) -> None:
+    def mismatch_capture(replay_data: dict) -> None:
+        replay_data["capture"][capture_field] = "0" * 64
+
+    result = _run_artifacts(tmp_path, mutate_replay=mismatch_capture)
+
+    assert result.execution_status == ExecutionStatus.INVALID_SCENARIO
+    assert any(
+        issue.code == "REPRODUCIBILITY_MISMATCH" for issue in result.validation_errors
+    )
+
+
 def test_invalid_capture_metadata_does_not_measure_output(tmp_path: Path) -> None:
     def invalidate_capture(replay_data: dict) -> None:
         replay_data["capture"]["capturedAt"] = "not-a-timestamp"
@@ -462,13 +478,15 @@ def test_expected_output_contract_must_match_intent(tmp_path: Path) -> None:
 
 
 def test_prompt_digest_must_match_production_prompt(tmp_path: Path) -> None:
-    def mismatch_digest(scenario_data: dict) -> None:
-        scenario_data["reproducibility"]["promptContentDigest"] = "0" * 64
+    scenario_data = _scenario_data()
 
-    result = _run_artifacts(tmp_path, mutate_scenario=mismatch_digest)
-    assert any(
-        issue.code == "PROMPT_DIGEST_MISMATCH" for issue in result.validation_errors
-    )
+    def mismatch_digest(data: dict) -> None:
+        data["reproducibility"]["promptContentDigest"] = "0" * 64
+
+    mismatch_digest(scenario_data)
+    scenario = EvaluationScenario.model_validate(scenario_data)
+    issues = validate_scenario(scenario)
+    assert any(issue.code == "PROMPT_DIGEST_MISMATCH" for issue in issues)
 
 
 def test_scenario_version_must_be_semantic(tmp_path: Path) -> None:

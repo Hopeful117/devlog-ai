@@ -806,6 +806,37 @@ class AnalyzeStoryContextUseCaseTest {
     }
 
     @Test
+    void coreAllowListRejectsOutOfScopeWrongRevisionAndMismatchedProvenanceEntries() {
+        UUID storyId = UUID.randomUUID();
+        AiTask task = callbackTask(UUID.randomUUID(), storyId, DOCUMENT_REFERENCE, Map.of());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> originalContract =
+                (Map<String, Object>) task.getContextSnapshot().get("groundingContract");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> originalEntry = (Map<String, Object>)
+                ((List<?>) originalContract.get("allowedGroundingReferences")).getFirst();
+
+        for (String invalidField : List.of("scope", "project", "revision", "provenance")) {
+            Map<String, Object> contract = new LinkedHashMap<>(originalContract);
+            Map<String, Object> entry = new LinkedHashMap<>(originalEntry);
+            switch (invalidField) {
+                case "scope" -> entry.put("scope", "REPOSITORY");
+                case "project" -> entry.put("project", "different-project");
+                case "revision" -> entry.put("revision", "stale-revision");
+                case "provenance" -> entry.put("provenance", Map.of(
+                        "source", "REPOSITORY", "locator", "devlog://evidence/fabricated",
+                        "path", "docs/fabricated.md", "identifier", "fabricated"));
+                default -> throw new IllegalStateException("Unexpected test mutation: " + invalidField);
+            }
+            contract.put("allowedGroundingReferences", List.of(entry));
+
+            assertThrows(IllegalStateException.class,
+                    () -> AnalyzeStoryContextUseCase.allowedGroundingReferences(contract, task),
+                    invalidField);
+        }
+    }
+
+    @Test
     void handleCallbackRejectsMalformedInteractionTraceBeforeLookupOrMutation() {
         UUID correlationId = UUID.randomUUID();
         UUID storyId = UUID.randomUUID();

@@ -229,6 +229,48 @@ class StoryContextAnalysisToolTest {
         assertTrue(result.contains("git-main"), "Expected per-source name");
     }
 
+    @Test
+    void shouldSerializeClaimSupportForMcpConsumer() throws Exception {
+        UUID aiTaskId = UUID.randomUUID();
+        UUID storyId = UUID.randomUUID();
+        when(devlogProjectContextClient.analyzeStoryContext(
+                eq("test-project"), eq(storyId), any()))
+                .thenReturn(new DevlogProjectContextClient.AnalyzeContextResponse(aiTaskId));
+
+        var claimSupport = new StoryContextAnalysisResult.ClaimSupport(
+                "The deployment declares a service dependency.",
+                "FACTUAL_EXTRACTION",
+                List.of(new com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef(
+                        "docker-compose.yml", "docker-compose.yml")),
+                StoryContextAnalysisResult.ClaimSupportStatus.SUPPORTED,
+                null);
+        var grounding = new StoryContextAnalysisResult.GroundingMetadata(
+                List.of(new com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef(
+                        "docker-compose.yml", "docker-compose.yml")),
+                "FACTUAL_EXTRACTION",
+                true,
+                null,
+                List.of(claimSupport));
+        var analysisResult = new StoryContextAnalysisResult(
+                new StoryContextAnalysisResult.ObjectiveUnderstanding(
+                        "The deployment declares a service dependency.",
+                        List.of(), List.of(), List.of(), grounding),
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                List.of(), List.of(), List.of(),
+                StoryContextAnalysisResult.Confidence.HIGH,
+                new StoryContextAnalysisResult.Provenance("digest", "v1", null),
+                new StoryContextAnalysisResult.OutputClassification(List.of()));
+        when(devlogProjectContextClient.getStoryContextAnalysis(aiTaskId))
+                .thenReturn(new StoryContextAnalysisResponse(analysisResult, null));
+
+        String result = storyContextAnalysisTool.analyzeStoryContext(
+                "test-project", storyId, null, null);
+
+        assertTrue(result.contains("\"claimSupport\""));
+        assertTrue(result.contains("\"status\":\"SUPPORTED\""));
+        assertTrue(result.contains("docker-compose.yml"));
+    }
+
     private StoryContextAnalysisResult buildAnalysisResult(
             String summary, StoryContextAnalysisResult.Confidence confidence) {
         return new StoryContextAnalysisResult(

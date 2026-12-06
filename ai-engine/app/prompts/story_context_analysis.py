@@ -268,9 +268,13 @@ class StoryContextAnalysisPromptBuilder:
                 if follow_up else "Produce a ProviderStoryContextAnalysisResult with all required fields.\n")
              + ("Follow-up evidenceReferences and nextStep evidenceReferences must use only authorized references.\n"
                 if follow_up else "confidence must be exactly one scalar value: HIGH, MEDIUM, or LOW; do not emit a confidence object.\n"
-             "Every finding must include evidenceReferences using the canonical reference from the Grounding Contract.\n"
+              "Every finding must include evidenceReferences using the canonical reference from the Grounding Contract.\n"
               "objectiveUnderstanding.grounding is required when its summary is non-empty. Ground factual or interpretative summaries with authorized evidenceReferences; use RECOMMENDATION only for explicitly advisory content.\n"
-             "Classify every non-empty finding, including objectiveUnderstanding, as FACTUAL_EXTRACTION, AI_INTERPRETATION, or RECOMMENDATION in outputClassification; objectiveUnderstanding must never be omitted.\n"
+              "Use claimSupport: [] for simple findings. Otherwise, add one entry per material proposition needing distinct evidence or qualification, complementary sources, or a material gap or conflict. Do not duplicate findings.\n"
+              "Cite only authorized references, required except for NOT_ESTABLISHED. Give a non-empty qualification except for SUPPORTED (may be null). If uncited, say support is unestablished in the authorized context, not absent repository-wide.\n"
+              "Separate supported and unestablished portions. Absence is not contradiction. Distinguish intent/implementation and time/scope; cite both sides of conflicts without choosing a winner.\n"
+              "Keep prose, claim, classification, status and qualification coherent. Status is an interpretation; citations and valid structure do not prove relevance, entailment, sufficiency or truth.\n"
+              "Classify every non-empty finding, including objectiveUnderstanding, as FACTUAL_EXTRACTION, AI_INTERPRETATION, or RECOMMENDATION in outputClassification; objectiveUnderstanding must never be omitted.\n"
              + OUTPUT_CLASSIFICATION_RULE + REFERENCE_VERBATIM_RULE +
             "ArchitectureFinding, DecisionFinding, HistoricalContextItem, and ImpactedComponentFinding MUST include relationType (EXPLICIT, TEMPORAL_PROXIMITY, POSSIBLE_RELEVANCE, or INFERRED_HYPOTHESIS).\n"
             "For V2 causal analysis, build one causalAssessment for the exact Core-owned causalQuestion. Select only bounded LINE_RANGE or SECTION locators over authorized repository evidence; do not fabricate resolved content or digests.\n"

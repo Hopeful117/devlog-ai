@@ -136,6 +136,8 @@ class StoryContextCoreIntegrationTest {
     @Autowired private AnalysisRepository analysisRepository;
     @Autowired private ProjectProfileSnapshotRepository profileRepository;
     @Autowired private StoryContextAnalysisRepository storyContextAnalysisRepository;
+    @Autowired private com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAnalysisQueryService
+            storyContextAnalysisQueryService;
     @Autowired private KnowledgeEventRepository knowledgeEventRepository;
     @Autowired private CapturingAiEngineClient aiEngineClient;
     @Autowired private WorkspaceManager workspaceManager;
@@ -456,6 +458,11 @@ class StoryContextCoreIntegrationTest {
     void q1AccountingForTaskWithoutInvestigationPersistsOutsideImmutableSnapshot(
             @TempDir Path workspace) throws Exception {
         Fixture fixture = fixture(workspace, false);
+        Files.writeString(workspace.resolve("docs/q1-companion.md"),
+                "The companion source adds an independent bounded qualification.\n");
+        Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(workspace.resolve("src/Q1Behavior.java"),
+                "final class Q1Behavior { boolean callbackAccepted() { return true; } }\n");
         Map<String, Object> budget = Map.of(
                 "maxModelTurns", 8, "maxProviderCalls", 8,
                 "maxToolOrActionOperations", 8, "maxReadBytesPerOperation", 64000,
@@ -466,7 +473,8 @@ class StoryContextCoreIntegrationTest {
                 "technicalBudgets", budget)));
         UUID taskId = useCase.execute(
                 fixture.projectSlug, fixture.story.getId(), "engineering-story-context-analysis",
-                List.of("docs/q1.md"), guidance, "q1-a-accounting-persistence",
+                List.of("docs/q1.md", "docs/q1-companion.md", "src/Q1Behavior.java"),
+                guidance, "q1-a-accounting-persistence",
                 fixture.principal, PROVIDER);
         AiTask submitted = aiTaskRepository.findById(taskId).orElseThrow();
         String submittedSnapshotJson = objectMapper.writeValueAsString(submitted.getContextSnapshot());
@@ -478,6 +486,97 @@ class StoryContextCoreIntegrationTest {
         String submittedSelectedKnowledgeJson = objectMapper.writeValueAsString(
                 submitted.getSelectedKnowledgeSnapshot());
         AiTaskResultRequest callback = completedCallback(submitted);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> analysisPayload = new LinkedHashMap<>(
+                (Map<String, Object>) objectMapper.convertValue(callback.analysisResult(), Map.class));
+        @SuppressWarnings("unchecked")
+        Map<String, Object> objective = (Map<String, Object>) analysisPayload.get("objectiveUnderstanding");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> grounding = (Map<String, Object>) objective.get("grounding");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> groundingContract =
+                (Map<String, Object>) submitted.getContextSnapshot().get("groundingContract");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> allowedReferences =
+                (List<Map<String, Object>>) groundingContract.get("allowedGroundingReferences");
+        assertThat(allowedReferences).hasSizeGreaterThanOrEqualTo(2);
+        Map<String, Object> firstReference = allowedReferences.get(0);
+        Map<String, Object> secondReference = allowedReferences.get(1);
+        assertThat(firstReference.get("ref")).isNotEqualTo(secondReference.get("ref"));
+        Map<String, Object> implementationReference = allowedReferences.stream()
+                .filter(reference -> reference.get("provenance") instanceof Map<?, ?> provenance
+                        && "src/Q1Behavior.java".equals(provenance.get("originatingFile")))
+                .findFirst().orElseThrow(() -> new AssertionError(
+                        "Core allow-list should retain the requested technical source: " + allowedReferences));
+        Map<String, Object> documentationReference = allowedReferences.stream()
+                .filter(reference -> reference.get("provenance") instanceof Map<?, ?> provenance
+                        && String.valueOf(provenance.get("originatingFile")).startsWith("docs/"))
+                .findFirst().orElseThrow(() -> new AssertionError(
+                        "Core allow-list should retain a requested documentary source: " + allowedReferences));
+        assertThat(implementationReference.get("provenance"))
+                .isNotEqualTo(documentationReference.get("provenance"));
+        grounding.put("claimSupport", List.of(
+                Map.of(
+                        "claim", "The requested source declares the bounded behavior.",
+                        "classification", "FACTUAL_EXTRACTION",
+                        "evidenceReferences", List.of(Map.of(
+                                "reference", firstReference.get("ref"))),
+                        "status", "SUPPORTED",
+                        "qualification", ""),
+                Map.of(
+                        "claim", "The companion source contributes a separate qualification.",
+                        "classification", "AI_INTERPRETATION",
+                        "evidenceReferences", List.of(Map.of(
+                                "reference", secondReference.get("ref"))),
+                        "status", "PARTIALLY_SUPPORTED",
+                        "qualification", "The companion source alone does not establish the full conclusion."),
+                Map.of(
+                        "claim", "The objective is supported jointly by two complementary sources.",
+                        "classification", "AI_INTERPRETATION",
+                        "evidenceReferences", List.of(
+                                Map.of("reference", firstReference.get("ref")),
+                                Map.of("reference", secondReference.get("ref"))),
+                        "status", "SUPPORTED",
+                        "qualification", ""),
+                Map.of(
+                        "claim", "A separate material subclaim is not established by this authorized context.",
+                        "classification", "AI_INTERPRETATION",
+                        "evidenceReferences", List.of(),
+                        "status", "NOT_ESTABLISHED",
+                        "qualification", "The submitted sources do not establish this subclaim."),
+                Map.of(
+                        "claim", "The Story states the intended callback behavior.",
+                        "classification", "FACTUAL_EXTRACTION",
+                        "evidenceReferences", List.of(Map.of(
+                                "reference", documentationReference.get("ref"))),
+                        "status", "PARTIALLY_SUPPORTED",
+                        "qualification", "This is documentary intent, not evidence of runtime behavior."),
+                Map.of(
+                        "claim", "The selected implementation contains the callback behavior.",
+                        "classification", "FACTUAL_EXTRACTION",
+                        "evidenceReferences", List.of(Map.of(
+                                "reference", implementationReference.get("ref"))),
+                        "status", "PARTIALLY_SUPPORTED",
+                        "qualification", "This source shows an implementation detail, not the complete runtime outcome."),
+                Map.of(
+                        "claim", "The sources provide conflicting accounts of the material behavior.",
+                        "classification", "AI_INTERPRETATION",
+                        "evidenceReferences", List.of(
+                                Map.of("reference", documentationReference.get("ref")),
+                                Map.of("reference", implementationReference.get("ref"))),
+                        "status", "CONTRADICTED",
+                        "qualification", "Both source references are retained; this result does not select a winner.")));
+        analysisPayload.put("uncertainties", List.of(Map.of(
+                "description", "The selected context does not establish the complete subclaim.",
+                "reason", "The available sources cover only bounded portions of the requested behavior.",
+                "relatedEvidence", List.of())));
+        analysisPayload.put("missingInformation", List.of(Map.of(
+                "description", "Runtime observation of the callback outcome.",
+                "reason", "The selected documentation and source file do not establish the runtime result.",
+                "suggestedSources", List.of("provider-free runtime test"))));
+        var claimSupportedResult = objectMapper.convertValue(
+                analysisPayload,
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.class);
         Map<String, Object> accounting = Map.ofEntries(
                 Map.entry("contract", "devlog-ai-q1-technical-budgets-v1"),
                 Map.entry("budget", budget), Map.entry("modelTurns", 0),
@@ -491,7 +590,7 @@ class StoryContextCoreIntegrationTest {
         AiTaskResultRequest callbackWithAccounting = new AiTaskResultRequest(
                 callback.correlationId(), callback.externalJobId(), callback.status(),
                 callback.completedAt(), callback.proposals(), callback.error(), callback.promptExecution(),
-                callback.synthesis(), callback.analysisResult(), callback.followUpResult(),
+                callback.synthesis(), claimSupportedResult, callback.followUpResult(),
                 callback.interactionTraces(), callback.investigationStopReason(),
                 callback.investigationProviderGenerationCount(), callback.investigationProviderElapsedMillis(),
                 callback.investigationProviderOutputTokens(), callback.investigationProtocol(), accounting);
@@ -512,6 +611,50 @@ class StoryContextCoreIntegrationTest {
         assertThat(persisted.getInvestigationState().get("q1EvaluationAccounting")).isEqualTo(accounting);
         assertThat(persisted.getInvestigationState())
                 .doesNotContainKeys("initialized", "executionId", "actions", "protocolEvents");
+        var persistedResult = storyContextAnalysisQueryService.findByAiTaskId(taskId).orElseThrow();
+        var persistedClaims = persistedResult.objectiveUnderstanding().grounding().claimSupport();
+        assertThat(persistedClaims).hasSize(7);
+        assertThat(persistedClaims.get(0).status()).isEqualTo(
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult
+                        .ClaimSupportStatus.SUPPORTED);
+        assertThat(persistedClaims.get(0).evidenceReferences().getFirst().reference())
+                .isEqualTo(firstReference.get("ref"));
+        assertThat(persistedClaims.get(1).status()).isEqualTo(
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult
+                        .ClaimSupportStatus.PARTIALLY_SUPPORTED);
+        assertThat(persistedClaims.get(1).qualification())
+                .isEqualTo("The companion source alone does not establish the full conclusion.");
+        assertThat(persistedClaims.get(1).evidenceReferences().getFirst().reference())
+                .isEqualTo(secondReference.get("ref"));
+        assertThat(persistedClaims.get(2).evidenceReferences())
+                .extracting(com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef::reference)
+                .containsExactly(String.valueOf(firstReference.get("ref")),
+                        String.valueOf(secondReference.get("ref")));
+        assertThat(persistedClaims.get(3).status()).isEqualTo(
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult
+                        .ClaimSupportStatus.NOT_ESTABLISHED);
+        assertThat(persistedClaims.get(3).evidenceReferences()).isEmpty();
+        assertThat(persistedClaims.get(3).qualification())
+                .isEqualTo("The submitted sources do not establish this subclaim.");
+        assertThat(persistedClaims.get(4).evidenceReferences().getFirst().reference())
+                .isEqualTo(documentationReference.get("ref"));
+        assertThat(persistedClaims.get(4).qualification())
+                .isEqualTo("This is documentary intent, not evidence of runtime behavior.");
+        assertThat(persistedClaims.get(5).evidenceReferences().getFirst().reference())
+                .isEqualTo(implementationReference.get("ref"));
+        assertThat(persistedClaims.get(5).qualification())
+                .isEqualTo("This source shows an implementation detail, not the complete runtime outcome.");
+        assertThat(persistedClaims.get(6).status()).isEqualTo(
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult
+                        .ClaimSupportStatus.CONTRADICTED);
+        assertThat(persistedClaims.get(6).evidenceReferences())
+                .extracting(com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef::reference)
+                .containsExactly(String.valueOf(documentationReference.get("ref")),
+                        String.valueOf(implementationReference.get("ref")));
+        assertThat(persistedClaims.get(6).qualification())
+                .isEqualTo("Both source references are retained; this result does not select a winner.");
+        assertThat(persistedResult.uncertainties()).hasSize(1);
+        assertThat(persistedResult.missingInformation()).hasSize(1);
         AuthenticatedPrincipal tracePrincipal = new AuthenticatedPrincipal(
                 fixture.principal.principalId(), fixture.principal.kind(),
                 fixture.principal.authenticationSource(), fixture.principal.technicalActorId(),
@@ -1608,16 +1751,21 @@ class StoryContextCoreIntegrationTest {
                 PROVIDER, task.getCredentialBindingId(), 100, 1, 1L);
     }
 
-    private AiTaskResultRequest completedCallback(AiTask task) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> scope = (Map<String, Object>) task.getContextSnapshot().get("scope");
+    @SuppressWarnings("unchecked")
+    private String groundingReference(AiTask task) {
         @SuppressWarnings("unchecked")
         Map<String, Object> groundingContract =
                 (Map<String, Object>) task.getContextSnapshot().get("groundingContract");
         @SuppressWarnings("unchecked")
         Map<String, Object> groundingReference =
                 (Map<String, Object>) ((List<?>) groundingContract.get("allowedGroundingReferences")).getFirst();
-        String authorizedReference = String.valueOf(groundingReference.get("ref"));
+        return String.valueOf(groundingReference.get("ref"));
+    }
+
+    private AiTaskResultRequest completedCallback(AiTask task) {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> scope = (Map<String, Object>) task.getContextSnapshot().get("scope");
+        String authorizedReference = groundingReference(task);
         String projectSlug = String.valueOf(scope.get("projectSlug"));
         String storyId = String.valueOf(scope.get("storyId"));
         PromptExecutionMetadata metadata = new PromptExecutionMetadata(

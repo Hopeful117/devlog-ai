@@ -2,20 +2,22 @@
 
 ## Status
 
-**TECHNICALLY ACCEPTED — INTEGRATION IN PROGRESS.** The human accepted
+**TECHNICALLY ACCEPTED — IMPLEMENTATION COMPLETE.** The human accepted
 AC-1–AC-19 and the provider-free D4 correction on 2026-12-06, subject to the
 documented evidence and limitations in the
 [acceptance report](acceptance-report.md). The canonical lifecycle remains
-`IN_PROGRESS` until integration and separate canonical closure. This does not
-authorize production activation, provider/embedding calls, live evaluation,
-merge, or Story completion.
+`COMPLETED` at target revision
+`4904a20b92220ada5da98f720bf1dc0ffac4392e`, independently read back from DevLog.
+Completion does not authorize production activation, provider/embedding calls,
+live evaluation, or imply production readiness.
 
 Reference revision: `1c23cb12b02d8c22f11b34934af7ec494da403c9`.
 
 Canonical DevLog Story UUID:
 `a40d42f0-91cd-44a1-bc3b-9026cb87a7aa`. Lifecycle read-back confirmed
-`IN_PROGRESS` with base commit
-`1c23cb12b02d8c22f11b34934af7ec494da403c9`. The Story remains open.
+`COMPLETED` with base commit
+`1c23cb12b02d8c22f11b34934af7ec494da403c9` and target commit
+`4904a20b92220ada5da98f720bf1dc0ffac4392e`.
 
 ## Epic
 

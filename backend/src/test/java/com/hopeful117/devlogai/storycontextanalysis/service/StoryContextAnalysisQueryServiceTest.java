@@ -68,6 +68,78 @@ class StoryContextAnalysisQueryServiceTest {
     }
 
     @Test
+    void shouldReadClaimSupportFromCanonicalAnalysisSnapshot() {
+        UUID aiTaskId = UUID.randomUUID();
+        Map<String, Object> claimSupport = Map.of(
+                "claim", "The deployment declares a service dependency.",
+                "classification", "FACTUAL_EXTRACTION",
+                "evidenceReferences", List.of(Map.of(
+                        "reference", "docker-compose.yml",
+                        "resource", "docker-compose.yml")),
+                "status", "SUPPORTED",
+                "qualification", "");
+        Map<String, Object> grounding = Map.of(
+                "evidenceReferences", List.of(Map.of(
+                        "reference", "docker-compose.yml",
+                        "resource", "docker-compose.yml")),
+                "classification", "FACTUAL_EXTRACTION",
+                "grounded", true,
+                "claimSupport", List.of(claimSupport));
+        Map<String, Object> snapshot = baseSnapshot("The deployment declares a service dependency.");
+        snapshot.put("objectiveUnderstanding", Map.of(
+                "summary", "The deployment declares a service dependency.",
+                "grounding", grounding));
+        StoryContextAnalysis analysis = StoryContextAnalysis.builder()
+                .id(UUID.randomUUID())
+                .aiTask(null)
+                .story(null)
+                .analysisSnapshot(snapshot)
+                .contextDigest("digest")
+                .promptExecutionMetadata(Map.of())
+                .createdAt(Instant.now())
+                .build();
+        when(storyContextAnalysisRepository.findByAiTaskId(aiTaskId))
+                .thenReturn(Optional.of(analysis));
+
+        StoryContextAnalysisResult result =
+                storyContextAnalysisQueryService.findByAiTaskId(aiTaskId).orElseThrow();
+
+        assertEquals(1, result.objectiveUnderstanding().grounding().claimSupport().size());
+        var decoded = result.objectiveUnderstanding().grounding().claimSupport().getFirst();
+        assertEquals("The deployment declares a service dependency.", decoded.claim());
+        assertEquals(StoryContextAnalysisResult.ClaimSupportStatus.SUPPORTED, decoded.status());
+        assertEquals("docker-compose.yml", decoded.evidenceReferences().getFirst().reference());
+    }
+
+    @Test
+    void shouldDecodeHistoricalGroundingWithoutClaimSupport() {
+        UUID aiTaskId = UUID.randomUUID();
+        Map<String, Object> snapshot = baseSnapshot("Historical grounded summary");
+        snapshot.put("objectiveUnderstanding", Map.of(
+                "summary", "Historical grounded summary",
+                "grounding", Map.of(
+                        "evidenceReferences", List.of(),
+                        "classification", "RECOMMENDATION",
+                        "grounded", false)));
+        StoryContextAnalysis analysis = StoryContextAnalysis.builder()
+                .id(UUID.randomUUID())
+                .aiTask(null)
+                .story(null)
+                .analysisSnapshot(snapshot)
+                .contextDigest("digest")
+                .promptExecutionMetadata(Map.of())
+                .createdAt(Instant.now())
+                .build();
+        when(storyContextAnalysisRepository.findByAiTaskId(aiTaskId))
+                .thenReturn(Optional.of(analysis));
+
+        StoryContextAnalysisResult result =
+                storyContextAnalysisQueryService.findByAiTaskId(aiTaskId).orElseThrow();
+
+        assertTrue(result.objectiveUnderstanding().grounding().claimSupport().isEmpty());
+    }
+
+    @Test
     void shouldNotModifyAnalysisOnRetrieval() {
         UUID aiTaskId = UUID.randomUUID();
 

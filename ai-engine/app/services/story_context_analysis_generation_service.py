@@ -1255,6 +1255,11 @@ class StoryContextAnalysisGenerationService:
                 raise StoryContextAnalysisUnknownReferenceError(
                     f"Objective understanding references unknown evidence: {sorted(unknown_objective)}"
                 )
+            self._validate_claim_support(
+                objective_grounding,
+                allowed_refs,
+                "objectiveUnderstanding",
+            )
             if objective_grounding.classification in {"FACTUAL_EXTRACTION", "AI_INTERPRETATION"}:
                 if not objective_grounding.grounded or not objective_refs:
                     raise StoryContextAnalysisMissingEvidenceError(
@@ -1348,6 +1353,11 @@ class StoryContextAnalysisGenerationService:
                 raise StoryContextAnalysisUnknownReferenceError(
                     f"Finding {self._finding_label(finding)} references unknown evidence: {sorted(unknown)}"
                 )
+            self._validate_claim_support(
+                finding.grounding,
+                allowed_refs,
+                self._finding_label(finding),
+            )
             if finding.grounding.classification not in {"FACTUAL_EXTRACTION", "AI_INTERPRETATION", "RECOMMENDATION"}:
                 raise StoryContextAnalysisOutputValidationError(
                     f"Invalid classification: {finding.grounding.classification}"
@@ -1455,6 +1465,22 @@ class StoryContextAnalysisGenerationService:
             if cls.classification not in {"FACTUAL_EXTRACTION", "AI_INTERPRETATION", "RECOMMENDATION"}:
                 raise StoryContextAnalysisOutputValidationError(
                     f"Invalid output classification: {cls.classification}"
+                )
+
+    @staticmethod
+    def _validate_claim_support(
+        grounding: object,
+        allowed_refs: set[str],
+        owner: str,
+    ) -> None:
+        for claim_support in grounding.claim_support:
+            unknown = {
+                reference.reference
+                for reference in claim_support.evidence_references
+            } - allowed_refs
+            if unknown:
+                raise StoryContextAnalysisUnknownReferenceError(
+                    f"Claim support for {owner} references unknown evidence: {sorted(unknown)}"
                 )
 
     @staticmethod

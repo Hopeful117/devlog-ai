@@ -12,6 +12,8 @@ from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
 import app.services.story_context_analysis_generation_service as generation_module
 from app.providers.chatgpt import ChatGptProviderError
 from app.schemas.story_context_analysis import (
+    ClaimSupport,
+    ClaimSupportStatus,
     GroundingMetadata,
     ImplementationPreparation,
     ProviderStoryContextAnalysisResult,
@@ -20,7 +22,15 @@ from app.schemas.story_context_analysis import (
 )
 from app.schemas.ai_task import PromptRequest
 from app.schemas.interaction_trace import AiInteractionTrace
-from evaluations.loader import load_scenario
+from evaluations.loader import (
+    ArtifactValidationError,
+    load_replay,
+    load_scenario as _load_scenario,
+)
+
+
+def load_scenario(scenario_id: str):
+    return _load_scenario(scenario_id, verify_current_contract=False)
 
 
 def _result() -> StoryContextAnalysisResult:
@@ -103,6 +113,42 @@ def test_implementation_preparation_accepts_exact_authorized_resource(monkeypatc
     }
 
     service._validate_output(result, {}, contract)
+
+
+def test_claim_support_reference_must_be_in_core_allow_list(monkeypatch):
+    service = _service(monkeypatch, None, _Callback())
+    grounding = GroundingMetadata.model_validate({
+        "evidenceReferences": [],
+        "classification": "RECOMMENDATION",
+        "grounded": False,
+        "claimSupport": [{
+            "claim": "A proposition with a fabricated reference.",
+            "classification": "FACTUAL_EXTRACTION",
+            "evidenceReferences": [{"reference": "R2"}],
+            "status": "SUPPORTED",
+            "qualification": None,
+        }],
+    })
+    result = _result().model_copy(update={
+        "objective_understanding": _result().objective_understanding.model_copy(
+            update={"grounding": grounding}
+        )
+    })
+    contract = {
+        "groundingContractVersion": "story-context-grounding/v1",
+        "allowedGroundingReferences": [{
+            "type": "REPOSITORY_EVIDENCE", "scope": "PROJECT_REVISION",
+            "project": "devlog", "revision": "revision-1", "ref": "R1",
+            "coreReference": "R1", "taskReference": "R1",
+            "resource": "docs/overview.md",
+        }],
+    }
+
+    with pytest.raises(
+        generation_module.StoryContextAnalysisUnknownReferenceError,
+        match="Claim support for objectiveUnderstanding references unknown evidence",
+    ):
+        service._validate_output(result, {}, contract)
 
 
 def test_explanatory_analysis_accepts_empty_implementation_preparation(monkeypatch):
@@ -204,6 +250,197 @@ def test_objective_understanding_preserves_explicit_grounding():
     assert grounding["evidenceReferences"][0]["reference"] == "docker-compose.yml"
     assert grounding["classification"] == "FACTUAL_EXTRACTION"
     assert grounding["grounded"] is True
+    assert grounding["claimSupport"] == []
+
+
+@pytest.mark.parametrize(
+    ("status", "references", "qualification"),
+    [
+        ("SUPPORTED", [{"reference": "R1"}], None),
+        ("PARTIALLY_SUPPORTED", [{"reference": "R1"}], "The remaining scope is unestablished."),
+        ("NOT_ESTABLISHED", [], "The authorized context does not establish support."),
+        ("CONTRADICTED", [{"reference": "R1"}], "The evidence conflicts with the proposition."),
+    ],
+)
+def test_claim_support_accepts_each_status_contract(status, references, qualification):
+    support = ClaimSupport.model_validate({
+        "claim": "A bounded proposition.",
+        "classification": "FACTUAL_EXTRACTION",
+        "evidenceReferences": references,
+        "status": status,
+        "qualification": qualification,
+    })
+
+    assert support.status.value == status
+
+
+@pytest.mark.parametrize(
+    ("status", "references", "qualification"),
+    [
+        ("SUPPORTED", [], None),
+        ("PARTIALLY_SUPPORTED", [], "Partial."),
+        ("CONTRADICTED", [], "Conflict."),
+        ("PARTIALLY_SUPPORTED", [{"reference": "R1"}], " "),
+        ("NOT_ESTABLISHED", [], None),
+        ("CONTRADICTED", [{"reference": "R1"}], ""),
+    ],
+)
+def test_claim_support_rejects_status_reference_and_qualification_violations(
+    status, references, qualification
+):
+    with pytest.raises(ValidationError):
+        ClaimSupport.model_validate({
+            "claim": "A bounded proposition.",
+            "classification": "FACTUAL_EXTRACTION",
+            "evidenceReferences": references,
+            "status": status,
+            "qualification": qualification,
+        })
+
+
+def test_legacy_grounding_without_claim_support_normalizes_to_empty_list():
+    grounding = GroundingMetadata.model_validate({
+        "evidenceReferences": [{"reference": "R1"}],
+        "classification": "FACTUAL_EXTRACTION",
+        "grounded": True,
+    })
+
+    assert grounding.claim_support == []
+    assert grounding.model_dump(by_alias=True)["claimSupport"] == []
+
+
+def test_strict_provider_schema_requires_claim_support_array():
+    schema = ProviderStoryContextAnalysisResult.model_json_schema(by_alias=True)
+    grounding_schema = schema["$defs"]["GroundingMetadata"]
+    claim_schema = schema["$defs"]["ClaimSupport"]
+
+    assert "claimSupport" in grounding_schema["required"]
+    assert set(claim_schema["required"]) == {
+        "claim",
+        "classification",
+        "evidenceReferences",
+        "status",
+        "qualification",
+    }
+
+
+def test_archived_replay_keeps_its_original_capture_digests():
+    scenario = load_scenario("engineering-story-context-analysis-v1")
+    replay = load_replay(scenario)
+
+    assert replay.capture.prompt_content_digest == scenario.reproducibility.prompt_content_digest
+    assert replay.capture.schema_digest == scenario.reproducibility.schema_digest
+
+
+def test_archived_scenario_cannot_be_used_as_current_contract_without_explicit_replay_mode():
+    with pytest.raises(ArtifactValidationError, match="promptContentDigest|schemaDigest"):
+        _load_scenario("engineering-story-context-analysis-v1")
+
+
+def test_captured_historical_replay_cannot_bypass_claim_support_contract(tmp_path: Path):
+    scenario_id = "engineering-story-context-analysis-v1"
+    source_dir = Path(__file__).parents[1] / "evaluations" / "scenarios" / scenario_id
+    replay_data = json.loads((source_dir / "replay.json").read_text(encoding="utf-8"))
+    replay_data["output"]["analysisResult"]["objectiveUnderstanding"]["grounding"][
+        "claimSupport"
+    ] = [{
+        "claim": "A fabricated supported proposition.",
+        "classification": "FACTUAL_EXTRACTION",
+        "evidenceReferences": [],
+        "status": "SUPPORTED",
+        "qualification": None,
+    }]
+    scenario_dir = tmp_path / scenario_id
+    scenario_dir.mkdir()
+    (scenario_dir / "scenario.json").write_bytes((source_dir / "scenario.json").read_bytes())
+    (scenario_dir / "replay.json").write_text(json.dumps(replay_data), encoding="utf-8")
+
+    historical_scenario = _load_scenario(
+        scenario_id, tmp_path, verify_current_contract=False
+    )
+    with pytest.raises(
+        ArtifactValidationError, match="SUPPORTED requires evidenceReferences"
+    ) as error:
+        load_replay(historical_scenario, tmp_path)
+
+    assert error.value.output_contract_invalid is True
+
+
+def test_provider_to_internal_callback_mapping_preserves_claim_support():
+    payload = _provider_payload("HIGH")
+    payload["objectiveUnderstanding"]["grounding"]["claimSupport"] = [{
+        "claim": "The authorized context establishes a bounded proposition.",
+        "classification": "FACTUAL_EXTRACTION",
+        "evidenceReferences": [{"reference": "R1"}],
+        "status": "SUPPORTED",
+        "qualification": None,
+    }, {
+        "claim": "A separate proposition remains only partially established.",
+        "classification": "AI_INTERPRETATION",
+        "evidenceReferences": [{"reference": "R2"}],
+        "status": "PARTIALLY_SUPPORTED",
+        "qualification": "The second source does not establish the complete proposition.",
+    }, {
+        "claim": "The proposition relies jointly on two complementary sources.",
+        "classification": "AI_INTERPRETATION",
+        "evidenceReferences": [{"reference": "R1"}, {"reference": "R2"}],
+        "status": "SUPPORTED",
+        "qualification": None,
+    }, {
+        "claim": "A separate material subclaim is not established.",
+        "classification": "AI_INTERPRETATION",
+        "evidenceReferences": [],
+        "status": "NOT_ESTABLISHED",
+        "qualification": "The authorized context does not establish the subclaim.",
+    }, {
+        "claim": "The sources provide conflicting accounts.",
+        "classification": "AI_INTERPRETATION",
+        "evidenceReferences": [{"reference": "R1"}, {"reference": "R2"}],
+        "status": "CONTRADICTED",
+        "qualification": "Both source references are retained without choosing a winner.",
+    }]
+    provider_result = ProviderStoryContextAnalysisResult.model_validate(payload)
+
+    callback_result = provider_result_to_internal(provider_result)
+    serialized = callback_result.model_dump(mode="json", by_alias=True)
+
+    claims = serialized["objectiveUnderstanding"]["grounding"]["claimSupport"]
+    assert claims[0] == {
+        "claim": "The authorized context establishes a bounded proposition.",
+        "classification": "FACTUAL_EXTRACTION",
+        "evidenceReferences": [{"reference": "R1", "resource": None, "role": None}],
+        "status": "SUPPORTED",
+        "qualification": None,
+    }
+    assert claims[1] == {
+        "claim": "A separate proposition remains only partially established.",
+        "classification": "AI_INTERPRETATION",
+        "evidenceReferences": [{"reference": "R2", "resource": None, "role": None}],
+        "status": "PARTIALLY_SUPPORTED",
+        "qualification": "The second source does not establish the complete proposition.",
+    }
+    assert claims[2]["evidenceReferences"] == [
+        {"reference": "R1", "resource": None, "role": None},
+        {"reference": "R2", "resource": None, "role": None},
+    ]
+    assert claims[2]["status"] == "SUPPORTED"
+    assert claims[3] == {
+        "claim": "A separate material subclaim is not established.",
+        "classification": "AI_INTERPRETATION",
+        "evidenceReferences": [],
+        "status": "NOT_ESTABLISHED",
+        "qualification": "The authorized context does not establish the subclaim.",
+    }
+    assert claims[4] == {
+        "claim": "The sources provide conflicting accounts.",
+        "classification": "AI_INTERPRETATION",
+        "evidenceReferences": [
+            {"reference": "R1", "resource": None, "role": None},
+            {"reference": "R2", "resource": None, "role": None},
+        ],
+        "status": "CONTRADICTED",
+        "qualification": "Both source references are retained without choosing a winner.",
+    }
 
 
 def test_python_keeps_confidence_rationale_internally():

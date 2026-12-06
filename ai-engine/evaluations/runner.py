@@ -18,7 +18,13 @@ def run_replay(
     scenarios_root: Path = SCENARIOS_DIR,
 ) -> EvaluationResult:
     try:
-        scenario = load_scenario(scenario_id, scenarios_root)
+        # A replay uses its captured prompt/schema identities, not today's
+        # production prompt. Live execution must use the strict default loader.
+        scenario = load_scenario(
+            scenario_id,
+            scenarios_root,
+            verify_current_contract=False,
+        )
     except ArtifactValidationError as exc:
         return invalid_artifact_result(
             exc.issues,
