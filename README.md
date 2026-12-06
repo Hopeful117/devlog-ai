@@ -189,6 +189,13 @@ DevLog uses a dedicated host range while preserving conventional ports inside th
 Override any host publication through the shell or ignored `.env` file. Internal service URLs
 continue to use `backend:8080`, `ai-engine:8000`, and `postgres:5432`.
 
+The public AI Engine origin is shared with Core for browser-facing OAuth and enrollment links and
+with the Engine for cookie security. In the standard loopback topology it follows `AI_ENGINE_PORT`;
+set `AI_ENGINE_PUBLIC_BASE_URL` explicitly when a public hostname or reverse proxy changes that
+origin. This is separate from Core's internal `AI_ENGINE_BASE_URL` (`http://ai-engine:8000`).
+OAuth callback and frontend return URLs remain distinct endpoints and may require matching explicit
+configuration for a custom topology.
+
 ### AI provider
 
 The DevLog runtime defaults to ChatGPT OAuth for the internal DevLog Agent:

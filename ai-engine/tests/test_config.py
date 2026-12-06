@@ -25,6 +25,14 @@ def test_settings_expose_browser_facing_ai_engine_url(monkeypatch) -> None:
     assert settings.public_base_url == "https://ai.example"
 
 
+def test_settings_default_public_ai_engine_origin_for_direct_runs(monkeypatch) -> None:
+    monkeypatch.delenv("AI_ENGINE_PUBLIC_BASE_URL", raising=False)
+
+    settings = Settings.from_environment()
+
+    assert settings.public_base_url == "http://127.0.0.1:18081"
+
+
 def test_settings_reject_invalid_public_url() -> None:
     settings = Settings(public_base_url="ai-engine:8000")
 
