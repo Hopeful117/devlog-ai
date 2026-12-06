@@ -372,7 +372,7 @@ class StoryContextAnalysisPromptBuilder:
         self, request: PromptRequest, capability_results: list[dict[str, Any]] | None = None,
         *, final_required: bool = False,
     ) -> Prompt:
-        """Render the opt-in v2 decision protocol without changing the v1 prompt."""
+        """Render the Core-selected investigation protocol without changing v1."""
         if request.intent.prompt_template != "story-context-analysis-prompt-v1":
             raise UnsupportedPromptTemplateError(
                 f"Unsupported prompt template: {request.intent.prompt_template}"
@@ -413,6 +413,7 @@ class StoryContextAnalysisPromptBuilder:
             raise PromptConstructionError(f"Investigation initialization is invalid: {error}") from error
         if initialized.parent_task_id != request.ai_task_id:
             raise PromptConstructionError("Investigation parentTaskId does not match aiTaskId")
+        is_v3 = initialized.protocol_version == "story-context-agent-protocol/v3"
         knowledge_json = self._canonical(
             self._reasoning_projection(
                 projection.model_dump(by_alias=True, mode="json", exclude_none=True)
@@ -423,8 +424,14 @@ class StoryContextAnalysisPromptBuilder:
         )
         decision_schema = TypeAdapter(InvestigationDecision).json_schema()
         user_message = (
-            "BOUNDED INVESTIGATION PROTOCOL v2\n"
-            "Return exactly one strict decision envelope: PLAN on the first turn, then ACTION or FINAL. "
+            f"BOUNDED INVESTIGATION PROTOCOL {'v3' if is_v3 else 'v2'}\n"
+            + (
+                "Return exactly one strict decision envelope: on the first turn return a complete FINAL "
+                "or one targeted ACTION; after action results return another ACTION or FINAL. "
+                if is_v3 else
+                "Return exactly one strict decision envelope: PLAN on the first turn, then ACTION or FINAL. "
+            )
+            +
             "Never request a capability outside the typed action schema. Core is the authority for every action.\n"
             f"QUESTION\n{projection.request.get('question', projection.request.get('intent', ''))}\n\n"
              f"INVESTIGATION STATE\n{self._canonical(investigation)}\n\n"
@@ -436,8 +443,13 @@ class StoryContextAnalysisPromptBuilder:
               "Do not invent filenames or substitute plausible paths. Every ACTION must use a new unique actionId; never reuse an earlier actionId.\n\n"
              f"PRIOR CAPABILITY RESULTS\n{results_json}\n\n"
               "DECISION RULES\n"
-              "Use PLAN only on the first turn when no capability result exists. After any capability result, never return PLAN; use ACTION for one additional bounded action "
-              "or FINAL when the supplied evidence is sufficient. A Core refusal is final for that action and never means its evidence exists. "
+               + (
+                   "On the first turn, return FINAL if the initial authorized evidence is sufficient, otherwise one targeted ACTION. "
+                   "After any capability result, use ACTION for one additional bounded action "
+                   if is_v3 else
+                   "Use PLAN only on the first turn when no capability result exists. After any capability result, never return PLAN; use ACTION for one additional bounded action "
+               )
+               + "or FINAL when the supplied evidence is sufficient. A Core refusal is final for that action and never means its evidence exists. "
               "Only PATH_OUT_OF_SCOPE, INVALID_LOCATOR, and CAPABILITY_LIMIT_EXCEEDED may be followed by a different ACTION, "
               "and only when recoveryFeedback is present and budget remains. Respect the exact authorized paths, pinned project/revision, "
               "and locator/line limits below; never repeat a rejected locator. For any other rejection, Core terminates the task; "
@@ -446,12 +458,15 @@ class StoryContextAnalysisPromptBuilder:
               "maximumBytes <= 64000, and maximumTokens <= 8000, as well as the remaining investigation budget. "
               "READ_EVIDENCE_RANGE requires an exact authorized relative file path plus integer startLine and endLine; "
               "the range must be bounded, startLine >= 1, endLine >= startLine, and contain at most 500 lines. "
-              "Never use READ_EVIDENCE_RANGE to request a whole document or omit its locator fields; use SEARCH_EVIDENCE "
-              "first when the exact file or line range is unknown. If all capability results contain no evidence, "
+               "Never use READ_EVIDENCE_RANGE to request a whole document or omit its locator fields; use SEARCH_EVIDENCE "
+               "first when the exact file or line range is unknown. If all capability results contain no evidence, "
               "do not claim an evidence-grounded objective understanding: leave its summary empty and its grounding null, "
-              "leave grounded finding arrays empty, and express remaining work only as ungrounded recommendations or "
-              "missing information.\n"
-               + ("No further action is allowed: the action budget is exhausted or recovery is unavailable. "
+               "leave grounded finding arrays empty, and express remaining work only as ungrounded recommendations or "
+               "missing information.\n"
+               "A capability result with outcome DUPLICATE performed no new Core retrieval. Use the earlier matching "
+               "result already present in PRIOR CAPABILITY RESULTS; do not repeat that exact action with another actionId. "
+               "Return FINAL if the available evidence is now sufficient, otherwise choose a materially different bounded action.\n"
+                + ("No further action is allowed: the action budget is exhausted or recovery is unavailable. "
                   "Return FINAL now from the prior capability results; do not return PLAN or ACTION.\n"
                   if final_required else "")
               + "Final findings must cite only evidence references authorized in the Core grounding contract. "
@@ -467,7 +482,10 @@ class StoryContextAnalysisPromptBuilder:
         content_digest = hashlib.sha256(content.encode()).hexdigest()
         return Prompt(
             prompt_id=str(uuid.uuid5(uuid.NAMESPACE_URL, content_digest)),
-            prompt_version="story-context-investigation-prompt-v2",
+            prompt_version=(
+                "story-context-investigation-prompt-v3" if is_v3
+                else "story-context-investigation-prompt-v2"
+            ),
             intent_id=request.intent.id,
             intent_version=request.intent.version,
             system_message=SYSTEM_MESSAGE,
@@ -483,7 +501,10 @@ class StoryContextAnalysisPromptBuilder:
                 projection_version=request.metadata.get("projectionVersion"),
                 scope=request.metadata.get("scope"), freshness=request.metadata.get("freshness"),
                 grounding_digest=request.metadata.get("groundingDigest"),
-                protocol_version="story-context-agent-protocol/v2",
+                protocol_version=(
+                    "story-context-agent-protocol/v3" if is_v3
+                    else "story-context-agent-protocol/v2"
+                ),
             ),
             generation_policy=GenerationPolicy(0, 5000, True),
             content_digest=content_digest,

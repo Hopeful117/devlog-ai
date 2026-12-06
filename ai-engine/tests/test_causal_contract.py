@@ -16,6 +16,7 @@ from app.schemas.story_context_analysis import (
     ImpactedComponentFinding,
     ImplementationPreparation,
     ObjectiveUnderstanding,
+    OutputClassification,
     maximum_defensible_classification,
 )
 from app.services.story_context_analysis_generation_service import (
@@ -151,6 +152,52 @@ def test_factual_finding_without_evidence_is_rejected():
 
     with pytest.raises(StoryContextAnalysisMissingEvidenceError):
         service._validate_output(output, {}, grounding_contract("allowed"))
+
+
+def test_story0284_co_present_facts_do_not_ground_a_causal_relationship():
+    service = StoryContextAnalysisGenerationService.__new__(StoryContextAnalysisGenerationService)
+    negative = claim(
+        CausalClassification.NOT_ESTABLISHED,
+        ["cache-policy", "retry-scheduler"],
+        source="cache refresh policy",
+        target="retry scheduler",
+        evidenceBasis=CausalEvidenceBasis.INSUFFICIENT,
+        explanation="The two facts are present, but no evidence connects them causally.",
+    )
+    output = type("Output", (), {
+        "objective_understanding": ObjectiveUnderstanding(),
+        "implementation_preparation": ImplementationPreparation(),
+        "architecture_findings": [], "decision_findings": [], "evidence_findings": [],
+        "historical_context": [], "constraint_findings": [], "impacted_component_findings": [],
+        "causal_claims": [negative], "causal_assessment": None, "uncertainties": [],
+        "confidence": type("Confidence", (), {"level": "HIGH"})(),
+        "output_classification": OutputClassification(entries=[]),
+    })()
+    contract = grounding_contract(
+        "cache-policy", "retry-scheduler",
+        causalAnswerRequired=True,
+        causalRelationship={
+            "source": "cache refresh policy",
+            "target": "retry scheduler",
+        },
+    )
+
+    service._validate_output(output, {}, contract)
+
+    assert negative.causal_classification is CausalClassification.NOT_ESTABLISHED
+    with pytest.raises(StoryContextAnalysisOutputValidationError):
+        affirmed = claim(
+            CausalClassification.STRONGLY_SUPPORTED,
+            ["cache-policy", "retry-scheduler"],
+            source="cache refresh policy",
+            target="retry scheduler",
+        )
+        affirmed.evidence_references = [
+            CausalEvidenceRef(reference=reference, role=CausalEvidenceRole.NON_CAUSAL_CONTEXT)
+            for reference in ("cache-policy", "retry-scheduler")
+        ]
+        output.causal_claims = [affirmed]
+        service._validate_output(output, {}, contract)
 
 def test_causal_classifications_are_explicit_and_relation_metadata_is_not_a_field():
     assert {item.value for item in CausalClassification} == {

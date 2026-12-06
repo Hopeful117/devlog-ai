@@ -108,7 +108,8 @@ public class AuthorizedStoryContextSnapshotReader {
         boolean initialized = Boolean.TRUE.equals(state.get("initialized"));
         String traceStatus = "INCOMPLETE";
         if (!initialized && actions.isEmpty() && protocolEvents.isEmpty()) traceStatus = "NO_INVESTIGATION";
-        else if ("story-context-investigation-trace/v1".equals(state.get("protocolTraceVersion"))
+        else if (java.util.Set.of("story-context-investigation-trace/v1", "story-context-investigation-trace/v2")
+                .contains(state.get("protocolTraceVersion"))
                 && completeCorrelation(actions, protocolEvents)) traceStatus = "COMPLETE";
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("contractVersion", "core-investigation-trace/v1");
@@ -116,15 +117,35 @@ public class AuthorizedStoryContextSnapshotReader {
         response.put("traceStatus", traceStatus);
         response.put("coreActions", actions);
         response.put("protocolEvents", protocolEvents);
+        Map<String, Object> serializationAccounting = boundedMap(state.get("serializationAccounting"),
+                List.of("measure", "measurementStatus", "perGeneration", "cumulative"));
+        if (!serializationAccounting.isEmpty()) {
+            serializationAccounting.put("source", "AI_ENGINE_OBSERVATION");
+            response.put("serializationAccounting", serializationAccounting);
+        }
+        Map<String, Object> attemptAccounting = boundedMap(state.get("attemptAccounting"),
+                List.of("logicalGenerations", "providerCalls", "providerRetries", "networkAttempts",
+                        "oauthRefreshAttempts", "callbackAttempts", "providerElapsedMillis",
+                        "coreActionRoundTripElapsedMillis", "cumulativeElapsedMillis",
+                        "providerInputTokens", "providerOutputTokens"));
+        if (!attemptAccounting.isEmpty()) {
+            attemptAccounting.put("source", "AI_ENGINE_OBSERVATION");
+            response.put("attemptAccounting", attemptAccounting);
+        }
         if ("INCOMPLETE".equals(state.get("protocolTraceStatus"))) {
             response.put("traceIssue", state.get("protocolTraceIssue"));
         }
         response.put("budget", boundedMap(state.get("budget"),
                 List.of("maximumSteps", "maximumRetrievalCalls", "maximumEvidenceItems", "maximumBytes",
                         "maximumTokens", "maximumProviderOutputTokens", "maximumElapsedMillis")));
-        response.put("usage", boundedMap(state.get("usage"),
+        Map<String, Object> usage = boundedMap(state.get("usage"),
                 List.of("retrievalCalls", "evidenceItems", "bytes", "tokens", "providerOutputTokens",
-                        "elapsedMillis")));
+                        "elapsedMillis"));
+        if ("UNKNOWN".equals(state.get("providerOutputMeasurementStatus"))) {
+            usage.put("knownProviderOutputTokens", usage.remove("providerOutputTokens"));
+            usage.put("providerOutputMeasurementStatus", "UNKNOWN");
+        }
+        response.put("usage", usage);
         Object accounting = task.getInvestigationState() == null ? null
                 : task.getInvestigationState().get("q1EvaluationAccounting");
         // Read-only compatibility for tasks written before execution
@@ -156,7 +177,7 @@ public class AuthorizedStoryContextSnapshotReader {
         List<String> actionIds = actions.stream()
                 .map(action -> action.get("actionId") instanceof String id ? id : "")
                 .toList();
-        if (events.isEmpty() || !"PLAN".equals(events.getFirst().get("eventType"))) return false;
+        if (events.isEmpty()) return false;
         String lastType = String.valueOf(events.getLast().get("eventType"));
         long finalCount = events.stream().filter(event -> "FINAL".equals(event.get("eventType"))).count();
         long terminalCount = events.stream().filter(event -> "TERMINAL".equals(event.get("eventType"))).count();

@@ -4,6 +4,7 @@ from dataclasses import replace
 import hashlib
 import json
 import logging
+import time
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import ValidationError
@@ -35,6 +36,7 @@ from app.schemas.story_context_analysis import (
     StoryAgentFollowUpResult,
 )
 from app.schemas.story_context_investigation import (
+    INVESTIGATION_PROTOCOL_V3,
     INVESTIGATION_PROTOCOL_VERSION,
     InvestigationCapabilityResult,
     InvestigationActionDecision,
@@ -43,6 +45,9 @@ from app.schemas.story_context_investigation import (
     InvestigationPlanDecision,
 )
 from app.services.interaction_trace import InteractionTraceCollector
+from app.core.story_context_timing import (
+    InvestigationTiming, LogicalDeadlineExceeded, logical_operation, require_time,
+)
 
 
 class StoryContextAnalysisOutputValidationError(ValueError):
@@ -121,10 +126,13 @@ class StoryContextAnalysisGenerationService:
         provider: LlmProvider,
         prompt_builder: StoryContextAnalysisPromptBuilder,
         callback_client: CoreCallbackClient,
+        *,
+        generation_limit: float | None = None,
     ) -> None:
         self._provider = provider
         self._prompt_builder = prompt_builder
         self._callback_client = callback_client
+        self._generation_limit = generation_limit
 
     @property
     def provider(self) -> LlmProvider:
@@ -240,34 +248,66 @@ class StoryContextAnalysisGenerationService:
         rejected_locators: set[tuple[object, ...]] = set()
         budget = submission.metadata["investigation"].get("budget", {})
         maximum_steps = budget.get("maximumSteps", 0)
+        is_v3 = self._investigation_protocol_version(submission) == INVESTIGATION_PROTOCOL_V3
+        timing = InvestigationTiming(
+            submission.metadata["investigation"],
+            self._generation_limit,
+            getattr(self._callback_client, "action_limit_seconds", None),
+            getattr(self._callback_client, "result_limit_seconds", None),
+            evaluation_end=getattr(getattr(traces, "evaluation_budget", None), "deadline_monotonic", None),
+        ) if is_v3 else None
         prompt: Prompt | None = None
         try:
+            if timing is not None:
+                require_time(timing.task_deadline())
             prompt = self._prompt_builder.build_investigation(submission)
             decision, prompt = await self._investigation_decision_with_retry(
-                submission, prompt, traces, final_required=False
+                submission, prompt, traces, final_required=False, timing=timing
             )
-            if not isinstance(decision, InvestigationPlanDecision):
-                raise ValueError("Investigation must begin with a PLAN decision")
-            self._append_protocol_event(protocol_events, "PLAN")
-            pending = list(decision.plan.actions)
-            if not pending:
+            if (
+                is_v3 and isinstance(decision, InvestigationPlanDecision)
+                or not is_v3 and not isinstance(decision, InvestigationPlanDecision)
+            ):
+                raise ValueError(
+                    "Initial investigation decision does not match the Core-selected protocol version"
+                )
+            if isinstance(decision, InvestigationPlanDecision):
+                self._append_protocol_event(protocol_events, "PLAN")
+                pending = list(decision.plan.actions)
+            else:
+                if isinstance(decision, InvestigationActionDecision):
+                    self._append_protocol_event(
+                        protocol_events, "ACTION_PROPOSED",
+                        action_id=decision.action.action_id, capability=decision.action.kind,
+                    )
+                pending = []
+            if isinstance(decision, InvestigationPlanDecision) and not pending:
                 raise ValueError("Investigation plan must contain an action")
             while True:
                 if isinstance(decision, InvestigationFinalDecision):
-                    self._append_protocol_event(
-                        protocol_events, "FINAL", stop_reason=decision.stop_reason.value
-                    )
                     await self._complete_investigation(
                         submission, external_job_id, prompt, traces, decision.stop_reason,
-                        decision.result, results, protocol_events,
+                        decision.result, results, protocol_events, timing=timing,
                     )
                     return
                 if actions_taken >= maximum_steps:
                     raise _InvestigationTerminal("BUDGET_EXHAUSTED")
-                if not self._budget_allows_action(budget, results):
+                if (not self._budget_allows_action(budget, results)
+                        or timing is not None and (
+                            not timing.can_preserve_final(timing.action_limit)
+                            or not self._output_reserve_available(prompt, budget, traces)
+                        )):
                     # Story 0244: no action can fit the remaining budget; finish
                     # with the gathered evidence instead of sending a doomed action.
-                    decision, prompt = await self._finalize_with_gathered_evidence(submission, results, traces)
+                    if timing is not None:
+                        self._append_protocol_event(
+                            protocol_events, "ACTION_SKIPPED",
+                            action_id=decision.action.action_id, capability=decision.action.kind,
+                            stop_reason="BUDGET_EXHAUSTED",
+                        )
+                    decision, prompt = await self._finalize_with_gathered_evidence(
+                        submission, results, traces, timing=timing
+                    )
                     continue
                 if isinstance(decision, InvestigationPlanDecision):
                     if not pending:
@@ -280,26 +320,34 @@ class StoryContextAnalysisGenerationService:
                     raise _InvestigationTerminal("INVESTIGATION_ACTION_REJECTED")
 
                 evaluation_budget = getattr(traces, "evaluation_budget", None)
-                if evaluation_budget is not None:
-                    evaluation_budget.reserve_operation()
                 action_accounting = self._action_payload(action, submission, traces)
                 self._clamp_action_limits(action_accounting, budget, results)
-                self._append_protocol_event(
-                    protocol_events, "ACTION_DISPATCHED",
-                    action_id=action.action_id, capability=action.kind,
-                )
-                if evaluation_budget is None:
-                    response = await self._callback_client.execute_investigation_action(
-                        submission.ai_task_id, submission.correlation_id,
-                        action_accounting
-                    )
-                else:
-                    remaining = evaluation_budget.remaining_seconds()
-                    async with asyncio.timeout(remaining):
-                        response = await self._callback_client.execute_investigation_action(
-                            submission.ai_task_id, submission.correlation_id,
-                            action_accounting
+                action_deadline = timing.action_deadline() if timing is not None else None
+                action_started = time.monotonic()
+                try:
+                    async with logical_operation(action_deadline):
+                        if evaluation_budget is not None:
+                            evaluation_budget.reserve_operation()
+                        self._append_protocol_event(
+                            protocol_events, "ACTION_DISPATCHED",
+                            action_id=action.action_id, capability=action.kind,
                         )
+                        if evaluation_budget is None:
+                            response = await self._callback_client.execute_investigation_action(
+                                submission.ai_task_id, submission.correlation_id,
+                                action_accounting
+                            )
+                        else:
+                            async with asyncio.timeout(evaluation_budget.remaining_seconds()):
+                                response = await self._callback_client.execute_investigation_action(
+                                    submission.ai_task_id, submission.correlation_id,
+                                    action_accounting
+                                )
+                finally:
+                    elapsed = max(0, int((time.monotonic() - action_started) * 1000))
+                    previous = getattr(traces, "core_action_round_trip_elapsed_millis", 0)
+                    if isinstance(previous, int) and not isinstance(previous, bool) and previous >= 0:
+                        traces.core_action_round_trip_elapsed_millis = previous + elapsed
                 action_result = response.get("result")
                 if not isinstance(action_result, dict):
                     raise _InvestigationTerminal("INVESTIGATION_RESULT_INVALID")
@@ -313,7 +361,13 @@ class StoryContextAnalysisGenerationService:
                     account_generations(action_accounting["providerGenerationCount"])
                 # Keep the complete Core result, including evidence and grounding,
                 # in the next prompt. Metadata-only action summaries are not enough.
-                results.append(typed_result.model_dump(mode="json", by_alias=True, exclude_none=True))
+                result_projection = typed_result.model_dump(
+                    mode="json", by_alias=True, exclude_none=True
+                )
+                result_projection["evidence"] = self._deduplicate_investigation_evidence(
+                    results, result_projection.get("evidence", [])
+                )
+                results.append(result_projection)
                 actions_taken += 1
                 outcome = typed_result.outcome
                 if outcome == "REJECTED":
@@ -333,8 +387,13 @@ class StoryContextAnalysisGenerationService:
                         if actions_taken < maximum_steps and self._budget_allows_action(budget, results):
                             prompt = self._prompt_builder.build_investigation(submission, results)
                             decision, prompt = await self._investigation_decision_with_retry(
-                                submission, prompt, traces, final_required=False
+                                submission, prompt, traces, final_required=False, timing=timing
                             )
+                            if is_v3 and isinstance(decision, InvestigationActionDecision):
+                                self._append_protocol_event(
+                                    protocol_events, "ACTION_PROPOSED",
+                                    action_id=decision.action.action_id, capability=decision.action.kind,
+                                )
                             continue
                         # The final decision is still allowed after the last bounded
                         # attempt; a new action is not.
@@ -342,12 +401,12 @@ class StoryContextAnalysisGenerationService:
                             submission, results, final_required=True
                         )
                         decision, prompt = await self._investigation_decision_with_retry(
-                            submission, prompt, traces, final_required=True
+                            submission, prompt, traces, final_required=True, timing=timing
                         )
                         continue
                     if typed_result.rejection_code == "BUDGET_EXHAUSTED" and self._has_gathered_evidence(results):
                         decision, prompt = await self._finalize_with_gathered_evidence(
-                            submission, results, traces
+                            submission, results, traces, timing=timing
                         )
                         continue
                     raise _InvestigationTerminal(
@@ -363,10 +422,16 @@ class StoryContextAnalysisGenerationService:
                     submission, results, final_required=final_required
                 )
                 decision, prompt = await self._investigation_decision_with_retry(
-                    submission, prompt, traces, final_required=final_required
+                    submission, prompt, traces, final_required=final_required, timing=timing
                 )
                 if isinstance(decision, InvestigationPlanDecision):
                     self._append_protocol_event(protocol_events, "PLAN")
+                elif is_v3 and isinstance(decision, InvestigationActionDecision):
+                    self._append_protocol_event(
+                        protocol_events, "ACTION_PROPOSED",
+                        action_id=decision.action.action_id,
+                        capability=decision.action.kind,
+                    )
         except _InvestigationTerminal as error:
             self._append_protocol_event(
                 protocol_events, "TERMINAL", stop_reason=self._investigation_stop_reason(error.code)
@@ -374,6 +439,7 @@ class StoryContextAnalysisGenerationService:
             await self._send_failure(
                 submission, external_job_id, error.code, error, prompt, traces,
                 self._investigation_stop_reason(error.code), protocol_events,
+                timing=timing,
             )
         except Exception as error:
             stop_reason = self._investigation_stop_reason(self._callback_error_code(error, "INVESTIGATION_FAILED"))
@@ -382,15 +448,41 @@ class StoryContextAnalysisGenerationService:
                 submission, external_job_id, self._callback_error_code(error, "INVESTIGATION_FAILED"),
                 error, prompt, traces,
                 stop_reason, protocol_events,
+                timing=timing,
             )
 
     async def _investigation_decision(
         self, submission: AiTaskSubmissionRequest, prompt: Prompt,
         traces: InteractionTraceCollector, *, final_required: bool = False,
+        timing: InvestigationTiming | None = None, corrective: bool = False,
     ):
-        prompt = self._prompt_with_remaining_investigation_budget(
-            submission, prompt, traces, final_required=final_required
-        )
+        if timing is not None and not final_required and (
+            not timing.can_preserve_final(timing.generation_limit) or timing.action_limit is None
+        ):
+            final_required = True
+            prompt = self._final_only_prompt(prompt)
+        try:
+            prompt = self._prompt_with_remaining_investigation_budget(
+                submission, prompt, traces, final_required=final_required
+            )
+        except _InvestigationTerminal as budget_stop:
+            if (
+                final_required
+                or self._investigation_protocol_version(submission) != INVESTIGATION_PROTOCOL_V3
+                or budget_stop.code != "BUDGET_EXHAUSTED"
+                or "FINAL reserve" not in str(budget_stop)
+            ):
+                raise
+            # If another non-final turn cannot preserve the already-authorized
+            # FINAL/correction capacity, use that capacity only for FINAL now.
+            final_required = True
+            prompt = self._prompt_with_remaining_investigation_budget(
+                submission, self._final_only_prompt(prompt), traces, final_required=True
+            )
+        if timing is not None:
+            deadline = timing.generation_deadline(final_required=final_required, corrective=corrective)
+            require_time(deadline)
+            prompt = replace(prompt, logical_deadline=deadline)
         response = await traces.generate_and_validate(
             prompt,
             InvestigationDecisionResponse,
@@ -401,7 +493,14 @@ class StoryContextAnalysisGenerationService:
         return response.root, prompt
 
     @staticmethod
+    def _final_only_prompt(prompt: Prompt) -> Prompt:
+        return replace(prompt, user_message=(
+            prompt.user_message + "\nReturn FINAL using only the currently authorized evidence. "
+            "No further action is allowed; do not return ACTION or PLAN."
+        ))
+
     def _prompt_with_remaining_investigation_budget(
+        self,
         submission: AiTaskSubmissionRequest,
         prompt: Prompt,
         traces: InteractionTraceCollector,
@@ -435,19 +534,30 @@ class StoryContextAnalysisGenerationService:
             and trace.output_tokens >= 0
         )
         remaining = maximum - used
-        if remaining < 256:
-            raise _InvestigationTerminal(
-                "BUDGET_EXHAUSTED",
-                "Remaining investigation output budget is below the authorized 256-token minimum",
-            )
-
         authorized = prompt.generation_parameters.get("maxOutputTokens")
         if (isinstance(authorized, bool) or not isinstance(authorized, int)
                 or not 256 <= authorized <= 32_768):
             raise _InvestigationTerminal(
                 "BUDGET_EXHAUSTED", "Core did not authorize a usable provider output allowance"
             )
-        allowance = min(authorized, remaining)
+        protocol_v3 = StoryContextAnalysisGenerationService._investigation_protocol_version(submission) == INVESTIGATION_PROTOCOL_V3
+        effective_call_allowance = self._effective_investigation_allowance(authorized)
+        final_reserve = (
+            min(maximum, effective_call_allowance * 2)
+            if protocol_v3 and not final_required else 0
+        )
+        usable = remaining - final_reserve
+        if usable < 256:
+            reason = (
+                "Remaining investigation output budget cannot preserve the FINAL reserve and authorized 256-token minimum"
+                if protocol_v3 else
+                "Remaining investigation output budget is below the authorized 256-token minimum"
+            )
+            raise _InvestigationTerminal("BUDGET_EXHAUSTED", reason)
+        allowance = min(
+            effective_call_allowance,
+            usable if protocol_v3 and not final_required else remaining,
+        )
         # The agent gets the exact remaining capacity on every turn. This
         # encourages FINAL as soon as evidence suffices without reserving an
         # arbitrary amount of tokens for a later phase.
@@ -455,11 +565,16 @@ class StoryContextAnalysisGenerationService:
         user_message = prompt.user_message.split(marker, 1)[0]
         notice = (
             f"{marker}Core-authorized task maximum: {maximum} output tokens.\n"
-            f"Measured output already consumed: {used}; remaining: {remaining}.\n"
-            f"This generation is capped at {allowance}. Every generation, including "
-            "invalid output and corrective retries, consumes this same cumulative budget. "
-            "If the supplied evidence is sufficient, return FINAL now; do not spend budget "
-            "on another action. Do not omit evidence or weaken grounding to fit the budget."
+            + (
+                f"Measured output already consumed: {used}; remaining: {remaining}; "
+                f"reserved for FINAL and its permitted correction: {final_reserve}.\n"
+                if protocol_v3 else
+                f"Measured output already consumed: {used}; remaining: {remaining}.\n"
+            )
+            + f"This generation is capped at {allowance}. Every generation, including "
+            + "invalid output and corrective retries, consumes this same cumulative budget. "
+            + "If the supplied evidence is sufficient, return FINAL now; do not spend budget "
+            + "on another action. Do not omit evidence or weaken grounding to fit the budget."
             + ("\nNo further action is permitted; return FINAL now." if final_required else "")
         )
         parameters = dict(prompt.generation_parameters)
@@ -474,13 +589,33 @@ class StoryContextAnalysisGenerationService:
             generation_parameters=parameters,
         )
 
+    def _effective_investigation_allowance(self, authorized: int) -> int:
+        provider_limit = getattr(getattr(self, "_provider", None), "_max_output_tokens", None)
+        if isinstance(provider_limit, int) and not isinstance(provider_limit, bool) and provider_limit > 0:
+            return min(authorized, provider_limit)
+        return authorized
+
+    def _output_reserve_available(self, prompt, budget, traces) -> bool:
+        maximum = budget["maximumProviderOutputTokens"]
+        allowance = self._effective_investigation_allowance(prompt.generation_parameters["maxOutputTokens"])
+        outputs = [trace.output_tokens for trace in traces.traces]
+        if any(value is None for value in outputs):
+            return False
+        return maximum - sum(outputs) >= min(maximum, 2 * allowance)
+
     async def _investigation_decision_with_retry(
         self, submission: AiTaskSubmissionRequest, prompt: Prompt,
         traces: InteractionTraceCollector, *, final_required: bool,
+        timing: InvestigationTiming | None = None,
     ) -> tuple[object, Prompt]:
+        if timing is not None and not final_required and (
+            not timing.can_preserve_final(timing.generation_limit) or timing.action_limit is None
+        ):
+            final_required = True
+            prompt = self._final_only_prompt(prompt)
         try:
             decision, effective_prompt = await self._investigation_decision(
-                submission, prompt, traces, final_required=final_required
+                submission, prompt, traces, final_required=final_required, timing=timing
             )
             return decision, effective_prompt
         except _InvestigationTerminal:
@@ -493,7 +628,8 @@ class StoryContextAnalysisGenerationService:
             corrective_prompt = self._prompt_builder.investigation_corrective_retry(prompt, error)
             traces.retry(error)
             decision, effective_prompt = await self._investigation_decision(
-                submission, corrective_prompt, traces, final_required=final_required
+                submission, corrective_prompt, traces, final_required=final_required,
+                timing=timing, corrective=True,
             )
             return decision, effective_prompt
 
@@ -504,6 +640,11 @@ class StoryContextAnalysisGenerationService:
         decision = response.root
         if final_required and not isinstance(decision, InvestigationFinalDecision):
             raise _InvestigationTerminal("BUDGET_EXHAUSTED")
+        if isinstance(decision, InvestigationPlanDecision):
+            if self._investigation_protocol_version(submission) == INVESTIGATION_PROTOCOL_V3:
+                raise _InvestigationTerminal("INVESTIGATION_IDENTITY_MISMATCH")
+            if decision.plan.protocol_version != self._investigation_protocol_version(submission):
+                raise _InvestigationTerminal("INVESTIGATION_IDENTITY_MISMATCH")
         if isinstance(decision, InvestigationFinalDecision):
             # Story 0245: aliases resolve to exact references before validation.
             self._resolved(decision.result, submission.grounding_contract or {})
@@ -521,6 +662,8 @@ class StoryContextAnalysisGenerationService:
         provider_result: ProviderStoryContextAnalysisResult,
         results: list[dict[str, object]],
         protocol_events: list[dict[str, object]],
+        *,
+        timing: InvestigationTiming | None = None,
     ) -> None:
         if prompt is None:
             raise ValueError("Investigation final prompt is missing")
@@ -549,15 +692,18 @@ class StoryContextAnalysisGenerationService:
         self._synchronize_output_classification(output)
         output = self._apply_execution_provenance(output, prompt)
         self._validate_output(output, submission.selected_knowledge, submission.grounding_contract or {})
-        await self._callback_client.send_result(
-            submission.ai_task_id, submission.correlation_id,
+        if timing is not None:
+            require_time(timing.work_end())
+        self._append_protocol_event(protocol_events, "FINAL", stop_reason=stop_reason.value)
+        await self._send_result(
+            submission,
             AiTaskResultRequest(
                 correlation_id=submission.correlation_id,
                 external_job_id=str(external_job_id), status=AiTaskResultStatus.COMPLETED,
                 completed_at=datetime.now(timezone.utc), proposals=[], error=None,
                 prompt_execution=self._execution_metadata(prompt), analysis_result=output,
                 investigation_stop_reason=stop_reason,
-                investigation_protocol=self._protocol_trace(submission, protocol_events),
+                investigation_protocol=self._protocol_trace(submission, protocol_events, traces),
                 investigation_provider_generation_count=len(traces.traces),
                 investigation_provider_elapsed_millis=sum(trace.duration_ms for trace in traces.traces),
                 investigation_provider_output_tokens=self._provider_output_tokens(traces),
@@ -566,7 +712,7 @@ class StoryContextAnalysisGenerationService:
                     traces.evaluation_accounting()
                     if hasattr(traces, "evaluation_accounting") else None
                 ),
-            ),
+            ), timing=timing,
         )
 
     @staticmethod
@@ -620,12 +766,13 @@ class StoryContextAnalysisGenerationService:
         )
         output.output_classification = OutputClassification(entries=entries)
 
-    async def _finalize_with_gathered_evidence(self, submission, results, traces):
-        if not self._has_gathered_evidence(results):
+    async def _finalize_with_gathered_evidence(self, submission, results, traces, *, timing=None):
+        if (submission.metadata["investigation"].get("requiredEvidence") is not False
+                and not self._has_gathered_evidence(results)):
             raise _InvestigationTerminal("BUDGET_EXHAUSTED")
         prompt = self._prompt_builder.build_investigation(submission, results, final_required=True)
         return await self._investigation_decision_with_retry(
-            submission, prompt, traces, final_required=True
+            submission, prompt, traces, final_required=True, timing=timing
         )
 
     @staticmethod
@@ -683,7 +830,7 @@ class StoryContextAnalysisGenerationService:
         """
         calls = items = size = tokens = 0
         for result in results:
-            if result.get("outcome") == "REJECTED":
+            if result.get("outcome") in {"REJECTED", "DUPLICATE"}:
                 continue
             calls += 1
             evidence = result.get("evidence") or []
@@ -752,7 +899,7 @@ class StoryContextAnalysisGenerationService:
         if not isinstance(investigation, dict):
             raise _InvestigationTerminal("INVESTIGATION_STATE_INVALID")
         payload.update({
-            "protocolVersion": INVESTIGATION_PROTOCOL_VERSION,
+            "protocolVersion": StoryContextAnalysisGenerationService._investigation_protocol_version(submission),
             "executionId": investigation.get("executionId"),
             "parentTaskId": str(submission.ai_task_id),
             "correlationId": str(submission.correlation_id),
@@ -811,9 +958,65 @@ class StoryContextAnalysisGenerationService:
         return False
 
     @staticmethod
+    def _deduplicate_investigation_evidence(
+        prior_results: list[dict[str, object]], current: object
+    ) -> list[dict[str, object]]:
+        """Drop only identical Core evidence identities; reject locator/content drift."""
+        seen: dict[tuple[object, ...], str] = {}
+        for result in prior_results:
+            evidence_items = result.get("evidence")
+            if not isinstance(evidence_items, list):
+                continue
+            for evidence in evidence_items:
+                if not isinstance(evidence, dict) or not isinstance(evidence.get("reference"), str):
+                    continue
+                identity = StoryContextAnalysisGenerationService._investigation_evidence_identity(evidence)
+                content = evidence.get("content")
+                if content is None:
+                    content = evidence.get("summary")
+                seen[identity] = hashlib.sha256(
+                    str(content or "").encode()
+                ).hexdigest()
+
+        if not isinstance(current, list):
+            return []
+        unique: list[dict[str, object]] = []
+        for evidence in current:
+            if not isinstance(evidence, dict) or not isinstance(evidence.get("reference"), str):
+                continue
+            identity = StoryContextAnalysisGenerationService._investigation_evidence_identity(evidence)
+            content = evidence.get("content")
+            if content is None:
+                content = evidence.get("summary")
+            content_digest = hashlib.sha256(str(content or "").encode()).hexdigest()
+            previous_digest = seen.get(identity)
+            if previous_digest is not None:
+                if previous_digest != content_digest:
+                    raise _InvestigationTerminal(
+                        "INVESTIGATION_RESULT_INVALID",
+                        "Core returned different content for an identical pinned evidence locator",
+                    )
+                continue
+            seen[identity] = content_digest
+            unique.append(evidence)
+        return unique
+
+    @staticmethod
+    def _investigation_evidence_identity(evidence: dict[str, object]) -> tuple[object, ...]:
+        return (
+            evidence.get("reference"),
+            evidence.get("sourceType"),
+            evidence.get("revision"),
+            evidence.get("path"),
+            evidence.get("startLine"),
+            evidence.get("endLine"),
+            evidence.get("identifier"),
+        )
+
+    @staticmethod
     def _validate_investigation_identity(submission, result: InvestigationCapabilityResult) -> None:
         investigation = submission.metadata.get("investigation")
-        if not isinstance(investigation, dict) or result.protocol_version != INVESTIGATION_PROTOCOL_VERSION \
+        if not isinstance(investigation, dict) or result.protocol_version != StoryContextAnalysisGenerationService._investigation_protocol_version(submission) \
                 or str(result.parent_task_id) != str(submission.ai_task_id) \
                 or str(result.execution_id) != str(investigation.get("executionId")):
             raise _InvestigationTerminal("INVESTIGATION_IDENTITY_MISMATCH")
@@ -821,7 +1024,23 @@ class StoryContextAnalysisGenerationService:
     @staticmethod
     def _investigation_enabled(submission: AiTaskSubmissionRequest) -> bool:
         value = submission.metadata.get("investigation")
-        return isinstance(value, dict) and value.get("initialized") is True
+        return (
+            isinstance(value, dict)
+            and value.get("initialized") is True
+            and value.get("protocolVersion") in {
+                INVESTIGATION_PROTOCOL_VERSION, INVESTIGATION_PROTOCOL_V3
+            }
+        )
+
+    @staticmethod
+    def _investigation_protocol_version(submission: AiTaskSubmissionRequest) -> str:
+        value = submission.metadata.get("investigation")
+        version = value.get("protocolVersion") if isinstance(value, dict) else None
+        if version is None:
+            return INVESTIGATION_PROTOCOL_VERSION
+        if version not in {INVESTIGATION_PROTOCOL_VERSION, INVESTIGATION_PROTOCOL_V3}:
+            raise _InvestigationTerminal("INVESTIGATION_STATE_INVALID")
+        return version
 
     @staticmethod
     def _synchronize_investigation_grounding(
@@ -1362,10 +1581,15 @@ class StoryContextAnalysisGenerationService:
         traces: InteractionTraceCollector | None = None,
         investigation_stop_reason: str | None = None,
         protocol_events: list[dict[str, object]] | None = None,
+        *,
+        timing: InvestigationTiming | None = None,
     ) -> None:
-        await self._callback_client.send_result(
-            submission.ai_task_id,
-            submission.correlation_id,
+        output_unknown = (
+            error_code == LogicalDeadlineExceeded.failure_code and traces is not None
+            and any(trace.output_tokens is None for trace in traces.traces)
+        )
+        await self._send_result(
+            submission,
             AiTaskResultRequest(
                 correlation_id=submission.correlation_id,
                 external_job_id=str(external_job_id),
@@ -1383,21 +1607,38 @@ class StoryContextAnalysisGenerationService:
                 ),
                 investigation_stop_reason=investigation_stop_reason,
                 investigation_protocol=(
-                    self._protocol_trace(submission, protocol_events)
+                    self._protocol_trace(submission, protocol_events, traces)
                     if protocol_events is not None else None
                 ),
                 investigation_provider_generation_count=len(traces.traces) if traces else None,
                 investigation_provider_elapsed_millis=(
                     sum(trace.duration_ms for trace in traces.traces) if traces else None
                 ),
-                investigation_provider_output_tokens=self._provider_output_tokens(traces) if traces else None,
+                investigation_provider_output_tokens=(
+                    self._provider_output_tokens(traces) if traces and not output_unknown else None
+                ),
                 interaction_traces=traces.traces if traces else [],
                 evaluation_accounting=(
                     traces.evaluation_accounting()
                     if traces is not None and hasattr(traces, "evaluation_accounting") else None
                 ),
-            ),
+            ), timing=timing,
         )
+
+    async def _send_result(self, submission, result, *, timing: InvestigationTiming | None) -> None:
+        if timing is None:
+            await self._callback_client.send_result(submission.ai_task_id, submission.correlation_id, result)
+            return
+        try:
+            async with logical_operation(timing.callback_deadline()):
+                await self._callback_client.send_result(
+                    submission.ai_task_id, submission.correlation_id, result
+                )
+        except Exception:
+            # Core may already have accepted this payload. Never follow it
+            # with a different terminal result or renew its callback deadline.
+            logger.warning("Investigation callback not acknowledged taskId=%s",
+                           submission.ai_task_id, exc_info=True)
 
     @staticmethod
     def _append_protocol_event(
@@ -1421,22 +1662,95 @@ class StoryContextAnalysisGenerationService:
 
     @staticmethod
     def _protocol_trace(
-        submission: AiTaskSubmissionRequest, events: list[dict[str, object]]
+        submission: AiTaskSubmissionRequest, events: list[dict[str, object]], traces=None,
     ) -> dict[str, object]:
         investigation = submission.metadata.get("investigation")
         if not isinstance(investigation, dict) or not investigation.get("executionId"):
             raise _InvestigationTerminal("INVESTIGATION_STATE_INVALID")
-        return {
-            "contractVersion": "story-context-investigation-trace/v1",
+        protocol_trace = {
+            "contractVersion": (
+                "story-context-investigation-trace/v2"
+                if StoryContextAnalysisGenerationService._investigation_protocol_version(submission)
+                == INVESTIGATION_PROTOCOL_V3
+                else "story-context-investigation-trace/v1"
+            ),
             "aiTaskId": str(submission.ai_task_id),
             "executionId": str(investigation["executionId"]),
             "correlationId": str(submission.correlation_id),
             "events": list(events),
         }
+        if StoryContextAnalysisGenerationService._investigation_protocol_version(submission) == INVESTIGATION_PROTOCOL_V3:
+            measured = getattr(traces, "serialized_prompt_utf8_bytes", None)
+            if isinstance(measured, list) and measured and all(
+                isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                for value in measured
+            ):
+                protocol_trace["serializationAccounting"] = {
+                    "measure": "SERIALIZED_PROMPT_UTF8_BYTES",
+                    "measurementStatus": "MEASURED",
+                    "perGeneration": list(measured),
+                    "cumulative": sum(measured),
+                }
+            else:
+                protocol_trace["serializationAccounting"] = {
+                    "measure": "SERIALIZED_PROMPT_UTF8_BYTES",
+                    "measurementStatus": "UNKNOWN",
+                    "perGeneration": None,
+                    "cumulative": None,
+                }
+            protocol_trace["attemptAccounting"] = (
+                StoryContextAnalysisGenerationService._attempt_accounting(traces)
+            )
+        return protocol_trace
+
+    @staticmethod
+    def _attempt_accounting(traces) -> dict[str, object]:
+        """Expose existing counters and label unavailable boundaries explicitly."""
+        generations = getattr(traces, "traces", None)
+        logical = len(generations) if isinstance(generations, list) else None
+        provider_elapsed = None
+        input_tokens = output_tokens = None
+        if isinstance(generations, list):
+            durations = [getattr(item, "duration_ms", None) for item in generations]
+            if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                   for value in durations):
+                provider_elapsed = sum(durations)
+            inputs = [getattr(item, "input_tokens", None) for item in generations]
+            outputs = [getattr(item, "output_tokens", None) for item in generations]
+            if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                   for value in inputs):
+                input_tokens = sum(inputs)
+            if all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                   for value in outputs):
+                output_tokens = sum(outputs)
+        evaluation = getattr(traces, "evaluation_accounting", None)
+        evaluation = evaluation() if callable(evaluation) else None
+
+        def metric(value, *, status=None):
+            resolved_status = status or ("MEASURED" if value is not None else "UNKNOWN")
+            return {"value": value, "measurementStatus": resolved_status}
+
+        evaluation = evaluation if isinstance(evaluation, dict) else {}
+        return {
+            "logicalGenerations": metric(logical),
+            "providerCalls": metric(evaluation.get("providerCalls")),
+            "providerRetries": metric(evaluation.get("providerRetries")),
+            "networkAttempts": metric(evaluation.get("networkAttempts")),
+            "oauthRefreshAttempts": metric(None),
+            "callbackAttempts": metric(None),
+            "providerElapsedMillis": metric(provider_elapsed),
+            "coreActionRoundTripElapsedMillis": metric(
+                getattr(traces, "core_action_round_trip_elapsed_millis", 0)
+                if isinstance(generations, list) else None
+            ),
+            "cumulativeElapsedMillis": metric(evaluation.get("elapsedMillis")),
+            "providerInputTokens": metric(input_tokens),
+            "providerOutputTokens": metric(output_tokens),
+        }
 
     @staticmethod
     def _investigation_stop_reason(error_code: str) -> str:
-        if error_code == "BUDGET_EXHAUSTED":
+        if error_code in {"BUDGET_EXHAUSTED", LogicalDeadlineExceeded.failure_code}:
             return "BUDGET_EXHAUSTED"
         if error_code == "INVESTIGATION_INCOMPLETE_NO_EVIDENCE":
             return "NO_RELEVANT_EVIDENCE"

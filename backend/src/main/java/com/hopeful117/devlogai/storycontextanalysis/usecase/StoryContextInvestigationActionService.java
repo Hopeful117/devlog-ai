@@ -18,6 +18,7 @@ import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationS
 import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationUsage;
 import com.hopeful117.devlogai.storycontextanalysis.investigation.ReadEvidenceRangeRequest;
 import com.hopeful117.devlogai.storycontextanalysis.investigation.SearchEvidenceRequest;
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextTemporalEnvelope;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -100,6 +101,7 @@ public class StoryContextInvestigationActionService {
         if (task.getStatus().isTerminal()) {
             throw new ConflictException("AI task cannot execute investigation actions after completion");
         }
+        StoryContextTemporalEnvelope.requireLive(task, clock.instant());
 
         Map<String, Object> snapshot = copy(task.getContextSnapshot());
         Map<String, Object> investigation = task.getInvestigationState() == null
@@ -151,13 +153,31 @@ public class StoryContextInvestigationActionService {
             throw new ConflictException("Provider generation accounting is required");
         }
         InvestigationUsage providerUsage = withProviderOutput(usage, request.providerOutputTokens());
+        InvestigationUsage preExecutionUsage = StoryContextTemporalEnvelope.enabled(task)
+                ? providerOnlyUsage(usage, request.providerElapsedMillis(), request.providerOutputTokens())
+                : providerUsage;
+        if (preExecutionUsage.elapsedMillis() > budget.maximumElapsedMillis()) {
+            throw new ConflictException("Investigation provider generation exceeds the remaining time budget");
+        }
+        String canonicalActionDigest = canonicalActionDigest(request, allowedPaths);
+        if ("story-context-agent-protocol/v3".equals(request.protocolVersion())) {
+            Map<String, Object> equivalent = actions.stream()
+                    .filter(value -> Objects.equals(value.get("canonicalActionDigest"), canonicalActionDigest))
+                    .findFirst().orElse(null);
+            if (equivalent != null) {
+                return recordEquivalentDuplicate(task, aiTaskId, request, investigation, actions, equivalent,
+                        budget, usage, canonicalActionDigest);
+            }
+        }
         InvestigationScope scope = new InvestigationScope(projectSlug, revision, allowedPaths);
         InvestigationAction action = action(request, projectSlug, revision);
         Set<String> actionIds = actions.stream().map(value -> string(value.get("actionId")))
                 .filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet());
         long started = System.nanoTime();
+        StoryContextTemporalEnvelope.requireLive(task, clock.instant());
         InvestigationCapabilityResult result = executionService.execute(
-                task.getAnalysis().getProject().getId(), storyId, action, scope, budget, providerUsage, actionIds);
+                task.getAnalysis().getProject().getId(), storyId, action, scope, budget, preExecutionUsage, actionIds);
+        StoryContextTemporalEnvelope.requireLive(task, clock.instant());
         long elapsed = Math.max(0, (System.nanoTime() - started) / 1_000_000);
         InvestigationUsage resultingUsage = usageRecord(result, providerUsage, elapsed, request.providerElapsedMillis());
         if (!withinBudget(resultingUsage, budget)) {
@@ -169,6 +189,9 @@ public class StoryContextInvestigationActionService {
 
         Map<String, Object> metadata = metadata(result, action, elapsed, investigation);
         metadata.put("requestDigest", requestDigest(request));
+        if ("story-context-agent-protocol/v3".equals(request.protocolVersion())) {
+            metadata.put("canonicalActionDigest", canonicalActionDigest);
+        }
         if (actions.size() >= MAX_STORED_ACTIONS) {
             throw new ConflictException("Investigation action ledger is full");
         }
@@ -188,6 +211,93 @@ public class StoryContextInvestigationActionService {
         return new ActionResponse(aiTaskId, false, response);
     }
 
+    private ActionResponse recordEquivalentDuplicate(
+            AiTask task, UUID aiTaskId, InvestigationActionRequest request,
+            Map<String, Object> investigation, List<Map<String, Object>> actions,
+            Map<String, Object> previous, InvestigationBudget budget, InvestigationUsage usage,
+            String canonicalActionDigest) {
+        if (actions.size() >= MAX_STORED_ACTIONS) {
+            throw new ConflictException("Investigation action ledger is full");
+        }
+        Map<String, Object> previousResult = map(previous.get("result"));
+        if (previousResult.isEmpty()) {
+            throw new ConflictException("Equivalent prior action has no canonical result");
+        }
+        Map<String, Object> result = new LinkedHashMap<>(previousResult);
+        result.put("protocolVersion", request.protocolVersion());
+        result.put("executionId", investigation.get("executionId"));
+        result.put("parentTaskId", investigation.get("parentTaskId"));
+        result.put("actionId", request.actionId());
+        result.put("kind", request.kind());
+        result.put("projectSlug", request.projectSlug());
+        result.put("revision", request.revision());
+        result.put("outcome", "DUPLICATE");
+        result.remove("stopReason");
+
+        InvestigationUsage updated;
+        try {
+            updated = new InvestigationUsage(Math.addExact(usage.steps(), 1), usage.retrievalCalls(),
+                    usage.evidenceItems(), usage.bytes(), usage.tokens(),
+                    Math.addExact(usage.elapsedMillis(), request.providerElapsedMillis()),
+                    Math.addExact(usage.providerOutputTokens(), request.providerOutputTokens()));
+        } catch (ArithmeticException exception) {
+            throw new ConflictException("Equivalent action accounting overflowed");
+        }
+        if (!withinBudget(updated, budget)) {
+            throw new ConflictException("Equivalent investigation action exceeds the remaining budget");
+        }
+
+        Map<String, Object> metadata = new LinkedHashMap<>(previous);
+        metadata.put("protocolVersion", request.protocolVersion());
+        metadata.put("executionId", investigation.get("executionId"));
+        metadata.put("parentTaskId", investigation.get("parentTaskId"));
+        metadata.put("actionId", request.actionId());
+        metadata.put("kind", request.kind());
+        metadata.put("projectSlug", request.projectSlug());
+        metadata.put("revision", request.revision());
+        metadata.put("outcome", "DUPLICATE");
+        metadata.put("requestDigest", requestDigest(request));
+        metadata.put("canonicalActionDigest", canonicalActionDigest);
+        metadata.put("duplicateOfActionId", previous.get("actionId"));
+        metadata.put("result", result);
+        actions.add(metadata);
+        investigation.put("actions", actions);
+        investigation.put("usage", usageMap(updated));
+        investigation.put("accountedProviderGenerationCount", addAccountedGenerations(investigation,
+                request.providerGenerationCount()));
+        investigation.put("accountedProviderElapsedMillis", accountedProviderElapsed(investigation)
+                + request.providerElapsedMillis());
+        investigation.put("ledger", ledger(actions));
+        task.setInvestigationState(investigation);
+        aiTaskRepository.save(task);
+        return new ActionResponse(aiTaskId, true, result);
+    }
+
+    private String canonicalActionDigest(InvestigationActionRequest request, List<String> allowedPaths) {
+        Map<String, Object> value = new LinkedHashMap<>();
+        value.put("protocolVersion", request.protocolVersion());
+        value.put("executionId", request.executionId());
+        value.put("parentTaskId", request.parentTaskId());
+        value.put("projectSlug", request.projectSlug());
+        value.put("revision", request.revision());
+        value.put("allowedPathPrefixes", allowedPaths.stream().sorted().toList());
+        value.put("kind", request.kind());
+        if (request.limits() != null) {
+            value.put("resultLimit", request.limits().resultLimit());
+            value.put("maximumBytes", request.limits().maximumBytes());
+            value.put("maximumTokens", request.limits().maximumTokens());
+        }
+        if ("SEARCH_EVIDENCE".equals(request.kind())) {
+            value.put("query", request.query());
+            value.put("pathPrefix", request.path());
+        } else {
+            value.put("path", request.path());
+            value.put("startLine", request.range() == null ? null : request.range().startLine());
+            value.put("endLine", request.range() == null ? null : request.range().endLine());
+        }
+        return digestService.sha256(digestService.canonicalJson(value));
+    }
+
     private void authorize(AuthenticatedPrincipal principal, AiTask task, UUID id, boolean serviceAuthenticated) {
         if (task.getTaskType() != AiTaskType.STORY_CONTEXT_ANALYSIS || task.getCreatedAt() == null
                 || !clock.instant().isBefore(task.getCreatedAt().plus(SNAPSHOT_TTL))
@@ -199,7 +309,10 @@ public class StoryContextInvestigationActionService {
 
     private void validateProtocolBinding(AiTask task, Map<String, Object> investigation,
                                          InvestigationActionRequest request) {
-        if (!"story-context-agent-protocol/v2".equals(request.protocolVersion())
+        String authorizedProtocolVersion = protocolVersion(investigation);
+        if (!Objects.equals(authorizedProtocolVersion, request.protocolVersion())
+                || !Set.of("story-context-agent-protocol/v2", "story-context-agent-protocol/v3")
+                .contains(request.protocolVersion())
                 || !Objects.equals(uuid(investigation.get("executionId")), request.executionId())
                 || !Objects.equals(task.getId(), request.parentTaskId())
                 || !Objects.equals(task.getCorrelationId(), request.correlationId())
@@ -235,7 +348,7 @@ public class StoryContextInvestigationActionService {
             throw new ConflictException("Rejected investigation action exceeds the remaining budget");
         }
         investigation.put("usage", usageMap(rejectedUsage));
-        metadata.put("protocolVersion", "story-context-agent-protocol/v2");
+        metadata.put("protocolVersion", protocolVersion(investigation));
         metadata.put("executionId", investigation.get("executionId"));
         metadata.put("parentTaskId", investigation.get("parentTaskId"));
         metadata.put("actionId", request.actionId());
@@ -306,7 +419,7 @@ public class StoryContextInvestigationActionService {
     private Map<String, Object> metadata(InvestigationCapabilityResult result, InvestigationAction action,
                                           long elapsed, Map<String, Object> investigation) {
         Map<String, Object> value = new LinkedHashMap<>();
-        value.put("protocolVersion", "story-context-agent-protocol/v2");
+        value.put("protocolVersion", protocolVersion(investigation));
         value.put("executionId", investigation.get("executionId"));
         value.put("parentTaskId", investigation.get("parentTaskId"));
         value.put("actionId", result.actionId());
@@ -358,6 +471,11 @@ public class StoryContextInvestigationActionService {
         value.put("providerGenerationCount", request.providerGenerationCount());
         value.put("providerElapsedMillis", request.providerElapsedMillis());
         return digestService.sha256(digestService.canonicalJson(value));
+    }
+
+    private String protocolVersion(Map<String, Object> investigation) {
+        Object value = investigation.get("protocolVersion");
+        return value == null ? "story-context-agent-protocol/v2" : String.valueOf(value);
     }
 
     private Map<String, Object> canonicalResult(Map<String, Object> metadata,
@@ -500,6 +618,7 @@ public class StoryContextInvestigationActionService {
         ledger.put("results", actions.stream().filter(value -> "RESULTS".equals(value.get("outcome"))).count());
         ledger.put("empty", actions.stream().filter(value -> "EMPTY".equals(value.get("outcome"))).count());
         ledger.put("rejected", actions.stream().filter(value -> "REJECTED".equals(value.get("outcome"))).count());
+        ledger.put("duplicates", actions.stream().filter(value -> "DUPLICATE".equals(value.get("outcome"))).count());
         return ledger;
     }
 

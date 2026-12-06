@@ -79,6 +79,11 @@ class InvestigationCapabilityActionValidatorTest {
                 action("c"), SCOPE, BUDGET,
                 new InvestigationUsage(0, 0, 0, 0, 0, 0, 4_000), Set.of(), CAPABILITIES);
         assertRejected(providerOutputExhausted, "BUDGET_EXHAUSTED");
+
+        var elapsedExhausted = InvestigationCapabilityActionValidator.validate(
+                action("d"), SCOPE, BUDGET,
+                new InvestigationUsage(0, 0, 0, 0, 0, 60_000, 0), Set.of(), CAPABILITIES);
+        assertRejected(elapsedExhausted, "BUDGET_EXHAUSTED");
     }
 
     @Test

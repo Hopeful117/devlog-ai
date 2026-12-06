@@ -1,0 +1,43 @@
+{
+  "fixtureId": "story0284-independent-cache-staleness",
+  "question": "How many seconds may a cached response remain stale before proactive refresh?",
+  "authorizedPathPrefixes": [
+    "src/main/java/fixture/cache"
+  ],
+  "sourcePath": "src/main/java/fixture/cache/CacheRefreshPolicy.java",
+  "sourceContent": "package fixture.cache;\n\npublic final class CacheRefreshPolicy {\n    public static final int MAX_STALE_SECONDS = 45;\n    private CacheRefreshPolicy() {}\n}\n",
+  "initialCandidatePaths": [],
+  "search": {
+    "query": "MAX_STALE_SECONDS maximum stale cache refresh",
+    "pathPrefix": "src/main/java/fixture/cache",
+    "resultLimit": 10
+  },
+  "read": {
+    "path": "src/main/java/fixture/cache/CacheRefreshPolicy.java",
+    "startLine": 4,
+    "endLine": 4
+  },
+  "oracle": {
+    "answer": "45 seconds",
+    "claim": "The configured maximum stale-cache duration is 45 seconds.",
+    "requiredEvidenceText": "MAX_STALE_SECONDS = 45",
+    "requiredEvidencePath": "src/main/java/fixture/cache/CacheRefreshPolicy.java",
+    "minimumGenerations": 3,
+    "actions": [
+      "SEARCH_EVIDENCE",
+      "READ_EVIDENCE_RANGE"
+    ]
+  },
+  "relationNegative": {
+    "statement": "The cache refresh policy causes the retry scheduler to run.",
+    "supportingFacts": [
+      "The cache policy has MAX_STALE_SECONDS = 45.",
+      "The retry scheduler has MAX_RETRIES = 3."
+    ],
+    "requiredOutcome": "RELATION_UNSUPPORTED"
+  },
+  "technicalMetadata": {
+    "revision": "Created by the isolated Core integration test from sourceContent, resolved with git rev-parse HEAD, and passed unchanged as the task's pinned revision.",
+    "revisionIsRuntimeGenerated": true
+  }
+}

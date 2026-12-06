@@ -23,6 +23,7 @@ from app.prompts.engineering_event import EngineeringEventPromptBuilder
 from app.prompts.decision import EngineeringDecisionPromptBuilder
 from app.services.engineering_event_generation_service import EngineeringEventGenerationService
 from app.services.decision_generation_service import EngineeringDecisionGenerationService
+from app.core.story_context_timing import generation_limit_seconds
 from app.security.credential_store import EncryptedCredentialStore
 from app.security.credential_resolver import ProviderCredentialResolver
 from app.api.bindings import get_binding_registry
@@ -116,6 +117,9 @@ def get_task_processing_service() -> AiTaskProcessingService:
         provider=build_llm_provider(settings),
         prompt_builder=StoryContextAnalysisPromptBuilder(),
         callback_client=callback_client,
+        generation_limit=generation_limit_seconds(
+            settings.llm_provider, settings.llm_timeout_seconds, settings.llm_max_retries
+        ),
     )
     return AiTaskProcessingService(
         insight_service, callback_client, event_service, decision_service,

@@ -449,7 +449,7 @@ class _InvestigationCallback(_Callback):
     async def execute_investigation_action(self, ai_task_id, correlation_id, action):
         self.actions.append(action)
         result = dict(self.action_result)
-        result.setdefault("protocolVersion", "story-context-agent-protocol/v2")
+        result.setdefault("protocolVersion", action.get("protocolVersion", "story-context-agent-protocol/v2"))
         result.setdefault("executionId", action.get("executionId"))
         result.setdefault("parentTaskId", action.get("parentTaskId"))
         result.setdefault("kind", action.get("kind"))
@@ -1369,7 +1369,9 @@ async def test_investigation_recovers_from_oversized_range_with_smaller_read(mon
         {"actionId": "action-2", "outcome": "RESULTS", "evidence": _evidence(1)},
     ])
 
-    await _service(monkeypatch, traces, callback).process(
+    service = _service(monkeypatch, traces, callback)
+    service._provider._max_output_tokens = 512
+    await service.process(
         request, UUID("00000000-0000-0000-0000-0000000000d5")
     )
 
@@ -1568,3 +1570,494 @@ async def test_complete_investigation_rejects_invalid_finding_reference(monkeypa
     assert len(callback.results) == 1
     assert callback.results[0].status.value == "FAILED"
     assert callback.results[0].analysis_result is None
+
+
+@pytest.mark.asyncio
+async def test_v3_direct_final_is_allowed_without_action_and_emits_trace_v2(monkeypatch):
+    request = _investigation_request()
+    request.metadata["investigation"]["protocolVersion"] = "story-context-agent-protocol/v3"
+    request.metadata["investigation"]["requiredEvidence"] = False
+    traces = _ServiceTraces([_final_decision()])
+    callback = _Callback()
+
+    service = _service(monkeypatch, traces, callback)
+    _authorize_v3_time(request, service, callback)
+    service._provider._max_output_tokens = 512
+    await service.process(request, UUID("00000000-0000-0000-0000-000000000284"))
+
+    assert len(callback.results) == 1
+    result = callback.results[0]
+    assert result.status.value == "COMPLETED", result.error
+    assert result.investigation_protocol.contract_version == "story-context-investigation-trace/v2"
+    assert [event.event_type for event in result.investigation_protocol.events] == ["FINAL"]
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+    assert prompt.traceability.protocol_version == "story-context-agent-protocol/v3"
+    assert "outcome DUPLICATE" in prompt.user_message
+
+
+@pytest.mark.asyncio
+async def test_v3_first_generation_can_dispatch_one_targeted_action(monkeypatch):
+    request = _investigation_request()
+    request.metadata["investigation"]["protocolVersion"] = "story-context-agent-protocol/v3"
+    request.metadata["investigation"]["requiredEvidence"] = False
+    traces = _ServiceTraces([
+        _action_decision(action_id="action-first", query="MAX_STALE_SECONDS"),
+        _final_decision(),
+    ])
+    callback = _InvestigationCallback({
+        "actionId": "action-first",
+        "outcome": "EMPTY",
+        "evidence": [],
+    })
+    service = _service(monkeypatch, traces, callback)
+    _authorize_v3_time(request, service, callback)
+    service._provider._max_output_tokens = 512
+
+    await service.process(request, UUID("00000000-0000-0000-0000-000000000285"))
+
+    assert len(callback.actions) == 1
+    assert callback.actions[0]["protocolVersion"] == "story-context-agent-protocol/v3"
+    events = callback.results[0].investigation_protocol.events
+    assert [event.event_type for event in events] == [
+        "ACTION_PROPOSED", "ACTION_DISPATCHED", "FINAL"
+    ]
+
+
+def _authorize_v3_time(request, service, callback, *, generation_limit=5, action_limit=5):
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    request.metadata["investigation"]["temporalEnvelope"] = {
+        "contractVersion": "story-context-temporal-envelope/v1",
+        "issuedAt": now.isoformat(),
+        "deadlineAt": (now + timedelta(seconds=300)).isoformat(),
+    }
+    service._generation_limit = generation_limit
+    callback.action_limit_seconds = action_limit
+    callback.result_limit_seconds = 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("progressive", [False, True])
+async def test_v3_temporal_refusal_precedes_dispatch_and_preserves_final_correction(monkeypatch, progressive):
+    from app.core import story_context_timing
+
+    now = [1000]
+    monkeypatch.setattr(story_context_timing, "monotonic", lambda: now[0])
+    request = _investigation_request()
+    investigation = request.metadata["investigation"]
+    investigation.update(protocolVersion="story-context-agent-protocol/v3", requiredEvidence=False)
+    investigation["budget"]["maximumElapsedMillis"] = 550_000
+    decisions = [_action_decision("read-next"), ValueError("Invalid FINAL"), _final_decision()]
+    durations = [170, 179, 179]
+    if progressive:
+        decisions.insert(0, _action_decision("search-first", query="first"))
+        durations = [5, 160, 179, 179]
+
+    class TimedTraces(_MeasuredServiceTraces):
+        async def generate_and_validate(self, prompt, response_model, validator):
+            assert prompt.logical_deadline > now[0]
+            now[0] += durations[self.calls]
+            assert now[0] < prompt.logical_deadline
+            return await super().generate_and_validate(prompt, response_model, validator)
+
+    class TimedCore(_SequencedInvestigationCallback):
+        async def execute_investigation_action(self, *args):
+            now[0] += 3
+            return await super().execute_investigation_action(*args)
+
+    traces = TimedTraces(decisions, [100] * len(decisions))
+    callback = TimedCore([{"actionId": "search-first", "outcome": "RESULTS", "evidence": _evidence(1)}])
+    service = _service(monkeypatch, traces, callback)
+    service._provider._max_output_tokens = 512
+    _authorize_v3_time(request, service, callback, generation_limit=180, action_limit=30)
+    # Match the Core task deadline policy at this authorized cumulative ceiling.
+    envelope = investigation["temporalEnvelope"]
+    from datetime import datetime, timedelta
+    envelope["deadlineAt"] = (
+        datetime.fromisoformat(envelope["issuedAt"]) + timedelta(seconds=670)
+    ).isoformat()
+
+    await service.process(request, UUID(int=284))
+
+    assert [action["actionId"] for action in callback.actions] == (["search-first"] if progressive else [])
+    result, = callback.results
+    assert result.status.value == "COMPLETED"
+    assert traces.calls == len(decisions)
+    assert len(traces.retry_reasons) == 1
+    assert "do not return PLAN or ACTION" in traces.prompts[-2]
+    if progressive:
+        assert "backend/F0.java" in traces.prompts[-2]
+    skipped = [event for event in result.investigation_protocol.events if event.event_type == "ACTION_SKIPPED"]
+    assert len(skipped) == 1 and skipped[0].action_id == "read-next"
+    assert skipped[0].stop_reason.value == "BUDGET_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unknown", ["generation", "action", "envelope", "expired"])
+async def test_v3_unknown_or_expired_timing_never_sends_an_action(monkeypatch, unknown):
+    request = _investigation_request()
+    investigation = request.metadata["investigation"]
+    investigation.update(protocolVersion="story-context-agent-protocol/v3", requiredEvidence=False)
+    traces = _ServiceTraces([_final_decision()])
+    callback = _SequencedInvestigationCallback([])
+    service = _service(monkeypatch, traces, callback)
+    service._provider._max_output_tokens = 512
+    _authorize_v3_time(
+        request, service, callback,
+        generation_limit=None if unknown == "generation" else 5,
+        action_limit=None if unknown == "action" else 5,
+    )
+    if unknown == "envelope":
+        investigation.pop("temporalEnvelope")
+    elif unknown == "expired":
+        investigation["temporalEnvelope"]["permissionsExpireAt"] = "2001-01-01T00:00:00Z"
+
+    await service.process(request, UUID(int=284))
+
+    assert callback.actions == []
+    if unknown in {"generation", "action"}:
+        assert traces.calls == 1
+        assert "do not return ACTION or PLAN" in traces.prompts[0]
+        assert callback.results[0].status.value == "COMPLETED"
+    else:
+        assert traces.calls == 0
+        assert callback.results == []
+
+
+def _virtual_operation_clock(monkeypatch):
+    import asyncio
+    from app.core import story_context_timing
+
+    loop = asyncio.get_running_loop()
+    now = [loop.time()]
+    monkeypatch.setattr(loop, "time", lambda: now[0])
+    monkeypatch.setattr(story_context_timing, "monotonic", lambda: now[0])
+
+    def advance(seconds):
+        now[0] += seconds
+
+    async def expire(seconds):
+        loop.call_soon(advance, seconds)
+        await asyncio.Event().wait()
+
+    return now, advance, expire
+
+
+def test_v3_temporal_envelope_never_restarts_from_issuance_or_next_operation(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.core import story_context_timing
+
+    start = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    wall = [start + timedelta(seconds=350)]
+    local = [1000]
+    monkeypatch.setattr(story_context_timing, "datetime", SimpleNamespace(
+        fromisoformat=datetime.fromisoformat, now=lambda _: wall[0]
+    ))
+    monkeypatch.setattr(story_context_timing, "monotonic", lambda: local[0])
+    envelope = story_context_timing.InvestigationTiming({
+        "budget": {"maximumElapsedMillis": 600_000},
+        "temporalEnvelope": {
+            "contractVersion": "story-context-temporal-envelope/v1",
+            "issuedAt": start.isoformat(),
+            "deadlineAt": (start + timedelta(seconds=720)).isoformat(),
+            "permissionsExpireAt": (start + timedelta(seconds=700)).isoformat(),
+        },
+    }, 180, 30, 26.5)
+
+    assert envelope.task_end == 1350
+    assert envelope.work_end() == 1323.5
+    assert not envelope.can_preserve_final(30)
+    assert envelope.generation_deadline(final_required=True, corrective=False) == 1180
+    local[0] += 175
+    wall[0] = start  # A wall-clock correction must not extend the envelope.
+    assert envelope.generation_deadline(final_required=True, corrective=True) == 1323.5
+    assert envelope.callback_deadline() == 1201.5
+
+
+@pytest.mark.asyncio
+async def test_v3_logical_deadline_interrupts_openai_backoff_before_allowed_retry(monkeypatch):
+    import asyncio
+    from dataclasses import replace
+
+    import httpx
+    from openai import APITimeoutError
+
+    from app.core.story_context_timing import LogicalDeadlineExceeded
+    from app.providers.openai import OpenAiLlmProvider
+    from app.schemas.story_context_investigation import InvestigationDecisionResponse
+    from app.services.interaction_trace import InteractionTraceCollector
+
+    now, advance, _ = _virtual_operation_clock(monkeypatch)
+    calls = []
+
+    async def parse(**_):
+        calls.append("request")
+        # Two retries are allowed; cancel the first backoff before the next request.
+        asyncio.get_running_loop().call_soon(advance, 3)
+        raise APITimeoutError(request=httpx.Request("POST", "https://provider.test"))
+
+    request = _investigation_request()
+    provider = OpenAiLlmProvider(
+        api_key="fixture", model="fixture", timeout_seconds=90, max_output_tokens=2500,
+        max_retries=2, client=SimpleNamespace(responses=SimpleNamespace(parse=parse)),
+    )
+    traces = InteractionTraceCollector(provider, request)
+    prompt = replace(StoryContextAnalysisPromptBuilder().build_investigation(request),
+                     logical_deadline=now[0] + 2.5)
+
+    with pytest.raises(LogicalDeadlineExceeded):
+        await traces.generate_and_validate(prompt, InvestigationDecisionResponse, lambda _: None)
+
+    assert calls == ["request"]
+    assert traces.traces[0].failure_code == LogicalDeadlineExceeded.failure_code
+    assert traces.traces[0].output_tokens is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire_at", ["refresh", "stream"])
+async def test_v3_chatgpt_refresh_and_stream_share_deadline(monkeypatch, expire_at):
+    from dataclasses import replace
+    from datetime import datetime, timedelta, timezone
+
+    import httpx
+
+    from app.core.story_context_timing import LogicalDeadlineExceeded
+    from app.providers.chatgpt import OpenAiChatGptProvider
+    from app.schemas.story_context_investigation import InvestigationDecisionResponse
+    from app.services.interaction_trace import InteractionTraceCollector
+
+    now, advance, expire = _virtual_operation_clock(monkeypatch)
+    calls = []
+    credential = SimpleNamespace(
+        handle="fixture", access_token="fixture", refresh_token="fixture",
+        access_token_expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
+        client_id="fixture", scopes="fixture",
+    )
+
+    class BlockingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b": heartbeat\n\n"
+            await expire(3)
+
+        async def aclose(self):
+            calls.append("closed")
+
+    async def handle(outgoing):
+        calls.append(outgoing.url.path)
+        if outgoing.url.path == "/oauth/token":
+            if expire_at == "refresh":
+                await expire(8)
+            advance(6)
+            return httpx.Response(200, json={"access_token": "fixture-next", "expires_in": 60})
+        return httpx.Response(200, stream=BlockingStream())
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client(
+        transport=httpx.MockTransport(handle), **kwargs
+    ))
+    monkeypatch.setattr("app.providers.chatgpt.required_scopes_granted", lambda _: True)
+    provider = OpenAiChatGptProvider(
+        resolver=SimpleNamespace(
+            resolve_for_task=lambda *args: credential,
+            replace_tokens=lambda *args: None,
+        ),
+        endpoint="https://provider.test/stream", model="fixture", timeout_seconds=90,
+        token_endpoint="https://provider.test/oauth/token", client_id="fixture",
+        resource=None, max_output_tokens=2500,
+    )
+    request = _investigation_request()
+    traces = InteractionTraceCollector(provider, request)
+    prompt = replace(StoryContextAnalysisPromptBuilder().build_investigation(request),
+                     logical_deadline=now[0] + 8)
+    with pytest.raises(LogicalDeadlineExceeded):
+        await traces.generate_and_validate(prompt, InvestigationDecisionResponse, lambda _: None)
+
+    assert calls == (["/oauth/token"] if expire_at == "refresh" else ["/oauth/token", "/stream", "closed"])
+    assert traces.traces[0].output_tokens is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["action", "callback"])
+async def test_v3_local_timeout_ignores_late_response_without_resending(monkeypatch, operation):
+    import asyncio
+
+    _, _, expire = _virtual_operation_clock(monkeypatch)
+    request = _investigation_request()
+    request.metadata["investigation"].update(
+        protocolVersion="story-context-agent-protocol/v3", requiredEvidence=False
+    )
+    traces = _ServiceTraces([_action_decision("slow")] if operation == "action" else [_final_decision()])
+    cancelled = []
+
+    class LateCore(_Callback):
+        async def execute_investigation_action(self, *args):
+            try:
+                await expire(5)
+            except asyncio.CancelledError:
+                cancelled.append("action")
+                return {"result": {"outcome": "RESULTS", "evidence": _evidence(1)}}
+
+        async def send_result(self, *args):
+            await super().send_result(*args)
+            if operation == "callback":
+                try:
+                    await expire(5)
+                except asyncio.CancelledError:
+                    cancelled.append("callback")
+
+    callback = LateCore()
+    service = _service(monkeypatch, traces, callback)
+    service._provider._max_output_tokens = 512
+    _authorize_v3_time(request, service, callback)
+
+    await service.process(request, UUID(int=284))
+
+    assert cancelled == [operation]
+    assert traces.calls == 1
+    result, = callback.results
+    if operation == "action":
+        assert result.status.value == "FAILED"
+        assert result.error.code == "INVESTIGATION_LOGICAL_DEADLINE_EXCEEDED"
+        assert result.analysis_result is None
+    else:
+        assert result.status.value == "COMPLETED"
+
+
+def test_v3_nonfinal_generation_preserves_final_and_correction_capacity():
+    request = _investigation_request()
+    request.metadata["investigation"]["protocolVersion"] = "story-context-agent-protocol/v3"
+    prompt = StoryContextAnalysisPromptBuilder().build_investigation(request)
+    service = generation_module.StoryContextAnalysisGenerationService.__new__(
+        generation_module.StoryContextAnalysisGenerationService
+    )
+    service._provider = SimpleNamespace(_max_output_tokens=512)
+
+    bounded = service._prompt_with_remaining_investigation_budget(
+        request, prompt, SimpleNamespace(traces=[]), final_required=False
+    )
+
+    assert bounded.generation_parameters["investigationRemainingOutputTokens"] == 512
+    assert "reserved for FINAL and its permitted correction: 1024" in bounded.user_message
+
+
+def test_v3_incremental_evidence_dedupes_only_matching_identity_and_content():
+    duplicate = {
+        "reference": "retrieved:src/Cache.java@revision-1",
+        "sourceType": "REPOSITORY",
+        "revision": "revision-1",
+        "path": "src/Cache.java",
+        "startLine": 1,
+        "endLine": 4,
+        "content": "MAX_STALE_SECONDS = 45",
+    }
+    distinct_locator = {**duplicate, "startLine": 5, "endLine": 7}
+
+    kept = generation_module.StoryContextAnalysisGenerationService._deduplicate_investigation_evidence(
+        [{"evidence": [duplicate]}], [duplicate, distinct_locator]
+    )
+
+    assert kept == [distinct_locator]
+
+
+def test_v3_trace_sums_measured_prompt_bytes_and_preserves_unknowns():
+    request = _investigation_request()
+    request.metadata["investigation"]["protocolVersion"] = "story-context-agent-protocol/v3"
+    events = []
+    measured = generation_module.StoryContextAnalysisGenerationService._protocol_trace(
+        request, events, SimpleNamespace(serialized_prompt_utf8_bytes=[120, 80])
+    )
+    unknown = generation_module.StoryContextAnalysisGenerationService._protocol_trace(
+        request, events, SimpleNamespace()
+    )
+    empty = generation_module.StoryContextAnalysisGenerationService._protocol_trace(
+        request, events, SimpleNamespace(serialized_prompt_utf8_bytes=[])
+    )
+
+    assert measured["serializationAccounting"] == {
+        "measure": "SERIALIZED_PROMPT_UTF8_BYTES",
+        "measurementStatus": "MEASURED",
+        "perGeneration": [120, 80],
+        "cumulative": 200,
+    }
+    assert unknown["serializationAccounting"]["measurementStatus"] == "UNKNOWN"
+    assert unknown["serializationAccounting"]["cumulative"] is None
+    assert empty["serializationAccounting"]["measurementStatus"] == "UNKNOWN"
+
+
+def test_v3_attempt_accounting_marks_uninstrumented_boundaries_unknown_not_zero():
+    measured_generation = SimpleNamespace(
+        duration_ms=17, input_tokens=None, output_tokens=100
+    )
+    traces = SimpleNamespace(
+        traces=[measured_generation],
+        evaluation_accounting=lambda: None,
+    )
+
+    accounting = generation_module.StoryContextAnalysisGenerationService._attempt_accounting(traces)
+
+    assert accounting["logicalGenerations"] == {
+        "value": 1, "measurementStatus": "MEASURED"
+    }
+    assert accounting["providerElapsedMillis"] == {
+        "value": 17, "measurementStatus": "MEASURED"
+    }
+    assert accounting["providerOutputTokens"] == {
+        "value": 100, "measurementStatus": "MEASURED"
+    }
+    assert accounting["providerInputTokens"] == {
+        "value": None, "measurementStatus": "UNKNOWN"
+    }
+    for name in (
+        "providerCalls", "providerRetries", "networkAttempts",
+        "oauthRefreshAttempts", "callbackAttempts", "cumulativeElapsedMillis",
+    ):
+        assert accounting[name] == {
+            "value": None, "measurementStatus": "UNKNOWN"
+        }
+
+    q1 = SimpleNamespace(
+        traces=[measured_generation],
+        evaluation_accounting=lambda: {
+            "providerCalls": 2, "providerRetries": 1, "networkAttempts": 2,
+            "elapsedMillis": 23,
+        },
+    )
+    observed = generation_module.StoryContextAnalysisGenerationService._attempt_accounting(q1)
+    assert observed["providerCalls"] == {"value": 2, "measurementStatus": "MEASURED"}
+    assert observed["providerRetries"] == {"value": 1, "measurementStatus": "MEASURED"}
+    assert observed["networkAttempts"] == {"value": 2, "measurementStatus": "MEASURED"}
+    assert observed["cumulativeElapsedMillis"] == {
+        "value": 23, "measurementStatus": "MEASURED"
+    }
+    assert observed["oauthRefreshAttempts"]["measurementStatus"] == "UNKNOWN"
+    assert observed["callbackAttempts"]["measurementStatus"] == "UNKNOWN"
+
+
+def test_story0284_independent_fixture_freezes_an_unselected_answer_oracle():
+    fixture_path = Path(__file__).parent / "fixtures" / "story0284-targeted-investigation.json"
+    fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    assert fixture["sourcePath"] not in fixture["initialCandidatePaths"]
+    assert fixture["oracle"]["answer"] == "45 seconds"
+    assert fixture["oracle"]["requiredEvidenceText"] in fixture["sourceContent"]
+    assert fixture["oracle"]["actions"] == ["SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE"]
+    assert fixture["relationNegative"]["requiredOutcome"] == "RELATION_UNSUPPORTED"
+
+
+@pytest.mark.asyncio
+async def test_story0284_absent_opt_in_keeps_one_shot_path_and_cannot_dispatch_actions(monkeypatch):
+    request = _investigation_request()
+    request.metadata.pop("investigation")
+    traces = _ServiceTraces([
+        ProviderStoryContextAnalysisResult.model_validate(_provider_payload("HIGH"))
+    ])
+    callback = _Callback()
+    service = _service(monkeypatch, traces, callback)
+
+    await service.process(request, UUID("00000000-0000-0000-0000-000000000286"))
+
+    assert len(traces.prompts) == 1
+    assert len(callback.results) == 1
+    assert callback.results[0].status.value == "COMPLETED"
+    assert callback.results[0].investigation_protocol is None

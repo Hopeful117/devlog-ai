@@ -11,8 +11,11 @@ import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationA
 import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationActionRequest;
 import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationCapabilityExecutionService;
 import com.hopeful117.devlogai.storycontextanalysis.investigation.InvestigationCapabilityResult;
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextTemporalEnvelope;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import tools.jackson.databind.ObjectMapper;
@@ -54,6 +57,119 @@ class StoryContextInvestigationActionServiceTest {
         assertThatThrownBy(() -> service().execute(principal(), TASK_ID, request()))
                 .isInstanceOf(com.hopeful117.devlogai.shared.exception.ConflictException.class)
                 .hasMessageContaining("explicitly initialized");
+        verifyNoInteractions(executor);
+    }
+
+    @Test
+    void v3RejectsExpiredTaskBeforeUsingPreviouslyAuthorizedScope() {
+        AiTask task = task(snapshotWithGrounding());
+        task.setCreatedAt(Instant.parse("2025-11-01T00:00:00Z"));
+        when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
+
+        assertThatThrownBy(() -> service().execute(principal(), TASK_ID,
+                requestWithProtocol("expired-action", "query", "story-context-agent-protocol/v3")))
+                .isInstanceOf(com.hopeful117.devlogai.shared.exception.EntityNotFoundException.class);
+        verifyNoInteractions(executor);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void temporalEnvelopeRejectsTaskOrBindingExpiryBeforeRetrieval(boolean bindingExpired) {
+        Instant now = Instant.parse("2025-12-15T00:00:00Z");
+        AiTask task = temporalTask(bindingExpired ? now.plusSeconds(60) : now,
+                bindingExpired ? now : now.plusSeconds(60));
+        when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
+
+        assertThatThrownBy(() -> service().executeAuthenticatedService(TASK_ID,
+                requestWithProtocol("expired-action", "query", "story-context-agent-protocol/v3")))
+                .hasMessageContaining("deadline has elapsed");
+        verifyNoInteractions(executor);
+    }
+
+    @Test
+    void temporalEnvelopeDiscardsRetrievalReturningAfterCoreDeadline() {
+        Instant now = Instant.parse("2025-12-15T00:00:00Z");
+        AiTask task = temporalTask(now.plusSeconds(1), now.plusSeconds(60));
+        Clock clock = mock(Clock.class);
+        when(clock.instant()).thenReturn(now, now, now, now.plusSeconds(1));
+        when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
+        when(executor.execute(eq(PROJECT_ID), eq(STORY_ID), any(), any(), any(), any(), any()))
+                .thenReturn(result(true, "retrieved:backend/App.java@revision-1"));
+        var service = new StoryContextInvestigationActionService(
+                repository, authorization, executor, new ObjectMapper(), clock);
+
+        assertThatThrownBy(() -> service.executeAuthenticatedService(TASK_ID,
+                requestWithProtocol("late-action", "query", "story-context-agent-protocol/v3")))
+                .hasMessageContaining("deadline has elapsed");
+        assertThat(task.getInvestigationState()).isNull();
+        verify(repository, never()).save(task);
+    }
+
+    @Test
+    void temporalEnvelopeIncludesProviderElapsedBeforeRetrieval() {
+        Instant now = Instant.parse("2025-12-15T00:00:00Z");
+        AiTask task = temporalTask(now.plusSeconds(60), now.plusSeconds(60));
+        when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
+        var request = new InvestigationActionRequest("SEARCH_EVIDENCE", "no-time", "devlog", REVISION,
+                "find source", new InvestigationActionRequest.Limits(1, 10_000, 2_000), "query",
+                "backend", null, "story-context-agent-protocol/v3", EXECUTION_ID, TASK_ID,
+                CORRELATION_ID, "openai", BINDING_ID, 0, 1, 30_001L);
+
+        assertThatThrownBy(() -> service().executeAuthenticatedService(TASK_ID, request))
+                .hasMessageContaining("remaining time budget");
+        verifyNoInteractions(executor);
+    }
+
+    @SuppressWarnings("unchecked")
+    private AiTask temporalTask(Instant deadline, Instant bindingExpiry) {
+        AiTask task = task(snapshotWithGrounding());
+        var investigation = (Map<String, Object>) task.getContextSnapshot().get("investigation");
+        investigation.put("protocolVersion", "story-context-agent-protocol/v3");
+        investigation.put("temporalEnvelope",
+                StoryContextTemporalEnvelope.metadata(task.getCreatedAt(), deadline, bindingExpiry));
+        task.setDeadlineAt(deadline);
+        return task;
+    }
+
+    @Test
+    void v3RejectsTerminalTaskBeforeReplayingOrExecutingAction() {
+        AiTask task = task(snapshotWithGrounding());
+        task.setStatus(AiTaskStatus.COMPLETED);
+        when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
+        when(authorization.isAuthorized(any(), eq(PROJECT_ID), eq("MCP_STORY_AGENT_EXECUTE")))
+                .thenReturn(true);
+
+        assertThatThrownBy(() -> service().execute(principal(), TASK_ID,
+                requestWithProtocol("terminal-action", "query", "story-context-agent-protocol/v3")))
+                .isInstanceOf(com.hopeful117.devlogai.shared.exception.ConflictException.class)
+                .hasMessageContaining("after completion");
+        verifyNoInteractions(executor);
+    }
+
+    @Test
+    void v3RejectsRevisionMismatchBeforeRetrievalOrGrounding() {
+        AiTask task = task(snapshotWithGrounding());
+        Map<String, Object> taskSnapshot = task.getContextSnapshot();
+        Map<String, Object> investigation = new java.util.LinkedHashMap<>(
+                (Map<String, Object>) taskSnapshot.get("investigation"));
+        investigation.put("protocolVersion", "story-context-agent-protocol/v3");
+        taskSnapshot.put("investigation", investigation);
+        when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
+        when(authorization.isAuthorized(any(), eq(PROJECT_ID), eq("MCP_STORY_AGENT_EXECUTE")))
+                .thenReturn(true);
+        InvestigationActionRequest wrongRevision = new InvestigationActionRequest(
+                "SEARCH_EVIDENCE", "wrong-revision", "devlog", "revision-2",
+                "must remain pinned", new InvestigationActionRequest.Limits(1, 10_000, 2_000),
+                "find source", "backend", null, "story-context-agent-protocol/v3",
+                EXECUTION_ID, TASK_ID, CORRELATION_ID, "openai", BINDING_ID, 0, 1, 7L);
+
+        var response = service().execute(principal(), TASK_ID, wrongRevision);
+
+        assertThat(response.result()).containsEntry("outcome", "REJECTED")
+                .containsEntry("rejectionCode", "SCOPE_MISMATCH");
+        assertThat(task.getInvestigationState().get("actions")).asList().hasSize(1);
+        assertThat(task.getInvestigationState().toString()).contains("revision-2")
+                .doesNotContain("retrieved:backend/App.java");
         verifyNoInteractions(executor);
     }
 
@@ -100,6 +216,37 @@ class StoryContextInvestigationActionServiceTest {
                 requestWithQuery("action-1", "find a different source", 0)))
                 .isInstanceOf(com.hopeful117.devlogai.shared.exception.ConflictException.class)
                 .hasMessageContaining("different action request");
+        verify(executor, times(1)).execute(eq(PROJECT_ID), eq(STORY_ID), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void v3ExactActionWithNewIdReturnsPriorOutcomeWithoutExecutingAgain() {
+        Map<String, Object> snapshot = snapshotWithGrounding();
+        Map<String, Object> investigation = new java.util.LinkedHashMap<>(
+                (Map<String, Object>) snapshot.get("investigation"));
+        investigation.put("protocolVersion", "story-context-agent-protocol/v3");
+        snapshot.put("investigation", investigation);
+        AiTask task = task(snapshot);
+        when(repository.findByIdForUpdate(TASK_ID)).thenReturn(Optional.of(task));
+        when(authorization.isAuthorized(any(), eq(PROJECT_ID), eq("MCP_STORY_AGENT_EXECUTE"))).thenReturn(true);
+        when(executor.execute(eq(PROJECT_ID), eq(STORY_ID), any(), any(), any(), any(), any()))
+                .thenReturn(new InvestigationCapabilityResult(PROJECT_ID, STORY_ID, "action-1",
+                        InvestigationActionKind.SEARCH_EVIDENCE, "devlog", REVISION,
+                        InvestigationCapabilityResult.Outcome.EMPTY, List.of(), null, null));
+
+        var first = service().execute(principal(), TASK_ID, requestWithProtocol("action-1", "same query",
+                "story-context-agent-protocol/v3"));
+        var duplicate = service().execute(principal(), TASK_ID, requestWithProtocol("action-2", "same query",
+                "story-context-agent-protocol/v3"));
+
+        assertThat(first.duplicate()).isFalse();
+        assertThat(duplicate.duplicate()).isTrue();
+        assertThat(duplicate.result()).containsEntry("actionId", "action-2")
+                .containsEntry("outcome", "DUPLICATE");
+        Map<String, Object> usage = (Map<String, Object>) task.getInvestigationState().get("usage");
+        assertThat(usage).containsEntry("steps", 2).containsEntry("retrievalCalls", 1);
+        assertThat((Map<String, Object>) task.getInvestigationState().get("ledger"))
+                .containsEntry("duplicates", 1L);
         verify(executor, times(1)).execute(eq(PROJECT_ID), eq(STORY_ID), any(), any(), any(), any(), any());
     }
 
@@ -256,7 +403,7 @@ class StoryContextInvestigationActionServiceTest {
         task.setCredentialBindingId(BINDING_ID);
         if (snapshot.get("investigation") instanceof Map<?, ?> raw) {
             Map<String, Object> investigation = new java.util.LinkedHashMap<>((Map<String, Object>) raw);
-            investigation.put("protocolVersion", "story-context-agent-protocol/v2");
+            investigation.putIfAbsent("protocolVersion", "story-context-agent-protocol/v2");
             investigation.put("executionId", EXECUTION_ID.toString());
             investigation.put("parentTaskId", TASK_ID.toString());
             snapshot = new java.util.LinkedHashMap<>(snapshot);
@@ -284,9 +431,18 @@ class StoryContextInvestigationActionServiceTest {
     }
 
     private InvestigationActionRequest requestWithQuery(String actionId, String query, int providerOutputTokens) {
+        return requestWithProtocol(actionId, query, "story-context-agent-protocol/v2", providerOutputTokens);
+    }
+
+    private InvestigationActionRequest requestWithProtocol(String actionId, String query, String protocolVersion) {
+        return requestWithProtocol(actionId, query, protocolVersion, 0);
+    }
+
+    private InvestigationActionRequest requestWithProtocol(
+            String actionId, String query, String protocolVersion, int providerOutputTokens) {
         return new InvestigationActionRequest("SEARCH_EVIDENCE", actionId, "devlog", REVISION,
                 "find source", new InvestigationActionRequest.Limits(1, 10_000, 2_000), query, "backend", null,
-                "story-context-agent-protocol/v2", EXECUTION_ID, TASK_ID, CORRELATION_ID, "openai", BINDING_ID,
+                protocolVersion, EXECUTION_ID, TASK_ID, CORRELATION_ID, "openai", BINDING_ID,
                 providerOutputTokens, 1, 7L);
     }
 

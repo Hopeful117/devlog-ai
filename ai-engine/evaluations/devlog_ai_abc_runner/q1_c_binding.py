@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from app.clients.core_callback_client import CoreCallbackClient
+from app.core.config import Settings
 from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
 from app.providers.base import LlmProvider, Prompt, ProviderGenerationResult
 from app.schemas.ai_task import PromptRequest
@@ -18,6 +19,7 @@ from app.schemas.story_context_investigation import (
     InvestigationDecisionResponse,
 )
 from app.services.story_context_analysis_generation_service import StoryContextAnalysisGenerationService
+from app.core.story_context_timing import generation_limit_seconds
 
 
 Q1_C_STATUS = "Q1_C_FULL_INVESTIGATION_INTEGRATION_PASS"
@@ -35,7 +37,9 @@ class ScriptedInvestigationProvider(LlmProvider):
     model_identifier = "q1-c-scripted-v1"
 
     def __init__(self, submission: PromptRequest, scenario: str = "nominal") -> None:
-        if scenario not in {"nominal", "invalid-plan-failure", "invalid-plan-recovery"}:
+        if scenario not in {
+            "nominal", "invalid-plan-failure", "invalid-plan-recovery", "story0284"
+        }:
             raise Q1CBindingError(f"unsupported binding scenario: {scenario}")
         self._submission = submission
         self.scenario = scenario
@@ -47,7 +51,9 @@ class ScriptedInvestigationProvider(LlmProvider):
 
     def _next_output(self, request: Prompt) -> dict[str, Any]:
         self._turn += 1
-        if self.scenario == "nominal" and self._turn == 1:
+        if self.scenario == "story0284":
+            output = self._story0284_next(request)
+        elif self.scenario == "nominal" and self._turn == 1:
             output = self._plan()
         elif self.scenario == "nominal" and self._turn == 2:
             output = self._read_action()
@@ -79,10 +85,12 @@ class ScriptedInvestigationProvider(LlmProvider):
             "nominal": 100,
             "invalid-plan-failure": (1_194, 700),
             "invalid-plan-recovery": (1_194, 300, 300),
+            "story0284": 100,
         }
         output_tokens = output_token_schedule[self.scenario]
         if isinstance(output_tokens, tuple):
             output_tokens = output_tokens[self._turn - 1]
+        input_tokens = None if self.scenario == "story0284" else 200
         return ProviderGenerationResult(
             # Central validation captures malformed output together with this
             # measured usage rather than losing it inside the provider fixture.
@@ -90,9 +98,9 @@ class ScriptedInvestigationProvider(LlmProvider):
             raw_output=json.dumps(output, sort_keys=True),
             started_at=started,
             completed_at=datetime.now(timezone.utc),
-            input_tokens=200,
+            input_tokens=input_tokens,
             output_tokens=output_tokens,
-            total_tokens=200 + output_tokens,
+            total_tokens=None if input_tokens is None else input_tokens + output_tokens,
             response_status="COMPLETED",
         )
 
@@ -211,6 +219,87 @@ class ScriptedInvestigationProvider(LlmProvider):
             },
         }
 
+    def _story0284_next(self, request: Prompt) -> dict[str, Any]:
+        investigation = self._investigation()
+        scope = self._scope()
+        budget = self._budget()
+        fixture_path = "src/main/java/fixture/cache/CacheRefreshPolicy.java"
+        if self._turn == 1:
+            return {
+                "phase": "ACTION",
+                "action": {
+                    **self._base_action("story0284-search", "Find the missing cache policy evidence."),
+                    "kind": "SEARCH_EVIDENCE",
+                    "query": "MAX_STALE_SECONDS maximum stale cache refresh",
+                    "pathPrefix": "src/main/java/fixture/cache",
+                },
+            }
+        results = self._prior_results(request)
+        if self._turn == 2:
+            discovered = [
+                evidence.get("path")
+                for result in results
+                if result.get("kind") == "SEARCH_EVIDENCE"
+                for evidence in result.get("evidence", [])
+                if isinstance(evidence, dict)
+            ]
+            if fixture_path not in discovered:
+                raise Q1CBindingError(
+                    "Core SEARCH_EVIDENCE did not discover the held-out fixture source"
+                )
+            return {
+                "phase": "ACTION",
+                "action": {
+                    **self._base_action("story0284-read", "Read the exact discovered source line."),
+                    "kind": "READ_EVIDENCE_RANGE",
+                    "resultLimit": 1,
+                    "path": fixture_path,
+                    "startLine": 4,
+                    "endLine": 4,
+                },
+            }
+        if self._turn == 3:
+            read_results = [
+                evidence
+                for result in results
+                if result.get("kind") == "READ_EVIDENCE_RANGE"
+                for evidence in result.get("evidence", [])
+                if isinstance(evidence, dict)
+            ]
+            matching = [
+                evidence for evidence in read_results
+                if evidence.get("path") == fixture_path
+                and evidence.get("startLine") == 4
+                and evidence.get("endLine") == 4
+                and "MAX_STALE_SECONDS = 45" in str(evidence.get("content", ""))
+                and evidence.get("citable") is True
+            ]
+            if len(matching) != 1:
+                raise Q1CBindingError(
+                    "Core READ_EVIDENCE_RANGE did not return the exact pinned fixture evidence"
+                )
+            evidence = matching[0]
+            return {
+                "phase": "FINAL",
+                "stopReason": "SUFFICIENT_EVIDENCE",
+                "result": self._story0284_final(request, evidence),
+            }
+        raise Q1CBindingError(f"unexpected Story 0284 generation {self._turn}")
+
+    def _story0284_final(self, request: Prompt, evidence: dict[str, Any]) -> dict[str, Any]:
+        reference = evidence["reference"]
+        result = self._final(request, require_dynamic_evidence=True)["result"]
+        result["objectiveUnderstanding"]["summary"] = (
+            "The configured maximum stale-cache duration is 45 seconds."
+        )
+        result["objectiveUnderstanding"]["grounding"]["evidenceReferences"] = [
+            {"reference": reference}
+        ]
+        result["outputClassification"]["entries"][0]["rationale"] = (
+            "MAX_STALE_SECONDS = 45 was returned by the authorized Core range read."
+        )
+        return result
+
     def _prior_results(self, request: Prompt) -> list[dict[str, Any]]:
         marker = "PRIOR CAPABILITY RESULTS\n"
         end_marker = "\nDECISION RULES"
@@ -224,7 +313,11 @@ class ScriptedInvestigationProvider(LlmProvider):
 
     def _final(self, request: Prompt, *, require_dynamic_evidence: bool = False) -> dict[str, Any]:
         results = self._prior_results(request)
-        expected_results = 1 if require_dynamic_evidence else 2
+        expected_results = (
+            2 if self.scenario == "story0284"
+            else 1 if require_dynamic_evidence
+            else 2
+        )
         if len(results) != expected_results or any(
             item.get("outcome") not in {"RESULTS", "EMPTY"} for item in results
         ):
@@ -297,6 +390,14 @@ class RecordingCoreCallbackClient:
         self._delegate = delegate
         self.events: list[dict[str, Any]] = []
 
+    @property
+    def action_limit_seconds(self) -> float:
+        return self._delegate.action_limit_seconds
+
+    @property
+    def result_limit_seconds(self) -> float:
+        return self._delegate.result_limit_seconds
+
     async def execute_investigation_action(self, ai_task_id: UUID, correlation_id: UUID, action: dict[str, Any]) -> dict[str, Any]:
         self.events.append({"event": "PYTHON_ACTION_REQUESTED", "action": action})
         try:
@@ -324,8 +425,25 @@ async def run_binding(
 ) -> dict[str, Any]:
     submission = PromptRequest.model_validate(json.loads(prompt_path.read_text(encoding="utf-8")))
     provider = ScriptedInvestigationProvider(submission, scenario)
-    callback = RecordingCoreCallbackClient(CoreCallbackClient(core_url, callback_secret=secret, max_attempts=1))
-    service = StoryContextAnalysisGenerationService(provider, StoryContextAnalysisPromptBuilder(), callback)
+    if scenario == "story0284":
+        defaults = Settings()
+        client = CoreCallbackClient(
+            core_url, callback_secret=secret, timeout=defaults.core_callback_timeout_seconds,
+            investigation_action_timeout=defaults.core_investigation_action_timeout_seconds,
+            max_attempts=defaults.core_callback_max_attempts,
+            initial_delay_ms=defaults.core_callback_initial_delay_ms,
+            max_delay_ms=defaults.core_callback_max_delay_ms,
+        )
+        generation_limit = generation_limit_seconds(
+            "openai_chatgpt", defaults.llm_timeout_seconds, defaults.llm_max_retries
+        )
+    else:
+        client = CoreCallbackClient(core_url, callback_secret=secret, max_attempts=1)
+        generation_limit = None
+    callback = RecordingCoreCallbackClient(client)
+    service = StoryContextAnalysisGenerationService(
+        provider, StoryContextAnalysisPromptBuilder(), callback, generation_limit=generation_limit
+    )
     await service.process(submission, external_job_id)
     expected = {
         "nominal": (
@@ -343,6 +461,15 @@ async def run_binding(
         "invalid-plan-recovery": (
             3,
             [
+                "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
+                "PYTHON_FINAL", "CORE_CALLBACK_ACKNOWLEDGED",
+            ],
+            "COMPLETED",
+        ),
+        "story0284": (
+            3,
+            [
+                "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
                 "PYTHON_ACTION_REQUESTED", "PYTHON_EVIDENCE_RECEIVED",
                 "PYTHON_FINAL", "CORE_CALLBACK_ACKNOWLEDGED",
             ],
@@ -369,12 +496,47 @@ async def run_binding(
         "nominal": 300,
         "invalid-plan-failure": 1_894,
         "invalid-plan-recovery": 1_794,
+        "story0284": 300,
     }[scenario]
     if result.get("investigationProviderOutputTokens") != expected_output_tokens:
         raise Q1CBindingError(
             f"Python callback reported unexpected output usage for {scenario}: "
             f"{result.get('investigationProviderOutputTokens')}"
         )
+    story0284_evidence = None
+    if scenario == "story0284":
+        read_events = [
+            item for item in callback.events
+            if item.get("event") == "PYTHON_EVIDENCE_RECEIVED"
+            and item.get("result", {}).get("result", {}).get("kind") == "READ_EVIDENCE_RANGE"
+        ]
+        if len(read_events) != 1:
+            raise Q1CBindingError("Story 0284 must execute exactly one Core range read")
+        read_evidence = read_events[0]["result"]["result"].get("evidence", [])
+        if len(read_evidence) != 1:
+            raise Q1CBindingError("Story 0284 Core range read must return exactly one evidence item")
+        story0284_evidence = read_evidence[0]
+        protocol = result.get("investigationProtocol")
+        accounting = protocol.get("serializationAccounting") if isinstance(protocol, dict) else None
+        if not isinstance(accounting, dict) or accounting.get("measurementStatus") != "MEASURED":
+            raise Q1CBindingError("Story 0284 serialized prompt bytes were not measured")
+        values = accounting.get("perGeneration")
+        if not isinstance(values, list) or len(values) != 3:
+            raise Q1CBindingError("Story 0284 requires one serialized prompt measurement per generation")
+        if accounting.get("cumulative") != sum(values):
+            raise Q1CBindingError("Story 0284 cumulative serialized prompt bytes do not match generations")
+        attempt_accounting = protocol.get("attemptAccounting")
+        if not isinstance(attempt_accounting, dict):
+            raise Q1CBindingError("Story 0284 attempt accounting is missing")
+        logical_generations = attempt_accounting.get("logicalGenerations")
+        if logical_generations != {"value": 3, "measurementStatus": "MEASURED"}:
+            raise Q1CBindingError("Story 0284 logical generation accounting is inconsistent")
+        for boundary in ("oauthRefreshAttempts", "callbackAttempts"):
+            metric = attempt_accounting.get(boundary)
+            if metric != {"value": None, "measurementStatus": "UNKNOWN"}:
+                raise Q1CBindingError(
+                    f"Story 0284 uninstrumented {boundary} must remain explicitly unknown"
+                )
     artifact = {
         "status": Q1_C_STATUS,
         "observationId": "Q1-C-DEVLOG-ENGINEERING-ANALYST-r1",
@@ -389,6 +551,9 @@ async def run_binding(
         "providerOutputTokens": expected_output_tokens,
         "callbackStatus": result.get("status"),
         "pythonCallback": result,
+        "investigationProtocol": result.get("investigationProtocol"),
+        "sourceRevision": story0284_evidence.get("revision") if story0284_evidence else None,
+        "canonicalEvidenceReference": story0284_evidence.get("reference") if story0284_evidence else None,
         "callbackAcknowledgement": acknowledgement,
         "externalProviderCalls": 0,
         "externalNetworkCalls": 0,
@@ -408,7 +573,7 @@ def main() -> None:
     parser.add_argument("--artifact", type=Path, required=True)
     parser.add_argument(
         "--scenario",
-        choices=("nominal", "invalid-plan-failure", "invalid-plan-recovery"),
+        choices=("nominal", "invalid-plan-failure", "invalid-plan-recovery", "story0284"),
         default="nominal",
     )
     args = parser.parse_args()

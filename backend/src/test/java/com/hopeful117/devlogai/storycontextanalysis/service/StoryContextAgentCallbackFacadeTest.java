@@ -10,6 +10,7 @@ import com.hopeful117.devlogai.ai.engine.service.AiTaskResultService;
 import com.hopeful117.devlogai.ai.task.repository.AiTaskRepository;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
+import com.hopeful117.devlogai.shared.exception.ConflictException;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -21,6 +22,7 @@ import java.util.Optional;
 import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -28,6 +30,103 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class StoryContextAgentCallbackFacadeTest {
+    @Test
+    void temporalCallbackAfterDeadlineIsRefusedBeforeResultHandling() {
+        Instant deadline = Instant.parse("2025-12-15T00:00:00Z");
+        AiTask task = temporalTask(deadline, UUID.randomUUID());
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        when(repository.findByIdForUpdate(task.getId())).thenReturn(Optional.of(task));
+        var facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+        var request = new AiTaskResultRequest(
+                task.getCorrelationId(), "job", AiTaskResultStatus.FAILED, deadline.minusSeconds(1),
+                List.of(), new AiTaskResultError("MODEL_ERROR", "Late"), null, null, null, List.of());
+
+        assertThrows(ConflictException.class, () -> facade.callback(task.getId(), request));
+        verifyNoInteractions(resultService);
+    }
+
+    @Test
+    void logicalTimeoutCanPersistFailedUnknownOutputButCannotCompleteWithIt() {
+        AiTask task = temporalTask(Instant.now().plusSeconds(60), UUID.randomUUID());
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        when(repository.findByIdForUpdate(task.getId())).thenReturn(Optional.of(task));
+        var facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+        String expired = "INVESTIGATION_LOGICAL_DEADLINE_EXCEEDED";
+        Instant now = Instant.now();
+        var trace = new AiInteractionTraceRequest(
+                UUID.randomUUID(), 1, "INITIAL_GENERATION", "NORMAL", "openai", "model",
+                "intent", "v1", "prompt", now.minusMillis(15), now, 15, "PROVIDER_FAILED",
+                "PROVIDER_ERROR", expired, null, "0".repeat(64), "1".repeat(64), 0, 0, 0, 0,
+                "2".repeat(64), null, null, null, null, null, null, null, null, null, null,
+                "PROVIDER", null, null, "UNKNOWN", "UNKNOWN");
+        var completed = new AiTaskResultRequest(
+                task.getCorrelationId(), "job", AiTaskResultStatus.COMPLETED, now, List.of(),
+                null, null, null, null, null, List.of(trace), "COMPLETED", 1, 15L, null);
+        assertThrows(ConflictException.class, () -> facade.callback(task.getId(), completed));
+        verifyNoInteractions(resultService);
+
+        var failed = new AiTaskResultRequest(
+                task.getCorrelationId(), "job", AiTaskResultStatus.FAILED, now, List.of(),
+                new AiTaskResultError(expired, "Local deadline"), null, null, null, null,
+                List.of(trace), "BUDGET_EXHAUSTED", 1, 15L, null);
+        when(resultService.handle(task.getCorrelationId(), failed)).thenReturn(
+                new AiTaskResultAcknowledgement(task.getCorrelationId(), true, false, AiTaskStatus.FAILED, 0));
+        facade.callback(task.getId(), failed);
+
+        assertEquals("UNKNOWN", task.getInvestigationState().get("providerOutputMeasurementStatus"));
+        assertEquals(15L, ((Map<?, ?>) task.getInvestigationState().get("usage")).get("elapsedMillis"));
+    }
+
+    @Test
+    void temporalSkipAllowsFinalWithoutInventingACoreDispatch() {
+        UUID executionId = UUID.randomUUID();
+        AiTask task = temporalTask(Instant.now().plusSeconds(60), executionId);
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        when(repository.findByIdForUpdate(task.getId())).thenReturn(Optional.of(task));
+        var facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+        var protocol = Map.<String, Object>of(
+                "contractVersion", "story-context-investigation-trace/v2",
+                "aiTaskId", task.getId().toString(), "executionId", executionId.toString(),
+                "correlationId", task.getCorrelationId().toString(),
+                "events", List.of(
+                        Map.of("sequence", 0, "eventType", "ACTION_PROPOSED",
+                                "actionId", "proposal", "capability", "SEARCH_EVIDENCE"),
+                        Map.of("sequence", 1, "eventType", "ACTION_SKIPPED",
+                                "actionId", "proposal", "capability", "SEARCH_EVIDENCE",
+                                "stopReason", "BUDGET_EXHAUSTED"),
+                        Map.of("sequence", 2, "eventType", "FINAL", "stopReason", "BUDGET_EXHAUSTED")));
+        var result = new AiTaskResultRequest(
+                task.getCorrelationId(), "job", AiTaskResultStatus.COMPLETED, Instant.now(), List.of(),
+                null, null, null, null, null, List.of(), "BUDGET_EXHAUSTED", 0, 0L, 0L, protocol);
+        when(resultService.handle(task.getCorrelationId(), result)).thenReturn(
+                new AiTaskResultAcknowledgement(task.getCorrelationId(), true, false, AiTaskStatus.COMPLETED, 0));
+        facade.callback(task.getId(), result);
+
+        assertEquals("RECEIVED", task.getInvestigationState().get("protocolTraceStatus"));
+        assertEquals(protocol.get("events"), task.getInvestigationState().get("protocolEvents"));
+    }
+
+    private AiTask temporalTask(Instant deadline, UUID executionId) {
+        AiTask task = new AiTask();
+        task.setId(UUID.randomUUID());
+        task.setCorrelationId(UUID.randomUUID());
+        task.setStatus(AiTaskStatus.PROCESSING);
+        task.setDeadlineAt(deadline);
+        task.setContextSnapshot(Map.of("investigation", Map.of(
+                "initialized", true, "protocolVersion", "story-context-agent-protocol/v3",
+                "executionId", executionId.toString(),
+                "budget", Map.of("maximumElapsedMillis", 60_000, "maximumProviderOutputTokens", 1_000),
+                "temporalEnvelope", StoryContextTemporalEnvelope.metadata(
+                        deadline.minusSeconds(120), deadline, null))));
+        return task;
+    }
+
     @Test
     void malformedInteractionTracesAreRejectedBeforeRepositoryOrPersistenceInteraction() {
         AiTaskRepository aiTaskRepository = mock(AiTaskRepository.class);
@@ -62,7 +161,7 @@ class StoryContextAgentCallbackFacadeTest {
                                 "providerOutputTokens", 4),
                         "budget", Map.of("maximumProviderOutputTokens", 5,
                                 "maximumElapsedMillis", 10)))));
-        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        when(repository.findByIdForUpdate(taskId)).thenReturn(Optional.of(task));
         AiInteractionTraceRequest trace = new AiInteractionTraceRequest(
                 UUID.randomUUID(), 1, "FINAL_GENERATION", "NORMAL", "openai", "model",
                 "intent", "v1", "prompt", Instant.now(), Instant.now(), 2, "SUCCEEDED",
@@ -95,7 +194,7 @@ class StoryContextAgentCallbackFacadeTest {
         task.setInvestigationState(new java.util.LinkedHashMap<>(Map.of(
                 "executionId", executionId.toString(),
                 "actions", List.of(Map.of("actionId", "action-1")))));
-        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        when(repository.findByIdForUpdate(taskId)).thenReturn(Optional.of(task));
         Map<String, Object> protocol = Map.of(
                 "contractVersion", "story-context-investigation-trace/v1",
                 "aiTaskId", taskId.toString(),
@@ -136,7 +235,7 @@ class StoryContextAgentCallbackFacadeTest {
         task.setInvestigationState(new java.util.LinkedHashMap<>(Map.of(
                 "executionId", executionId.toString(),
                 "actions", List.of(Map.of("actionId", "action-1"), Map.of("actionId", "action-2")))));
-        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        when(repository.findByIdForUpdate(taskId)).thenReturn(Optional.of(task));
         Map<String, Object> protocol = Map.of(
                 "contractVersion", "story-context-investigation-trace/v1",
                 "aiTaskId", taskId.toString(),
@@ -171,6 +270,89 @@ class StoryContextAgentCallbackFacadeTest {
     }
 
     @Test
+    void acceptsV3DirectFinalTraceAndValidatesCumulativePromptBytes() {
+        AiTaskRepository repository = mock(AiTaskRepository.class);
+        AiTaskResultService resultService = mock(AiTaskResultService.class);
+        UUID taskId = UUID.randomUUID();
+        UUID correlationId = UUID.randomUUID();
+        UUID executionId = UUID.randomUUID();
+        AiTask task = new AiTask();
+        task.setId(taskId);
+        task.setCorrelationId(correlationId);
+        task.setStatus(AiTaskStatus.PROCESSING);
+        task.setContextSnapshot(new java.util.LinkedHashMap<>(Map.of(
+                "investigation", Map.of(
+                        "initialized", true, "protocolVersion", "story-context-agent-protocol/v3",
+                        "executionId", executionId.toString(), "parentTaskId", taskId.toString(),
+                        "budget", Map.of("maximumProviderOutputTokens", 1_000,
+                                "maximumElapsedMillis", 60_000),
+                        "usage", Map.of("steps", 0, "retrievalCalls", 0, "evidenceItems", 0,
+                                "bytes", 0, "tokens", 0, "elapsedMillis", 0,
+                                "providerOutputTokens", 0)))));
+        task.setInvestigationState(new java.util.LinkedHashMap<>(Map.of(
+                "initialized", true, "executionId", executionId.toString(), "actions", List.of(),
+                "usage", Map.of("steps", 0, "retrievalCalls", 0, "evidenceItems", 0, "bytes", 0,
+                        "tokens", 0, "elapsedMillis", 0, "providerOutputTokens", 0))));
+        when(repository.findByIdForUpdate(taskId)).thenReturn(Optional.of(task));
+        Map<String, Object> protocol = Map.of(
+                "contractVersion", "story-context-investigation-trace/v2",
+                "aiTaskId", taskId.toString(),
+                "executionId", executionId.toString(),
+                "correlationId", correlationId.toString(),
+                "events", List.of(Map.of("sequence", 0, "eventType", "FINAL",
+                        "stopReason", "SUFFICIENT_EVIDENCE")),
+                "serializationAccounting", Map.of(
+                        "measure", "SERIALIZED_PROMPT_UTF8_BYTES",
+                        "measurementStatus", "MEASURED",
+                        "perGeneration", List.of(125, 90),
+                        "cumulative", 215),
+                "attemptAccounting", Map.ofEntries(
+                        Map.entry("logicalGenerations", Map.of("value", 0, "measurementStatus", "MEASURED")),
+                        Map.entry("providerCalls", unknownMetric()),
+                        Map.entry("providerRetries", unknownMetric()),
+                        Map.entry("networkAttempts", unknownMetric()),
+                        Map.entry("oauthRefreshAttempts", unknownMetric()),
+                        Map.entry("callbackAttempts", unknownMetric()),
+                        Map.entry("providerElapsedMillis", Map.of("value", 0, "measurementStatus", "MEASURED")),
+                        Map.entry("coreActionRoundTripElapsedMillis",
+                                Map.of("value", 0, "measurementStatus", "MEASURED")),
+                        Map.entry("cumulativeElapsedMillis", unknownMetric()),
+                        Map.entry("providerInputTokens", unknownMetric()),
+                        Map.entry("providerOutputTokens", unknownMetric())));
+        AiTaskResultRequest request = new AiTaskResultRequest(
+                correlationId, "job", AiTaskResultStatus.COMPLETED, Instant.now(),
+                List.of(), null, null, null, null, null, List.of(),
+                "SUFFICIENT_EVIDENCE", 0, 0L, 0L, protocol);
+        when(resultService.handle(correlationId, request)).thenReturn(
+                new AiTaskResultAcknowledgement(correlationId, true, false, AiTaskStatus.COMPLETED, 0));
+        StoryContextAgentCallbackFacade facade = new StoryContextAgentCallbackFacade(
+                repository, resultService, mock(StoryContextAgentMetrics.class), mock(ObjectMapper.class));
+
+        facade.callback(taskId, request);
+
+        org.junit.jupiter.api.Assertions.assertEquals("story-context-investigation-trace/v2",
+                task.getInvestigationState().get("protocolTraceVersion"));
+        org.junit.jupiter.api.Assertions.assertEquals("RECEIVED",
+                task.getInvestigationState().get("protocolTraceStatus"));
+        org.junit.jupiter.api.Assertions.assertEquals(215,
+                ((Map<?, ?>) task.getInvestigationState().get("serializationAccounting")).get("cumulative"));
+        Map<?, ?> attemptAccounting = (Map<?, ?>) task.getInvestigationState().get("attemptAccounting");
+        org.junit.jupiter.api.Assertions.assertEquals(
+                unknownMetric(),
+                attemptAccounting.get("callbackAttempts"));
+        org.junit.jupiter.api.Assertions.assertEquals(
+                unknownMetric(),
+                attemptAccounting.get("providerCalls"));
+    }
+
+    private static Map<String, Object> unknownMetric() {
+        Map<String, Object> metric = new java.util.LinkedHashMap<>();
+        metric.put("value", null);
+        metric.put("measurementStatus", "UNKNOWN");
+        return metric;
+    }
+
+    @Test
     void q1AccountingMustMatchPersistedInteractionTraceCount() {
         AiTaskRepository repository = mock(AiTaskRepository.class);
         AiTaskResultService resultService = mock(AiTaskResultService.class);
@@ -189,7 +371,7 @@ class StoryContextAgentCallbackFacadeTest {
                 "q1Evaluation", Map.of(
                         "contract", "devlog-ai-q1-technical-budgets-v1",
                         "technicalBudgets", budget))));
-        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        when(repository.findByIdForUpdate(taskId)).thenReturn(Optional.of(task));
         Map<String, Object> accounting = Map.ofEntries(
                 Map.entry("contract", "devlog-ai-q1-technical-budgets-v1"),
                 Map.entry("budget", budget),
@@ -236,7 +418,7 @@ class StoryContextAgentCallbackFacadeTest {
         task.setCorrelationId(correlationId);
         task.setStatus(AiTaskStatus.PROCESSING);
         task.setContextSnapshot(snapshot);
-        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        when(repository.findByIdForUpdate(taskId)).thenReturn(Optional.of(task));
         AiTaskResultAcknowledgement acknowledgement = new AiTaskResultAcknowledgement(
                 correlationId, true, false, AiTaskStatus.FAILED, 0);
         when(resultService.handle(eq(correlationId), any(AiTaskResultRequest.class)))
@@ -290,7 +472,7 @@ class StoryContextAgentCallbackFacadeTest {
         task.setContextSnapshot(Map.of("q1Evaluation", Map.of(
                 "contract", "devlog-ai-q1-technical-budgets-v1",
                 "technicalBudgets", Map.of("maxModelTurns", 1))));
-        when(repository.findById(taskId)).thenReturn(Optional.of(task));
+        when(repository.findByIdForUpdate(taskId)).thenReturn(Optional.of(task));
         Map<String, Object> invalid = Map.ofEntries(
                 Map.entry("contract", "devlog-ai-q1-technical-budgets-v1"),
                 Map.entry("budget", Map.of("maxModelTurns", 999)),

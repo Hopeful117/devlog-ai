@@ -130,10 +130,13 @@ L'extension documentaire non-ADR est encadrée par
 
 ### 3. P1/P2 — Targeted Agent Investigation
 
-Réutiliser les capacités Core d'investigation bornée et de lecture/recherche
-d'évidence déjà conçues. Décider d'une utilisation multi-tour seulement par
-Story et autorisation distinctes, après avoir mesuré les pertes résiduelles et
-les coûts sous plafonds existants. L'activation est actuellement hors périmètre.
+[Story 0284 — Targeted Agent Investigation](../../stories/0284-targeted-agent-investigation/story.md)
+— enregistrée dans DevLog (`a40d42f0-91cd-44a1-bc3b-9026cb87a7aa`),
+`IN_PROGRESS` depuis `1c23cb12b02d8c22f11b34934af7ec494da403c9`. Son
+implémentation provider-free a été techniquement acceptée selon ses critères
+et restrictions; son intégration est en cours tandis que son lifecycle reste
+`IN_PROGRESS`. Activation par défaut/production, appels provider ou embedding
+et campagne live restent hors périmètre.
 
 ### 4. P2 — Evidence-Grounded Response
 

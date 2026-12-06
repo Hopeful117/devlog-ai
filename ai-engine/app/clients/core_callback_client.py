@@ -76,6 +76,16 @@ class CoreCallbackClient:
         self._max_delay_ms = max_delay_ms
         self._sleep = sleep
 
+    @property
+    def action_limit_seconds(self) -> float:
+        return self._investigation_action_timeout
+
+    @property
+    def result_limit_seconds(self) -> float:
+        return self._timeout * self._max_attempts + sum(
+            self._delay_seconds(attempt) for attempt in range(1, self._max_attempts)
+        )
+
     async def send_result(
         self,
         ai_task_id: UUID,

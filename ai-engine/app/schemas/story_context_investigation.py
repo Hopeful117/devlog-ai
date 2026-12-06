@@ -11,6 +11,7 @@ from app.schemas.story_context_analysis import ProviderStoryContextAnalysisResul
 
 
 INVESTIGATION_PROTOCOL_VERSION = "story-context-agent-protocol/v2"
+INVESTIGATION_PROTOCOL_V3 = "story-context-agent-protocol/v3"
 _MAX_INT = 2**31 - 1
 _REVISION = r"^\S{1,255}$"
 _IDENTIFIER = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$"
@@ -47,7 +48,7 @@ class InvestigationScope(ContractModel):
 
 
 class InvestigationInitialization(ContractModel):
-    protocol_version: Literal["story-context-agent-protocol/v2"] = Field(alias="protocolVersion")
+    protocol_version: Literal["story-context-agent-protocol/v2", "story-context-agent-protocol/v3"] = Field(alias="protocolVersion")
     execution_id: UUID = Field(alias="executionId")
     parent_task_id: UUID = Field(alias="parentTaskId")
     scope: InvestigationScope
@@ -120,7 +121,7 @@ InvestigationAction = Annotated[
 
 
 class InvestigationPlanProposal(ContractModel):
-    protocol_version: Literal["story-context-agent-protocol/v2"] = Field(
+    protocol_version: Literal["story-context-agent-protocol/v2", "story-context-agent-protocol/v3"] = Field(
         alias="protocolVersion"
     )
     plan_id: str = Field(alias="planId", min_length=1, max_length=100, pattern=_IDENTIFIER)
@@ -172,7 +173,7 @@ class InvestigationEvidence(ContractModel):
 
 
 class InvestigationCapabilityResult(ContractModel):
-    protocol_version: Literal["story-context-agent-protocol/v2"] = Field(
+    protocol_version: Literal["story-context-agent-protocol/v2", "story-context-agent-protocol/v3"] = Field(
         alias="protocolVersion"
     )
     execution_id: UUID = Field(alias="executionId")
@@ -193,6 +194,9 @@ class InvestigationCapabilityResult(ContractModel):
     )
     query_sha256: str | None = Field(default=None, alias="querySha256", pattern=r"^[a-f0-9]{64}$")
     query_utf8_bytes: StrictInt | None = Field(default=None, alias="queryUtf8Bytes", ge=0)
+    canonical_action_digest: str | None = Field(
+        default=None, alias="canonicalActionDigest", pattern=r"^[a-f0-9]{64}$"
+    )
     path: str | None = Field(default=None, max_length=500)
     start_line: StrictInt | None = Field(default=None, alias="startLine", ge=1)
     end_line: StrictInt | None = Field(default=None, alias="endLine", ge=1)

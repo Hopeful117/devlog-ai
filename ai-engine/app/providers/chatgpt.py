@@ -16,12 +16,14 @@ from app.providers.base import (
     Prompt,
     ProviderGenerationResult,
     StructuredOutput,
+    credential_io,
     effective_output_tokens,
     record_provider_network_attempt,
     reserve_provider_attempt,
 )
 from app.security.credential_resolver import ProviderCredentialResolver
 from app.services.chatgpt_oauth import required_scopes_granted
+from app.core.story_context_timing import require_time
 
 logger = logging.getLogger(__name__)
 
@@ -85,7 +87,7 @@ class OpenAiChatGptProvider:
         started_at = datetime.now(timezone.utc)
         try:
             task_id = UUID(request.traceability.ai_task_id)
-            credential = self._resolver.resolve_for_task(task_id, "chatgpt")
+            credential = await credential_io(request, self._resolver.resolve_for_task, task_id, "chatgpt")
             if credential.access_token_expires_at and credential.access_token_expires_at <= started_at:
                 credential = await self._refresh(task_id, credential, request)
             if not required_scopes_granted(credential.scopes):
@@ -178,10 +180,11 @@ class OpenAiChatGptProvider:
             )
             if request.evaluation_budget is not None:
                 request.evaluation_budget.reserve_network_attempt()
+            require_time(request.logical_deadline)
             async with httpx.AsyncClient(timeout=remaining) as client:
                 response = await client.post(self._token_endpoint, data=data)
             if response.status_code >= 400:
-                self._resolver.invalidate(credential.handle)
+                await credential_io(request, self._resolver.invalidate, credential.handle)
                 raise ChatGptProviderError("ChatGPT credential requires reauthorization")
             payload = response.json()
             access_token = payload.get("access_token")
@@ -190,12 +193,13 @@ class OpenAiChatGptProvider:
             expires_at = datetime.now(timezone.utc) + timedelta(
                 seconds=int(payload.get("expires_in", 0))
             )
-            self._resolver.replace_tokens(
-                credential.handle, access_token, payload.get("refresh_token"), expires_at
+            await credential_io(
+                request, self._resolver.replace_tokens, credential.handle,
+                access_token, payload.get("refresh_token"), expires_at
             )
-            return self._resolver.resolve_for_task(task_id, "chatgpt")
+            return await credential_io(request, self._resolver.resolve_for_task, task_id, "chatgpt")
         except (httpx.HTTPError, ValueError, KeyError) as exception:
-            self._resolver.invalidate(credential.handle)
+            await credential_io(request, self._resolver.invalidate, credential.handle)
             raise ChatGptProviderError("ChatGPT credential requires reauthorization") from exception
 
     async def _stream(

@@ -34,7 +34,8 @@ class AiProposalResult(ResultContractModel):
 class InvestigationProtocolEvent(ResultContractModel):
     sequence: int = Field(ge=0, le=255)
     event_type: Literal[
-        "PLAN", "ACTION_DISPATCHED", "ACTION_REJECTED", "FINAL", "TERMINAL"
+        "PLAN", "ACTION_PROPOSED", "ACTION_DISPATCHED", "ACTION_REJECTED", "ACTION_SKIPPED",
+        "FINAL", "TERMINAL"
     ] = Field(alias="eventType")
     action_id: str | None = Field(default=None, alias="actionId", max_length=100)
     capability: Literal["SEARCH_EVIDENCE", "READ_EVIDENCE_RANGE"] | None = None
@@ -43,11 +44,17 @@ class InvestigationProtocolEvent(ResultContractModel):
 
 
 class InvestigationProtocolTrace(ResultContractModel):
-    contract_version: Literal["story-context-investigation-trace/v1"] = Field(alias="contractVersion")
+    contract_version: Literal[
+        "story-context-investigation-trace/v1", "story-context-investigation-trace/v2"
+    ] = Field(alias="contractVersion")
     ai_task_id: UUID = Field(alias="aiTaskId")
     execution_id: UUID = Field(alias="executionId")
     correlation_id: UUID = Field(alias="correlationId")
     events: list[InvestigationProtocolEvent] = Field(max_length=256)
+    serialization_accounting: dict[str, Any] | None = Field(
+        default=None, alias="serializationAccounting"
+    )
+    attempt_accounting: dict[str, Any] | None = Field(default=None, alias="attemptAccounting")
 
 
 class SynthesisSectionResult(ResultContractModel):
