@@ -127,7 +127,10 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
                                 projectId,
                                 "Explicit repository source is unavailable for project "
                                         + projectId + ": " + revisionScope.sourceId()));
-                workspace = workspaceManager.synchronize(source, revisionScope.resolvedRevision());
+                workspace = request.documentaryStrict()
+                        ? request.documentaryCheckout(source.getId().toString(), revisionScope.resolvedRevision())
+                                .orElseThrow()
+                        : workspaceManager.synchronize(source, revisionScope.resolvedRevision());
                 if (!source.getId().equals(workspace.sourceId())
                         || !revisionScope.resolvedRevision().equals(workspace.resolvedRevision())) {
                     return new CollectionResult(List.of(), List.of("REPOSITORY_REVISION_UNAVAILABLE"));

@@ -42,6 +42,7 @@ class ServerInfoResourceTest {
                  "get_bounded_live_evaluation_authorization",
                  "get_bounded_live_evaluation_preparation",
                 "get_devlog_context_trace",
+                "get_documentary_engineering_context",
                 "get_engineering_context",
                 "get_project_baseline_status",
                 "get_proposal_review",

@@ -1,6 +1,8 @@
 package hopefull117.devlogai_mcp.mcp_server.tool;
 
 import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContext;
+import com.hopeful117.devlogai.contracts.engineeringcontext.DocumentaryEngineeringContext;
+import hopefull117.devlogai_mcp.mcp_server.client.DevlogDocumentaryContextClient;
 import hopefull117.devlogai_mcp.mcp_server.client.DevlogProjectContextClient;
 import hopefull117.devlogai_mcp.mcp_server.resource.ResourceSupport;
 import hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProvider;
@@ -25,6 +27,7 @@ public class EngineeringContextTool {
     private final DevlogProjectContextClient devlogProjectContextClient;
     private final ObjectMapper objectMapper;
     private final McpAuthenticatedPrincipalProvider principalProvider;
+    private final DevlogDocumentaryContextClient documentaryClient;
 
     public EngineeringContextTool(
             DevlogProjectContextClient devlogProjectContextClient,
@@ -32,14 +35,23 @@ public class EngineeringContextTool {
         this(devlogProjectContextClient, objectMapper, null);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
     public EngineeringContextTool(
             DevlogProjectContextClient devlogProjectContextClient,
             ObjectMapper objectMapper,
             McpAuthenticatedPrincipalProvider principalProvider) {
+        this(devlogProjectContextClient, objectMapper, principalProvider, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public EngineeringContextTool(
+            DevlogProjectContextClient devlogProjectContextClient,
+            ObjectMapper objectMapper,
+            McpAuthenticatedPrincipalProvider principalProvider,
+            DevlogDocumentaryContextClient documentaryClient) {
         this.devlogProjectContextClient = devlogProjectContextClient;
         this.objectMapper = objectMapper;
         this.principalProvider = principalProvider;
+        this.documentaryClient = documentaryClient;
     }
     public String getEngineeringContext(
             @McpArg(
@@ -124,6 +136,47 @@ public class EngineeringContextTool {
                 );
 
         return boundedJson(objectMapper.writeValueAsString(engineeringContext));
+    }
+
+    @McpTool(name = "get_documentary_engineering_context",
+            description = "Strict documentary lookup without generation, embedding, analysis, investigation, "
+                    + "ingestion or indexing. Never fall back to get_engineering_context for strict requests.")
+    public String getDocumentaryEngineeringContext(
+            String projectSlug, String intent,
+            @McpArg(required = false) @Nullable List<String> files,
+            @McpArg(required = false) @Nullable UUID storyId,
+            @McpArg(required = false) @Nullable String question,
+            @McpArg(required = false) @Nullable String revision,
+            @McpArg(description = "Required execution constraint: DOCUMENTARY_STRICT") String executionMode,
+            McpSyncRequestContext requestContext
+    ) {
+        if (!DocumentaryEngineeringContext.MODE.equals(executionMode)) {
+            return DocumentaryContextDelivery.error("INVALID_EXECUTION_MODE");
+        }
+        if (documentaryClient == null || principalProvider == null) {
+            return DocumentaryContextDelivery.error("STRICT_MODE_UNSUPPORTED");
+        }
+        var principal = principalProvider.currentPrincipal(requestContext).orElse(null);
+        if (principal == null || principal.bearerToken() == null || principal.bearerToken().isBlank()) {
+            return DocumentaryContextDelivery.error("UNAUTHENTICATED");
+        }
+        try {
+            var response = documentaryClient.lookup(projectSlug, executionMode, intent, files, storyId, question, revision,
+                    principal.bearerToken(), principal.delegationToken());
+            if (response == null || !DocumentaryEngineeringContext.Execution.STRICT.equals(response.execution())
+                    || response.context() == null || response.context().project() == null
+                    || !projectSlug.equals(response.context().project().slug())
+                    || response.resolvedRevision() == null
+                    || (revision != null && !revision.isBlank() && (!revision.strip().equalsIgnoreCase(response.resolvedRevision())
+                            || !revision.strip().equalsIgnoreCase(response.requestedRevision())))) {
+                return DocumentaryContextDelivery.error("STRICT_MODE_UNCONFIRMED");
+            }
+            return new DocumentaryContextDelivery(objectMapper).serialize(response);
+        } catch (org.springframework.web.client.RestClientResponseException failure) {
+            return DocumentaryContextDelivery.upstreamError(failure, objectMapper);
+        } catch (RuntimeException failure) {
+            return DocumentaryContextDelivery.error("STRICT_LOOKUP_UNAVAILABLE");
+        }
     }
 
     String boundedJson(String json) {

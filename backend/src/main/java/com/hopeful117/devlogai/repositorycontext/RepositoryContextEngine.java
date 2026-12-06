@@ -1,11 +1,20 @@
 package com.hopeful117.devlogai.repositorycontext;
 
 import com.hopeful117.devlogai.analysis.context.AnalysisContext;
+import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.insight.entity.Insight;
 import com.hopeful117.devlogai.intent.model.IntentDefinition;
 import com.hopeful117.devlogai.intent.model.UserGuidance;
 import com.hopeful117.devlogai.repositorycontext.capture.RetrievalCaptureService;
 import com.hopeful117.devlogai.repositorycontext.collector.RepositoryContextCollector;
+import com.hopeful117.devlogai.repositorycontext.collector.CommitDiffEvidenceCollector;
+import com.hopeful117.devlogai.repositorycontext.collector.CurrentAnalysisContextCollector;
+import com.hopeful117.devlogai.repositorycontext.collector.DeterministicKnowledgeContextCollector;
+import com.hopeful117.devlogai.repositorycontext.collector.DocumentBodyCollector;
+import com.hopeful117.devlogai.repositorycontext.collector.GitHistoryContextCollector;
+import com.hopeful117.devlogai.repositorycontext.collector.ProjectKnowledgeContextCollector;
+import com.hopeful117.devlogai.repositorycontext.collector.RepositoryStructureCollector;
+import com.hopeful117.devlogai.retrieval.collector.LexicalKnowledgeSearchCollector;
 import com.hopeful117.devlogai.repositorycontext.enrichment.SelectedFileContentEnricher;
 import com.hopeful117.devlogai.repositorycontext.enrichment.SelectedJavaSymbolEnricher;
 import com.hopeful117.devlogai.repositorycontext.intelligence.ContextIntelligence;
@@ -25,6 +34,8 @@ import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -32,6 +43,11 @@ public class RepositoryContextEngine implements RepositoryContextService {
     static final String VERSION = "repository-context-engine-v1";
     /** Story 0271 D2: upper bound on collector diagnostic warnings per request. */
     static final int MAX_COLLECTOR_DIAGNOSTICS = 8;
+    // Exact types: a new collector or replacement has to be audited before admission.
+    private static final Set<Class<?>> DOCUMENTARY_COLLECTORS = Set.of(
+            CurrentAnalysisContextCollector.class, DeterministicKnowledgeContextCollector.class,
+            ProjectKnowledgeContextCollector.class, RepositoryStructureCollector.class, DocumentBodyCollector.class,
+            GitHistoryContextCollector.class, CommitDiffEvidenceCollector.class, LexicalKnowledgeSearchCollector.class);
     private final List<RepositoryContextCollector> collectors;
     private final ContextIntelligence contextIntelligence;
     private final EvidenceRanker ranker;
@@ -105,6 +121,12 @@ public class RepositoryContextEngine implements RepositoryContextService {
             ContextRequest request, List<String> diagnostics, List<AdrDiscoveryTrace> adrTraces) {
         List<RepositoryEvidence> candidates = new ArrayList<>();
         for (RepositoryContextCollector collector : collectors) {
+            if (request.documentaryStrict() && !DOCUMENTARY_COLLECTORS.contains(collector.getClass())) {
+                if (!diagnostics.contains("DOCUMENTARY_COLLECTORS_OMITTED")) {
+                    diagnostics.add("DOCUMENTARY_COLLECTORS_OMITTED");
+                }
+                continue;
+            }
             RepositoryContextCollector.CollectionResult result = collector.collectWithDiagnostics(request);
             if (result == null) {
                 // Test doubles may not implement the default method; fall back to plain collection.
@@ -167,10 +189,32 @@ public class RepositoryContextEngine implements RepositoryContextService {
             RepositoryRevisionScope revisionScope,
             String question
     ) {
-        long startNano = System.nanoTime();
+        return buildContext(context, intent, guidance, validatedInsights, additionalCandidates, revisionScope, question, null);
+    }
+
+    @Override
+    public RepositoryContext buildDocumentary(
+            AnalysisContext context, IntentDefinition intent, UserGuidance guidance, List<Insight> validatedInsights,
+            RepositoryRevisionScope scope, String question, SynchronizedWorkspace checkout
+    ) {
+        Set<Class<?>> installed = new java.util.HashSet<>();
+        collectors.forEach(collector -> installed.add(collector.getClass()));
+        if (!installed.containsAll(Set.of(ProjectKnowledgeContextCollector.class, RepositoryStructureCollector.class,
+                DocumentBodyCollector.class))) {
+            throw new UnsupportedOperationException("Required documentary collectors are unavailable");
+        }
+        return buildContext(context, intent, guidance, validatedInsights, List.of(),
+                Objects.requireNonNull(scope), question, Objects.requireNonNull(checkout));
+    }
+
+    private RepositoryContext buildContext(
+            AnalysisContext context, IntentDefinition intent, UserGuidance guidance, List<Insight> validatedInsights,
+            List<RepositoryEvidence> additionalCandidates, RepositoryRevisionScope revisionScope, String question,
+            SynchronizedWorkspace checkout
+    ) {
         ContextPlan contextPlan = contextIntelligence.plan(context, intent);
         ContextRequest request = new ContextRequest(
-                context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope, question);
+                context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope, question, checkout);
         List<String> collectorDiagnostics = new ArrayList<>();
         List<AdrDiscoveryTrace> adrTraces = new ArrayList<>();
         List<RepositoryEvidence> candidates = new ArrayList<>(
@@ -248,8 +292,10 @@ public class RepositoryContextEngine implements RepositoryContextService {
         // Story 0272 D2: capture the request question when present (the intent objective otherwise).
         String captureQuestion = request.question() != null && !request.question().isBlank()
                 ? request.question() : request.intent().objective();
-        captureService.capture(captureQuestion, projectSlug, revision,
-                repositoryContext, ranked, latencyMs, adrTrace);
+        if (!request.documentaryStrict()) {
+            captureService.capture(captureQuestion, projectSlug, revision,
+                    repositoryContext, ranked, latencyMs, adrTrace);
+        }
         return repositoryContext;
     }
 

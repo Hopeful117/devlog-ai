@@ -199,7 +199,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
         EngineeringStorySnapshot currentStory = mainStory(stories, scope, questionDriven);
 
-        ResolvedWorkspace resolved = resolveWorkspace(scope);
+        ResolvedWorkspace resolved = resolveWorkspace(scope, request);
         if (resolved == null) {
             log.warn("Document body collection skipped: workspace unavailable for source {}",
                     scope.sourceId());
@@ -362,9 +362,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
 
         if (questionDriven) {
+            if (request.documentaryStrict()) warnings.add("DOCUMENTARY_ADR_SEMANTIC_OMITTED");
             // Story 0275 D2: the semantic outcome is needed before lexical hits are filtered.
             SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticDiscovery =
-                    semanticRetrievalCollector == null
+                    request.documentaryStrict() || semanticRetrievalCollector == null
                             ? null
                             : semanticRetrievalCollector.discoverAdrCandidatesWithDiagnostics(request);
             boolean semanticRan = semanticDiscovery != null && semanticDiscovery.omission() == null;
@@ -841,14 +842,16 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
     }
 
-    private ResolvedWorkspace resolveWorkspace(RepositoryRevisionScope scope) {
+    private ResolvedWorkspace resolveWorkspace(RepositoryRevisionScope scope, ContextRequest request) {
         try {
             Optional<Source> sourceOpt = sourceRepository.findById(scope.sourceId());
             if (sourceOpt.isEmpty()) {
                 return null;
             }
             Source source = sourceOpt.get();
-            SynchronizedWorkspace workspace = workspaceManager.synchronize(source, scope.resolvedRevision());
+            SynchronizedWorkspace workspace = request.documentaryStrict()
+                    ? request.documentaryCheckout(source.getId().toString(), scope.resolvedRevision()).orElseThrow()
+                    : workspaceManager.synchronize(source, scope.resolvedRevision());
             Instant occurredAt = source.getLastSynchronizedAt() != null
                     ? source.getLastSynchronizedAt()
                     : UNAVAILABLE_SYNC_TIMESTAMP;

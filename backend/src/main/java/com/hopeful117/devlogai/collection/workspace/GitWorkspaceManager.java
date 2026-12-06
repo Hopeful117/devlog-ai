@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.collection.workspace;
 
 import com.hopeful117.devlogai.source.entity.Source;
+import com.hopeful117.devlogai.projectfreshness.SourceRevisionUnavailableException;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.temporal.port.RepositoryStatePort;
 import org.springframework.beans.factory.annotation.Value;
@@ -61,6 +62,26 @@ public class GitWorkspaceManager implements WorkspaceManager, RepositoryStatePor
                     "Unable to prepare workspace for source " + source.getId(),
                     exception
             );
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    @Override
+    public SynchronizedWorkspace openDocumentaryCheckout(Source source, String revision) {
+        requireSupportedSource(source);
+        ReentrantLock lock = sourceLocks.computeIfAbsent(source.getId(), ignored -> new ReentrantLock());
+        lock.lock();
+        try {
+            Path workspace = resolveWorkspace(source.getId());
+            String head = Files.readString(workspace.resolve(".git/HEAD")).strip();
+            if (!head.matches("[0-9a-f]{40}|[0-9a-f]{64}")
+                    || (revision != null && !head.equalsIgnoreCase(revision))) {
+                throw new SourceRevisionUnavailableException(source.getId(), null);
+            }
+            return new SynchronizedWorkspace(source.getId(), workspace, head, lock);
+        } catch (IOException failure) {
+            throw new SourceRevisionUnavailableException(source.getId(), failure);
         } finally {
             lock.unlock();
         }

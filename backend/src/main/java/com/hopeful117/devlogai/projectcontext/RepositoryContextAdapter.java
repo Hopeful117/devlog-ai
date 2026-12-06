@@ -156,7 +156,25 @@ public class RepositoryContextAdapter {
             String requestedRevision,
             List<String> queryTerms
     ) {
+        return buildRepositoryContext(projectId, storyDescription, snapshot, files, storyId, question,
+                requestedRevision, queryTerms, false);
+    }
+
+    public RepositoryContext buildDocumentaryContext(
+            UUID projectId, String intent, ProjectContextSnapshot snapshot, List<String> files,
+            UUID storyId, String question, String revision
+    ) {
+        return buildRepositoryContext(projectId, intent, snapshot, files, storyId, question, revision, List.of(), true);
+    }
+
+    private RepositoryContext buildRepositoryContext(
+            UUID projectId, String storyDescription, ProjectContextSnapshot snapshot, List<String> files,
+            UUID storyId, String question, String requestedRevision, List<String> queryTerms, boolean documentary
+    ) {
         var currentStory = resolveStory(snapshot, storyId);
+        if (documentary && storyId != null && currentStory == null) {
+            throw new com.hopeful117.devlogai.shared.exception.EntityNotFoundException("Engineering Story", storyId);
+        }
         List<String> terms = queryTerms == null ? List.of() : List.copyOf(queryTerms);
         String selectionText = selectionText(storyDescription, question, currentStory, files);
         String enrichedSelectionText = selectionText(storyDescription, question, currentStory, files, terms);
@@ -176,27 +194,23 @@ public class RepositoryContextAdapter {
                 terms.isEmpty() ? contextObjective : selectionText, files);
         UserGuidance enrichedGuidance = createGuidance(enrichedSelectionText, files);
 
-        RepositoryRevisionScope revisionScope = resolveRevisionScope(
-                projectId, currentStory, snapshot, requestedRevision,
-                terms.isEmpty() && question != null && !question.isBlank());
         RepositoryContext context;
-        if (terms.isEmpty() && (question == null || question.isBlank())) {
-            context = revisionScope == null
-                    ? repositoryContextService.build(
-                            syntheticContext, intent, guidance, validatedInsights)
-                    : repositoryContextService.build(
-                            syntheticContext, intent, guidance, validatedInsights,
-                            List.of(), revisionScope);
-        } else if (terms.isEmpty()) {
-            context = repositoryContextService.build(
-                    syntheticContext, intent, guidance, validatedInsights,
-                    List.of(), revisionScope, question);
+        if (documentary) {
+            Source source = singleSource(projectId);
+            String target = firstNonBlank(requestedRevision, currentStory == null ? null : currentStory.targetCommit());
+            SynchronizedWorkspace checkout = workspaceManager.openDocumentaryCheckout(source, target);
+            var scope = new RepositoryRevisionScope(projectId, source.getId(), checkout.resolvedRevision(),
+                    checkout.path(), requestedRevision != null ? RepositoryRevisionScope.SOURCE_REQUESTED
+                    : target != null ? RepositoryRevisionScope.SOURCE_STORY_TARGET
+                    : RepositoryRevisionScope.SOURCE_CURRENT_REVISION, storyId);
+            context = checkout.readPinned(
+                    () -> repositoryContextService.buildDocumentary(
+                            syntheticContext, intent, guidance, validatedInsights, scope, question, checkout),
+                    () -> { throw new com.hopeful117.devlogai.projectfreshness.SourceRevisionUnavailableException(
+                            source.getId(), null); });
         } else {
-            IntentDefinition enrichedIntent = createIntentDefinition(enrichedSelectionText);
-            context = repositoryContextService.buildQueryUnderstanding(
-                    syntheticContext, intent, guidance,
-                    syntheticContext, enrichedIntent, enrichedGuidance,
-                    validatedInsights, revisionScope);
+            context = buildHistoricalContext(projectId, currentStory, snapshot, requestedRevision, terms, question,
+                    syntheticContext, intent, guidance, validatedInsights, enrichedSelectionText, enrichedGuidance);
         }
 
         if (storyId != null) {
@@ -207,26 +221,41 @@ public class RepositoryContextAdapter {
         return context;
     }
 
+    private RepositoryContext buildHistoricalContext(
+            UUID projectId, ProjectContextSnapshot.EngineeringStorySnapshot currentStory, ProjectContextSnapshot snapshot,
+            String requestedRevision, List<String> terms, String question, AnalysisContext syntheticContext,
+            IntentDefinition intent, UserGuidance guidance, List<Insight> validatedInsights,
+            String enrichedSelectionText, UserGuidance enrichedGuidance
+    ) {
+        RepositoryRevisionScope revisionScope = resolveRevisionScope(
+                projectId, currentStory, snapshot, requestedRevision,
+                terms.isEmpty() && question != null && !question.isBlank());
+        if (terms.isEmpty() && (question == null || question.isBlank())) {
+            return revisionScope == null
+                    ? repositoryContextService.build(
+                            syntheticContext, intent, guidance, validatedInsights)
+                    : repositoryContextService.build(
+                            syntheticContext, intent, guidance, validatedInsights,
+                            List.of(), revisionScope);
+        }
+        if (terms.isEmpty()) {
+            return repositoryContextService.build(
+                    syntheticContext, intent, guidance, validatedInsights,
+                    List.of(), revisionScope, question);
+        }
+        IntentDefinition enrichedIntent = createIntentDefinition(enrichedSelectionText);
+        return repositoryContextService.buildQueryUnderstanding(
+                syntheticContext, intent, guidance, syntheticContext, enrichedIntent, enrichedGuidance,
+                validatedInsights, revisionScope);
+    }
+
     private RepositoryRevisionScope resolveRevisionScope(
             UUID projectId, ProjectContextSnapshot.EngineeringStorySnapshot story,
             ProjectContextSnapshot snapshot, String pinnedRevision, boolean questionDriven) {
         boolean pinned = pinnedRevision != null && !pinnedRevision.isBlank();
         if (story == null && !pinned && !questionDriven) return null;
 
-        List<Source> sources = sourceRepository
-                .findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId);
-        if (sources == null || sources.isEmpty()) {
-            throw new SourceSelectionException(
-                    SourceSelectionException.Reason.SOURCE_UNAVAILABLE, projectId,
-                    "No active repository source found for Story Context");
-        }
-        if (sources.size() > 1) {
-            throw new SourceSelectionException(
-                    SourceSelectionException.Reason.AMBIGUOUS_SOURCE, projectId,
-                    "Story Context requires exactly one active repository source");
-        }
-
-        Source source = sources.getFirst();
+        Source source = singleSource(projectId);
         if (pinned) {
             String requested = pinnedRevision.strip();
             SynchronizedWorkspace workspace = workspaceManager.synchronize(source, requested);
@@ -249,6 +278,19 @@ public class RepositoryContextAdapter {
                         : RepositoryRevisionScope.SOURCE_CURRENT_REVISION;
         return new RepositoryRevisionScope(projectId, source.getId(), revision,
                 workspace.path(), revisionSource, storyId(story));
+    }
+
+    private Source singleSource(UUID projectId) {
+        List<Source> sources = sourceRepository.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId);
+        if (sources == null || sources.isEmpty()) {
+            throw new SourceSelectionException(SourceSelectionException.Reason.SOURCE_UNAVAILABLE, projectId,
+                    "No active repository source found for Story Context");
+        }
+        if (sources.size() > 1) {
+            throw new SourceSelectionException(SourceSelectionException.Reason.AMBIGUOUS_SOURCE, projectId,
+                    "Story Context requires exactly one active repository source");
+        }
+        return sources.getFirst();
     }
 
     /** Story 0274 D1: the scope names the requested Story explicitly, never a project-list default. */

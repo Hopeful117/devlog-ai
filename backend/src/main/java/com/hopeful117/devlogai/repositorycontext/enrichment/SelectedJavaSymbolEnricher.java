@@ -227,6 +227,7 @@ public class SelectedJavaSymbolEnricher {
             Map<String, Optional<SynchronizedWorkspace>> workspaces
     ) {
         String sourceId = evidence.provenance().repositoryLocation();
+        if (request.documentaryStrict()) return request.documentaryCheckout(sourceId, revision);
         return workspaces.computeIfAbsent(sourceId + ":" + revision, ignored -> {
             try {
                 if (revision == null || revision.isBlank()) return Optional.empty();
