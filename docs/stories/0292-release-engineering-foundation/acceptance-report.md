@@ -233,6 +233,15 @@ byte-for-byte inspection of the ephemeral first-run OCI archive. The first
 run's attestation gates never ran; in any case, provenance binds source and
 artifact identity and is not evidence that dependencies are vulnerability-free.
 
+The production-only audit also reports one high Zod finding and three high
+Angular Router SSR advisories; these are separate from the critical-count
+summary above:
+
+| Production audit entry | Advisory and conditions | Candidate applicability |
+|---|---|---|
+| `zod` 4.4.2, transitive through `@angular/forms` | [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5), affected `<4.6.6`; oversized constrained-collection validation can exhaust memory. The advisory requires application use of the affected Zod validation path with attacker-controlled input. | **No application-level Zod use was found** in frontend source. Angular Forms 22.0.8 declares Zod as a dependency, but inspection of the published `forms.mjs`, `signals.mjs`, and `_validation_errors-chunk.mjs` entry/chunk files found no Zod reference. The audit establishes lockfile presence, not that Zod is bundled or invoked by this SPA. No browser-bundle dependency trace was performed, so absence from the actual bundle is not claimed. |
+| `@angular/router` 22.0.8, direct production dependency | [GHSA-ff3f-86qr-9cv3](https://github.com/advisories/GHSA-ff3f-86qr-9cv3), [GHSA-62vg-58rm-qff7](https://github.com/advisories/GHSA-62vg-58rm-qff7), and [GHSA-57xq-rjx2-v5xh](https://github.com/advisories/GHSA-57xq-rjx2-v5xh), affecting the listed Angular 22 versions in SSR-specific denial-of-service conditions. | **Not applicable to the observed candidate serving path:** `angular.json` configures a browser-only `@angular/build:application` target with no server target, the frontend Dockerfile copies only `dist/frontend/browser/` into unprivileged Nginx, and no SSR server entry point or `@angular/ssr` dependency is present in the application configuration. The package-lock mentions `@angular/ssr` only as an optional peer of `@angular/build`. This is a repository/configuration assessment, not a byte-for-byte audit of the ephemeral image. |
+
 **Publication security gate:** the Piscina finding is not shown to be
 exploitable, but the available evidence is insufficient to rule out the
 high-impact RCE gadget in the frontend build executed within a write-permission
@@ -240,9 +249,11 @@ job. Before publication, obtain security-owner arbitration or remove this
 uncertainty with the minimum compatible frontend build-tool update that brings
 Piscina to at least 5.3.2 (likely through an `@angular/build` release that
 resolves the fixed version), then rerun the lockfile audit and relevant frontend
-build/quality checks. No dependency or lockfile change was made. No lower
-severity finding was separately escalated because no evidence identified an
-additional direct publication/runtime exposure.
+build/quality checks. The production-only audit's `zod` and Angular Router
+findings were separately reviewed as described above; neither demonstrates an
+additional direct exposure in the configured candidate runtime, although
+actual browser-bundle composition was not independently traced. No dependency
+or lockfile change was made.
 
 The audit qualification used the current npm advisory feed, so it is a
 time-bounded snapshot. Context7 documentation lookup was unavailable due to
