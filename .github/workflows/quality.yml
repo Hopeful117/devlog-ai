@@ -3,6 +3,15 @@ name: Backend and Frontend Quality
 on:
   pull_request:
     branches: [ main ]
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact source commit authorized by the release preflight
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   quality:
@@ -12,6 +21,13 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Test release tooling contracts
+        if: ${{ hashFiles('tools/release/test_release.py') != '' }}
+        run: python3 -m unittest discover -s tools/release
 
       - name: Install uv and Python 3.12
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -90,6 +106,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -179,6 +198,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Set up Node 22
         uses: actions/setup-node@v4
@@ -220,6 +242,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
 
       - name: Build AI Engine image
         working-directory: ai-engine
@@ -233,7 +258,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Checkout pinned Trading OS evaluation source
         uses: actions/checkout@v4
@@ -242,6 +269,7 @@ jobs:
           ref: a6d3d118f87aed995ce326d1bb50e1ce9a084a31
           path: trading-os
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install uv and Python 3.12
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -287,7 +315,7 @@ jobs:
           STATUS: ${{ join(needs.*.result, ',') }}
         run: |
           echo "Job results: $STATUS"
-          if [[ "$STATUS" != *"failure"* && "$STATUS" != *"cancelled"* ]]; then
+          if [[ "$STATUS" == "success,success,success,success,success" ]]; then
             echo "✅ All quality checks passed."
             exit 0
           fi

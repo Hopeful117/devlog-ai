@@ -102,6 +102,8 @@ import static org.mockito.Mockito.when;
                 "devlog.retrieval.embedding.quota.scope-id=integration-test",
                 "devlog.retrieval.embedding.quota.max-retry-after=24h",
                 "collection.workspace-root=${java.io.tmpdir}/devlog-mcp-core-http-test",
+                // This MCP test classpath supplies MCP application.properties, not Core's defaults.
+                "story-context.output-token-ceiling=2500",
                 "devlog.service-auth.secret=story-agent-mcp-http-test-secret",
                 "sca.callback.secret=story-agent-mcp-http-test-secret",
                 "devlog.security.oidc.issuer-uri="
