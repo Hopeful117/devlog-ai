@@ -139,3 +139,113 @@ and access. Capture actual build, attestation, package digest/visibility,
 artifact-based runtime and draft asset readback evidence, independently reread
 the published combination, and return for human acceptance. Release Engineering
 cannot be declared complete until that candidate is produced and verified.
+
+## Reservation correction and first remote attempt
+
+The authorized first dispatch was run `47693311333`, attempt 1, using
+`.github/workflows/release.yml` at workflow/source revision
+`eb6a90ce1d93c2838a37285ec4e54c1c3d785afa`, with
+`release_version=v0.4.0-rc.1` and
+`confirm_public_release_assets=true`. Authorization, shared quality (including
+the aggregate), and the read-only MCP tests passed. The build and complete
+inventory validation passed. The job failed at “Reserve version and stage JAR
+in the restricted draft”, before GHCR staging, attestation, remote retrieval,
+smoke, or finalization. The failed-step log contains only
+“Draft is no longer the sole version reservation”; it does not contain the
+create response, reservation listing, or direct-read response. It therefore
+does not prove a concurrent reservation or eventual-consistency behavior.
+
+After the run, GitHub showed draft/release ID `471489616`, version
+`v0.4.0-rc.1`, target revision
+`eb6a90ce1d93c2838a37285ec4e54c1c3d785afa`, draft state, and zero assets. The
+tag ref was absent and no published release was found. The runner did build
+temporary OCI archives and a JAR; no remote image staging occurred, no
+attestations were issued, and these build outputs are not retained or treated
+as remotely verified artifacts. The logged ephemeral OCI digests are not
+release references.
+
+The deterministic defect identified in the reservation guard was its immediate
+equality check: an empty successful list, a different ID, and multiple IDs all
+collapsed to the same failure, with no bounded reconciliation and no explicit
+classification. The correction retains exact-ID, version, source, draft,
+prerelease, empty-assets, unique-listing and tag-absence checks. It retries
+only successful-but-not-yet-observable listings and a direct-read 404, at most
+three observations with 1- and 2-second delays; it never creates another draft.
+Conflicting identities, malformed data, tag conflicts and authorization or
+infrastructure errors fail immediately. Persistent uncertainty fails closed
+before assets are uploaded. This is a conservative correction; the first-run
+logs do not establish which transient/concurrent condition, if any, occurred.
+
+Deterministic `tools/release/test_release.py` simulations pass for immediate
+visibility, listing visibility after a retry, temporary direct-read 404,
+persistent non-observation, conflicting/multiple IDs, wrong ID/version/source,
+published state, a tag conflict, invalid JSON, and authorization/infrastructure
+errors. The tests assert no second draft and no asset upload on failure.
+
+Out-of-scope first-run observations: Node.js 20 deprecation warnings were
+reported for pinned actions; the frontend SCSS warning exceeded its 4.00 kB
+budget by 135 bytes; `npm ci` reported 50 audit findings (1 low, 29 moderate,
+16 high, 4 critical). The aggregate count is not an exploitability assessment.
+The run log contains no advisory/package-path evidence sufficient to determine
+whether any critical finding directly affects a release artifact. This remains
+an explicit security review blocker before publication; no dependency
+remediation was attempted.
+
+At this addendum, no rerun, tag creation, GHCR staging, attestation, published
+release, deployment or installation occurred. Story 0292 remains
+`IN_PROGRESS`; this correction is not integrated and awaits human review.
+
+## Targeted frontend dependency security qualification
+
+An isolated, lockfile-only audit was run on 2026-12-06 against frontend
+`package.json` and `package-lock.json` from source revision
+`eb6a90ce1d93c2838a37285ec4e54c1c3d785afa`. The lockfile Git blob is
+`5dc036bd324dd278920ed8c797cac1cb0715dc7d`; its SHA-256 is
+`ef9fb2469faa732fd9338f3c475fdb5d661387db270d5d20b95280fe4ac05afc`.
+The package.json Git blob is `c1c399bff269d55c3d2346d5faab8590d015e44b`.
+The structured report is retained outside the repository at
+`/tmp/opencode/story0292-npm-audit.zPoIpM/audit.json`. The command was
+`npm audit --json --package-lock-only`, run from a temporary copy with user and
+global npm config disabled and no credentials. Tool versions were Node
+`v26.10.0` and npm `11.19.1`; this is not a claim that those are the Node/npm
+versions in the release build container.
+
+This current audit reports 50 package-level vulnerability entries: 1 low, 29
+moderate, 16 high and 4 critical, across the lock's 676 reported dependency
+nodes. These counts are not exploitability counts and differ neither by
+assumption nor endorsement from the earlier run's observed counts. The four
+critical package entries reduce to **three distinct critical advisories**:
+`@angular/build` is an aggregate entry via `piscina` and `vite`, not a fourth
+independent advisory.
+
+| Critical entry / locked version | Advisory and conditions | Candidate applicability |
+|---|---|---|
+| `cross-spawn` 7.0.6, transitive development dependency (also reached from CLI/lint tool chains) | [GHSA-ghv9-86vm-4v8m / CVE-2026-137199](https://github.com/advisories/GHSA-ghv9-86vm-4v8m), affected `<7.1.0`, fixed in 7.1.0. The advisory requires Windows batch-file execution with crafted arguments; it explicitly says other platforms are unaffected. | **Not applicable to the observed candidate build/runtime path:** release builds target Linux/amd64, including the Node 22 Alpine frontend build stage; the final image is Nginx and static output. Windows developer use is outside this candidate qualification. |
+| `piscina` 5.2.0, transitive development dependency of `@angular/build` 22.0.7 | [GHSA-67c8-pqhq-4rmx / CVE-2026-102992](https://github.com/advisories/GHSA-67c8-pqhq-4rmx), affected `<5.3.2`, fixed in 5.3.2. It is an RCE gadget if `Object.prototype` has already been polluted and attacker-controlled inherited `ThreadPool.options` are consumed. | **Applicability uncertain in the privileged build pipeline.** It is a build-time dependency, not a declared frontend runtime dependency. The release workflow executes the frontend build in the BuildKit build job, whose job permissions include `contents: write` and `packages: write`; however, `GH_TOKEN` is explicitly supplied only to separate reservation/staging steps, not the build command or Docker build context. The build container is sandboxed. A targeted search of frontend application source found no `Object.prototype`, `__proto__`, or `JSON.parse` use that demonstrates a pollution primitive, but this does not prove no primitive exists in all executed dependency code. The required pollution-to-gadget path and the effect of this advisory on the privileged build boundary have not been independently ruled out. |
+| `proxy-addr` 2.0.7, transitive development dependency through Angular CLI → MCP SDK → Express | [GHSA-jqcg-44mw-7w3h / CVE-2026-90711](https://github.com/advisories/GHSA-jqcg-44mw-7w3h), affected `<2.0.8`, fixed in 2.0.8. It requires Express proxy-address processing with a misconfigured short IPv4-mapped IPv6 trust subnet. | **Not applicable to the observed candidate runtime:** the package is marked development-only in the lock. The final frontend image copies only `dist/frontend/browser/` into unprivileged Nginx; it does not copy `node_modules`. The configured runtime proxy is Nginx to the Java backend, not an Express service using `proxy-addr`. |
+| `@angular/build` 22.0.7, direct development dependency | npm marks this aggregate critical through `piscina` and `vite`; it is not a distinct advisory in addition to the transitive findings above. | **Build-time presence confirmed;** its downstream Piscina finding retains the uncertainty described above. |
+
+No evidence shows the critical packages incorporated into the final frontend
+image: all four lock entries are development-only, and the Dockerfile's runtime
+stage copies the generated browser distribution rather than `node_modules`.
+This establishes image composition boundaries from source configuration, not
+byte-for-byte inspection of the ephemeral first-run OCI archive. The first
+run's attestation gates never ran; in any case, provenance binds source and
+artifact identity and is not evidence that dependencies are vulnerability-free.
+
+**Publication security gate:** the Piscina finding is not shown to be
+exploitable, but the available evidence is insufficient to rule out the
+high-impact RCE gadget in the frontend build executed within a write-permission
+job. Before publication, obtain security-owner arbitration or remove this
+uncertainty with the minimum compatible frontend build-tool update that brings
+Piscina to at least 5.3.2 (likely through an `@angular/build` release that
+resolves the fixed version), then rerun the lockfile audit and relevant frontend
+build/quality checks. No dependency or lockfile change was made. No lower
+severity finding was separately escalated because no evidence identified an
+additional direct publication/runtime exposure.
+
+The audit qualification used the current npm advisory feed, so it is a
+time-bounded snapshot. Context7 documentation lookup was unavailable due to
+quota; advisory conditions and fixed ranges were checked on the linked
+GitHub-reviewed advisory pages. No personal npm configuration or credential
+was used.

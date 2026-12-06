@@ -221,7 +221,7 @@ elif endpoint.endswith("/releases/42"):
         if behavior == "draft-changed" and "--method POST -f ref=refs/tags/" in history:
             assets[0]["id"] = 200
         print(json.dumps({
-            "draft": "--method PATCH" not in history, "prerelease": True,
+            "id": 42, "draft": "--method PATCH" not in history, "prerelease": True,
             "tag_name": version, "target_commitish": source, "assets": assets,
             "html_url": f"https://github.com/Hopeful117/devlog-ai/releases/tag/{version}",
         }))
@@ -284,6 +284,137 @@ else:
         publication = trace.index("--method PATCH")
         self.assertLess(last_download, tag_creation)
         self.assertLess(tag_creation, publication)
+
+
+class ReservationSimulationTest(unittest.TestCase):
+    """Exercise prepare against a synthetic GitHub CLI; never contact GitHub."""
+
+    def invoke(self, behavior):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "devlog-mcp.jar").write_bytes(b"synthetic JAR")
+            (root / "devlog-mcp.jar.sha256").write_text("checksum\n")
+            trace = root / "trace"
+            gh = root / "gh"
+            gh.write_text("""#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+case = os.environ["FAKE_CASE"]
+root = Path(os.environ["FAKE_DIR"])
+trace = root / "trace"
+with trace.open("a") as out:
+    out.write(" ".join(args) + "\\n")
+history = trace.read_text()
+endpoint = next((arg for arg in args if "repos/" in arg), "")
+version = os.environ["RELEASE_VERSION"]
+source = os.environ["SOURCE_SHA"]
+list_calls = sum(line.count("/releases?per_page=100") for line in history.splitlines())
+draft_reads = sum(line.count("/releases/471489616") for line in history.splitlines())
+if endpoint.endswith("/releases?per_page=100"):
+    if case == "unauthorized" and list_calls > 1:
+        print("gh: Forbidden (HTTP 403)", file=sys.stderr); sys.exit(1)
+    if case == "infrastructure" and list_calls > 1:
+        print("gh: Service Unavailable (HTTP 503)", file=sys.stderr); sys.exit(1)
+    if case in ("never-visible", "unauthorized", "infrastructure") and list_calls > 1:
+        pass
+    elif case == "visible-after-retry" and list_calls == 2:
+        pass
+    elif case == "conflict" and list_calls > 1:
+        print("999")
+    elif case == "multiple" and list_calls > 1:
+        print("471489616\\n999")
+    elif case == "published" and list_calls > 1:
+        print("471489616")
+    elif list_calls > 1:
+        print("471489616")
+    else:
+        pass
+elif endpoint.endswith("/git/ref/tags/" + version):
+    if case == "tag-conflict" and list_calls > 1:
+        print('{"ref":"refs/tags/' + version + '"}')
+    else:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+elif endpoint.endswith("/releases/471489616"):
+    if case == "draft-404-once" and draft_reads == 1:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+    elif case == "id-mismatch":
+        print(json.dumps({"id": 999, "draft": True, "prerelease": True, "tag_name": version,
+                          "target_commitish": source, "assets": []}))
+    elif case == "version-mismatch":
+        print(json.dumps({"id": 471489616, "draft": True, "prerelease": True, "tag_name": "v0.4.0-rc.2",
+                          "target_commitish": source, "assets": []}))
+    elif case == "source-mismatch":
+        print(json.dumps({"id": 471489616, "draft": True, "prerelease": True, "tag_name": version,
+                          "target_commitish": "f" * 40, "assets": []}))
+    elif case == "published":
+        print(json.dumps({"id": 471489616, "draft": False, "prerelease": True, "tag_name": version,
+                          "target_commitish": source, "assets": []}))
+    elif case == "invalid-json":
+        print("{invalid")
+    elif case in ("unauthorized", "infrastructure"):
+        print("gh: Forbidden (HTTP 403)" if case == "unauthorized" else "gh: Service Unavailable (HTTP 503)",
+              file=sys.stderr); sys.exit(1)
+    else:
+        print(json.dumps({"id": 471489616, "draft": True, "prerelease": True, "tag_name": version,
+                          "target_commitish": source, "assets": []}))
+elif endpoint == "repos/" + os.environ["GITHUB_REPOSITORY"]:
+    print("private")
+elif endpoint.endswith("/releases"):
+    print("471489616")
+elif "/assets?name=" in endpoint:
+    pass
+else:
+    print("gh: unexpected endpoint " + endpoint, file=sys.stderr); sys.exit(2)
+""")
+            gh.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(Path(__file__).with_name("github-release.sh")), "prepare", str(root)],
+                capture_output=True, check=False,
+                env={
+                    **os.environ, **ENV, "PATH": f"{root}:{os.environ['PATH']}",
+                    "REPOSITORY_VISIBILITY": "private", "FAKE_CASE": behavior, "FAKE_DIR": str(root),
+                },
+            )
+            return result, trace.read_text()
+
+    def test_created_draft_is_confirmed_and_uploaded(self):
+        for case in ("visible", "visible-after-retry", "draft-404-once"):
+            with self.subTest(case=case):
+                result, trace = self.invoke(case)
+                self.assertEqual(result.returncode, 0, (result.stderr.decode(), result.stdout.decode(), trace))
+                self.assertIn("draft_id=471489616", result.stdout.decode())
+                self.assertEqual(trace.count(" --method POST -f tag_name="), 1)
+                self.assertIn("/assets?name=devlog-mcp.jar --method POST", trace)
+
+    def test_unobservable_reservation_fails_after_bounded_reads_without_recreating(self):
+        result, trace = self.invoke("never-visible")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("remained temporarily unobservable", result.stderr.decode())
+        self.assertEqual(trace.count(" --method POST -f tag_name="), 1)
+        self.assertNotIn("/assets?name=", trace)
+        self.assertEqual(trace.count("/releases?per_page=100"), 4)  # preflight plus three reads
+
+    def test_conflicts_and_invalid_reservation_identity_fail_closed(self):
+        for case in (
+            "conflict", "multiple", "id-mismatch", "version-mismatch", "source-mismatch",
+            "published", "tag-conflict", "invalid-json",
+        ):
+            with self.subTest(case=case):
+                result, trace = self.invoke(case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(trace.count(" --method POST -f tag_name="), 1)
+                self.assertNotIn("/assets?name=", trace)
+
+    def test_authorization_and_infrastructure_errors_are_not_absence(self):
+        for case in ("unauthorized", "infrastructure"):
+            with self.subTest(case=case):
+                result, trace = self.invoke(case)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("temporarily unobservable", result.stderr.decode())
+                self.assertEqual(trace.count(" --method POST -f tag_name="), 1)
+                self.assertNotIn("/assets?name=", trace)
 
 
 class BuildIsolationTest(unittest.TestCase):
