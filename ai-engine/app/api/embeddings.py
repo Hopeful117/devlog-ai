@@ -53,4 +53,11 @@ async def generate_embeddings(
             },
         ) from error
     except EmbeddingProviderUnavailable as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "category": "PROVIDER_UNAVAILABLE",
+                "code": "EMBEDDING_PROVIDER_UNAVAILABLE",
+                "action": "Configure an embedding-capable provider or check provider availability.",
+            },
+        ) from error
