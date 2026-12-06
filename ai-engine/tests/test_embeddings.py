@@ -125,7 +125,11 @@ async def test_embeddings_endpoint_reports_unavailable_provider() -> None:
                 json={"texts": ["hello"], "model": "text-embedding-3-small"},
             )
         assert response.status_code == 503
-        assert response.json()["detail"] == "ChatGPT OAuth is not an embeddings provider"
+        assert response.json()["detail"] == {
+            "category": "PROVIDER_UNAVAILABLE",
+            "code": "EMBEDDING_PROVIDER_UNAVAILABLE",
+            "action": "Configure an embedding-capable provider or check provider availability.",
+        }
     finally:
         app.dependency_overrides.pop(get_embedding_service, None)
 
