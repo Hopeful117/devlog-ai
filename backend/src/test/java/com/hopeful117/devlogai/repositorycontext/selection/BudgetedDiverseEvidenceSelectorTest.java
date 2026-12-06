@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -151,6 +152,85 @@ class BudgetedDiverseEvidenceSelectorTest {
         assertTrue(result.decisions().stream().anyMatch(value ->
                 value.evidenceReference().equals("docker-compose.yml")
                         && value.reason().equals("SELECTED_BY_REQUESTED_FILE")));
+    }
+
+    @Test
+    void explicitDocumentaryStoryIsPreservedBeforeGenericCandidates() {
+        UUID id = UUID.randomUUID();
+        RepositoryEvidence story = new RepositoryEvidence(
+                RepositoryContextLayer.ROADMAP, "ENGINEERING_STORY", "story:" + id,
+                "Canonical story", Instant.EPOCH,
+                new EvidenceScore("test", Map.of(), Map.of(), 1, List.of()), List.of(),
+                new RepositoryEvidence.EvidenceProvenance(
+                        "CORE_KNOWLEDGE", "ENGINEERING_STORY", null, id.toString()),
+                Map.of("collectorId", "project-knowledge", "collectorVersion", "v2",
+                        "status", "COMPLETED"), 10, List.of());
+        RepositoryEvidence documentaryAlias = new RepositoryEvidence(
+                RepositoryContextLayer.PROJECT_DOCUMENTATION, "STORY_DOCUMENT", "story:" + id,
+                "Historical story file", Instant.EPOCH,
+                new EvidenceScore("test", Map.of(), Map.of(), 100, List.of()), List.of(),
+                new RepositoryEvidence.EvidenceProvenance(
+                        "REPOSITORY_DOCUMENT", "repository", "docs/stories/story.md", id.toString()),
+                Map.of(), 10, List.of());
+        RepositoryEvidence generic = evidence("generic", "DECISION", 100);
+        ContextRequest base = request(1, 100, EvidencePrecisionPolicy.UNRESTRICTED);
+        ContextRequest scoped = new ContextRequest(base.analysisContext(), base.intent(), base.guidance(),
+                base.validatedInsights(), base.contextPlan(), base.budget(),
+                new com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope(
+                        UUID.randomUUID(), UUID.randomUUID(), "a".repeat(40), null, "REQUESTED_REVISION", id),
+                "unrelated question", mock(com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace.class));
+
+        EvidenceSelector.SelectionResult result = selector.select(
+                List.of(documentaryAlias, generic, story), scoped);
+
+        assertEquals(List.of("story:" + id), result.selected().stream()
+                .map(RepositoryEvidence::reference).toList());
+        assertEquals(10, result.usedTokens());
+        assertTrue(result.decisions().stream().anyMatch(value ->
+                value.evidenceReference().equals("generic")
+                        && value.reason().equals("EVIDENCE_ITEM_BUDGET_EXCEEDED")));
+        assertTrue(result.decisions().stream().anyMatch(value ->
+                value.evidenceReference().equals("story:" + id)
+                        && value.reason().equals("SELECTED_BY_EXPLICIT_DOCUMENTARY_STORY")),
+                result.decisions().toString());
+        assertTrue(result.decisions().stream().anyMatch(value ->
+                value.evidenceReference().equals("story:" + id)
+                        && value.reason().equals("DUPLICATE_REFERENCE")));
+    }
+
+    @Test
+    void explicitStoryDoesNotBypassExistingTokenBudget() {
+        UUID id = UUID.randomUUID();
+        RepositoryEvidence story = new RepositoryEvidence(
+                RepositoryContextLayer.ROADMAP, "ENGINEERING_STORY", "story:" + id,
+                "Canonical story", Instant.EPOCH,
+                new EvidenceScore("test", Map.of(), Map.of(), 1, List.of()), List.of(),
+                new RepositoryEvidence.EvidenceProvenance(
+                        "CORE_KNOWLEDGE", "ENGINEERING_STORY", null, id.toString()),
+                Map.of("collectorId", "project-knowledge", "collectorVersion", "v2",
+                        "status", "COMPLETED"), 10, List.of());
+        RepositoryEvidence generic = evidence("generic", "DECISION", 100, 4);
+        ContextRequest base = request(2, 4, EvidencePrecisionPolicy.UNRESTRICTED);
+        ContextRequest scoped = new ContextRequest(base.analysisContext(), base.intent(), base.guidance(),
+                base.validatedInsights(), base.contextPlan(), base.budget(),
+                new com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope(
+                        UUID.randomUUID(), UUID.randomUUID(), "a".repeat(40), null, "REQUESTED_REVISION", id),
+                null, mock(com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace.class));
+
+        EvidenceSelector.SelectionResult result = selector.select(List.of(story, generic), scoped);
+
+        assertEquals(List.of("generic"), result.selected().stream()
+                .map(RepositoryEvidence::reference).toList());
+        assertEquals(4, result.usedTokens());
+        assertTrue(result.decisions().stream().anyMatch(value ->
+                value.evidenceReference().equals("story:" + id)
+                        && !value.selected()
+                        && value.reason().equals("TOKEN_BUDGET_EXCEEDED")));
+        assertTrue(result.decisions().stream().anyMatch(value ->
+                value.evidenceReference().equals("generic")
+                        && value.reason().equals("SELECTED_BY_DIVERSITY")
+                        || value.evidenceReference().equals("generic")
+                        && value.reason().equals("SELECTED_BY_RANK")));
     }
 
     private ContextRequest request(int maximumItems, int maximumTokens,

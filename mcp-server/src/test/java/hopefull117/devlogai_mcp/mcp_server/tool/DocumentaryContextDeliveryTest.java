@@ -86,6 +86,98 @@ class DocumentaryContextDeliveryTest {
     }
 
     @Test
+    void canonicalStructuredEngineeringStoriesAreUsefulWithoutPassagesForEveryLifecycleStatus() {
+        UUID storyId = UUID.fromString("a490608a-51ad-459d-9faa-54e3fad539a4");
+        for (String status : List.of("REGISTERED", "IN_PROGRESS", "COMPLETED")) {
+            EngineeringEvidence canonical = story(storyId, status, SHA, "CORE_KNOWLEDGE",
+                    "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED);
+            var result = mapper.readTree(delivery.serialize(response("", List.of(canonical), List.of())));
+            assertThat(result.at("/delivery/returnedCount").asInt()).as(status).isEqualTo(1);
+            assertThat(result.at("/context/evidence/0/reference").asText()).isEqualTo("story:" + storyId);
+            assertThat(result.at("/context/evidence/0/identifier").asText()).isEqualTo(storyId.toString());
+            assertThat(result.at("/context/evidence/0/extractionMetadata/status").asText()).isEqualTo(status);
+            assertThat(result.at("/context/evidence/0/extractionMetadata/targetCommit").asText()).isEqualTo(SHA);
+            assertThat(result.at("/context/evidence/0/sourceType").asText()).isEqualTo("CORE_KNOWLEDGE");
+            assertThat(result.at("/context/evidence/0/trustTier").asText()).isEqualTo("HUMAN_AUTHORED");
+        }
+
+        EngineeringEvidence noTarget = story(storyId, "COMPLETED", null, "CORE_KNOWLEDGE",
+                "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED);
+        var noTargetResult = mapper.readTree(delivery.serialize(response("", List.of(noTarget), List.of())));
+        assertThat(noTargetResult.at("/context/evidence/0/extractionMetadata/targetCommit").isMissingNode())
+                .isTrue();
+    }
+
+    @Test
+    void structuredStoryAdmissionRequiresEveryCanonicalQualification() throws Exception {
+        UUID id = UUID.fromString("a490608a-51ad-459d-9faa-54e3fad539a4");
+        List<EngineeringEvidence> invalid = List.of(
+                story(id, null, SHA, "CORE_KNOWLEDGE", "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED),
+                story(id, "UNKNOWN", SHA, "CORE_KNOWLEDGE", "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED),
+                story(id, "COMPLETED", SHA, "GIT", "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED),
+                story(id, "COMPLETED", SHA, "CORE_KNOWLEDGE", "document-body", "v2", TrustTier.HUMAN_AUTHORED),
+                story(id, "COMPLETED", SHA, "CORE_KNOWLEDGE", "project-knowledge", "v2", TrustTier.TECHNICAL_EVIDENCE),
+                story(id, "COMPLETED", "not-a-sha", "CORE_KNOWLEDGE", "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED),
+                new EngineeringEvidence("ENGINEERING_STORY", "ROADMAP", "story:" + id,
+                        "Canonical status", "CORE_KNOWLEDGE", "docs/stories/0998/story.md", "1-1-1-1-1",
+                        99, "SELECTED", null, List.of(),
+                        Map.of("collectorId", "project-knowledge", "collectorVersion", "v2",
+                                "status", "COMPLETED", "targetCommit", SHA),
+                        null, null, null, TrustTier.HUMAN_AUTHORED),
+                new EngineeringEvidence("ENGINEERING_STORY", "ROADMAP", "story:" + UUID.randomUUID(),
+                        "Canonical status", "CORE_KNOWLEDGE", "docs/stories/0998/story.md", id.toString(),
+                        99, "SELECTED", null, List.of(),
+                        Map.of("collectorId", "project-knowledge", "collectorVersion", "v2",
+                                "status", "COMPLETED", "targetCommit", SHA),
+                        null, null, null, TrustTier.HUMAN_AUTHORED)
+        );
+        for (EngineeringEvidence proof : invalid) {
+            String json = delivery.serialize(response("", List.of(proof), List.of()));
+            assertThat(mapper.readTree(json).at("/delivery/returnedCount").asInt())
+                    .as("invalid structured proof " + proof)
+                    .isZero();
+        }
+
+        var nonCanonical = story(id, "COMPLETED", SHA, "GIT",
+                "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED);
+        var legacyPassage = new EngineeringEvidence(nonCanonical.kind(), nonCanonical.layer(),
+                nonCanonical.summary(), nonCanonical.sourceType(), nonCanonical.originatingFile(),
+                nonCanonical.identifier(), nonCanonical.reference(), nonCanonical.relevanceScore(),
+                nonCanonical.selectionReason(), nonCanonical.occurredAt(), nonCanonical.relatedReferences(),
+                nonCanonical.extractionMetadata(),
+                new EngineeringEvidenceContent("EXCERPT", "Historical file passage.", "fixture", SHA),
+                null, null, nonCanonical.trustTier());
+        var legacyResult = mapper.readTree(delivery.serialize(response("", List.of(legacyPassage), List.of())));
+        assertThat(legacyResult.at("/delivery/returnedCount").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void oversizedExplicitCanonicalStoryIsOmittedWithFaithfulTransportDiagnostic() throws Exception {
+        UUID id = UUID.fromString("a490608a-51ad-459d-9faa-54e3fad539a4");
+        EngineeringEvidence qualified = story(id, "COMPLETED", SHA,
+                "CORE_KNOWLEDGE", "project-knowledge", "v2", TrustTier.HUMAN_AUTHORED);
+        EngineeringEvidence oversized = new EngineeringEvidence(
+                qualified.kind(), qualified.layer(), "Canonical Story " + "x".repeat(30_000),
+                qualified.sourceType(), qualified.originatingFile(), qualified.identifier(),
+                qualified.reference(), qualified.relevanceScore(), qualified.selectionReason(),
+                qualified.occurredAt(), qualified.relatedReferences(), qualified.extractionMetadata(),
+                null, null, null, qualified.trustTier());
+
+        String json = delivery.serialize(response("", List.of(oversized), List.of()));
+        var result = mapper.readTree(json);
+
+        assertThat(json.length()).isLessThanOrEqualTo(25_000);
+        assertThat(result.at("/delivery/projectedCount").asInt()).isEqualTo(1);
+        assertThat(result.at("/delivery/returnedCount").asInt()).isZero();
+        assertThat(result.at("/delivery/omittedCount").asInt()).isEqualTo(1);
+        assertThat(result.at("/delivery/usability").asText()).isEqualTo("NO_USABLE_EVIDENCE_DELIVERED");
+        assertThat(result.at("/delivery/reasons").toString())
+                .contains("PROOF_EXCEEDS_REMAINING_TRANSPORT_LIMIT");
+        assertThat(result.at("/context/evidence").toString())
+                .doesNotContain(id.toString(), "COMPLETED", "Canonical Story");
+    }
+
+    @Test
     void impossibleMandatoryEnvelopeReturnsStructuredBoundedError() {
         String json = delivery.serialize(response("", List.of(), List.of("warning ".repeat(4_000))));
         assertThat(mapper.readTree(json).at("/error/code").asText()).isEqualTo("MINIMUM_RESPONSE_EXCEEDS_LIMIT");
@@ -98,6 +190,23 @@ class DocumentaryContextDeliveryTest {
                 List.of(), Map.of("qualification", qualification),
                 new EngineeringEvidenceContent("TRUNCATED", text, qualification, SHA),
                 null, null, TrustTier.TECHNICAL_EVIDENCE);
+    }
+
+    private EngineeringEvidence story(
+            UUID id, String status, String target, String sourceType,
+            String collectorId, String collectorVersion, TrustTier tier
+    ) {
+        Map<String, String> metadata = new java.util.LinkedHashMap<>();
+        metadata.put("collectorId", collectorId);
+        metadata.put("collectorVersion", collectorVersion);
+        if (status != null) metadata.put("status", status);
+        metadata.put("storyNumber", "286");
+        metadata.put("baseCommit", OLD_SHA);
+        if (target != null) metadata.put("targetCommit", target);
+        return new EngineeringEvidence("ENGINEERING_STORY", "ROADMAP", "Story 0286",
+                sourceType, "docs/stories/0286/story.md", id.toString(), "story:" + id,
+                99, "SELECTED_BY_EXPLICIT_FILE", null, List.of(),
+                Map.copyOf(metadata), null, null, null, tier);
     }
 
     private DocumentaryEngineeringContext response(
