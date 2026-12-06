@@ -110,10 +110,33 @@ final class DocumentaryContextDelivery {
                 && !proof.symbols().declarations().isEmpty()) return true;
         if (proof.kind() == null || proof.summary() == null || proof.summary().isBlank()
                 || proof.summary().equals(proof.reference()) || proof.summary().equals(proof.originatingFile())) return false;
+        if (canonicalStory(proof)) return true;
         return switch (proof.kind()) {
             case "FACT", "OBSERVATION", "INSIGHT", "DECISION", "ENGINEERING_EVENT", "COMMIT", "COMMIT_DIFF" -> true;
             default -> false;
         };
+    }
+
+    private static boolean canonicalStory(EngineeringEvidence proof) {
+        if (!"ENGINEERING_STORY".equals(proof.kind())
+                || !"CORE_KNOWLEDGE".equals(proof.sourceType())
+                || proof.trustTier() != com.hopeful117.devlogai.contracts.engineeringcontext.TrustTier.HUMAN_AUTHORED
+                || proof.extractionMetadata() == null
+                || !"project-knowledge".equals(proof.extractionMetadata().get("collectorId"))
+                || !"v2".equals(proof.extractionMetadata().get("collectorVersion"))) {
+            return false;
+        }
+        try {
+            String id = proof.identifier();
+            if (!java.util.UUID.fromString(id).toString().equals(id)
+                    || !("story:" + id).equals(proof.reference())) return false;
+        } catch (RuntimeException invalidIdentity) {
+            return false;
+        }
+        String status = proof.extractionMetadata().get("status");
+        if (status == null || !List.of("REGISTERED", "IN_PROGRESS", "COMPLETED").contains(status)) return false;
+        String targetCommit = proof.extractionMetadata().get("targetCommit");
+        return targetCommit == null || targetCommit.matches("[0-9a-fA-F]{40}");
     }
 
     private static boolean hasPassage(EngineeringEvidence proof) {

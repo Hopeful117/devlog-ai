@@ -415,7 +415,32 @@ public class EngineeringContextContractMapper {
         if (liveRevisions.size() == 1 && sources.size() == 1) {
             String observed = liveRevisions.iterator().next();
             EngineeringContextFreshness.SourceFreshness only = sources.get(0);
-            if (only.contextRevision() != null
+            ProjectFreshnessResponse sourceRow = summary == null ? null : summary.checkedSources().stream()
+                    .filter(row -> row.source().id().equals(only.sourceId()))
+                    .findFirst().orElse(null);
+            boolean historicalBaselineMismatch = documentary
+                    && only.contextRevision() != null
+                    && observed.equalsIgnoreCase(only.contextRevision())
+                    && only.observedRevision() != null
+                    && !observed.equalsIgnoreCase(only.observedRevision());
+            boolean partiallyFreshForResolvedRevision = documentary
+                    && EngineeringContextFreshness.STATUS_PARTIALLY_FRESH.equals(only.status())
+                    && only.observedRevision() != null
+                    && observed.equalsIgnoreCase(only.observedRevision())
+                    && sourceRow != null
+                    && sourceRow.source().ingestedRevision() != null
+                    && observed.equalsIgnoreCase(sourceRow.source().ingestedRevision())
+                    && only.contextRevision() != null
+                    && !observed.equalsIgnoreCase(only.contextRevision());
+            if (historicalBaselineMismatch) {
+                sources.set(0, new EngineeringContextFreshness.SourceFreshness(
+                        only.sourceId(), only.name(), EngineeringContextFreshness.STATUS_UNKNOWN,
+                        "VERIFY_BASELINE", only.observedRevision(), only.contextRevision(), only.checkedAt()));
+            } else if (partiallyFreshForResolvedRevision) {
+                sources.set(0, new EngineeringContextFreshness.SourceFreshness(
+                        only.sourceId(), only.name(), only.status(), only.guidance(),
+                        observed, only.contextRevision(), only.checkedAt()));
+            } else if (only.contextRevision() != null
                     && !observed.equalsIgnoreCase(only.contextRevision())) {
                 sources.set(0, new EngineeringContextFreshness.SourceFreshness(
                         only.sourceId(), only.name(),

@@ -557,8 +557,15 @@ class EngineeringContextContractMapperTest {
             java.util.UUID sourceId, String name, String observed,
             String baselineRevision,
             com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus status) {
+        return row(sourceId, name, observed, null, baselineRevision, status);
+    }
+
+    private com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse row(
+            java.util.UUID sourceId, String name, String observed, String ingested,
+            String baselineRevision,
+            com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus status) {
         var source = new com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse.Source(
-                sourceId, name, "main", null, observed, null);
+                sourceId, name, "main", null, observed, ingested);
         var baseline = baselineRevision == null ? null
                 : new com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse.Baseline(
                         java.util.UUID.randomUUID(), Instant.now(), baselineRevision);
@@ -569,6 +576,57 @@ class EngineeringContextContractMapperTest {
                 baseline,
                 new com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse.ReviewCounts(
                         0, 0, 0, 0));
+    }
+
+    @Test
+    void documentaryProjectionPreservesPartiallyFreshWhenIngestionMatchesResolvedRevision() {
+        var sourceId = java.util.UUID.randomUUID();
+        String revision = "a".repeat(40);
+        String baseline = "b".repeat(40);
+        RepositoryContext repositoryContext = contextWithRevisions(List.of());
+        when(repositoryContext.revisionScope()).thenReturn(
+                new com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope(
+                        PROJECT_ID, sourceId, revision, null, "DOCUMENTARY"));
+        var freshnessSummary = summary(row(sourceId, "devlog-ai", revision, revision, baseline,
+                com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus.PARTIALLY_FRESH));
+
+        var result = mapper.toDocumentaryContract(projectSnapshotWithSlug(), repositoryContext,
+                "intent", List.of(), null, freshnessSummary);
+
+        assertThat(result.metadata().freshness().status()).isEqualTo(
+                com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness
+                        .STATUS_PARTIALLY_FRESH);
+        assertThat(result.metadata().freshness().repositoryRevision()).isEqualTo(revision);
+        assertThat(result.metadata().freshness().contextRevision()).isEqualTo(baseline);
+        assertThat(result.metadata().freshness().sources().getFirst().observedRevision()).isEqualTo(revision);
+        assertThat(result.metadata().freshness().sources().getFirst().status()).isEqualTo("PARTIALLY_FRESH");
+        assertThat(result.metadata().warnings()).contains("PROJECT_CONTEXT_PARTIALLY_FRESH")
+                .doesNotContain("PROJECT_CONTEXT_STALE");
+    }
+
+    @Test
+    void documentaryHistoricalResolutionEqualToBaselineButNotObservationIsUnknown() {
+        var sourceId = java.util.UUID.randomUUID();
+        String historical = "a".repeat(40);
+        String observed = "b".repeat(40);
+        RepositoryContext repositoryContext = contextWithRevisions(List.of());
+        when(repositoryContext.revisionScope()).thenReturn(
+                new com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope(
+                        PROJECT_ID, sourceId, historical, null, "DOCUMENTARY"));
+        var freshnessSummary = summary(row(sourceId, "devlog-ai", observed, observed, historical,
+                com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus.PARTIALLY_FRESH));
+
+        var result = mapper.toDocumentaryContract(projectSnapshotWithSlug(), repositoryContext,
+                "intent", List.of(), null, freshnessSummary);
+
+        assertThat(result.metadata().freshness().status()).isEqualTo(
+                com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness
+                        .STATUS_UNKNOWN);
+        assertThat(result.metadata().freshness().repositoryRevision()).isEqualTo(historical);
+        assertThat(result.metadata().freshness().contextRevision()).isEqualTo(historical);
+        assertThat(result.metadata().freshness().sources().getFirst().status()).isEqualTo("UNKNOWN");
+        assertThat(result.metadata().freshness().sources().getFirst().observedRevision()).isEqualTo(observed);
+        assertThat(result.metadata().freshness().sources().getFirst().guidance()).isEqualTo("VERIFY_BASELINE");
     }
 
     private RepositoryContext contextWithRevisions(java.util.List<String> revisions) {

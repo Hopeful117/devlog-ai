@@ -31,13 +31,14 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
 
     @Override
     public SelectionResult select(List<RepositoryEvidence> ranked, ContextRequest request) {
-        Deduplication deduplication = deduplicate(ranked);
+        Deduplication deduplication = deduplicate(ranked, request);
         List<RepositoryEvidence> candidates = deduplication.unique();
         EvidencePrecisionPolicy policy = request.contextPlan().precisionPolicy();
         SelectionState state = new SelectionState(
                 kindAllowance(candidates, request, policy),
                 maximumCategoryItems(request, policy));
 
+        selectExplicitDocumentaryStory(candidates, request, state);
         boolean questionAware = request.question() != null && !request.question().isBlank();
         if (questionAware) selectCoreKnowledgeFloor(candidates, request, state);
         selectRequestedFiles(candidates, request, state, questionAware);
@@ -56,6 +57,20 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
                         "DUPLICATE_REFERENCE", candidate.relevanceScore(),
                         candidate.estimatedTokens())));
         return new SelectionResult(state.selected, decisions, state.usedTokens);
+    }
+
+    private void selectExplicitDocumentaryStory(List<RepositoryEvidence> candidates,
+            ContextRequest request, SelectionState state) {
+        if (!request.documentaryStrict() || request.revisionScope() == null
+                || request.revisionScope().storyId() == null) return;
+        String id = request.revisionScope().storyId().toString();
+        RepositoryEvidence canonical = candidates.stream()
+                .filter(value -> isExplicitCanonicalStory(value, id))
+                .findFirst().orElse(null);
+        if (canonical != null && !categoryCeilingReached(canonical, state)
+                && fits(canonical, state, request)) {
+            add(canonical, "SELECTED_BY_EXPLICIT_DOCUMENTARY_STORY", state);
+        }
     }
 
     private void selectRequestedFiles(List<RepositoryEvidence> candidates,
@@ -280,14 +295,40 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
                 budget * policy.maximumCategorySharePercentage() / 100.0));
     }
 
-    private Deduplication deduplicate(List<RepositoryEvidence> ranked) {
+    private Deduplication deduplicate(List<RepositoryEvidence> ranked, ContextRequest request) {
         Map<String, RepositoryEvidence> unique = new LinkedHashMap<>();
         List<RepositoryEvidence> duplicates = new ArrayList<>();
         ranked.forEach(value -> {
             if (unique.putIfAbsent(value.reference(), value) != null)
                 duplicates.add(value);
         });
+        if (request.documentaryStrict() && request.revisionScope() != null
+                && request.revisionScope().storyId() != null) {
+            String id = request.revisionScope().storyId().toString();
+            ranked.stream()
+                    .filter(value -> isExplicitCanonicalStory(value, id))
+                    .findFirst()
+                    .ifPresent(canonical -> {
+                        RepositoryEvidence displaced = unique.put(canonical.reference(), canonical);
+                        if (displaced != null && displaced != canonical) duplicates.add(displaced);
+                        duplicates.remove(canonical);
+                    });
+        }
         return new Deduplication(List.copyOf(unique.values()), List.copyOf(duplicates));
+    }
+
+    private boolean isExplicitCanonicalStory(RepositoryEvidence value, String id) {
+        return "ENGINEERING_STORY".equals(value.kind())
+                && ("story:" + id).equals(value.reference())
+                && value.provenance() != null
+                && "CORE_KNOWLEDGE".equals(value.provenance().sourceType())
+                && id.equals(value.provenance().identifier())
+                && value.extractionMetadata() != null
+                && "project-knowledge".equals(value.extractionMetadata().get("collectorId"))
+                && "v2".equals(value.extractionMetadata().get("collectorVersion"))
+                && value.extractionMetadata().get("status") != null
+                && Set.of("REGISTERED", "IN_PROGRESS", "COMPLETED")
+                        .contains(value.extractionMetadata().get("status"));
     }
 
     private record Deduplication(
