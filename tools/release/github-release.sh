@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+operation=$1
+api="repos/$GITHUB_REPOSITORY"
+[[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || { echo "Use a fresh dispatch."; exit 1; }
+
+matching_releases() {
+    gh api --paginate "$api/releases?per_page=100" \
+        --jq ".[] | select(.tag_name == \"$RELEASE_VERSION\") | .id"
+}
+
+check_tag_absent() {
+    local response
+    if response=$(gh api "$api/git/ref/tags/$RELEASE_VERSION" 2>&1); then
+        echo "The release tag already exists."
+        return 1
+    fi
+    if ! grep -Eq '\(HTTP 404\)$' <<< "$response"; then
+        echo "Cannot verify release tag availability."
+        return 1
+    fi
+}
+
+check_available() {
+    local matches
+    matches=$(matching_releases)
+    if [[ -n "$matches" ]]; then
+        echo "A release or draft already reserves this version."
+        return 1
+    fi
+    check_tag_absent
+}
+
+check_visibility() {
+    local visibility
+    visibility=$(gh api "$api" --jq .visibility)
+    [[ "$visibility" == "$REPOSITORY_VISIBILITY" ]] || { echo "Repository visibility changed."; return 1; }
+}
+
+read_draft() {
+    local matches draft
+    matches=$(matching_releases) || return 1
+    [[ "$matches" == "$draft_id" ]] || { echo "Draft is no longer the sole version reservation." >&2; return 1; }
+    draft=$(gh api "$api/releases/$draft_id") || return 1
+    jq -ce --arg version "$RELEASE_VERSION" --arg revision "$SOURCE_SHA" \
+        'select(.draft and .prerelease and .tag_name == $version and .target_commitish == $revision)' <<< "$draft"
+}
+
+upload_asset() {
+    local path=$1
+    gh api "https://uploads.github.com/$api/releases/$draft_id/assets?name=${path##*/}" \
+        --method POST -H 'Content-Type: application/octet-stream' --input "$path" --silent
+}
+
+fetch_assets() {
+    local draft=$1 destination=$2
+    shift 2
+    local asset asset_id expected
+    expected=$(printf '%s\n' "$@" | jq -Rsc 'split("\n")[:-1] | sort')
+    jq -e --argjson expected "$expected" '([.assets[].name] | sort) == $expected' <<< "$draft" >/dev/null
+    for asset in "$@"; do
+        asset_id=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded") | .id' <<< "$draft")
+        gh api "$api/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "$destination/$asset"
+    done
+}
+
+asset_snapshot() {
+    jq -c '[.assets[] | {name, id, digest, size, state}] | sort_by(.name)' <<< "$1"
+}
+
+case "$operation" in
+    check)
+        check_available
+        ;;
+    prepare)
+        directory=$2
+        check_available
+        check_visibility
+        draft_id=$(gh api "$api/releases" --method POST \
+            -f tag_name="$RELEASE_VERSION" -f target_commitish="$SOURCE_SHA" -f name="DevLog $RELEASE_VERSION" \
+            -f body="Release candidate in preparation. This draft makes no availability or validation claim." \
+            -F draft=true -F prerelease=true -f make_latest=false --jq .id)
+        [[ "$draft_id" =~ ^[0-9]+$ ]]
+        draft=$(read_draft)
+        jq -e '.assets == []' <<< "$draft" >/dev/null
+        upload_asset "$directory/devlog-mcp.jar"
+        upload_asset "$directory/devlog-mcp.jar.sha256"
+        printf 'draft_id=%s\n' "$draft_id"
+        ;;
+    fetch)
+        directory=$2
+        draft_id=$3
+        [[ "$draft_id" =~ ^[0-9]+$ ]]
+        draft=$(read_draft)
+        mkdir -p "$directory"
+        fetch_assets "$draft" "$directory" devlog-mcp.jar devlog-mcp.jar.sha256
+        ;;
+    publish)
+        directory=$2
+        draft_id=$3
+        [[ "$draft_id" =~ ^[0-9]+$ ]]
+        check_visibility
+        check_tag_absent
+        draft=$(read_draft)
+        jq -e '([.assets[].name] | sort) == ["devlog-mcp.jar","devlog-mcp.jar.sha256"]' <<< "$draft" >/dev/null
+        upload_asset "$directory/release-manifest.json"
+
+        draft=$(read_draft)
+        expected_assets=$(asset_snapshot "$draft")
+        readback=$(mktemp -d)
+        trap 'rm -f "$readback/devlog-mcp.jar" "$readback/devlog-mcp.jar.sha256" "$readback/release-manifest.json"; rmdir "$readback"' EXIT
+        fetch_assets "$draft" "$readback" devlog-mcp.jar devlog-mcp.jar.sha256 release-manifest.json
+        for asset in devlog-mcp.jar devlog-mcp.jar.sha256 release-manifest.json; do
+            cmp -s "$directory/$asset" "$readback/$asset" || { echo "Draft asset bytes differ: $asset"; exit 1; }
+        done
+
+        check_visibility
+        check_tag_absent
+        # Create-only Git ref: an intervening tag creation is an error, even at the same SHA.
+        gh api "$api/git/refs" --method POST -f ref="refs/tags/$RELEASE_VERSION" -f sha="$SOURCE_SHA" --silent
+        [[ "$(gh api "$api/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" == "$SOURCE_SHA" ]]
+        draft=$(read_draft)
+        [[ "$(asset_snapshot "$draft")" == "$expected_assets" ]] || { echo "Draft assets changed during finalization."; exit 1; }
+        gh api "$api/releases/$draft_id" --method PATCH -F draft=false -F prerelease=true -f make_latest=false \
+            -f body="Verified Linux/amd64 release candidate. See release-manifest.json for exact artifacts and scope." \
+            --silent
+        published=$(gh api "$api/releases/$draft_id")
+        [[ "$(asset_snapshot "$published")" == "$expected_assets" ]]
+        jq -er --arg version "$RELEASE_VERSION" \
+            'select(.draft == false and .prerelease == true and .tag_name == $version) | .html_url' <<< "$published"
+        [[ "$(gh api "$api/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" == "$SOURCE_SHA" ]]
+        ;;
+    *) exit 2 ;;
+esac

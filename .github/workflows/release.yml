@@ -1,0 +1,245 @@
+name: DevLog Release Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Unused SemVer prerelease tag (for example v0.4.0-rc.1)"
+        required: true
+        type: string
+      source_sha:
+        description: "Full Git SHA from the authorized main history"
+        required: true
+        type: string
+      confirm_public_release_assets:
+        description: "For a public repository, explicitly approve public GitHub Release assets"
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: devlog-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_VERSION: ${{ inputs.release_version }}
+  SOURCE_SHA: ${{ inputs.source_sha }}
+  GH_NO_UPDATE_NOTIFIER: '1'
+  GH_PROMPT_DISABLED: '1'
+  RELEASE_PREDICATE: https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1
+
+jobs:
+  preflight:
+    name: Authorize exact source and release version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.authorize.outputs.sha }}
+      visibility: ${{ steps.authorize.outputs.visibility }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release inputs and publication audience
+        id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFIRM_PUBLIC_ASSETS: ${{ inputs.confirm_public_release_assets }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Hopeful117/devlog-ai
+          python3 tools/release/release.py preflight .
+          bash tools/release/github-release.sh check
+          if ! gh attestation verify --help | grep -F -- '--signer-digest' >/dev/null; then
+            echo "Required GitHub CLI attestation verification policy is unavailable."
+            exit 1
+          fi
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          case "$visibility" in
+            public)
+              if [[ "$CONFIRM_PUBLIC_ASSETS" != true ]]; then
+                echo "Public repository: explicitly approve public Release assets before dispatch."
+                exit 1
+              fi
+              ;;
+            private|internal) ;;
+            *) echo "Cannot confirm repository visibility."; exit 1 ;;
+          esac
+          echo "Repository visibility: $visibility"
+          printf 'sha=%s\nvisibility=%s\n' "$SOURCE_SHA" "$visibility" >> "$GITHUB_OUTPUT"
+
+  quality:
+    name: Shared quality checks for exact source
+    needs: preflight
+    permissions:
+      contents: read
+    uses: ./.github/workflows/quality.yml
+    with:
+      source_sha: ${{ needs.preflight.outputs.sha }}
+
+  mcp-quality:
+    name: Test MCP on a read-only runner
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - name: Test the MCP reactor module, without repeating Core quality
+        run: |
+          set -euo pipefail
+          bash backend/mvnw -pl mcp-server -am \
+            '-Dtest=hopefull117/devlogai_mcp/mcp_server/**/*Test,hopefull117/devlogai_mcp/mcp_server/**/*Tests' \
+            -Dsurefire.failIfNoSpecifiedTests=false test -B
+          compgen -G 'mcp-server/target/surefire-reports/TEST-*.xml' >/dev/null
+
+  build:
+    name: Build and stage the four artifacts privately
+    needs: [preflight, quality, mcp-quality]
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      draft_id: ${{ steps.prepare.outputs.draft_id }}
+      inventory: ${{ steps.stage.outputs.inventory }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Install OCI copy tool
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          skopeo --version
+      - name: Build executable MCP JAR and OCI archives in BuildKit sandboxes
+        run: bash tooling/tools/release/build.sh source built
+      - name: Validate complete inventory before any write
+        run: |
+          set -euo pipefail
+          python3 tooling/tools/release/release.py inventory built
+          (cd built && sha256sum --strict --check devlog-mcp.jar.sha256)
+      - name: Reserve version and stage JAR in the restricted draft
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_VISIBILITY: ${{ needs.preflight.outputs.visibility }}
+        run: bash tooling/tools/release/github-release.sh prepare built >> "$GITHUB_OUTPUT"
+      - name: Stage images without rebuilding or changing digests
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash tooling/tools/release/registry.sh built
+          printf 'inventory=%s\n' "$(jq -c . built/inventory.json)" >> "$GITHUB_OUTPUT"
+
+  attest:
+    name: Attest the privately staged artifact identities
+    needs: build
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Validate exact subjects from this build
+        env:
+          INVENTORY: ${{ needs.build.outputs.inventory }}
+        run: |
+          set -euo pipefail
+          mkdir staged
+          printf '%s\n' "$INVENTORY" > staged/inventory.json
+          python3 tools/release/release.py attestation-inputs staged
+      - name: Sign release build identity and exact subjects
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: staged/subjects.sha256
+          predicate-type: ${{ env.RELEASE_PREDICATE }}
+          predicate-path: staged/predicate.json
+          show-summary: false
+
+  publish:
+    name: Verify private remote artifacts and finalize prerelease
+    needs: [preflight, build, attest]
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Verify access, provenance and runtime without rebuilding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INVENTORY: ${{ needs.build.outputs.inventory }}
+          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+        run: |
+          set -euo pipefail
+          gh --version
+          for component in core ai-engine frontend; do
+            package="${GITHUB_REPOSITORY#*/}-$component"
+            visibility=$(gh api "users/${GITHUB_REPOSITORY%/*}/packages/container/${package,,}" --jq .visibility)
+            [[ "$visibility" == private ]] || { echo "GHCR visibility is not private: $package"; exit 1; }
+          done
+          bash tools/release/github-release.sh fetch staged "$DRAFT_ID"
+          printf '%s\n' "$INVENTORY" > staged/inventory.json
+          python3 tools/release/release.py attestation-inputs staged
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          python3 tools/release/release.py verify-staged staged
+          unset GH_TOKEN
+          python3 tools/release/smoke.py staged
+          python3 tools/release/release.py manifest staged
+      - name: Attest the validated manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: staged/release-manifest.json
+          predicate-type: ${{ env.RELEASE_PREDICATE }}
+          predicate-path: staged/predicate.json
+          show-summary: false
+      - name: Verify manifest and finalize only after draft asset readback
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY_VISIBILITY: ${{ needs.preflight.outputs.visibility }}
+          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/release.py verify-manifest staged
+          bash tools/release/github-release.sh publish staged "$DRAFT_ID"

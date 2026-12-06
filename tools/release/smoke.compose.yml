@@ -1,0 +1,67 @@
+# Validation fixture only. No host ports, source build, or installation data.
+services:
+  postgres:
+    image: ${SMOKE_POSTGRES_IMAGE:?}
+    environment:
+      POSTGRES_DB: release_smoke
+      POSTGRES_USER: release_smoke
+      POSTGRES_PASSWORD: ${SMOKE_DB_PASSWORD:?}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "release_smoke", "-d", "release_smoke"]
+      interval: 2s
+      timeout: 3s
+      retries: 45
+
+  keycloak:
+    image: ${SMOKE_KEYCLOAK_IMAGE:?}
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_HOSTNAME: http://keycloak:8080
+    volumes:
+      - ${SMOKE_REALM:?}:/opt/keycloak/data/import/release-smoke-realm.json:ro
+
+  ai-engine:
+    image: ${SMOKE_AI_ENGINE_IMAGE:?}
+    platform: linux/amd64
+    environment:
+      LLM_PROVIDER: ""
+      EMBEDDING_PROVIDER: ""
+      CHATGPT_OAUTH_ENABLED: "false"
+      CORE_BASE_URL: http://backend:8080
+      DEVLOG_SERVICE_AUTH_SECRET: ${SMOKE_SERVICE_SECRET:?}
+      DEVLOG_CREDENTIAL_ENCRYPTION_KEY: ${SMOKE_ENCRYPTION_KEY:?}
+
+  backend:
+    image: ${SMOKE_CORE_IMAGE:?}
+    platform: linux/amd64
+    environment:
+      SERVER_PORT: "8080"
+      COLLECTION_WORKSPACE_ROOT: /var/lib/devlog-ai/workspaces
+      DB_URL: jdbc:postgresql://postgres:5432/release_smoke
+      DB_USERNAME: release_smoke
+      DB_PASSWORD: ${SMOKE_DB_PASSWORD:?}
+      KEYCLOAK_ISSUER_URI: http://keycloak:8080/realms/release-smoke
+      KEYCLOAK_AUDIENCE: devlog-core
+      AI_ENGINE_BASE_URL: http://ai-engine:8000
+      DEVLOG_SERVICE_AUTH_SECRET: ${SMOKE_SERVICE_SECRET:?}
+      DEVLOG_EVALUATION_LIVE_BOOTSTRAP_ENABLED: "false"
+      RETRIEVAL_SEMANTIC_ENABLED: "false"
+      RETRIEVAL_BACKFILL_ENABLED: "false"
+      RETRIEVAL_CAPTURE_ENABLED: "false"
+      RETRIEVAL_ADR_INDEXING_ENABLED: "false"
+      RETRIEVAL_ADR_BACKFILL_ENABLED: "false"
+      RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED: "false"
+      RETRIEVAL_ADR_SEMANTIC_ENABLED: "false"
+
+  frontend:
+    image: ${SMOKE_FRONTEND_IMAGE:?}
+    platform: linux/amd64
+
+volumes:
+  database:
+
+networks:
+  default:
+    internal: true
