@@ -1,0 +1,149 @@
+package hopefull117.devlogai_mcp.mcp_server.tool;
+
+import com.hopeful117.devlogai.contracts.engineeringcontext.DocumentaryEngineeringContext;
+import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringEvidence;
+import org.springframework.web.client.RestClientResponseException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Transport-only projection; no selection, ranking, or trust decisions are made here. */
+final class DocumentaryContextDelivery {
+    private final ObjectMapper mapper;
+
+    DocumentaryContextDelivery(ObjectMapper mapper) {
+        this.mapper = mapper;
+    }
+
+    String serialize(DocumentaryEngineeringContext response) {
+        var context = response.context();
+        if (context.metadata() == null || context.project().id() == null || context.evidence() == null
+                || context.sections() == null || context.metadata().freshness() == null) {
+            return error("STRICT_CONTEXT_INCOMPLETE");
+        }
+        Map<String, EngineeringEvidence> available = new LinkedHashMap<>();
+        for (var proof : context.evidence()) {
+            if (proof.reference() == null || proof.reference().isBlank()) return error("STRICT_CONTEXT_INCOMPLETE");
+            available.putIfAbsent(proof.reference(), proof);
+        }
+
+        ObjectNode root = mapper.valueToTree(response);
+        ObjectNode payload = (ObjectNode) root.path("context");
+        root.put("requestedMode", DocumentaryEngineeringContext.MODE);
+        ObjectNode delivery = root.putObject("delivery");
+        var delivered = new LinkedHashMap<String, ObjectNode>();
+        available.forEach((reference, proof) -> {
+            if (usable(proof)) delivered.put(reference, mapper.valueToTree(proof));
+        });
+        int unusableCount = available.size() - delivered.size();
+        String result = render(root, payload, delivery, response, delivered, available.size(), unusableCount, false);
+        if (fits(result)) return result;
+
+        // Project notes and request echo are optional bulk, unlike revision, trust and coverage.
+        ((ObjectNode) payload.path("project")).remove(List.of("notes", "description"));
+        payload.remove(List.of("requestEcho", "intent"));
+        delivered.clear();
+        result = render(root, payload, delivery, response, delivered, available.size(), unusableCount, true);
+        if (!fits(result)) return error("MINIMUM_RESPONSE_EXCEEDS_LIMIT");
+
+        for (var proof : available.values()) {
+            if (!usable(proof)) continue;
+            ObjectNode item = mapper.valueToTree(proof);
+            delivered.put(proof.reference(), item);
+            String candidate = render(root, payload, delivery, response, delivered, available.size(), unusableCount, true);
+            if (!fits(candidate) && proof.symbols() != null && hasPassage(proof)) {
+                // Preserve passages and semantic qualifications verbatim. Symbols are a separate enrichment.
+                item.remove("symbols");
+                item.putArray("omittedFields").add("symbols");
+                candidate = render(root, payload, delivery, response, delivered, available.size(), unusableCount, true);
+            }
+            if (fits(candidate)) {
+                result = candidate;
+            } else {
+                delivered.remove(proof.reference());
+            }
+        }
+        return result;
+    }
+
+    private String render(ObjectNode root, ObjectNode payload, ObjectNode delivery,
+                          DocumentaryEngineeringContext response, Map<String, ObjectNode> delivered,
+                          int available, int unusable, boolean reducedEnvelope) {
+        var evidence = payload.putArray("evidence");
+        delivered.values().forEach(evidence::add);
+        var sections = payload.putArray("sections");
+        for (var source : response.context().sections()) {
+            var references = source.evidence().stream().map(EngineeringEvidence::reference)
+                    .filter(delivered::containsKey).distinct().toList();
+            if (references.isEmpty()) continue;
+            var section = sections.addObject();
+            section.put("name", source.name());
+            section.put("trustTier", source.trustTier().name());
+            section.put("rationale", source.rationale());
+            var values = section.putArray("evidenceReferences");
+            references.forEach(values::add);
+        }
+        long partial = delivered.values().stream().filter(item -> item.has("omittedFields")).count();
+        int omitted = available - delivered.size();
+        delivery.put("projectedCount", available);
+        delivery.put("returnedCount", delivered.size());
+        delivery.put("omittedCount", omitted);
+        delivery.put("partialCount", partial);
+        delivery.put("truncated", reducedEnvelope || omitted > unusable || partial > 0);
+        delivery.put("usability", delivered.isEmpty() ? "NO_USABLE_EVIDENCE_DELIVERED" : "AVAILABLE");
+        var reasons = delivery.putArray("reasons");
+        if (available == 0) reasons.add("NO_PROOF_IN_CORE_PROJECTION");
+        if (unusable > 0) reasons.add("INSUFFICIENT_PROOF_CONTENT");
+        if (reducedEnvelope) reasons.add("OPTIONAL_CONTEXT_FIELDS_OMITTED");
+        if (omitted > unusable) reasons.add("PROOF_EXCEEDS_REMAINING_TRANSPORT_LIMIT");
+        if (partial > 0) reasons.add("OPTIONAL_PROOF_ENRICHMENT_OMITTED");
+        return mapper.writeValueAsString(root);
+    }
+
+    private static boolean usable(EngineeringEvidence proof) {
+        if (proof.trustTier() == null || proof.sourceType() == null || proof.sourceType().isBlank()) return false;
+        if (hasPassage(proof)) return true;
+        if (proof.symbols() != null && proof.symbols().declarations() != null
+                && !proof.symbols().declarations().isEmpty()) return true;
+        if (proof.kind() == null || proof.summary() == null || proof.summary().isBlank()
+                || proof.summary().equals(proof.reference()) || proof.summary().equals(proof.originatingFile())) return false;
+        return switch (proof.kind()) {
+            case "FACT", "OBSERVATION", "INSIGHT", "DECISION", "ENGINEERING_EVENT", "COMMIT", "COMMIT_DIFF" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean hasPassage(EngineeringEvidence proof) {
+        return proof.content() != null && proof.content().text() != null && !proof.content().text().isBlank();
+    }
+
+    private static boolean fits(String json) {
+        return json.length() <= EngineeringContextTool.DEFAULT_MAX_CHARS;
+    }
+
+    static String upstreamError(RestClientResponseException failure, ObjectMapper mapper) {
+        String code = switch (failure.getStatusCode().value()) {
+            case 400 -> "INVALID_DOCUMENTARY_REQUEST";
+            case 401 -> "UNAUTHENTICATED";
+            case 403 -> "FORBIDDEN";
+            case 404, 405 -> "STRICT_ROUTE_OR_PROJECT_UNAVAILABLE";
+            default -> "STRICT_LOOKUP_UNAVAILABLE";
+        };
+        // Only forward recognized, bounded error codes; never copy arbitrary upstream text.
+        try {
+            String upstream = mapper.readTree(failure.getResponseBodyAsString()).path("code").asText();
+            if ("SOURCE_REVISION_UNAVAILABLE".equals(upstream) || "AMBIGUOUS_SOURCE".equals(upstream)
+                    || "SOURCE_UNAVAILABLE".equals(upstream)) code = upstream;
+        } catch (RuntimeException ignored) {
+            // Older or incompatible servers can return HTML or no body.
+        }
+        return error(code);
+    }
+
+    static String error(String code) {
+        return "{\"error\":{\"code\":\"" + code + "\"}}";
+    }
+}

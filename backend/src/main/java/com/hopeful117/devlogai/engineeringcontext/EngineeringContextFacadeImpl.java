@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.engineeringcontext;
 
 import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContext;
+import com.hopeful117.devlogai.contracts.engineeringcontext.DocumentaryEngineeringContext;
 import com.hopeful117.devlogai.engineeringcontext.mapper.EngineeringContextContractMapper;
 import com.hopeful117.devlogai.project.service.ProjectService;
 import com.hopeful117.devlogai.projectcontext.ProjectContextProvider;
@@ -23,6 +24,20 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
     private final RepositoryContextAdapter repositoryContextAdapter;
     private final ProjectFreshnessService freshnessService;
     private final EngineeringContextContractMapper mapper;
+
+    @Override
+    public DocumentaryEngineeringContext getDocumentaryContext(
+            String projectSlug, String intent, List<String> files, UUID storyId, String question, String revision
+    ) {
+        var project = projectService.getBySlug(projectSlug);
+        var projectContext = projectContextProvider.build(project.getId());
+        var repositoryContext = repositoryContextAdapter.buildDocumentaryContext(
+                project.getId(), intent, projectContext, files, storyId, question, revision);
+        var context = mapper.toDocumentaryContract(projectContext, repositoryContext, intent, files, storyId,
+                freshnessService.summary(project.getId()));
+        return new DocumentaryEngineeringContext(DocumentaryEngineeringContext.Execution.STRICT, revision,
+                repositoryContext.revisionScope().resolvedRevision(), context);
+    }
 
     @Override
     public EngineeringContext getEngineeringContext(

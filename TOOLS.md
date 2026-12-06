@@ -13,10 +13,35 @@ contains no bearer, delegation token, OAuth token or other secret value.
 |------|-------------|
 | `devlog_story_agent` | Submits a Story Context Agent task. Returns structured, trust-tiered EngineeringContext for a project and intent. Requires `projectSlug`, `intent`, `idempotencyKey`. |
 | `get_engineering_context` | Returns raw EngineeringContext for a project and intent. Requires `projectSlug`, `intent`, `files`. |
+| `get_documentary_engineering_context` | Strict-only lookup with no generation, embedding, analysis submission, investigation, ingestion or indexing. Requires `projectSlug`, `intent`, `executionMode=DOCUMENTARY_STRICT`; accepts optional `files`, `storyId`, `question` and exact `revision`. |
 | `analyze_story_context` | Submits a Story-scoped context analysis (deprecated flow — prefer `devlog_story_agent`). |
 | `search_project_history` | Keyword search over imported git commits (messages + file paths). Requires `projectSlug`, `query`. |
 | `resolve_engineering_story` | Resolves an Engineering Story by number within a project. |
 | `get_devlog_context_trace` | Returns diagnostics for a previous Story Context execution. |
+
+### Strict documentary context
+
+Use the strict MCP tool name above, or send an authenticated
+`GET /api/v1/projects/{projectSlug}/engineering-context/documentary-v1`
+with `executionMode=DOCUMENTARY_STRICT` for REST. Never send the strict mode
+to the historical tool or route, follow redirects, or try a historical lookup
+on incompatibility. Require Core's `execution` attestation; a missing tool,
+route or validated attestation is an error. No cached capability decision is
+necessary.
+
+The strict path reads an existing managed checkout. A supplied SHA must
+match that checkout; without an explicit SHA the Story target, if available,
+or the local checkout revision is used. It neither synchronizes the workspace
+nor implies current remote coverage. The resolved repository revision,
+knowledge revision and freshness are separate.
+
+MCP returns evidence once, with section references, within 25,000 serialized
+UTF-16 code units. Core `candidateCount`, `selectedCount` and `contextDigest`
+are unchanged. `delivery.projectedCount` counts distinct Core public evidence
+references, before transport omissions; `returnedCount`, `omittedCount` and
+`partialCount` describe delivery. A partial item declares its omitted
+enrichment. No usable proof delivered is an insufficiency diagnostic, not
+proof that no knowledge exists. Active preflight policy is unchanged.
 
 ### Project administration
 

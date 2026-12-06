@@ -656,6 +656,7 @@ public class SelectedFileContentEnricher {
             Map<String, Optional<SynchronizedWorkspace>> workspaces
     ) {
         String sourceId = evidence.provenance().repositoryLocation();
+        if (request.documentaryStrict()) return request.documentaryCheckout(sourceId, revision);
         String key = sourceId + ":" + revision;
         return workspaces.computeIfAbsent(key, ignored -> {
             try {

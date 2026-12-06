@@ -1,6 +1,7 @@
 package hopefull117.devlogai_mcp.mcp_server.config;
 
 import hopefull117.devlogai_mcp.mcp_server.client.DevlogAdminClient;
+import hopefull117.devlogai_mcp.mcp_server.client.DevlogDocumentaryContextClient;
 import hopefull117.devlogai_mcp.mcp_server.client.DevlogProjectContextClient;
 import hopefull117.devlogai_mcp.mcp_server.client.DevlogResourceClient;
 import hopefull117.devlogai_mcp.mcp_server.client.McpToolEventIngestClient;
@@ -10,11 +11,14 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.client.ClientHttpRequestInterceptor;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.support.RestClientAdapter;
 import org.springframework.web.service.invoker.HttpServiceProxyFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import java.net.http.HttpClient;
 
 @Configuration
 public class DevlogBackendClientConfiguration {
@@ -26,6 +30,21 @@ public class DevlogBackendClientConfiguration {
             McpAuthenticatedPrincipalProvider principalProvider
     ) {
         return buildClient(baseUrl, DevlogProjectContextClient.class, principalProvider);
+    }
+
+    @Bean
+    DevlogDocumentaryContextClient devlogDocumentaryContextClient(
+            @Value("${devlog.backend.base-url}") String baseUrl,
+            McpAuthenticatedPrincipalProvider principalProvider
+    ) {
+        // A redirect to a legacy route must never be followed for a strict lookup.
+        var factory = new JdkClientHttpRequestFactory(
+                HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build());
+        var client = RestClient.builder().baseUrl(baseUrl).requestFactory(factory)
+                .requestInterceptor(new BearerTokenAuthInterceptor(principalProvider))
+                .requestInterceptor(loggingInterceptor()).build();
+        return HttpServiceProxyFactory.builderFor(RestClientAdapter.create(client)).build()
+                .createClient(DevlogDocumentaryContextClient.class);
     }
 
     @Bean

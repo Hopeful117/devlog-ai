@@ -89,7 +89,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
 
     @Override
     public List<RepositoryEvidence> collect(ContextRequest request) {
-        if (!enabled) {
+        if (request.documentaryStrict() || !enabled) {
             return List.of();
         }
 
@@ -180,7 +180,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
      * Reasons carry codes and revision SHAs only, never question or document text.
      */
     public AdrCandidateDiscovery discoverAdrCandidatesWithDiagnostics(ContextRequest request) {
-        if (!adrSemanticEnabled) {
+        if (request.documentaryStrict() || !adrSemanticEnabled) {
             return AdrCandidateDiscovery.omitted(AdrOmission.DISABLED);
         }
         if (request.question() == null || request.question().isBlank()) {

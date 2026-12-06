@@ -6,6 +6,12 @@ import java.util.List;
 import java.util.UUID;
 
 public interface EngineeringContextFacade {
+    default com.hopeful117.devlogai.contracts.engineeringcontext.DocumentaryEngineeringContext getDocumentaryContext(
+            String projectSlug, String intent, List<String> files, UUID storyId, String question, String revision
+    ) {
+        throw new UnsupportedOperationException("Documentary context is unavailable");
+    }
+
     EngineeringContext getEngineeringContext(
             String projectSlug,
             String intent,

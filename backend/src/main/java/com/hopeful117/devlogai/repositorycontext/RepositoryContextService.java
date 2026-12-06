@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.repositorycontext;
 
 import com.hopeful117.devlogai.analysis.context.AnalysisContext;
+import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.insight.entity.Insight;
 import com.hopeful117.devlogai.intent.model.IntentDefinition;
 import com.hopeful117.devlogai.intent.model.UserGuidance;
@@ -8,6 +9,13 @@ import com.hopeful117.devlogai.intent.model.UserGuidance;
 import java.util.List;
 
 public interface RepositoryContextService {
+    default RepositoryContext buildDocumentary(
+            AnalysisContext context, IntentDefinition intent, UserGuidance guidance, List<Insight> validatedInsights,
+            RepositoryRevisionScope scope, String question, SynchronizedWorkspace checkout
+    ) {
+        throw new UnsupportedOperationException("Documentary context is unavailable");
+    }
+
     /**
      * Shared retrieval primitive (ADR-063): returns the complete unfiltered
      * pre-composition candidate set from all registered collectors, before

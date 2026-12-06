@@ -54,6 +54,20 @@ public class EngineeringContextContractMapper {
             UUID storyId,
             ProjectFreshnessSummary freshnessSummary
     ) {
+        return toContract(projectContext, repositoryContext, intent, files, storyId, freshnessSummary, false);
+    }
+
+    public EngineeringContext toDocumentaryContract(
+            ProjectContextSnapshot projectContext, RepositoryContext repositoryContext, String intent,
+            List<String> files, UUID storyId, ProjectFreshnessSummary freshnessSummary
+    ) {
+        return toContract(projectContext, repositoryContext, intent, files, storyId, freshnessSummary, true);
+    }
+
+    private EngineeringContext toContract(
+            ProjectContextSnapshot projectContext, RepositoryContext repositoryContext, String intent,
+            List<String> files, UUID storyId, ProjectFreshnessSummary freshnessSummary, boolean documentary
+    ) {
         String projectSlug = projectContext.project().slug();
 
         // Map all evidence with trust tier classification
@@ -88,8 +102,8 @@ public class EngineeringContextContractMapper {
         return new EngineeringContext(
                 projectContextContractMapper.toContract(projectContext),
                 intent,
-                compatibilityEvidence,
-                mapMetadata(repositoryContext, freshnessSummary),
+                documentary ? filteredEvidence : compatibilityEvidence,
+                mapMetadata(repositoryContext, freshnessSummary, documentary),
                 sections,
                 requestEcho
         );
@@ -341,11 +355,12 @@ public class EngineeringContextContractMapper {
 
     private EngineeringContextMetadata mapMetadata(
             RepositoryContext context,
-            ProjectFreshnessSummary freshnessSummary
+            ProjectFreshnessSummary freshnessSummary,
+            boolean documentary
     ) {
         List<String> warnings = new ArrayList<>(context.warnings());
         EngineeringContextFreshness freshness =
-                buildFreshness(context, freshnessSummary, warnings);
+                buildFreshness(context, freshnessSummary, warnings, documentary);
         List<RepositoryContext.SelectionDecision> rejections = context.selectionDecisions()
                 .stream().filter(d -> !d.selected()).toList();
         Map<String, Integer> rejectionReasonCounts = rejections.stream()
@@ -376,7 +391,8 @@ public class EngineeringContextContractMapper {
     private EngineeringContextFreshness buildFreshness(
             RepositoryContext context,
             ProjectFreshnessSummary summary,
-            List<String> warnings
+            List<String> warnings,
+            boolean documentary
     ) {
         List<EngineeringContextFreshness.SourceFreshness> sources = new ArrayList<>();
         if (summary != null) {
@@ -392,7 +408,9 @@ public class EngineeringContextContractMapper {
                 ));
             }
         }
-        Set<String> liveRevisions = liveRevisions(context.evidence());
+        Set<String> liveRevisions = documentary
+                ? Set.of(context.revisionScope().resolvedRevision())
+                : liveRevisions(context.evidence());
 
         if (liveRevisions.size() == 1 && sources.size() == 1) {
             String observed = liveRevisions.iterator().next();
