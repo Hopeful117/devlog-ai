@@ -381,6 +381,20 @@ class StoryContextInvestigationActionServiceTest {
                                         "retrieved:backend/App.java@revision-1", "backend/App.java")))), List.of(), List.of()),
                 allowed, Map.of("retrieved:backend/App.java@revision-1", "backend/App.java")))
                 .isInstanceOf(IllegalStateException.class);
+        var unadmittedClaim = new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.ClaimSupport(
+                "A claim cites a non-citable investigation result.",
+                "FACTUAL_EXTRACTION",
+                List.of(new com.hopeful117.devlogai.contracts.engineeringcontext.EvidenceRef(
+                        "retrieved:backend/App.java@revision-1", "backend/App.java")),
+                com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.ClaimSupportStatus
+                        .SUPPORTED,
+                null);
+        assertThatThrownBy(() -> StoryContextResultValidator.validateClaimSupport(
+                new com.hopeful117.devlogai.contracts.engineeringcontext.StoryContextAnalysisResult.GroundingMetadata(
+                        List.of(), "FACTUAL_EXTRACTION", false, null, List.of(unadmittedClaim)),
+                allowed, "objectiveUnderstanding"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("unauthorized evidence");
     }
 
     private StoryContextInvestigationActionService service() {

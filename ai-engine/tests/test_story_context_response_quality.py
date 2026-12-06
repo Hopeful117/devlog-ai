@@ -5,12 +5,16 @@ from pathlib import Path
 import pytest
 
 from evaluations.evaluator import evaluate_replay
-from evaluations.loader import load_scenario
+from evaluations.loader import load_scenario as _load_scenario
 from evaluations.models import EvaluationReplay, GroundingQuality, OverallQuality
 
 
 SCENARIO_ID = "engineering-story-context-analysis-v1"
 SCENARIO_DIR = Path(__file__).parents[1] / "evaluations" / "scenarios" / SCENARIO_ID
+
+
+def load_scenario(scenario_id: str):
+    return _load_scenario(scenario_id, verify_current_contract=False)
 
 
 def _replay_data() -> dict:

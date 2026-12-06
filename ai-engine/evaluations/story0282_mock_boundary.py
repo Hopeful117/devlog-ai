@@ -28,7 +28,10 @@ async def capture(payload: dict[str, Any]) -> dict[str, Any]:
     expected_markers = payload.get("expectedMarkers", {})
     baseline_texts = payload.get("baselineTexts", {})
     baseline_statuses = payload.get("baselineStatuses", {})
-    request = load_scenario(SCENARIO_ID).prompt_request
+    request = load_scenario(
+        SCENARIO_ID,
+        verify_current_contract=False,
+    ).prompt_request
     projection = dict(projection)
     if projection.get("projectionDigest") != _projection_digest(projection):
         raise AssertionError("Core projection digest changed before Python consumption")

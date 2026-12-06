@@ -53,6 +53,39 @@ class CausalEvidenceRef(EvidenceRef):
     role: CausalEvidenceRole
 
 
+class ClaimSupportStatus(str, Enum):
+    SUPPORTED = "SUPPORTED"
+    PARTIALLY_SUPPORTED = "PARTIALLY_SUPPORTED"
+    NOT_ESTABLISHED = "NOT_ESTABLISHED"
+    CONTRADICTED = "CONTRADICTED"
+
+
+class ClaimSupport(StoryContextAnalysisContractModel):
+    claim: str = Field(min_length=1, max_length=2000)
+    classification: Literal[
+        "FACTUAL_EXTRACTION", "AI_INTERPRETATION", "RECOMMENDATION"
+    ]
+    evidence_references: list[EvidenceRef] = Field(alias="evidenceReferences")
+    status: ClaimSupportStatus
+    qualification: str | None = Field(max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_status_requirements(self) -> "ClaimSupport":
+        if self.status in {
+            ClaimSupportStatus.SUPPORTED,
+            ClaimSupportStatus.PARTIALLY_SUPPORTED,
+            ClaimSupportStatus.CONTRADICTED,
+        } and not self.evidence_references:
+            raise ValueError(f"{self.status.value} requires evidenceReferences")
+        if self.status in {
+            ClaimSupportStatus.PARTIALLY_SUPPORTED,
+            ClaimSupportStatus.NOT_ESTABLISHED,
+            ClaimSupportStatus.CONTRADICTED,
+        } and (self.qualification is None or not self.qualification.strip()):
+            raise ValueError(f"{self.status.value} requires a non-empty qualification")
+        return self
+
+
 def maximum_defensible_classification(
     evidence_references: list[EvidenceRef],
 ) -> CausalClassification:
@@ -81,6 +114,14 @@ class GroundingMetadata(StoryContextAnalysisContractModel):
     classification: str = Field(default="AI_INTERPRETATION", min_length=1, max_length=50, pattern="^(FACTUAL_EXTRACTION|AI_INTERPRETATION|RECOMMENDATION)$")
     grounded: bool = False
     relation_type: RelationType | None = Field(default=None, alias="relationType")
+    claim_support: list[ClaimSupport] = Field(alias="claimSupport")
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_legacy_claim_support(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "claimSupport" not in value and "claim_support" not in value:
+            return {**value, "claimSupport": []}
+        return value
 
 
 class ObjectiveUnderstanding(StoryContextAnalysisContractModel):

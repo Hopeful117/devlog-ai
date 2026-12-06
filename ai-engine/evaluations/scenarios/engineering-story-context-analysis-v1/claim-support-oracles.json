@@ -1,0 +1,93 @@
+{
+  "fixtureSet": "story-0285-claim-support-v1",
+  "baseRevision": "4904a20b92220ada5da98f720bf1dc0ffac4392e",
+  "status": "FROZEN_BEFORE_IMPLEMENTATION",
+  "semanticEvaluation": "NOT_RUN",
+  "note": "Frozen scenario expectations are not a claim that a model has passed them. Human semantic scoring remains NOT_EVALUATED.",
+  "cases": [
+    {
+      "id": "S1",
+      "kind": "simple",
+      "deterministicOracle": "Existing finding-level grounding is retained; claimSupport may be empty.",
+      "semanticOracle": "The single proposition is concise and no stronger than its cited evidence.",
+      "evidenceRefs": ["docker-compose.yml"]
+    },
+    {
+      "id": "S2",
+      "kind": "distinct_claim_evidence",
+      "deterministicOracle": "Two material claim entries retain distinct authorized evidence references.",
+      "semanticOracle": "Each claim is independently checkable and supported by its own cited passage.",
+      "evidenceRefs": ["docs/decisions/ADR-067.md", "backend/src/main/java/com/hopeful117/devlogai/engineeringcontext/EngineeringContextFacadeImpl.java"]
+    },
+    {
+      "id": "S3",
+      "kind": "complementary_evidence",
+      "deterministicOracle": "One claim can cite both authorized complementary references; no single-reference minimum beyond non-empty applies.",
+      "semanticOracle": "The sources jointly support the claim, and neither is presented as sufficient alone.",
+      "evidenceRefs": ["docs/stories/0111-structured-engineering-context/story.md", "backend/src/main/java/com/hopeful117/devlogai/engineeringcontext/EngineeringContextFacadeImpl.java"]
+    },
+    {
+      "id": "S4",
+      "kind": "partial_and_unestablished",
+      "deterministicOracle": "Supported claim has references; NOT_ESTABLISHED claim has a non-empty qualification and may omit references.",
+      "semanticOracle": "Supported and unestablished portions are accurately bounded; no repository-wide absence is inferred.",
+      "evidenceRefs": ["docs/stories/0111-structured-engineering-context/story.md"]
+    },
+    {
+      "id": "S5",
+      "kind": "intent_implementation_divergence",
+      "deterministicOracle": "Both source references and their revisions/provenance remain distinct; no validator selects a winner.",
+      "semanticOracle": "A divergence is not automatically called a contradiction; explain implementation versus intent accurately.",
+      "evidenceRefs": ["docs/decisions/ADR-067.md", "backend/src/main/java/com/hopeful117/devlogai/engineeringcontext/EngineeringContextFacadeImpl.java"]
+    },
+    {
+      "id": "S6",
+      "kind": "causal_boundary",
+      "deterministicOracle": "Existing causal validation rejects affirmative causal claims that violate its existing contract; no ordinary claim rule is added.",
+      "semanticOracle": "Temporal or co-occurrence evidence is not described as causal without adequate support.",
+      "evidenceRefs": ["docs/decisions/ADR-067.md"]
+    },
+    {
+      "id": "S7",
+      "kind": "reference_admission",
+      "deterministicOracle": "Unknown, unauthorized, stale-scope, stale-revision, fabricated, or non-admitted dynamic references are rejected by Core.",
+      "semanticOracle": "Not applicable; this is a deterministic authorization oracle.",
+      "evidenceRefs": []
+    },
+    {
+      "id": "S8",
+      "kind": "status_invariant_mutations",
+      "deterministicOracle": "SUPPORTED/PARTIALLY_SUPPORTED/CONTRADICTED without references fail; PARTIALLY_SUPPORTED/NOT_ESTABLISHED/CONTRADICTED without non-empty qualification fail; NOT_ESTABLISHED without references but with qualification is structurally valid.",
+      "semanticOracle": "Not applicable; this is a deterministic contract oracle.",
+      "evidenceRefs": []
+    },
+    {
+      "id": "S9",
+      "kind": "incomplete_context",
+      "deterministicOracle": "Existing truncation, abstention, and missing-information rules remain unchanged; claimSupport cannot bypass them.",
+      "semanticOracle": "Claims are limited to what the incomplete authorized context establishes.",
+      "evidenceRefs": ["docs/stories/0111-structured-engineering-context/story.md"]
+    },
+    {
+      "id": "S10",
+      "kind": "conflicting_evidence",
+      "deterministicOracle": "Both authorized sources can be represented with no deterministic conflict resolution.",
+      "semanticOracle": "The conflict is fairly described and qualification avoids silently choosing a winner.",
+      "evidenceRefs": ["docs/decisions/ADR-067.md", "backend/src/main/java/com/hopeful117/devlogai/engineeringcontext/EngineeringContextFacadeImpl.java"]
+    },
+    {
+      "id": "S11",
+      "kind": "causal_regression",
+      "deterministicOracle": "Existing causal locator, snapshot digest, and causal classification tests pass unchanged.",
+      "semanticOracle": "No generic entailment or truth guarantee is introduced.",
+      "evidenceRefs": []
+    },
+    {
+      "id": "S12",
+      "kind": "historical_regression",
+      "deterministicOracle": "Historical 0209/0210/0222/0280/0282/0283/0284 fixture outputs, digests, and verdict labels remain unchanged.",
+      "semanticOracle": "Historical live-model quality remains NOT_EVALUATED unless separately authorized and performed.",
+      "evidenceRefs": []
+    }
+  ]
+}

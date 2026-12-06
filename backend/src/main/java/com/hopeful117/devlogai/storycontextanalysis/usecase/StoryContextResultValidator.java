@@ -44,12 +44,22 @@ public final class StoryContextResultValidator {
         }
 
         validateObjectiveUnderstanding(result.objectiveUnderstanding(), allowedRefSet);
+        validateClaimSupport(
+                result.objectiveUnderstanding().grounding(),
+                allowedRefSet,
+                "objectiveUnderstanding");
         AnalyzeStoryContextUseCase.validateGroundedFindings(result.architectureFindings(), allowedRefSet, true);
         AnalyzeStoryContextUseCase.validateGroundedFindings(result.decisionFindings(), allowedRefSet, true);
         AnalyzeStoryContextUseCase.validateGroundedFindings(result.evidenceFindings(), allowedRefSet, false);
         AnalyzeStoryContextUseCase.validateGroundedFindings(result.historicalContext(), allowedRefSet, true);
         AnalyzeStoryContextUseCase.validateGroundedFindings(result.constraintFindings(), allowedRefSet, false);
         AnalyzeStoryContextUseCase.validateGroundedFindings(result.impactedComponentFindings(), allowedRefSet, true);
+        validateFindingClaimSupport(result.architectureFindings(), allowedRefSet, "architectureFindings");
+        validateFindingClaimSupport(result.decisionFindings(), allowedRefSet, "decisionFindings");
+        validateFindingClaimSupport(result.evidenceFindings(), allowedRefSet, "evidenceFindings");
+        validateFindingClaimSupport(result.historicalContext(), allowedRefSet, "historicalContext");
+        validateFindingClaimSupport(result.constraintFindings(), allowedRefSet, "constraintFindings");
+        validateFindingClaimSupport(result.impactedComponentFindings(), allowedRefSet, "impactedComponentFindings");
         validateImplementationPreparation(result.implementationPreparation(), allowedRefSet, resourceByReference);
 
         if ("V2".equals(groundingContract.get("causalContractVersion"))) {
@@ -203,6 +213,71 @@ public final class StoryContextResultValidator {
                         (StoryContextAnalysisResult.GroundingMetadata) grounding);
             } catch (ReflectiveOperationException exception) {
                 throw new IllegalStateException("Unable to inspect output classification target", exception);
+            }
+        }
+    }
+
+    private static void validateFindingClaimSupport(
+            java.util.List<? extends Record> findings,
+            Set<String> allowedRefSet,
+            String field) {
+        for (int index = 0; index < findings.size(); index++) {
+            try {
+                Object grounding = findings.get(index).getClass().getMethod("grounding").invoke(findings.get(index));
+                validateClaimSupport(
+                        (StoryContextAnalysisResult.GroundingMetadata) grounding,
+                        allowedRefSet,
+                        field + "[" + index + "]");
+            } catch (ReflectiveOperationException exception) {
+                throw new IllegalStateException("Unable to validate claim support for " + field, exception);
+            }
+        }
+    }
+
+    static void validateClaimSupport(
+            StoryContextAnalysisResult.GroundingMetadata grounding,
+            Set<String> allowedRefSet,
+            String owner) {
+        if (grounding == null) return;
+        for (StoryContextAnalysisResult.ClaimSupport claimSupport : grounding.claimSupport()) {
+            if (claimSupport == null
+                    || claimSupport.claim() == null
+                    || claimSupport.claim().isBlank()
+                    || claimSupport.claim().length() > 2000) {
+                throw new IllegalStateException("Claim support for " + owner + " requires a bounded non-empty claim");
+            }
+            if (claimSupport.classification() == null
+                    || !Set.of("FACTUAL_EXTRACTION", "AI_INTERPRETATION", "RECOMMENDATION")
+                    .contains(claimSupport.classification())) {
+                throw new IllegalStateException("Claim support for " + owner + " has invalid classification");
+            }
+            if (claimSupport.status() == null) {
+                throw new IllegalStateException("Claim support for " + owner + " requires a status");
+            }
+            boolean requiresReferences = claimSupport.status() != StoryContextAnalysisResult.ClaimSupportStatus.NOT_ESTABLISHED;
+            boolean requiresQualification = claimSupport.status() != StoryContextAnalysisResult.ClaimSupportStatus.SUPPORTED;
+            if (requiresReferences && claimSupport.evidenceReferences().isEmpty()) {
+                throw new IllegalStateException(
+                        claimSupport.status() + " claim support for " + owner + " requires evidence references");
+            }
+            if (requiresQualification
+                    && (claimSupport.qualification() == null
+                    || claimSupport.qualification().isBlank()
+                    || claimSupport.qualification().length() > 2000)) {
+                throw new IllegalStateException(
+                        claimSupport.status() + " claim support for " + owner
+                                + " requires a bounded non-empty qualification");
+            }
+            if (!requiresQualification && claimSupport.qualification() != null
+                    && claimSupport.qualification().length() > 2000) {
+                throw new IllegalStateException("Claim support qualification for " + owner + " exceeds 2000 characters");
+            }
+            for (EvidenceRef evidenceRef : claimSupport.evidenceReferences()) {
+                if (evidenceRef == null || !allowedRefSet.contains(evidenceRef.reference())) {
+                    throw new IllegalStateException(
+                            "Claim support for " + owner + " references unauthorized evidence: "
+                                    + (evidenceRef == null ? "null" : evidenceRef.reference()));
+                }
             }
         }
     }

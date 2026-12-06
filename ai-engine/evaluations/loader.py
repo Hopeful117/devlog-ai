@@ -89,7 +89,15 @@ def resolve_scenario_directory(
 def load_scenario(
     scenario_id: str,
     scenarios_root: Path = SCENARIOS_DIR,
+    *,
+    verify_current_contract: bool = True,
 ) -> EvaluationScenario:
+    """Load a scenario.
+
+    Set verify_current_contract=False only for replaying a captured historical
+    artifact. Its prompt/schema capture is still checked against replay.json by
+    load_replay; this mode does not authorize using that artifact for a live run.
+    """
     directory = resolve_scenario_directory(scenario_id, scenarios_root)
     raw = _read_json(directory / "scenario.json", "SCENARIO")
     try:
@@ -97,7 +105,10 @@ def load_scenario(
     except ValidationError as exc:
         raise ArtifactValidationError(_pydantic_issues("SCENARIO", exc)) from exc
 
-    issues = validate_scenario(scenario)
+    issues = validate_scenario(
+        scenario,
+        verify_current_contract=verify_current_contract,
+    )
     if scenario.scenario_id != scenario_id:
         issues.append(
             ValidationIssue(
@@ -138,7 +149,11 @@ def load_replay(
     return replay
 
 
-def validate_scenario(scenario: EvaluationScenario) -> list[ValidationIssue]:
+def validate_scenario(
+    scenario: EvaluationScenario,
+    *,
+    verify_current_contract: bool = True,
+) -> list[ValidationIssue]:
     issues: list[ValidationIssue] = []
     request = scenario.prompt_request
     expectation = scenario.expectation
@@ -182,27 +197,28 @@ def validate_scenario(scenario: EvaluationScenario) -> list[ValidationIssue]:
                 message="promptRequest expectedOutputContract must match intent.outputSchema",
             )
         )
-    try:
-        if request.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS:
-            from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
-            prompt = StoryContextAnalysisPromptBuilder().build(request)
-        else:
-            prompt = InsightPromptBuilder().build(request)
-    except PromptConstructionError as exc:
-        issues.append(
-            ValidationIssue(
-                code="PROMPT_REQUEST_INCOMPATIBLE",
-                message=f"production prompt construction rejected the fixture: {exc}",
-            )
-        )
-    else:
-        if prompt.content_digest != scenario.reproducibility.prompt_content_digest:
+    if verify_current_contract:
+        try:
+            if request.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS:
+                from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
+                prompt = StoryContextAnalysisPromptBuilder().build(request)
+            else:
+                prompt = InsightPromptBuilder().build(request)
+        except PromptConstructionError as exc:
             issues.append(
                 ValidationIssue(
-                    code="PROMPT_DIGEST_MISMATCH",
-                    message="promptContentDigest does not match the production prompt",
+                    code="PROMPT_REQUEST_INCOMPATIBLE",
+                    message=f"production prompt construction rejected the fixture: {exc}",
                 )
             )
+        else:
+            if prompt.content_digest != scenario.reproducibility.prompt_content_digest:
+                issues.append(
+                    ValidationIssue(
+                        code="PROMPT_DIGEST_MISMATCH",
+                        message="promptContentDigest does not match the production prompt",
+                    )
+                )
     if scenario.reproducibility.prompt_version != request.intent.prompt_template:
         issues.append(
             ValidationIssue(
@@ -210,20 +226,21 @@ def validate_scenario(scenario: EvaluationScenario) -> list[ValidationIssue]:
                 message="promptVersion must match promptRequest.intent.promptTemplate",
             )
         )
-    if request.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS:
-        if scenario.reproducibility.schema_digest != story_context_output_schema_digest():
+    if verify_current_contract:
+        if request.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS:
+            expected_schema_digest = story_context_output_schema_digest()
+        else:
+            expected_schema_digest = insight_output_schema_digest()
+        if scenario.reproducibility.schema_digest != expected_schema_digest:
             issues.append(
                 ValidationIssue(
                     code="SCHEMA_DIGEST_MISMATCH",
-                    message="schemaDigest does not match StoryContextAnalysisResult",
-                )
-            )
-    else:
-        if scenario.reproducibility.schema_digest != insight_output_schema_digest():
-            issues.append(
-                ValidationIssue(
-                    code="SCHEMA_DIGEST_MISMATCH",
-                    message="schemaDigest does not match InsightGenerationOutput",
+                    message=(
+                        "schemaDigest does not match "
+                        + ("StoryContextAnalysisResult"
+                           if request.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS
+                           else "InsightGenerationOutput")
+                    ),
                 )
             )
     if scenario.gate.required_runs != 1:

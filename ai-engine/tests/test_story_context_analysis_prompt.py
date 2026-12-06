@@ -3,11 +3,16 @@ import pytest
 from app.prompts.story_context_analysis import PromptConstructionError, StoryContextAnalysisPromptBuilder
 from app.schemas.story_context_analysis import ProviderStoryContextAnalysisResult
 from app.providers.mock import MockLlmProvider
-from evaluations.loader import load_scenario
+from evaluations.loader import load_scenario as _load_scenario
 from app.schemas.story_context_agent_projection import _projection_digest
 
 
 SCENARIO_ID = "engineering-story-context-analysis-v1"
+
+
+def load_scenario(scenario_id: str):
+    return _load_scenario(scenario_id, verify_current_contract=False)
+
 
 @pytest.mark.asyncio
 async def test_v3_passage_is_captured_at_mock_provider_boundary_exactly_once() -> None:

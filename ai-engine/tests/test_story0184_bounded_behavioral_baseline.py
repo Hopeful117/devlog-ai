@@ -14,7 +14,11 @@ import pytest
 
 import app.services.story_context_analysis_generation_service as generation_module
 from app.prompts.story_context_analysis import StoryContextAnalysisPromptBuilder
-from evaluations.loader import load_scenario
+from evaluations.loader import load_scenario as _load_scenario
+
+
+def load_scenario(scenario_id: str):
+    return _load_scenario(scenario_id, verify_current_contract=False)
 
 
 REVISION = "revision-0184"

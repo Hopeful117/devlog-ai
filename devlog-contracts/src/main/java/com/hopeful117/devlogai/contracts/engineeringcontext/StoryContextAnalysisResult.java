@@ -461,12 +461,43 @@ public record StoryContextAnalysisResult(
             List<EvidenceRef> evidenceReferences,
             String classification,
             boolean grounded,
-            RelationType relationType
+            RelationType relationType,
+            List<ClaimSupport> claimSupport
     ) {
         public GroundingMetadata {
             evidenceReferences = evidenceReferences != null ? List.copyOf(evidenceReferences) : List.of();
+            claimSupport = claimSupport != null ? List.copyOf(claimSupport) : List.of();
             if (classification == null || classification.isBlank()) throw new IllegalArgumentException("classification must not be blank");
         }
+
+        /** Backward-compatible constructor for grounding payloads predating claimSupport. */
+        public GroundingMetadata(
+                List<EvidenceRef> evidenceReferences,
+                String classification,
+                boolean grounded,
+                RelationType relationType
+        ) {
+            this(evidenceReferences, classification, grounded, relationType, List.of());
+        }
+    }
+
+    public record ClaimSupport(
+            String claim,
+            String classification,
+            List<EvidenceRef> evidenceReferences,
+            ClaimSupportStatus status,
+            String qualification
+    ) {
+        public ClaimSupport {
+            evidenceReferences = evidenceReferences != null ? List.copyOf(evidenceReferences) : List.of();
+        }
+    }
+
+    public enum ClaimSupportStatus {
+        SUPPORTED,
+        PARTIALLY_SUPPORTED,
+        NOT_ESTABLISHED,
+        CONTRADICTED
     }
 
     public record Provenance(
