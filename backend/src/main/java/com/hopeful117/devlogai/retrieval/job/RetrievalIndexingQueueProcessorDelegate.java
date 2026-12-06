@@ -11,6 +11,7 @@ import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingServic
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
+import com.hopeful117.devlogai.retrieval.client.EmbeddingCapabilityUnavailableException;
 import java.time.Instant;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +51,12 @@ public class RetrievalIndexingQueueProcessorDelegate {
             }
             if ("ADR_DOCUMENT".equals(entry.getSourceType())) {
                 IndexingResult result = adrWorker.processDocument(entry);
+                if (result == IndexingResult.DEFERRED) {
+                    entry.setStatus("PENDING");
+                    entry.setLastError("EMBEDDING_PROVIDER_NOT_CONFIGURED");
+                    entry.setClaimedAt(null);
+                    return;
+                }
                 if (result == IndexingResult.EMBEDDING_FAILED) {
                     throw new IllegalStateException("ADR embedding failed or was incompatible");
                 }
@@ -71,6 +78,12 @@ public class RetrievalIndexingQueueProcessorDelegate {
                     entry.setClaimedAt(null);
                     return;
                 }
+                if (result == IndexingResult.DEFERRED) {
+                    entry.setStatus("PENDING");
+                    entry.setLastError("EMBEDDING_PROVIDER_NOT_CONFIGURED");
+                    entry.setClaimedAt(null);
+                    return;
+                }
                 if (result == IndexingResult.EMBEDDING_FAILED || result == IndexingResult.STALE) {
                     throw new IllegalStateException("Retrieval indexing did not persist a current vector");
                 }
@@ -82,6 +95,12 @@ public class RetrievalIndexingQueueProcessorDelegate {
             entry.setLastError("EMBEDDING_QUOTA_SUSPENDED");
             entry.setClaimedAt(null);
             log.info("Embedding queue entry retained while provider quota is suspended sourceType={} sourceId={}",
+                    entry.getSourceType(), entry.getSourceId());
+        } catch (EmbeddingCapabilityUnavailableException unavailable) {
+            entry.setStatus("PENDING");
+            entry.setLastError("EMBEDDING_PROVIDER_NOT_CONFIGURED");
+            entry.setClaimedAt(null);
+            log.info("Embedding queue entry retained while capability is unconfigured sourceType={} sourceId={}",
                     entry.getSourceType(), entry.getSourceId());
         } catch (Exception e) {
             int attempts = entry.getAttempts() + 1;

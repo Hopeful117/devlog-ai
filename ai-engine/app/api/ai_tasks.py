@@ -6,7 +6,11 @@ from typing import Annotated
 from fastapi import APIRouter, BackgroundTasks, Depends, status
 from fastapi.responses import JSONResponse
 
-from app.core.dependencies import get_task_processing_service
+from app.core.config import get_settings
+from app.core.dependencies import (
+    build_task_processing_service_for_request,
+    get_task_processing_service,
+)
 from app.models.ai_task import AiTaskType
 from app.schemas.ai_task import (
     AiTaskSubmissionRequest,
@@ -114,7 +118,23 @@ async def submit_ai_task(
                 ),
             },
         )
-    if request.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS:
+    if request.credential_binding_id is not None:
+        try:
+            if request.provider is None or request.model_identifier is None:
+                raise ValueError("Core-authorized provider and model are required")
+            processing_service = build_task_processing_service_for_request(request)
+            processing_service.authorize_submission(request)
+        except ValueError as error:
+            return JSONResponse(
+                status_code=status.HTTP_403_FORBIDDEN,
+                content={"code": "AI_TASK_BINDING_REJECTED", "message": str(error)[:500]},
+            )
+    elif get_settings().llm_provider is None:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"code": "AI_PROVIDER_NOT_CONFIGURED"},
+        )
+    elif request.task_type == AiTaskType.STORY_CONTEXT_ANALYSIS:
         try:
             processing_service.authorize_submission(request)
         except ValueError as error:

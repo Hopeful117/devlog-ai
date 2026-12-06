@@ -96,9 +96,8 @@ public class AnalysisWorkflowServiceImpl implements AnalysisWorkflowService {
                     context, intent, guidance);
             createdTask = aiTaskService.attachSelectedKnowledge(createdTask.id(), selectedKnowledge);
             selectionCompleted = true;
-            if (principal != null) {
-                bindUserCredential(principal, createdTask.id());
-            }
+            var authorization = principal == null ? null
+                    : bindUserCredential(principal, createdTask.id());
             AiTaskSubmissionResponse submission = aiEngineClient.submit(
                     new PromptRequest(
                             createdTask.correlationId(),
@@ -115,7 +114,14 @@ public class AnalysisWorkflowServiceImpl implements AnalysisWorkflowService {
                             Map.of(), // groundingContract - not used for standard analysis
                             java.util.Map.of(
                                     "source", "devlog-ai-core",
-                                    "analysisContextId", analysisId.toString())
+                                    "analysisContextId", analysisId.toString()),
+                            null,
+                            null,
+                            null,
+                            authorization == null ? null : authorization.binding().getId(),
+                            authorization == null ? null : authorization.provider(),
+                            authorization == null ? null : authorization.model(),
+                            authorization == null ? Map.of() : authorization.allowedParameters()
                     )
             );
             AiTaskResponse submittedTask = aiTaskService.submit(
@@ -155,7 +161,8 @@ public class AnalysisWorkflowServiceImpl implements AnalysisWorkflowService {
      * like the Story Context path. Fails closed when user-bound execution is
      * not configured or the principal's AI configuration is not READY.
      */
-    private void bindUserCredential(AuthenticatedPrincipal principal, UUID taskId) {
+    private AiTaskExecutionAuthorizationService.AuthorizedExecution bindUserCredential(
+            AuthenticatedPrincipal principal, UUID taskId) {
         if (taskAuthorizationService == null || aiEngineBindingClient == null || aiTaskRepository == null) {
             throw new IllegalStateException("user-bound AI task authorization is not configured");
         }
@@ -165,6 +172,7 @@ public class AnalysisWorkflowServiceImpl implements AnalysisWorkflowService {
         // atomically with the prompt identity at callback time.
         var authorization = taskAuthorizationService.authorizeAndIssueBinding(principal, task);
         aiEngineBindingClient.register(authorization.binding());
+        return authorization;
     }
 
     private void markTaskFailed(

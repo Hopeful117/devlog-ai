@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.retrieval.job;
 
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
+import com.hopeful117.devlogai.retrieval.client.EmbeddingCapabilityUnavailableException;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -75,6 +76,18 @@ class RetrievalDocumentBackfillJobTest {
         // Second run adds no new calls beyond the first run
         assert callsAfterFirstRun >= 1 : "First run should call embed at least once";
         assert callsAfterSecondRun == callsAfterFirstRun : "Second run must make zero embedding calls";
+    }
+
+    @Test
+    void shouldStopBackfillAndRetainSourceDocumentsWhenEmbeddingCapabilityIsMissing() {
+        UUID projectId = insertProject();
+        insertInsight(projectId);
+        when(embeddingClient.embed(anyList(), anyString(), any()))
+                .thenThrow(new EmbeddingCapabilityUnavailableException());
+
+        backfillJob.runBackfill();
+
+        verify(embeddingClient, times(1)).embed(anyList(), anyString(), any());
     }
 
     private UUID insertProject() {

@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.core.dependencies import build_llm_provider
+from app.core.dependencies import build_task_processing_service_for_request
 from app.prompts.insight import InsightPromptBuilder
 from tests.intent_fixtures import prompt_request
 from app.providers.mock import MockLlmProvider
@@ -41,8 +42,8 @@ async def test_mock_provider_validates_configured_output() -> None:
         )
 
 
-def test_provider_factory_defaults_to_mock() -> None:
-    provider = build_llm_provider(Settings())
+def test_mock_provider_is_selected_only_when_explicit() -> None:
+    provider = build_llm_provider(Settings(llm_provider="mock"))
 
     assert isinstance(provider, MockLlmProvider)
 
@@ -77,6 +78,41 @@ def test_provider_factory_can_substitute_openrouter() -> None:
     )
 
     assert isinstance(provider, OpenRouterLlmProvider)
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected_name"),
+    [("chatgpt", "openai_chatgpt"), ("anthropic", "anthropic")],
+)
+def test_bound_user_provider_is_resolved_without_process_default(
+    monkeypatch, provider: str, expected_name: str
+) -> None:
+    import app.core.dependencies as dependencies
+
+    monkeypatch.setattr(
+        dependencies,
+        "get_settings",
+        lambda: Settings(
+            llm_provider=None,
+            sca_callback_secret="test-service-secret",
+        ),
+    )
+    monkeypatch.setattr(dependencies, "get_credential_resolver", lambda: object())
+    request = SimpleNamespace(
+        credential_binding_id="binding-id",
+        provider=provider,
+        model_identifier="selected-model",
+    )
+
+    service = build_task_processing_service_for_request(request)
+    selected = service._insight_generation_service._provider
+    assert selected.provider_name == expected_name
+    assert selected.model_identifier == "selected-model"
+
+
+def test_unconfigured_provider_is_not_replaced_by_mock() -> None:
+    provider = build_llm_provider(Settings(llm_provider=None))
+    assert provider.provider_name == "unconfigured"
 
 
 class FakeResponses:

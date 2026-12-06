@@ -275,7 +275,7 @@ npm run build             # Production build
 ### Docker / Full Stack
 
 ```bash
-# Start all services (ChatGPT OAuth provider by default; use LLM_PROVIDER=mock for tests)
+# Start all services (provider-free by default; set LLM_PROVIDER=mock explicitly for tests)
 docker compose up --build -d
 
 # With OpenAI provider

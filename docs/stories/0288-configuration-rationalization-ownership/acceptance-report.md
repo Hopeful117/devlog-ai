@@ -3,7 +3,12 @@
 **CONFIGURATION_RATIONALIZATION_ACCEPTED_READY_FOR_INTEGRATION.** The human
 accepted the bounded documentary investigation and design. This report does
 not attest runtime behavior, implementation, or an achieved reduction in
-configuration complexity. Git integration has not occurred.
+configuration complexity. The approved documentary artifacts were integrated
+in PR #296 at merge commit
+`3ef77898391f311bc1c0a8ada14c750e9b22aa61`. Story 0288 is canonically
+`COMPLETED` at that target commit. ADR-089 remains documentary and canonical
+`DRAFT`; its content is human-approved, but no canonical ADR acceptance has
+been recorded.
 
 ```text
 DEVLOG_PREFLIGHT: DOCUMENTARY_EXCEPTION
@@ -14,16 +19,17 @@ REFERENCE_REVISION: 29515198a7eb910b497390d130accdce13b68828
 
 ## Status and scope
 
-- **Story 0288** (`89b65a64-35e8-4c1d-86bf-a1e2eac9e34e`) was read in the
-  canonical catalog as `IN_PROGRESS` on the reference base, with no target
-  commit. Acceptance of the documentary results is distinct from canonical
-  completion, which is not performed before integration.
+- **At the pre-integration review**, Story 0288
+  (`89b65a64-35e8-4c1d-86bf-a1e2eac9e34e`) was `IN_PROGRESS`, with no target
+  commit. Following PR #296 integration, its canonical status is
+  `COMPLETED`, target
+  `3ef77898391f311bc1c0a8ada14c750e9b22aa61`.
 - **[ADR-089](../../decisions/ADR-089.md)** has human-approved content, remains
-  `DRAFT`, and is prepared for integration alongside this Story. No new
-  canonical Decision status was recorded. No collision was found on the
+  `DRAFT`, and is integrated alongside this Story. No canonical Decision
+  acceptance was recorded. At integration, no collision was found on the
   visible remote branch, local branch/tag/tracking refs, open PR list or
-  registered worktrees apart from this draft. Git is the documentary
-  numbering authority; repeat the check at integration.
+  registered worktrees apart from this draft. Git is the documentary numbering
+  authority; the PR head and `origin/main` were rechecked at merge.
 - Stories 0286 and 0287 were reread as `COMPLETED`. The pinned document
   [ADR-088](../../decisions/ADR-088.md) remains `ACCEPTED`; its strict
   guarantees and the suspension of operational validation for Story 0287

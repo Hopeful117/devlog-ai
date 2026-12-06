@@ -1,4 +1,5 @@
 from functools import lru_cache
+from dataclasses import replace
 
 from app.clients.core_callback_client import CoreCallbackClient
 from app.core.config import Settings, get_settings
@@ -13,7 +14,10 @@ from app.providers.gemini import GeminiLlmProvider
 from app.providers.anthropic import AnthropicLlmProvider
 from app.providers.openrouter import OpenRouterLlmProvider
 from app.providers.chatgpt import OpenAiChatGptProvider
-from app.services.embedding_service import EmbeddingProviderUnavailable, EmbeddingService
+from app.services.embedding_service import (
+    EmbeddingCapabilityNotConfigured,
+    EmbeddingService,
+)
 from app.services.insight_generation_service import InsightGenerationService
 from app.services.task_processing_service import AiTaskProcessingService
 from app.services.deliverable_generation_service import DeliverableGenerationService
@@ -27,9 +31,13 @@ from app.core.story_context_timing import generation_limit_seconds
 from app.security.credential_store import EncryptedCredentialStore
 from app.security.credential_resolver import ProviderCredentialResolver
 from app.api.bindings import get_binding_registry
+from app.providers.unavailable import UnconfiguredLlmProvider
+from app.services.provider_identity import engine_provider
 
 
 def build_llm_provider(settings: Settings) -> LlmProvider:
+    if settings.llm_provider is None:
+        return UnconfiguredLlmProvider()
     if settings.llm_provider == "mock":
         return MockLlmProvider()
     if settings.llm_provider == "openai":
@@ -88,9 +96,44 @@ def build_llm_provider(settings: Settings) -> LlmProvider:
     raise ValueError(f"Unsupported LLM provider: {settings.llm_provider}")
 
 
+def build_task_processing_service_for_request(request) -> AiTaskProcessingService:
+    """Build the existing task pipeline for the Core-authorized task identity."""
+    settings = get_settings()
+    if request.credential_binding_id is None:
+        if settings.llm_provider is None:
+            raise ValueError("No LLM provider is configured")
+        return _build_task_processing_service(settings)
+    if request.provider is None or request.model_identifier is None:
+        raise ValueError("Core-authorized provider and model are required")
+    provider = engine_provider(request.provider)
+    request_settings = settings_for_bound_provider(
+        settings, provider, request.model_identifier
+    )
+    return _build_task_processing_service(request_settings)
+
+
+def settings_for_bound_provider(
+    settings: Settings, provider: str, model_identifier: str
+) -> Settings:
+    provider = engine_provider(provider)
+    if provider == "chatgpt":
+        provider = "openai_chatgpt"
+    if provider not in {"openai_chatgpt", "anthropic"}:
+        raise ValueError("Provider is not supported for user-bound task execution")
+    return replace(
+        settings,
+        llm_provider=provider,
+        llm_model=model_identifier,
+        anthropic_user_credentials=(provider == "anthropic"),
+    )
+
+
 @lru_cache
 def get_task_processing_service() -> AiTaskProcessingService:
-    settings = get_settings()
+    return _build_task_processing_service(get_settings())
+
+
+def _build_task_processing_service(settings: Settings) -> AiTaskProcessingService:
     callback_client = CoreCallbackClient(
         settings.core_base_url,
         callback_secret=settings.sca_callback_secret,
@@ -179,12 +222,39 @@ def get_embedding_service() -> EmbeddingService:
                 return "unavailable"
 
             async def embed(self, texts: list[str], model: str) -> list[list[float]]:
-                raise EmbeddingProviderUnavailable(
+                raise EmbeddingCapabilityNotConfigured(
                     "Embeddings require LLM_PROVIDER=openai with LLM_API_KEY; "
                     "ChatGPT OAuth is not an embeddings provider"
                 )
 
         return EmbeddingService(provider=UnavailableEmbeddingProvider())
+    if settings.llm_provider is None:
+        class UnconfiguredEmbeddingProvider:
+            @property
+            def embedding_model_identifier(self) -> str:
+                return "unconfigured"
+
+            async def embed(self, texts: list[str], model: str) -> list[list[float]]:
+                raise EmbeddingCapabilityNotConfigured(
+                    "No embedding provider is configured"
+                )
+
+        return EmbeddingService(provider=UnconfiguredEmbeddingProvider())
+    if settings.llm_provider == "mock":
+        return EmbeddingService(provider=build_llm_provider(settings))
+    if settings.llm_provider in {"gemini", "anthropic", "openrouter"}:
+        class GenerationOnlyEmbeddingProvider:
+            @property
+            def embedding_model_identifier(self) -> str:
+                return "unavailable"
+
+            async def embed(self, texts: list[str], model: str) -> list[list[float]]:
+                raise EmbeddingCapabilityNotConfigured(
+                    f"{settings.llm_provider} is configured for generation only; "
+                    "configure an independent embedding provider"
+                )
+
+        return EmbeddingService(provider=GenerationOnlyEmbeddingProvider())
     return EmbeddingService(provider=build_llm_provider(settings))
 
 
@@ -197,7 +267,6 @@ def get_deliverable_generation_service() -> DeliverableGenerationService:
     )
 
 
-@lru_cache
 def get_query_understanding_service() -> QueryUnderstandingService:
     return QueryUnderstandingService(
         provider=build_llm_provider(get_settings()),

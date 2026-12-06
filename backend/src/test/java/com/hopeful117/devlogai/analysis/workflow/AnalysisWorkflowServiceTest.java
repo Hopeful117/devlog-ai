@@ -230,7 +230,12 @@ class AnalysisWorkflowServiceTest {
         InOrder order = inOrder(authorizationService, bindingClient, aiEngineClient);
         order.verify(authorizationService).authorizeAndIssueBinding(principal, taskEntity);
         order.verify(bindingClient).register(binding);
-        order.verify(aiEngineClient).submit(any(com.hopeful117.devlogai.ai.engine.dto.PromptRequest.class));
+        var prompt = org.mockito.ArgumentCaptor.forClass(
+                com.hopeful117.devlogai.ai.engine.dto.PromptRequest.class);
+        order.verify(aiEngineClient).submit(prompt.capture());
+        assertEquals(binding.getId(), prompt.getValue().credentialBindingId());
+        assertEquals("chatgpt", prompt.getValue().provider());
+        assertEquals("gpt-5.6-luna", prompt.getValue().modelIdentifier());
         assertEquals(binding.getId(), taskEntity.getCredentialBindingId());
         assertNull(taskEntity.getProvider());
         assertNull(taskEntity.getModelIdentifier());

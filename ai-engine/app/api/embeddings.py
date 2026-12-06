@@ -8,6 +8,7 @@ from app.schemas.embedding import EmbeddingConfigurationResponse, EmbeddingReque
 from app.services.embedding_configuration import describe_embedding_configuration
 from app.services.embedding_service import (
     EmbeddingProviderError,
+    EmbeddingCapabilityNotConfigured,
     EmbeddingProviderUnavailable,
     EmbeddingService,
 )
@@ -42,6 +43,14 @@ async def generate_embeddings(
                 "retry_after_seconds": error.retry_after_seconds,
             },
             headers=headers or None,
+        ) from error
+    except EmbeddingCapabilityNotConfigured as error:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "category": "NOT_CONFIGURED",
+                "code": "EMBEDDING_PROVIDER_NOT_CONFIGURED",
+            },
         ) from error
     except EmbeddingProviderUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error

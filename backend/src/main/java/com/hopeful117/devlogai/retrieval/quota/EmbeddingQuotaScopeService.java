@@ -156,6 +156,18 @@ public class EmbeddingQuotaScopeService {
                 failure.httpStatus(), failure.retryAfterSeconds());
     }
 
+    /**
+     * Releases admission when the Engine reports that no capability is
+     * configured. This is not a provider attempt and must not affect quota state.
+     */
+    @Transactional
+    public void releaseUnattemptedAdmission(UUID leaseId) {
+        LeaseRow lease = lockLeaseAndScope(leaseId);
+        if (lease != null) {
+            deleteLease(lease.id());
+        }
+    }
+
     @Transactional
     public void recordProviderFailure(
             UUID leaseId, String category, String providerCode, int httpStatus, Double retryAfterSeconds) {

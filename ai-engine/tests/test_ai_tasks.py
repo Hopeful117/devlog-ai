@@ -5,6 +5,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.api.ai_tasks import get_acceptance_service, get_processing_service
+from app.core.config import Settings
 from app.main import app
 from tests.intent_fixtures import describe_project_intent_json, selected_knowledge
 
@@ -20,6 +21,13 @@ class RecordingProcessingService:
 class RejectingAcceptanceService:
     def accept(self, request: object) -> object:
         raise AssertionError("Unsupported task must be rejected before acceptance")
+
+
+@pytest.fixture(autouse=True)
+def explicit_mock_configuration(monkeypatch):
+    from app.api import ai_tasks
+
+    monkeypatch.setattr(ai_tasks, "get_settings", lambda: Settings(llm_provider="mock"))
 
 
 @pytest.mark.asyncio
@@ -70,6 +78,34 @@ async def test_submit_ai_task_returns_accepted_acknowledgement() -> None:
     assert len(processing_service.calls) == 1
     submission = processing_service.calls[0][0]
     assert submission.user_guidance.focus == "Distributed architecture"
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_provider_is_rejected_before_task_acceptance(monkeypatch) -> None:
+    from app.api import ai_tasks
+
+    monkeypatch.setattr(ai_tasks, "get_settings", lambda: Settings(llm_provider=None))
+    processing_service = RecordingProcessingService()
+    app.dependency_overrides[get_processing_service] = lambda: processing_service
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/ai/tasks",
+            json={
+                "requestId": str(uuid4()),
+                "correlationId": str(uuid4()),
+                "taskType": "INSIGHT_GENERATION",
+                "analysisId": str(uuid4()),
+                "aiTaskId": str(uuid4()),
+                "intent": describe_project_intent_json(),
+                "selectedKnowledge": {},
+                "expectedOutputContract": {"type": "object"},
+                "metadata": {},
+            },
+        )
+    app.dependency_overrides.clear()
+    assert response.status_code == 503
+    assert response.json() == {"code": "AI_PROVIDER_NOT_CONFIGURED"}
+    assert processing_service.calls == []
 
 
 @pytest.mark.asyncio

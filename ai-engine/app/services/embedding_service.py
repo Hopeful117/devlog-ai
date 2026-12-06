@@ -12,6 +12,10 @@ class EmbeddingProviderUnavailable(RuntimeError):
     """Raised when the configured LLM cannot serve embedding requests."""
 
 
+class EmbeddingCapabilityNotConfigured(EmbeddingProviderUnavailable):
+    """Raised when embeddings have no configured provider, before provider I/O."""
+
+
 class EmbeddingProviderError(RuntimeError):
     """Safe, normalized failure returned by an embedding provider."""
 

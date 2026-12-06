@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 
 @dataclass(frozen=True)
 class Settings:
-    llm_provider: str = "mock"
+    llm_provider: str | None = None
     llm_model: str = "gpt-5.6-luna"
     llm_api_key: str | None = None
     embedding_provider: str | None = None
@@ -55,7 +55,12 @@ class Settings:
 
     @classmethod
     def from_environment(cls) -> "Settings":
-        llm_provider = os.getenv("LLM_PROVIDER", "mock").lower()
+        configured_llm_provider = os.getenv("LLM_PROVIDER")
+        llm_provider = (
+            configured_llm_provider.strip().lower()
+            if configured_llm_provider is not None and configured_llm_provider.strip()
+            else None
+        )
         llm_api_key = os.getenv("LLM_API_KEY") or None
         embedding_provider_value = os.getenv("EMBEDDING_PROVIDER")
         embedding_provider = (
@@ -178,7 +183,9 @@ class Settings:
             parsed_origin = urlparse(origin)
             if parsed_origin.scheme not in {"http", "https"} or not parsed_origin.netloc:
                 raise ValueError("AI_ENGINE_CORS_ORIGINS must contain absolute HTTP(S) origins")
-        if self.llm_provider not in {"mock", "openai", "openai_chatgpt", "gemini", "anthropic", "openrouter"}:
+        if self.llm_provider is not None and self.llm_provider not in {
+            "mock", "openai", "openai_chatgpt", "gemini", "anthropic", "openrouter"
+        }:
             raise ValueError("LLM_PROVIDER must be 'mock', 'openai', 'openai_chatgpt', 'gemini', 'anthropic', or 'openrouter'")
         if self.embedding_provider is not None and self.embedding_provider not in {"openai", "gemini"}:
             raise ValueError("EMBEDDING_PROVIDER must be 'openai' or 'gemini' when configured")
@@ -221,7 +228,7 @@ class Settings:
             raise ValueError("DEVLOG_CREDENTIAL_STORE_PATH must not be blank")
         if self.oauth_transaction_ttl_seconds <= 0:
             raise ValueError("CHATGPT_OAUTH_TRANSACTION_TTL_SECONDS must be positive")
-        if self.chatgpt_oauth_enabled:
+        if self.chatgpt_oauth_enabled and self.llm_provider == "openai_chatgpt":
             required = {
                 "CHATGPT_AUTHORIZATION_ENDPOINT": self.chatgpt_authorization_endpoint,
                 "CHATGPT_TOKEN_ENDPOINT": self.chatgpt_token_endpoint,

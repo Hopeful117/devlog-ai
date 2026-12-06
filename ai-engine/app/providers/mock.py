@@ -10,7 +10,7 @@ from app.providers.base import Prompt, ProviderGenerationResult, StructuredOutpu
 
 
 class MockLlmProvider:
-    """Deterministic provider used by default without external credentials."""
+    """Deterministic provider available only when explicitly selected."""
 
     evaluation_execution_mode = "IN_PROCESS_TEST_DOUBLE"
 

@@ -135,6 +135,34 @@ class RestEmbeddingClientTest {
         }
     }
 
+    @Test
+    void missingEmbeddingCapabilityReleasesAdmissionWithoutCountingProviderFailure() throws IOException {
+        EmbeddingQuotaScopeService quotaService = mock(EmbeddingQuotaScopeService.class);
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/embeddings", exchange -> {
+            byte[] bytes = """
+                    {"detail":{"category":"NOT_CONFIGURED","code":"EMBEDDING_PROVIDER_NOT_CONFIGURED"}}
+                    """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(503, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        server.start();
+        try {
+            RestEmbeddingClient client = buildClient(
+                    server.getAddress().getPort(), Duration.ofSeconds(5), quotaService);
+            assertThrows(EmbeddingCapabilityUnavailableException.class,
+                    () -> client.embed(List.of("text"), "test-model",
+                            com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole.DOCUMENT));
+            verify(quotaService).releaseUnattemptedAdmission(any(UUID.class));
+            verify(quotaService, never()).recordProviderFailure(
+                    any(UUID.class), any(EmbeddingProviderFailure.class));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static String vector(String value) {
         return "[" + String.join(",", Collections.nCopies(1536, value)) + "]";
     }
