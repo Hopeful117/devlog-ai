@@ -9,14 +9,28 @@ on:
         description: Exact source commit authorized by the release preflight
         required: true
         type: string
+      run_fast_validation:
+        description: Run the gate here; false is only for callers that require the same gate as a prior job
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
+  fast-validation:
+    name: Fast Validation Gate
+    if: ${{ github.event_name == 'pull_request' || inputs.run_fast_validation }}
+    uses: ./.github/workflows/fast-validation.yml
+    with:
+      source_sha: ${{ inputs.source_sha || github.sha }}
+
   quality:
     name: Maven Tests and JaCoCo
     runs-on: ubuntu-latest
+    needs: [ fast-validation ]
+    if: ${{ always() && ((github.event_name != 'pull_request' && inputs.run_fast_validation == false) || needs.fast-validation.result == 'success') }}
 
     steps:
       - name: Checkout repository
@@ -24,10 +38,6 @@ jobs:
         with:
           ref: ${{ inputs.source_sha || github.sha }}
           persist-credentials: false
-
-      - name: Test release tooling contracts
-        if: ${{ hashFiles('tools/release/test_release.py') != '' }}
-        run: python3 -m unittest discover -s tools/release
 
       - name: Install uv and Python 3.12
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -102,6 +112,8 @@ jobs:
   frontend:
     name: Frontend Unit Tests and Build
     runs-on: ubuntu-latest
+    needs: [ fast-validation ]
+    if: ${{ always() && ((github.event_name != 'pull_request' && inputs.run_fast_validation == false) || needs.fast-validation.result == 'success') }}
 
     steps:
       - name: Checkout repository
@@ -194,6 +206,8 @@ jobs:
   frontend-e2e:
     name: Frontend E2E (SPA smoke)
     runs-on: ubuntu-latest
+    needs: [ fast-validation ]
+    if: ${{ always() && ((github.event_name != 'pull_request' && inputs.run_fast_validation == false) || needs.fast-validation.result == 'success') }}
 
     steps:
       - name: Checkout repository
@@ -238,6 +252,8 @@ jobs:
   ai-engine-runtime:
     name: AI Engine Locked Image Runtime Smoke
     runs-on: ubuntu-latest
+    needs: [ fast-validation ]
+    if: ${{ always() && ((github.event_name != 'pull_request' && inputs.run_fast_validation == false) || needs.fast-validation.result == 'success') }}
 
     steps:
       - name: Checkout repository
@@ -253,6 +269,8 @@ jobs:
   ai-engine-tests:
     name: AI Engine Provider-Free Tests
     runs-on: ubuntu-latest
+    needs: [ fast-validation ]
+    if: ${{ always() && ((github.event_name != 'pull_request' && inputs.run_fast_validation == false) || needs.fast-validation.result == 'success') }}
 
     steps:
       - name: Checkout repository
@@ -306,20 +324,23 @@ jobs:
   quality-gate:
     name: All Quality Checks Passed
     runs-on: ubuntu-latest
-    needs: [ quality, frontend, frontend-e2e, ai-engine-runtime, ai-engine-tests ]
+    needs: [ fast-validation, quality, frontend, frontend-e2e, ai-engine-runtime, ai-engine-tests ]
     if: always()
 
     steps:
-      - name: Pass only when every job succeeded
+      - name: Checkout the validated source for aggregate status evaluation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
+      - name: Pass only when the gate and every required job succeeded
         env:
-          STATUS: ${{ join(needs.*.result, ',') }}
-        run: |
-          echo "Job results: $STATUS"
-          if [[ "$STATUS" == "success,success,success,success,success" ]]; then
-            echo "✅ All quality checks passed."
-            exit 0
-          fi
-          echo "❌ At least one quality check failed."
-          echo "The branch protection rule requires this status check to pass."
-          echo "Direct pushes to main are therefore rejected until every check is green."
-          exit 1
+          RUN_FAST_VALIDATION: ${{ github.event_name == 'pull_request' || inputs.run_fast_validation }}
+          FAST_VALIDATION_STATUS: ${{ needs.fast-validation.result }}
+          MAVEN_STATUS: ${{ needs.quality.result }}
+          FRONTEND_STATUS: ${{ needs.frontend.result }}
+          FRONTEND_E2E_STATUS: ${{ needs.frontend-e2e.result }}
+          AI_ENGINE_RUNTIME_STATUS: ${{ needs.ai-engine-runtime.result }}
+          AI_ENGINE_TESTS_STATUS: ${{ needs.ai-engine-tests.result }}
+        run: bash tools/release/quality-gate.sh

@@ -72,18 +72,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/release/ghcr.py check
 
+  fast-validation:
+    name: Fast Validation Gate for exact source
+    needs: preflight
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fast-validation.yml
+    with:
+      source_sha: ${{ needs.preflight.outputs.sha }}
+
   quality:
     name: Shared quality checks for exact source
-    needs: preflight
+    needs: [preflight, fast-validation]
     permissions:
       contents: read
     uses: ./.github/workflows/quality.yml
     with:
       source_sha: ${{ needs.preflight.outputs.sha }}
+      run_fast_validation: false
 
   mcp-quality:
     name: Test MCP on a read-only runner
-    needs: preflight
+    needs: [preflight, fast-validation]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -107,7 +117,7 @@ jobs:
 
   build:
     name: Build, screen and stage the five attested subjects
-    needs: [preflight, quality, mcp-quality]
+    needs: [preflight, fast-validation, quality, mcp-quality]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
