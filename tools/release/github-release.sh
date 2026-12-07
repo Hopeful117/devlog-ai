@@ -136,6 +136,7 @@ case "$operation" in
         confirm_new_reservation
         upload_asset "$directory/devlog-mcp.jar"
         upload_asset "$directory/devlog-mcp.jar.sha256"
+        upload_asset "$directory/$(jq -er '.standalone.asset' "$directory/inventory.json")"
         printf 'draft_id=%s\n' "$draft_id"
         ;;
     fetch)
@@ -144,7 +145,8 @@ case "$operation" in
         [[ "$draft_id" =~ ^[0-9]+$ ]]
         draft=$(read_draft)
         mkdir -p "$directory"
-        fetch_assets "$draft" "$directory" devlog-mcp.jar devlog-mcp.jar.sha256
+        bundle="devlog-install-${RELEASE_VERSION}-linux-amd64.tar.gz"
+        fetch_assets "$draft" "$directory" devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle"
         ;;
     publish)
         directory=$2
@@ -153,15 +155,17 @@ case "$operation" in
         check_visibility
         check_tag_absent
         draft=$(read_draft)
-        jq -e '([.assets[].name] | sort) == ["devlog-mcp.jar","devlog-mcp.jar.sha256"]' <<< "$draft" >/dev/null
+        bundle=$(jq -er '.standalone.asset' "$directory/inventory.json")
+        jq -e --arg bundle "$bundle" \
+            '([.assets[].name] | sort) == (["devlog-mcp.jar","devlog-mcp.jar.sha256",$bundle] | sort)' <<< "$draft" >/dev/null
         upload_asset "$directory/release-manifest.json"
 
         draft=$(read_draft)
         expected_assets=$(asset_snapshot "$draft")
         readback=$(mktemp -d)
-        trap 'rm -f "$readback/devlog-mcp.jar" "$readback/devlog-mcp.jar.sha256" "$readback/release-manifest.json"; rmdir "$readback"' EXIT
-        fetch_assets "$draft" "$readback" devlog-mcp.jar devlog-mcp.jar.sha256 release-manifest.json
-        for asset in devlog-mcp.jar devlog-mcp.jar.sha256 release-manifest.json; do
+        trap 'rm -f "$readback/devlog-mcp.jar" "$readback/devlog-mcp.jar.sha256" "$readback/$bundle" "$readback/release-manifest.json"; rmdir "$readback"' EXIT
+        fetch_assets "$draft" "$readback" devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" release-manifest.json
+        for asset in devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" release-manifest.json; do
             cmp -s "$directory/$asset" "$readback/$asset" || { echo "Draft asset bytes differ: $asset"; exit 1; }
         done
 
@@ -189,10 +193,12 @@ case "$operation" in
         jq -e --argjson id "$draft_id" --arg version "$RELEASE_VERSION" \
             '.id == $id and .draft == false and .prerelease == true and .tag_name == $version and
              all(.assets[]; .state == "uploaded") and ([.assets[].name] | sort) ==
-             ["devlog-mcp.jar","devlog-mcp.jar.sha256","release-manifest.json"]' <<< "$published" >/dev/null
+              (["devlog-mcp.jar","devlog-mcp.jar.sha256","release-manifest.json",
+                 ("devlog-install-" + $version + "-linux-amd64.tar.gz")] | sort)' <<< "$published" >/dev/null
         ref=$(public_get "https://api.github.com/$api/git/ref/tags/$RELEASE_VERSION")
         jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' <<< "$ref" >/dev/null
-        for asset in devlog-mcp.jar devlog-mcp.jar.sha256 release-manifest.json; do
+        for asset in devlog-mcp.jar devlog-mcp.jar.sha256 \
+            "devlog-install-$RELEASE_VERSION-linux-amd64.tar.gz" release-manifest.json; do
             public_get "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_VERSION/$asset" \
                 | cmp -s "$directory/$asset" - || { echo "Public Release asset readback failed: $asset"; exit 1; }
         done

@@ -14,7 +14,23 @@ import zlib
 
 CHUNK = 2 * 1024 * 1024
 OVERLAP = 32 * 1024
+MAX_INSTALL_BUNDLE = 8 * 1024 * 1024
+MAX_INSTALL_MEMBER = 1024 * 1024
+MAX_INSTALL_MEMBERS = 32
 HEX = r"[0-9a-f]{64}"
+INSTALL_BUNDLE_FILES = {
+    "README.md",
+    "bootstrap.sh",
+    "compose.yaml",
+    "compose.sh",
+    "config.example",
+    "diagnose.sh",
+    "infrastructure.json",
+    "keycloak-secrets.sh",
+    "keycloak/devlog-realm.json",
+    "postgres-init.sh",
+    "verify_manifest.py",
+}
 LAYER_FORMATS = {
     "application/vnd.oci.image.layer.v1.tar": "r|",
     "application/vnd.oci.image.layer.v1.tar+gzip": "r|gz",
@@ -239,6 +255,81 @@ def scan_candidate(directory, inventory, identity):
         digest = reference.rsplit("@", 1)[1]
         scan_oci(directory / f"{component}.tar", digest, identity)
     scan_zip(directory / inventory["mcp"]["asset"])
+
+
+def scan_install_bundle(path, identity):
+    """Validate the exact standalone tarball bytes and its closed file inventory."""
+    if path.stat().st_size > MAX_INSTALL_BUNDLE:
+        raise ContentError("Standalone installation bundle exceeds its size limit.")
+    with path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != identity["sha256"]:
+            raise ContentError("Standalone installation bundle digest mismatch.")
+    try:
+        with tarfile.open(path, "r:gz") as archive:
+            members = archive.getmembers()
+            if len(members) > MAX_INSTALL_MEMBERS or len({m.name for m in members}) != len(members):
+                raise ContentError("Standalone bundle has too many or duplicate members.")
+            regular = {}
+            directories = set()
+            allowed_directories = {
+                str(PurePosixPath(name).parent)
+                for name in INSTALL_BUNDLE_FILES
+                if str(PurePosixPath(name).parent) != "."
+            }
+            for member in members:
+                path_name = member_path(member.name)
+                if member.isdir():
+                    directories.add(path_name.rstrip("/"))
+                    if path_name.rstrip("/") not in allowed_directories:
+                        raise ContentError("Standalone bundle contains an unexpected directory.")
+                    continue
+                if not member.isfile() or member.size > MAX_INSTALL_MEMBER:
+                    raise ContentError("Standalone bundle contains an unsupported member type or size.")
+                if path_name == "bundle-inventory.json":
+                    regular[path_name] = member
+                    continue
+                if path_name not in INSTALL_BUNDLE_FILES:
+                    raise ContentError("Standalone bundle contains an unexpected resource.")
+                regular[path_name] = member
+            if set(regular) != INSTALL_BUNDLE_FILES | {"bundle-inventory.json"}:
+                raise ContentError("Standalone bundle resource inventory is incomplete.")
+
+            inventory_member = regular["bundle-inventory.json"]
+            inventory_stream = archive.extractfile(inventory_member)
+            inventory_bytes = inventory_stream.read(MAX_INSTALL_MEMBER + 1)
+            if len(inventory_bytes) > MAX_INSTALL_MEMBER:
+                raise ContentError("Standalone bundle inventory is oversized.")
+            if hashlib.sha256(inventory_bytes).hexdigest() != identity["inventorySha256"]:
+                raise ContentError("Standalone bundle inventory digest mismatch.")
+            inventory = json.loads(inventory_bytes, object_pairs_hook=unique_fields)
+            if type(inventory) is not dict or inventory.keys() != {"schemaVersion", "files"}:
+                raise ContentError("Invalid standalone bundle inventory.")
+            if type(inventory["schemaVersion"]) is not int or inventory["schemaVersion"] != 1:
+                raise ContentError("Unsupported standalone bundle inventory version.")
+            files = inventory["files"]
+            if type(files) is not list:
+                raise ContentError("Invalid standalone bundle file list.")
+            expected_paths = sorted(INSTALL_BUNDLE_FILES)
+            if [entry.get("path") for entry in files if type(entry) is dict] != expected_paths:
+                raise ContentError("Standalone bundle inventory paths are incomplete or unordered.")
+            for entry in files:
+                if type(entry) is not dict or entry.keys() != {"path", "sha256"}:
+                    raise ContentError("Invalid standalone bundle file identity.")
+                path_name = member_path(entry["path"])
+                if not re.fullmatch(HEX, entry["sha256"]):
+                    raise ContentError("Invalid standalone bundle member digest.")
+                member = regular[path_name]
+                stream = archive.extractfile(member)
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest != entry["sha256"]:
+                    raise ContentError("Standalone bundle member digest mismatch.")
+                stream = archive.extractfile(member)
+                scan_member(stream, path_name)
+                stream = archive.extractfile(member)
+                for chunk in iter(lambda: stream.read(CHUNK), b""):
+                    scan_bytes(chunk, path_name, config=True)
+    except (OSError, tarfile.TarError, zlib.error, json.JSONDecodeError):
+        raise ContentError("Standalone installation bundle is invalid or unreadable.") from None
 
 
 def check_contexts(work):

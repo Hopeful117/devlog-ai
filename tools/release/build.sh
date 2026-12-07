@@ -58,3 +58,64 @@ grep -q '^BOOT-INF/classes/' "$output/mcp-jar-entries.txt"
 build_image core backend/Dockerfile java
 build_image ai-engine Dockerfile ai-engine
 build_image frontend Dockerfile frontend
+
+# Assemble only the reviewed standalone runtime resources from the exact
+# source revision; no repository checkout, application build context, or data.
+bundle_work="$work/install"
+standalone="$work/tools/standalone"
+mkdir -p "$bundle_work/keycloak"
+git -C "$source_dir" archive "$SOURCE_SHA" -- tools/standalone | tar -xf - -C "$work"
+install -m 0644 "$standalone/README.md" "$bundle_work/README.md"
+install -m 0755 "$standalone/bootstrap.sh" "$bundle_work/bootstrap.sh"
+install -m 0644 "$standalone/compose.yaml" "$bundle_work/compose.yaml"
+install -m 0755 "$standalone/compose.sh" "$bundle_work/compose.sh"
+install -m 0644 "$standalone/config.example" "$bundle_work/config.example"
+install -m 0755 "$standalone/diagnose.sh" "$bundle_work/diagnose.sh"
+install -m 0644 "$standalone/infrastructure.json" "$bundle_work/infrastructure.json"
+install -m 0644 "$standalone/keycloak/devlog-realm.json" "$bundle_work/keycloak/devlog-realm.json"
+install -m 0644 "$standalone/keycloak-secrets.sh" "$bundle_work/keycloak-secrets.sh"
+install -m 0755 "$standalone/postgres-init.sh" "$bundle_work/postgres-init.sh"
+install -m 0644 "$standalone/verify_manifest.py" "$bundle_work/verify_manifest.py"
+python3 -I - "$bundle_work" <<'PY'
+import hashlib,json,pathlib,sys
+root=pathlib.Path(sys.argv[1])
+files=[]
+for path in sorted(p for p in root.rglob("*") if p.is_file()):
+    rel=path.relative_to(root).as_posix()
+    files.append({"path":rel,"sha256":hashlib.sha256(path.read_bytes()).hexdigest()})
+inventory={"schemaVersion":1,"files":files}
+raw=(json.dumps(inventory,indent=2,sort_keys=True)+"\n").encode()
+(root/"bundle-inventory.json").write_bytes(raw)
+PY
+# Use the archive timestamp from the exact source commit to make bytes reproducible.
+source_epoch=$(git -C "$source_dir" show -s --format=%ct "$SOURCE_SHA")
+python3 -I - "$bundle_work" "$output" "$RELEASE_VERSION" "$SOURCE_SHA" "$source_epoch" "$standalone/infrastructure.json" <<'PY'
+import gzip,hashlib,json,pathlib,sys,tarfile
+root,out,version,source,epoch,infra=sys.argv[1:]
+root=pathlib.Path(root); out=pathlib.Path(out)
+asset=f"devlog-install-{version}-linux-amd64.tar.gz"
+raw=(root/"bundle-inventory.json").read_bytes()
+tar_path=out/"bundle.tar"
+with tarfile.open(tar_path,"w") as archive:
+    for path in sorted(root.rglob("*")):
+        if not path.is_file(): continue
+        info=archive.gettarinfo(str(path),path.relative_to(root).as_posix())
+        info.uid=info.gid=0
+        info.uname=info.gname=""
+        info.mtime=int(epoch)
+        with path.open("rb") as stream: archive.addfile(info,stream)
+with (out/asset).open("wb") as target, tar_path.open("rb") as source_tar:
+    with gzip.GzipFile(fileobj=target,mode="wb",mtime=0) as compressed:
+        while chunk:=source_tar.read(1024*1024): compressed.write(chunk)
+tar_path.unlink()
+digest=hashlib.sha256((out/asset).read_bytes()).hexdigest()
+metadata={
+ "bundle":{
+   "asset":asset,"sha256":digest,"sourceSha":source,"platform":"linux/amd64",
+   "compatibilityScope":"fresh-install-linux-amd64-v1",
+   "inventorySha256":hashlib.sha256(raw).hexdigest(),
+ },
+ "infrastructure":json.loads(pathlib.Path(infra).read_text()),
+}
+(out/"bundle.json").write_text(json.dumps(metadata,indent=2,sort_keys=True)+"\n")
+PY

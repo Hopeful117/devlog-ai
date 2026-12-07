@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() { printf 'Installation blocked: %s\n' "$1" >&2; exit 1; }
+need() { command -v "$1" >/dev/null 2>&1 || fail "required tool '$1' is missing"; }
+usage() { printf 'Usage: %s fetch VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR | status INSTALL_DIR\n' "$0"; }
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
+
+prepare_destination() {
+  local root=$1 frontend_port=$2 issuer_port=$3
+  python3 -I - "$frontend_port" "$issuer_port" <<'PY' || fail "selected frontend or fixed OIDC port is invalid or unavailable; free the port or choose another frontend port"
+import socket,sys
+raw_ports=sys.argv[1:]
+if any(not port.isascii() or not port.isdecimal() or len(port) > 5 for port in raw_ports):
+    raise SystemExit(1)
+ports=[int(raw) for raw in raw_ports]
+if len(set(ports)) != len(ports): raise SystemExit(1)
+for port in ports:
+    if not 1024 <= port <= 65535: raise SystemExit(1)
+    with socket.socket() as sock:
+        try: sock.bind(("127.0.0.1",port))
+        except OSError: raise SystemExit(1) from None
+PY
+  (umask 077; mkdir -- "$root") || fail "could not create installation directory; check its parent and choose an unused path"
+}
+
+verify_subject() {
+  local manifest=$1 subject=$2 digest=$3 target=$4 workflow_sha
+  local attestation_url
+  workflow_sha=$(python3 -I - "$manifest" <<'PY'
+import json,sys
+m=json.load(open(sys.argv[1],encoding="utf-8"))
+print(m["workflow"]["sha"])
+PY
+  ) || fail "release identity is invalid"
+  attestation_url="https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:$digest"
+  curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+    --header 'Accept: application/vnd.github+json' "$attestation_url" \
+    -o "$WORK_DIR/attestations.json" || fail "anonymous attestation retrieval failed for $subject"
+  jq -er '.attestations | select(type == "array" and length > 0) | .[].bundle' \
+    "$WORK_DIR/attestations.json" > "$WORK_DIR/attestation.bundle.jsonl" \
+    || fail "attestation response did not contain a bundle for $subject"
+  gh attestation verify "$target" --repo Hopeful117/devlog-ai \
+    --bundle "$WORK_DIR/attestation.bundle.jsonl" \
+    --signer-workflow Hopeful117/devlog-ai/.github/workflows/release.yml \
+    --signer-digest "$workflow_sha" --source-ref refs/heads/main \
+    --source-digest "$workflow_sha" --deny-self-hosted-runners \
+    --predicate-type https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1 \
+    --format json > "$WORK_DIR/verification.json" || fail "attestation verification failed for $subject"
+  python3 -I - "$manifest" "$WORK_DIR/verification.json" "$subject" "$digest" <<'PY' \
+    || fail "attestation subject, source, workflow, or predicate does not match the manifest"
+import copy,json,sys
+m=json.load(open(sys.argv[1],encoding="utf-8"))
+expected={k:copy.deepcopy(m[k]) for k in ("releaseVersion","source","workflow")}
+r=json.load(open(sys.argv[2],encoding="utf-8"))
+ok=False
+for item in r:
+    statement=item.get("verificationResult",{}).get("statement",{})
+    if statement.get("predicateType") != "https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1":
+        continue
+    if statement.get("predicate") != expected:
+        continue
+    if {"name":sys.argv[3],"digest":{"sha256":sys.argv[4]}} in statement.get("subject",[]):
+        ok=True
+if not ok: raise SystemExit(1)
+PY
+}
+
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
+case "${1:-}" in
+  fetch)
+    [[ $# == 2 ]] || { usage >&2; exit 2; }
+    need curl; need gh; need python3; need sha256sum; need jq
+    gh attestation verify --help 2>&1 | grep -q -- '--bundle string' \
+      || fail "GitHub CLI with offline attestation bundle verification is required"
+    version=$2
+    [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]] || fail "invalid release version"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    base="https://github.com/Hopeful117/devlog-ai/releases/download/$version"
+    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+      "$base/release-manifest.json" -o "$work/release-manifest.json" || fail "manifest download failed"
+    python3 -I "$SCRIPT_DIR/verify_manifest.py" "$work/release-manifest.json" "$version" \
+      > "$work/asset" || fail "release manifest is invalid or unsupported"
+    asset=$(cat "$work/asset")
+    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+      "$base/$asset" -o "$work/$asset" || fail "bundle download failed"
+    WORK_DIR=$work
+    manifest_digest=$(sha256sum "$work/release-manifest.json" | cut -d' ' -f1)
+    verify_subject "$work/release-manifest.json" release-manifest.json "$manifest_digest" \
+      "$work/release-manifest.json"
+    expected=$(python3 -I - "$work/release-manifest.json" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1]))["artifacts"]["standalone"]["sha256"])
+PY
+)
+    actual=$(sha256sum "$work/$asset" | cut -d' ' -f1)
+    [[ "$actual" == "$expected" ]] || fail "bundle checksum mismatch"
+    verify_subject "$work/release-manifest.json" "$asset" "$expected" "$work/$asset"
+    python3 -I "$SCRIPT_DIR/verify_manifest.py" "$work/release-manifest.json" \
+      --bundle "$work/$asset" >/dev/null || fail "bundle inventory or content verification failed"
+    [[ ! -e ./release-manifest.json && ! -e "./$asset" ]] \
+      || fail "release output already exists in the current directory"
+    cp "$work/release-manifest.json" "./release-manifest.json"
+    cp "$work/$asset" "./$asset"
+    printf 'Verified release inputs fetched: %s\n' "$version"
+    ;;
+  install)
+    [[ $# == 4 ]] || { usage >&2; exit 2; }
+    need docker; need python3; need openssl; need tar; need sha256sum; need curl; need gh; need jq
+    [[ -f "$2" && -r "$2" ]] || fail "manifest is missing or unreadable"
+    [[ -f "$3" && -r "$3" ]] || fail "bundle is missing or unreadable"
+    manifest=$(realpath "$2") || fail "manifest is missing"
+    bundle=$(realpath "$3") || fail "bundle is missing"
+    root=$(realpath -m "$4")
+    [[ "$(uname -s)/$(uname -m)" == "Linux/x86_64" ]] || fail "only Linux/amd64 is supported"
+    [[ "$root" =~ ^/[A-Za-z0-9._/-]+$ ]] || fail "installation path may contain only simple local path characters"
+    parent="$root"
+    while [[ "$parent" != / ]]; do
+      [[ ! -e "$parent/.git" ]] || fail "choose an installation directory outside every source checkout"
+      parent=$(dirname "$parent")
+    done
+    [[ ! -e /.git ]] || fail "installation path is within a source checkout"
+    docker compose version >/dev/null 2>&1 || fail "Docker Compose v2 is required"
+    [[ ! -e "$root" && ! -L "$4" ]] || fail "installation directory already exists; refusing to overwrite"
+    [[ -d "$(dirname "$root")" && -w "$(dirname "$root")" ]] \
+      || fail "installation directory must have an existing writable parent"
+    free_kb=$(df -Pk "$(dirname "$root")" | awk 'NR==2 {print $4}')
+    [[ "$free_kb" =~ ^[0-9]+$ && "$free_kb" -ge 5242880 ]] || fail "at least 5 GiB free disk space is required"
+    manifest=$(realpath "$manifest"); bundle=$(realpath "$bundle")
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    WORK_DIR=$work
+    manifest_digest=$(sha256sum "$manifest" | cut -d' ' -f1)
+    verify_subject "$manifest" release-manifest.json "$manifest_digest" "$manifest"
+    asset=$(python3 -I "$SCRIPT_DIR/verify_manifest.py" "$manifest") \
+      || fail "release manifest is invalid or unsupported"
+    [[ "$(basename "$bundle")" == "$asset" ]] || fail "bundle name differs from the verified manifest"
+    bundle_digest=$(sha256sum "$bundle" | cut -d' ' -f1)
+    expected_bundle_digest=$(python3 -I - "$manifest" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["artifacts"]["standalone"]["sha256"])
+PY
+)
+    [[ "$bundle_digest" == "$expected_bundle_digest" ]] || fail "bundle checksum mismatch"
+    verify_subject "$manifest" "$asset" "$bundle_digest" "$bundle"
+    extracted="$work/install-files"
+    python3 -I "$SCRIPT_DIR/verify_manifest.py" "$manifest" \
+      --bundle "$bundle" --extract "$extracted" >/dev/null \
+      || fail "verified bundle inventory/content validation or safe extraction failed"
+    read -r -p "Frontend local port [18083]: " frontend_port
+    frontend_port=${frontend_port:-18083}
+    read -r -p "Initial authorized human identity (name/email; create it in Keycloak after startup): " initial_identity
+    [[ -n "$initial_identity" ]] || fail "an intended initial human identity must be specified"
+    prepare_destination "$root" "$frontend_port" 18084
+    (umask 077; mkdir -- "$root/secrets")
+    cp -R "$extracted/." "$root/"
+    printf 'devlog-%s\n' "$(openssl rand -hex 8)" > "$root/.project"
+    chmod 600 "$root/.project"
+    for name in postgres-bootstrap devlog-db keycloak-db keycloak-admin devlog-service-auth devlog-credential-encryption; do
+      if [[ "$name" == devlog-credential-encryption ]]; then
+        openssl rand -base64 32 > "$root/secrets/$name"
+      else
+        openssl rand -hex 32 > "$root/secrets/$name"
+      fi
+      chmod 600 "$root/secrets/$name"
+    done
+    cp "$root/config.example" "$root/.env"
+    chmod 600 "$root/.env"
+    python3 -I - "$manifest" "$root/.env" "$root" "$frontend_port" <<'PY'
+import json,sys
+m=json.load(open(sys.argv[1],encoding="utf-8"))
+values={
+ "INSTALL_ROOT":sys.argv[3],
+ "POSTGRES_IMAGE":m["infrastructure"]["images"]["postgres"]["image"],
+ "KEYCLOAK_IMAGE":m["infrastructure"]["images"]["keycloak"]["image"],
+ "CORE_IMAGE":m["artifacts"]["images"]["core"],
+ "AI_ENGINE_IMAGE":m["artifacts"]["images"]["ai-engine"],
+  "FRONTEND_IMAGE":m["artifacts"]["images"]["frontend"],
+  "FRONTEND_PORT":sys.argv[4],
+  "KEYCLOAK_PORT":"18084",
+  "KEYCLOAK_ISSUER_URI":"http://devlog.localhost:18084/realms/devlog",
+  "KEYCLOAK_ISSUER_ORIGIN":"http://devlog.localhost:18084",
+ "AI_ENGINE_PUBLIC_BASE_URL":"",
+}
+path=sys.argv[2]
+lines=open(path,encoding="utf-8").read().splitlines()
+for key,value in values.items():
+    replacement=f"{key}={value}"
+    for i,line in enumerate(lines):
+        if line.startswith(key+"="):
+            lines[i]=replacement
+            break
+    else:
+        lines.append(replacement)
+open(path,"w",encoding="utf-8").write("\n".join(lines)+"\n")
+PY
+    python3 -I - "$root/keycloak/devlog-realm.json" "$frontend_port" <<'PY'
+import json,sys
+p=sys.argv[1]
+r=json.load(open(p,encoding="utf-8"))
+origin=f"http://devlog.localhost:{sys.argv[2]}"
+for client in r["clients"]:
+    if client["clientId"] == "devlog-core":
+        client["redirectUris"]=[origin+"/*"]
+        client["webOrigins"]=[origin]
+open(p,"w",encoding="utf-8").write(json.dumps(r,indent=2)+"\n")
+PY
+    printf 'Prepared installation files in %s\n' "$root"
+    printf 'Review local port choices in %s/.env before starting.\n' "$root"
+    printf 'Starting pinned services; this may take several minutes.\n'
+    "$root/compose.sh" pull \
+      || fail "one or more pinned images could not be pulled"
+    "$root/compose.sh" up -d \
+      || fail "services failed to start; files are retained in $root. If Docker reports a port conflict, free that port, then run $root/compose.sh up -d and $root/diagnose.sh. Verify service readiness before human setup"
+    deadline=$((SECONDS + 300))
+    ready=0
+    while (( SECONDS < deadline )); do
+      if "$root/compose.sh" ps --format json | python3 -c '
+import json,sys
+expected={"postgres","keycloak","ai-engine","core","frontend"}
+rows=[json.loads(line) for line in sys.stdin if line.strip()]
+healthy={row.get("Service") for row in rows
+         if row.get("State") == "running" and row.get("Health") == "healthy"}
+raise SystemExit(0 if healthy == expected else 1)
+'; then
+        ready=1
+        break
+      fi
+      sleep 5
+    done
+    [[ "$ready" == 1 ]] || fail "services did not all become healthy within 5 minutes; run diagnose.sh from $root"
+    "$root/compose.sh" exec -T postgres psql -U devlog_bootstrap -d devlog_ai -Atc \
+      "SELECT COUNT(*)::text || ':' || COALESCE(bool_and(success)::text,'false') FROM flyway_schema_history" \
+      > "$work/flyway-status" || fail "Flyway migration history could not be read"
+    grep -Eq '^[1-9][0-9]*:true$' "$work/flyway-status" \
+      || fail "fresh database migration history is incomplete or unsuccessful"
+    "$root/compose.sh" exec -T ai-engine python -c \
+      "import json,urllib.request; d=json.load(urllib.request.urlopen('http://core:8080/actuator/health',timeout=5)); assert d.get('status') == 'UP'" \
+      || fail "Core health or migration readiness check failed"
+    "$root/compose.sh" exec -T ai-engine python -c \
+      "import json,urllib.request; d=json.load(urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=5)); assert d.get('generationCapability') == 'NOT_CONFIGURED' and d.get('embeddingCapability') == 'NOT_CONFIGURED' and d.get('status') == 'healthy'" \
+      || fail "AI Engine is not in the required provider-free health state"
+    curl --fail --silent --show-error --max-time 10 --noproxy '*' \
+      --resolve "devlog.localhost:$frontend_port:127.0.0.1" \
+      "http://devlog.localhost:$frontend_port/health" -o /dev/null \
+      || fail "Frontend loopback health check failed"
+    discovery="$work/oidc-discovery.json"
+    curl --fail --silent --show-error --max-time 15 --noproxy '*' \
+      --resolve "devlog.localhost:18084:127.0.0.1" \
+      "http://devlog.localhost:18084/realms/devlog/.well-known/openid-configuration" \
+      -o "$discovery" || fail "Keycloak OIDC discovery is unavailable through the frontend origin"
+    python3 -I - "$discovery" "$root/.env" <<'PY' || fail "Keycloak OIDC issuer does not match local configuration"
+import json,sys
+d=json.load(open(sys.argv[1],encoding="utf-8"))
+env=dict(line.split("=",1) for line in open(sys.argv[2],encoding="utf-8") if "=" in line and not line.startswith("#"))
+if d.get("issuer") != env.get("KEYCLOAK_ISSUER_URI"): raise SystemExit(1)
+PY
+    printf 'Services and fresh database are healthy. Human setup remains pending. Open http://devlog.localhost:%s and create/authorize the requested human identity: %s\n' \
+      "$frontend_port" "$initial_identity"
+    ;;
+  status)
+    [[ $# == 2 ]] || { usage >&2; exit 2; }
+    root=$(realpath "$2") || fail "installation directory is missing"
+    [[ -f "$root/compose.yaml" && -f "$root/.env" ]] || fail "installation files are incomplete"
+    "$root/compose.sh" ps
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

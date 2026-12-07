@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import release
+import check_content
 
 
 SOURCE = "1" * 40
@@ -49,7 +51,8 @@ class ReleaseContractTest(unittest.TestCase):
             git("init", "-b", "main")
             git("config", "user.name", "Release Test")
             git("config", "user.email", "release@example.test")
-            for path in (release.CONFIGURATION, f"{release.MIGRATIONS}/fixture.sql"):
+            for path in (release.CONFIGURATION, f"{release.MIGRATIONS}/fixture.sql",
+                         "tools/standalone/infrastructure.json"):
                 fixture = Path(directory) / path
                 fixture.parent.mkdir(parents=True, exist_ok=True)
                 fixture.write_text("test fixture\n")
@@ -87,6 +90,304 @@ class ReleaseContractTest(unittest.TestCase):
         manifest["provenance"].pop("attestations")
         with self.assertRaises(release.ReleaseError):
             release.validate_manifest(manifest, self.identity)
+
+    def test_v2_bundle_manifest_is_strict_and_preserves_four_v1_subjects(self):
+        inventory = {
+            **self.inventory,
+            "standalone": {
+                "asset": release.bundle_asset(VERSION),
+                "sha256": "b" * 64,
+                "sourceSha": SOURCE,
+                "platform": "linux/amd64",
+                "compatibilityScope": release.INSTALL_COMPATIBILITY,
+                "inventorySha256": "c" * 64,
+            },
+            "infrastructure": {
+                "platform": "linux/amd64",
+                "images": {
+                    "postgres": {
+                        "image": "pgvector/pgvector:pg17@sha256:" + "d" * 64,
+                        "indexDigest": "sha256:" + "4" * 64,
+                        "version": "PostgreSQL 17.12; pgvector 0.8.7",
+                        "platform": "linux/amd64",
+                    },
+                    "keycloak": {
+                        "image": "quay.io/keycloak/keycloak:26.0@sha256:" + "e" * 64,
+                        "indexDigest": "sha256:" + "5" * 64,
+                        "version": "Keycloak 26.0.8",
+                        "platform": "linux/amd64",
+                    },
+                },
+            },
+        }
+        manifest = release.manifest_v2_for(self.identity, inventory)
+        release.validate_manifest(manifest, self.identity)
+        self.assertEqual(manifest["manifestSchemaVersion"], 2)
+        self.assertEqual(len(manifest["artifacts"]["images"]), 3)
+        self.assertEqual(
+            set(manifest["provenance"]["attestations"]),
+            {*[value.split("@", 1)[0] for value in self.images.values()],
+             release.JAR, release.bundle_asset(VERSION)},
+        )
+
+        invalid_manifests = []
+        extra_top_level = copy.deepcopy(manifest)
+        extra_top_level["installable"] = True
+        invalid_manifests.append(extra_top_level)
+        wrong_bundle_source = copy.deepcopy(manifest)
+        wrong_bundle_source["artifacts"]["standalone"]["sourceSha"] = WORKFLOW_SHA
+        invalid_manifests.append(wrong_bundle_source)
+        wrong_platform = copy.deepcopy(manifest)
+        wrong_platform["artifacts"]["standalone"]["platform"] = "linux/arm64"
+        invalid_manifests.append(wrong_platform)
+        wrong_bundle_reference = copy.deepcopy(manifest)
+        wrong_bundle_reference["provenance"]["attestations"][release.bundle_asset(VERSION)] = (
+            "https://example.test/untrusted"
+        )
+        invalid_manifests.append(wrong_bundle_reference)
+        wrong_infrastructure = copy.deepcopy(manifest)
+        wrong_infrastructure["infrastructure"]["images"]["keycloak"]["image"] = (
+            "quay.io/keycloak/keycloak:26.0@sha256:" + "d" * 64
+        )
+        invalid_manifests.append(wrong_infrastructure)
+        unknown_infrastructure_shape = copy.deepcopy(manifest)
+        unknown_infrastructure_shape["infrastructure"]["images"]["postgres"]["mutableTag"] = (
+            "pgvector/pgvector:pg17"
+        )
+        invalid_manifests.append(unknown_infrastructure_shape)
+        for invalid in invalid_manifests:
+            with self.subTest(invalid=invalid), self.assertRaises(release.ReleaseError):
+                release.validate_manifest(invalid, self.identity)
+
+    def test_official_rc2_v1_manifest_fixture_remains_historically_valid(self):
+        fixture = Path(__file__).parent / "fixtures" / "rc2-release-manifest.v1.json"
+        manifest = release.read_json(fixture)
+        identity = {
+            key: manifest[key] for key in ("releaseVersion", "source", "workflow")
+        }
+        self.assertEqual(manifest["releaseVersion"], "v0.4.0-rc.2")
+        self.assertEqual(manifest["manifestSchemaVersion"], 1)
+        release.validate_manifest(manifest, identity)
+
+    def test_external_install_manifest_validator_enforces_v2_and_exact_shape(self):
+        inventory = {
+            **self.inventory,
+            "standalone": {
+                "asset": release.bundle_asset(VERSION),
+                "sha256": "0" * 64,
+                "sourceSha": SOURCE,
+                "platform": "linux/amd64",
+                "compatibilityScope": release.INSTALL_COMPATIBILITY,
+                "inventorySha256": "0" * 64,
+            },
+            "infrastructure": {
+                "platform": "linux/amd64",
+                "images": {
+                    "postgres": {
+                        "image": "pgvector/pgvector:pg17@sha256:" + "d" * 64,
+                        "indexDigest": "sha256:" + "4" * 64,
+                        "version": "PostgreSQL 17.12; pgvector 0.8.7",
+                        "platform": "linux/amd64",
+                    },
+                    "keycloak": {
+                        "image": "quay.io/keycloak/keycloak:26.0@sha256:" + "e" * 64,
+                        "indexDigest": "sha256:" + "5" * 64,
+                        "version": "Keycloak 26.0.8",
+                        "platform": "linux/amd64",
+                    },
+                },
+            },
+        }
+        validator = Path(__file__).parents[1] / "standalone" / "verify_manifest.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "files"
+            source.mkdir()
+            for name in check_content.INSTALL_BUNDLE_FILES:
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("reviewed resource\n")
+            files = [
+                {"path": name, "sha256": release.file_sha256(source / name)}
+                for name in sorted(check_content.INSTALL_BUNDLE_FILES)
+            ]
+            inventory_raw = (json.dumps(
+                {"schemaVersion": 1, "files": files}, indent=2, sort_keys=True,
+            ) + "\n").encode()
+            (source / "bundle-inventory.json").write_bytes(inventory_raw)
+
+            def create_bundle(destination, extra=False):
+                with __import__("tarfile").open(destination, "w:gz") as archive:
+                    for path in sorted(source.rglob("*")):
+                        if path.is_file():
+                            archive.add(path, arcname=path.relative_to(source).as_posix())
+                    if extra:
+                        data = b"unexpected\n"
+                        info = __import__("tarfile").TarInfo("unexpected.txt")
+                        info.size = len(data)
+                        import io
+                        archive.addfile(info, io.BytesIO(data))
+
+            bundle = root / inventory["standalone"]["asset"]
+            create_bundle(bundle)
+            inventory["standalone"]["sha256"] = release.file_sha256(bundle)
+            inventory["standalone"]["inventorySha256"] = __import__("hashlib").sha256(
+                inventory_raw
+            ).hexdigest()
+            manifest = release.manifest_v2_for(self.identity, inventory)
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            command = [sys.executable, "-I", str(validator), str(manifest_path)]
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            bundle_command = [*command, "--bundle", str(bundle), "--extract", str(root / "extract")]
+            result = subprocess.run(bundle_command, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertTrue((root / "extract" / "bootstrap.sh").is_file())
+            create_bundle(bundle, extra=True)
+            inventory["standalone"]["sha256"] = release.file_sha256(bundle)
+            tampered_manifest = release.manifest_v2_for(self.identity, inventory)
+            manifest_path.write_text(json.dumps(tampered_manifest))
+            invalid_bundle_command = [*command, "--bundle", str(bundle)]
+            self.assertNotEqual(
+                subprocess.run(invalid_bundle_command, capture_output=True).returncode, 0,
+            )
+            manifest["unexpected"] = True
+            manifest_path.write_text(json.dumps(manifest))
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            manifest_path.write_text(json.dumps(release.manifest_for(self.identity, self.inventory)))
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_install_bundle_inventory_is_closed_and_digest_bound(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "files"
+            source.mkdir()
+            for name in check_content.INSTALL_BUNDLE_FILES:
+                path = source / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("reviewed resource\n")
+            files = [
+                {"path": name, "sha256": release.file_sha256(source / name)}
+                for name in sorted(check_content.INSTALL_BUNDLE_FILES)
+            ]
+            inventory_raw = (json.dumps(
+                {"schemaVersion": 1, "files": files}, indent=2, sort_keys=True,
+            ) + "\n").encode()
+            (source / "bundle-inventory.json").write_bytes(inventory_raw)
+
+            def archive(name):
+                target = root / name
+                with __import__("tarfile").open(target, "w:gz") as tar:
+                    for path in sorted(source.rglob("*")):
+                        if not path.is_file():
+                            continue
+                        tar.add(path, arcname=path.relative_to(source).as_posix())
+                return target
+
+            bundle = archive("bundle.tar.gz")
+            identity = {
+                "sha256": release.file_sha256(bundle),
+                "inventorySha256": __import__("hashlib").sha256(inventory_raw).hexdigest(),
+            }
+            check_content.scan_install_bundle(bundle, identity)
+
+            (source / "unreviewed.txt").write_text("unexpected content\n")
+            tampered = archive("tampered.tar.gz")
+            tampered_identity = {
+                "sha256": release.file_sha256(tampered),
+                "inventorySha256": identity["inventorySha256"],
+            }
+            with self.assertRaises(check_content.ContentError):
+                check_content.scan_install_bundle(tampered, tampered_identity)
+
+    def test_postgres_bootstrap_preinstalls_vector_without_escalating_core_role(self):
+        init = Path(__file__).parents[1] / "standalone" / "postgres-init.sh"
+        script = init.read_text()
+        create_database = script.index("CREATE DATABASE devlog_ai OWNER devlog;")
+        connect_devlog = script.index("\\connect devlog_ai", create_database)
+        install_vector = script.index("CREATE EXTENSION IF NOT EXISTS vector;", connect_devlog)
+        self.assertLess(create_database, connect_devlog)
+        self.assertLess(connect_devlog, install_vector)
+        self.assertNotRegex(script, r"ALTER ROLE\s+devlog\s+SUPERUSER")
+
+    def test_compose_rejects_missing_or_malformed_secrets_before_docker(self):
+        wrapper = Path(__file__).parents[1] / "standalone" / "compose.sh"
+        fixtures = {
+            "postgres-bootstrap": "1" * 64,
+            "devlog-db": "2" * 64,
+            "keycloak-db": "3" * 64,
+            "keycloak-admin": "4" * 64,
+            "devlog-service-auth": "5" * 64,
+            "devlog-credential-encryption": "A" * 43 + "=",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "compose.sh").write_bytes(wrapper.read_bytes())
+            (root / ".project").write_text("standalone-fixture\n")
+            secrets = root / "secrets"
+            secrets.mkdir()
+            trace = root / "docker-called"
+            docker = root / "docker"
+            docker.write_text('#!/bin/bash\nprintf called > "$DOCKER_TRACE"\n')
+            docker.chmod(0o755)
+            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "DOCKER_TRACE": str(trace)}
+            command = ["bash", str(root / "compose.sh"), "config", "--quiet"]
+            for name, value in fixtures.items():
+                (secrets / name).write_text(value + "\n")
+
+            for name, value in fixtures.items():
+                secret = secrets / name
+                for invalid, diagnostic in (
+                    (None, "missing or unreadable"), ("malformed-fixture-value", "invalid format"),
+                ):
+                    with self.subTest(secret=name, invalid=invalid):
+                        if invalid is None:
+                            secret.unlink()
+                        else:
+                            secret.write_text(invalid)
+                        result = subprocess.run(command, env=env, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(f"secrets/{name}", result.stderr)
+                        self.assertIn(diagnostic, result.stderr)
+                        self.assertNotIn("malformed-fixture-value", result.stderr)
+                        self.assertFalse(trace.exists())
+                        self.assertEqual(result.stdout, "")
+                        secret.write_text(value + "\n")
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(trace.read_text(), "called")
+
+    def test_conflicting_port_leaves_destination_available_for_retry(self):
+        bootstrap = Path(__file__).parents[1] / "standalone" / "bootstrap.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "installation"
+            command = [
+                "bash", "-c", 'source "$1"; prepare_destination "$2" "$3" "$4"',
+                "destination-test", str(bootstrap), str(root),
+            ]
+            with socket.socket() as occupied, socket.socket() as standby:
+                occupied.bind(("127.0.0.1", 0))
+                standby.bind(("127.0.0.1", 0))
+                ports = [str(occupied.getsockname()[1]), str(standby.getsockname()[1])]
+                standby.close()
+                for port_order in (ports, ports[::-1]):
+                    with self.subTest(frontend=port_order[0], issuer=port_order[1]):
+                        result = subprocess.run([*command, *port_order], capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn("invalid or unavailable", result.stderr)
+                        self.assertFalse(root.exists())
+
+            result = subprocess.run([*command, *ports], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+
+            existing_file = root / "existing-data"
+            existing_file.write_text("preserve")
+            result = subprocess.run([*command, *ports], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("choose an unused path", result.stderr)
+            self.assertEqual(existing_file.read_text(), "preserve")
+            self.assertEqual(list(root.iterdir()), [existing_file])
 
     def test_all_artifacts_must_be_present_with_immutable_distinct_refs(self):
         for wrong in (
@@ -176,6 +477,14 @@ class PublishSimulationTest(unittest.TestCase):
     def invoke(self, behavior):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
+            (path / "devlog-mcp.jar").write_bytes(b"synthetic JAR")
+            (path / "devlog-mcp.jar.sha256").write_text("checksum\n")
+            (path / "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz").write_text(
+                "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz\n"
+            )
+            (path / "inventory.json").write_text(json.dumps({
+                "standalone": {"asset": "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz"}
+            }))
             trace = path / "trace"
             for name in (release.JAR, release.CHECKSUM, release.MANIFEST):
                 (path / name).write_text(name + "\n")
@@ -215,7 +524,9 @@ elif endpoint.endswith("/releases/42"):
     if "--method PATCH" not in args:
         assets = [
             {"id": 100 + index, "name": name, "state": "uploaded"}
-            for index, name in enumerate(("devlog-mcp.jar", "devlog-mcp.jar.sha256", "release-manifest.json"))
+            for index, name in enumerate(("devlog-mcp.jar", "devlog-mcp.jar.sha256",
+                                          "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz",
+                                          "release-manifest.json"))
         ]
         assets = [asset for asset in assets if f"/assets?name={asset['name']} --method" in history]
         if behavior == "missing-asset" and "/assets?name=release-manifest.json " in history:
@@ -231,7 +542,8 @@ elif "/releases/assets/" in endpoint:
     if behavior == "asset-unavailable":
         sys.exit(1)
     index = int(endpoint.rsplit("/", 1)[1]) - 100
-    names = ("devlog-mcp.jar", "devlog-mcp.jar.sha256", "release-manifest.json")
+    names = ("devlog-mcp.jar", "devlog-mcp.jar.sha256",
+             "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz", "release-manifest.json")
     print("different bytes" if behavior == "asset-changed" else names[index])
 else:
     print("private")
@@ -296,6 +608,10 @@ class ReservationSimulationTest(unittest.TestCase):
             root = Path(directory)
             (root / "devlog-mcp.jar").write_bytes(b"synthetic JAR")
             (root / "devlog-mcp.jar.sha256").write_text("checksum\n")
+            (root / "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz").write_bytes(b"synthetic bundle")
+            (root / "inventory.json").write_text(json.dumps({
+                "standalone": {"asset": "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz"}
+            }))
             trace = root / "trace"
             gh = root / "gh"
             gh.write_text("""#!/usr/bin/env python3
@@ -425,12 +741,29 @@ class BuildIsolationTest(unittest.TestCase):
             root = Path(directory)
             source = root / "source"
             source.mkdir()
+            standalone = source / "tools" / "standalone"
+            (standalone / "keycloak").mkdir(parents=True)
+            for name, content in {
+                "README.md": "bundle documentation\n",
+                "bootstrap.sh": "#!/bin/bash\n",
+                "compose.yaml": "services: {}\n",
+                "compose.sh": "#!/bin/bash\n",
+                "config.example": "FRONTEND_PORT=18083\n",
+                "diagnose.sh": "#!/bin/bash\n",
+                "infrastructure.json": '{"platform":"linux/amd64","images":{}}\n',
+                "keycloak-secrets.sh": "#!/bin/bash\n",
+                "keycloak/devlog-realm.json": '{"realm":"devlog"}\n',
+                "postgres-init.sh": "#!/bin/bash\n",
+                "verify_manifest.py": "print('validator')\n",
+            }.items():
+                (standalone / name).write_text(content)
             commands = {
                 "git": """
 test "$1" = -C && test "$2" = "$SOURCE_DIR"
 case "$3" in
     rev-parse) printf "%s\\n" "$SOURCE_SHA" ;;
-    archive) test "$4" = "$SOURCE_SHA" && tar -cf - --files-from /dev/null ;;
+    archive) test "$4" = "$SOURCE_SHA" && tar -cf - -C "$SOURCE_DIR" tools/standalone ;;
+    show) printf '1700000000\n' ;;
     *) exit 1 ;;
 esac
 """,
@@ -448,6 +781,9 @@ done
 """,
                 "python3": """
 test "$PWD" != "$SOURCE_DIR" && test "$1" = -I || exit 1
+if [[ "$1" == -I && "$2" != -m || "$1" == - ]]; then
+    exec "$REAL_PYTHON" "$@"
+fi
 if [[ "$2" == "$RELEASE_TOOLING/ghcr.py" || "$2" == "$RELEASE_TOOLING/check_content.py" ]]; then
     exec "$REAL_PYTHON" "$@"
 fi
@@ -468,7 +804,7 @@ printf 'BOOT-INF/classes/\\n'
                     "RELEASE_TOOLING": str(script.parent), "REAL_PYTHON": sys.executable,
                 },
             )
-            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual(result.returncode, 0, (result.stderr.decode(), result.stdout.decode()))
 
 
 if __name__ == "__main__":

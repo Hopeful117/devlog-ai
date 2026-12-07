@@ -1,0 +1,137 @@
+services:
+  postgres:
+    image: ${POSTGRES_IMAGE:?verified infrastructure image required}
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: devlog_bootstrap
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-bootstrap
+      DEVLOG_DB_PASSWORD: ${DEVLOG_DB_PASSWORD:?local secret required}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?local secret required}
+      DEVLOG_STANDALONE_INSTALLATION_ID: ${DEVLOG_STANDALONE_INSTALLATION_ID:?installation identity required}
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:?explicit local issuer required}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ${INSTALL_ROOT}/postgres-init.sh:/docker-entrypoint-initdb.d/10-devlog-init.sh:ro
+    secrets:
+      - postgres-bootstrap
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  keycloak:
+    image: ${KEYCLOAK_IMAGE:?verified infrastructure image required}
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/opt/devlog/keycloak-secrets.sh"]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:?local secret required}
+      KC_BOOTSTRAP_ADMIN_USERNAME: devlog-technical-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?local secret required}
+      KC_HOSTNAME: ${KEYCLOAK_ISSUER_ORIGIN:?explicit local issuer required}
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_HOSTNAME_STRICT: "false"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ${INSTALL_ROOT}/keycloak-secrets.sh:/opt/devlog/keycloak-secrets.sh:ro
+      - ${INSTALL_ROOT}/keycloak/devlog-realm.json:/opt/keycloak/data/import/devlog-realm.json:ro
+      - keycloak-data:/opt/keycloak/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+      start_period: 30s
+  ai-engine:
+    image: ${AI_ENGINE_IMAGE:?verified release image required}
+    platform: linux/amd64
+    restart: unless-stopped
+    environment:
+      CORE_BASE_URL: http://core:8080
+      LLM_PROVIDER: ""
+      EMBEDDING_PROVIDER: ""
+      CHATGPT_OAUTH_ENABLED: "false"
+      DEVLOG_BINDING_STORE_PATH: /data/ai-bindings.sqlite3
+      DEVLOG_CREDENTIAL_STORE_PATH: /data/ai-credentials.sqlite3
+      DEVLOG_CREDENTIAL_ENCRYPTION_KEY: ${DEVLOG_CREDENTIAL_ENCRYPTION_KEY:?local secret required}
+      DEVLOG_SERVICE_AUTH_SECRET: ${DEVLOG_SERVICE_AUTH_SECRET:?local secret required}
+    volumes:
+      - ai-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  core:
+    image: ${CORE_IMAGE:?verified release image required}
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+      ai-engine:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/devlog_ai
+      DB_USERNAME: devlog
+      DB_PASSWORD: ${DEVLOG_DB_PASSWORD:?local secret required}
+      AI_ENGINE_BASE_URL: http://ai-engine:8000
+      AI_ENGINE_PUBLIC_BASE_URL: ${AI_ENGINE_PUBLIC_BASE_URL}
+      COLLECTION_WORKSPACE_ROOT: /var/lib/devlog-ai/workspaces
+      DEVLOG_SERVICE_AUTH_SECRET: ${DEVLOG_SERVICE_AUTH_SECRET:?local secret required}
+      KEYCLOAK_ISSUER_URI: ${KEYCLOAK_ISSUER_URI:?explicit local issuer required}
+      KEYCLOAK_AUDIENCE: devlog-core
+      DEVLOG_STANDALONE_INSTALLATION_ID: ${DEVLOG_STANDALONE_INSTALLATION_ID:?installation identity required}
+      SERVER_PORT: "8080"
+      SPRING_PROFILES_ACTIVE: default
+    volumes:
+      - core-workspaces:/var/lib/devlog-ai/workspaces
+    networks:
+      default:
+        aliases:
+          - backend
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 3s
+      retries: 40
+      start_period: 60s
+  frontend:
+    image: ${FRONTEND_IMAGE:?verified release image required}
+    platform: linux/amd64
+    restart: unless-stopped
+    depends_on:
+      core:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT}:8080"
+      - "127.0.0.1:18084:18084"
+    networks:
+      default:
+        aliases:
+          - devlog.localhost
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+secrets:
+  postgres-bootstrap:
+    file: ${INSTALL_ROOT}/secrets/postgres-bootstrap
+volumes:
+  postgres-data:
+  keycloak-data:
+  ai-data:
+  core-workspaces:
