@@ -513,3 +513,161 @@ The three approved GHCR public pages returned 404 during preparation; this
 is not proof of absence.
 Owner inventory and separately authorized public provisioning remain
 preconditions for `rc.2`.
+
+## Final acceptance — v0.4.0-rc.2
+
+The human accepted the production result and authorized Story 0292 closure
+after documentary consolidation. The retained verdict is
+**`FIRST_RELEASE_CANDIDATE_PUBLISHED_AND_VERIFIED`**. The earlier sections
+above are historical evidence snapshots: their then-pending statements are
+not rewritten. This final addendum records the subsequently completed,
+operational evidence and supersedes those pending dispositions for `rc.2`
+only. It does not reclassify `rc.1`.
+
+### Exact release identity and artifacts
+
+| Field | Final identity / evidence |
+|---|---|
+| Release | [`v0.4.0-rc.2`](https://github.com/Hopeful117/devlog-ai/releases/tag/v0.4.0-rc.2), GitHub Release ID `471905106`, published `2026-12-07T06:48:40Z`, `draft=false`, `prerelease=true`. |
+| Source | `Hopeful117/devlog-ai`, full commit `0da6dd6cb32cb850204958a05f03ef853f42b5dc`. The public tag ref resolves directly to that commit. |
+| Workflow | `.github/workflows/release.yml`, workflow ID `443319815`, workflow SHA `0da6dd6cb32cb850204958a05f03ef853f42b5dc`. Workflow path, SHA, run ID and attempt are also recorded in the public manifest. |
+| Production run | [Run `47765122624`, attempt 1](https://github.com/Hopeful117/devlog-ai/actions/runs/47765122624/attempts/1), event `workflow_dispatch`, actor and triggering actor `Hopeful117`; final conclusion `success`. Inputs were `release_version=v0.4.0-rc.2`, the exact source SHA above, and `confirm_public_release_assets=true`. |
+| Core OCI | `ghcr.io/hopeful117/devlog-ai-release-core@sha256:7d5a41371ddea728960ea6093bc6842813fca337f1a1121b2b438eaf4e7483b1` |
+| AI Engine OCI | `ghcr.io/hopeful117/devlog-ai-release-ai-engine@sha256:4cb97e0b2b27edb7c3f73ad1e476c602bf55f386b8063897f6a95ee4f8887c58` |
+| Frontend OCI | `ghcr.io/hopeful117/devlog-ai-release-frontend@sha256:ca09b7ae5c03ae30caa0dde558ff541a770929fb985fb2504096192b96d6a67c` |
+| MCP JAR | Exact asset name `devlog-mcp.jar`; SHA-256 `c1ba313ce371abb852b712961769e8f3d327ce510a3fd34712bba81d67bca61a`; size 39,475,003 bytes. The separately published `devlog-mcp.jar.sha256` is 81 bytes and verifies the anonymously downloaded JAR. |
+| Manifest | Exact asset name `release-manifest.json`; SHA-256 `c58bd2c4fb4ac1bb4025907412763881b0e54970d023ffc739dd58899339f523`; size 2,604 bytes. Its public download was independently hashed and its content matches the release identity and artifact inventory. |
+
+The manifest is the immutable artifact inventory for the candidate. It
+contains only the three OCI references and MCP JAR identity as release
+artifacts; it does not treat the administrative setup marker or its digest as
+a release artifact.
+
+### Provenance and operational evidence
+
+The run's staged-artifact attestation is
+[GitHub attestation record 77342911](https://github.com/Hopeful117/devlog-ai/attestations/77342911).
+The separately created manifest attestation is
+[GitHub attestation record 77343443](https://github.com/Hopeful117/devlog-ai/attestations/77343443).
+The manifest also carries per-subject lookup references under
+`https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:<digest>`
+for the JAR, each of the three OCI digests, and the manifest digest
+`c58bd2c4fb4ac1bb4025907412763881b0e54970d023ffc739dd58899339f523`.
+The exact subject references are:
+
+- JAR: `https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:c1ba313ce371abb852b712961769e8f3d327ce510a3fd34712bba81d67bca61a`
+- Core: `https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:7d5a41371ddea728960ea6093bc6842813fca337f1a1121b2b438eaf4e7483b1`
+- AI Engine: `https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:4cb97e0b2b27edb7c3f73ad1e476c602bf55f386b8063897f6a95ee4f8887c58`
+- Frontend: `https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:ca09b7ae5c03ae30caa0dde558ff541a770929fb985fb2504096192b96d6a67c`
+- Manifest: `https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:c58bd2c4fb4ac1bb4025907412763881b0e54970d023ffc739dd58899339f523`
+
+The signed predicate type is
+`https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1`.
+
+The workflow's `verify-staged` and `verify-manifest` operations completed
+successfully in the remote-verification job. The source-pinned verifier calls
+`gh attestation verify` for each exact subject and requires the verified
+statement to match the trusted repository/workflow policy, signer/workflow
+revision, source SHA, run identity, predicate type, artifact name and digest.
+All required subject verifications therefore passed before finalization.
+The run also records successful creation of attestations for four staged
+subjects and for the validated manifest. Attestation issuance alone is not
+used as a substitute for verification.
+
+The production run records **“Exact four-artifact inventory and candidate
+content checks passed”** before reservation, upload or OCI staging. The
+three destination metadata checks passed, and the subsequent OCI staging
+logs report the exact digests listed above. The remote-verification job then
+fetched and checked the draft assets, ran verification with an isolated
+anonymous GHCR configuration and without passing `GH_TOKEN` to the smoke
+environment, and validated the manifest. Its provider-free smoke passed:
+AI Engine capability health; provider-independent configuration read; test
+OIDC discovery; Core health from AI Engine; Frontend HTML; authenticated
+Frontend-to-Core boundary; and MCP STDIO `initialize` plus `tools/list`
+without tool execution.
+
+Only after these checks did the workflow attest the manifest, verify it,
+finalize the draft and run public post-finalization verification. The final
+step records **“Public Release assets and tag match the verified candidate.”**
+Independent read-only checks additionally confirmed the Release metadata,
+direct tag target, three anonymous OCI digest pulls, public manifest digest,
+public JAR download and checksum. The historical draft `rc.1` ID
+`471802230` remains `draft=true`, with its original `devlog-mcp.jar` and
+`devlog-mcp.jar.sha256` assets unchanged.
+
+### Final AC01–AC12 matrix
+
+Evidence classes are identified per row: **static** means source/workflow or
+contract inspection; **local** means a local validation; **simulation** means
+deterministic negative-path tests; **CI** means the successful hosted checks;
+**operational** means evidence from the actual `rc.2` production and
+readback. The human accepts each criterion only within the documented scope.
+
+| Criterion | Accepted result and evidence |
+|---|---|
+| AC01 — SemVer and exact revision | **Accepted.** Static input/ref/conflict guards plus operational dispatch, manifest, Release and tag all bind `v0.4.0-rc.2` to `0da6dd6cb32cb850204958a05f03ef853f42b5dc`; no silent substitution occurred. |
+| AC02 — Controlled trigger | **Accepted.** Static `workflow_dispatch`/`main` controls; one authorized operational dispatch, attempt 1, with all exact inputs. The documented workflow has no ordinary-merge release or deployment trigger. |
+| AC03 — Complete build | **Accepted.** Hosted shared-quality and MCP jobs passed; all four components were built from the same exact source revision and the build/stage job succeeded. |
+| AC04 — Artifact identities | **Accepted.** Operational manifest and staging logs record three full OCI digests; the downloaded JAR's full SHA-256 matches the checksum asset. |
+| AC05 — Versioned manifest | **Accepted.** The 2,604-byte schema-version-1 manifest binds source, workflow/run, platform, all four artifacts, provenance references, pinned contracts and bounded validation claims; its public SHA-256 is recorded above. |
+| AC06 — Provenance | **Accepted.** Hosted signer created attestations for the four staged subjects and the manifest; exact subject/source/workflow/run/predicate verification succeeded under the configured policy before publication. |
+| AC07 — Incomplete/conflicting publication | **Accepted.** Static guards and local deterministic failure simulations cover absent, partial, mismatched and conflicting states. Operational path reserved a fresh draft, verified exact contents and finalized only after successful checks; no overwrite occurred. |
+| AC08 — Remote retrieval and readback | **Accepted.** Operational readback checked draft assets and anonymous GHCR retrieval. Independent anonymous pulls of all three full digest references and public Release/tag/JAR/manifest checks succeeded without rebuilding. |
+| AC09 — Provider-free runtime | **Accepted.** CI passed; the isolated remote candidate smoke passed the seven checks listed above and made no tool execution or real provider call. |
+| AC10 — Authorization and confidentiality | **Accepted for `rc.2` under the prospective public-distribution policy.** Explicit public authorization, exact inventory/content screening before exposure, public destination checks and scoped job permissions passed. No sensitive content was detected by the bounded screening. **Historical `rc.1` AC10 failure remains recorded and unchanged.** |
+| AC11 — Compatibility claims | **Accepted within the manifest's scope only:** Linux/amd64, MCP Java 21, and same-release components against a fresh test database. No rollback, recovery, upgrade, ARM64 or desktop-OS compatibility is claimed. |
+| AC12 — Lifecycle separation | **Accepted.** Static workflow/fixture boundaries and operational procedure establish publication/availability only. No installation, activation, deployment or active-installation replacement occurred. |
+
+### Final PUB-01–PUB-10 matrix
+
+| Criterion | Accepted result and evidence |
+|---|---|
+| PUB-01 — Exact OCI destinations | **Accepted.** Static identity/inventory rules and operational destination checks confirm the three named GHCR packages; manifest and anonymous pulls bind the full immutable digests above. |
+| PUB-02 — Public authorization | **Accepted.** Owner approval is recorded in the task context; the actual dispatch carried `confirm_public_release_assets=true`, and the repository/destination authorization step passed. |
+| PUB-03 — Pre-exposure screening | **Accepted.** Static ordering and synthetic screening regression tests precede writes; the actual `rc.2` exact-inventory/content screening passed before reservation or staging. |
+| PUB-04 — Fail-closed negatives and redaction | **Accepted with evidence distinction.** Local deterministic negative-path tests establish that unsafe content, invalid/uncertain destinations, missing authorization and mismatches block publication and redact matches. Separately, the **nominal** `rc.2` operational screening passed. That nominal success is not claimed as execution of every negative path. |
+| PUB-05 — Credential-free OCI reads | **Accepted.** Static consumer path uses no GHCR login/package grant for readback; actual workflow verification and independent isolated anonymous pulls succeeded for each exact digest. |
+| PUB-06 — Public Release/tag verification | **Accepted.** The post-finalization workflow check and independent public metadata/tag/download/checksum/manifest checks passed. |
+| PUB-07 — Attestation issuance and verification | **Accepted.** Four staged artifact subjects and the manifest were attested; the release verifier checked exact subject and identity claims successfully. The two attestation records and per-digest references are listed above. |
+| PUB-08 — Staging is not release identity | **Accepted.** Static policy separates synthetic/staging tags from consumer identity; the final manifest contains only release artifact digests, and public verification confirmed the final candidate. |
+| PUB-09 — Write controls | **Accepted within reviewed workflow scope.** Static job-level permissions and protected workflow path, operational public metadata checks, and successful authorized staging/publication establish the intended access path. This is not a claim about unreviewed workflows or package ACL changes outside this release. |
+| PUB-10 — No install or activation | **Accepted.** Static lifecycle boundary and run/independent checks show no deployment, installation, activation or active-configuration change. |
+
+### Preserved history and final limits
+
+No earlier account is rewritten: the initial `rc.1` reservation failure,
+subsequent reservation correction and its negative simulations, GHCR
+visibility incident, owner-authorized confinement of known old image
+references, historical `rc.1` AC10 failure, prospective public-distribution
+decision, and integration of the publication-boundary corrections remain in
+their original sections. The separately authorized synthetic provisioning
+workflow first failed in run `47761316911`; the corrected workflow's
+behavioral checks passed and run `47763851819` completed on the authorized
+source. Its setup marker and common digest
+`sha256:30fd4052b6f3f33c736ce3e1b8de04eaa5e9efd68a15a9f1b375a70384b90e48`
+were administrative provisioning evidence only, not a release artifact.
+The marker remains; no GHCR package or marker was removed or modified here.
+The historical `rc.1` draft and assets remain intact, and `rc.1` is not
+represented as conforming to its original contract.
+
+The accepted SEC-01–SEC-10 qualifications remain as previously documented.
+The prospective CONF-01–CONF-10 requalification above is retained.
+BOOT-01–BOOT-08 remain **not applicable**, not passed. No acceptance
+criterion was changed.
+
+This prerelease establishes availability of distributed, verifiable,
+mutually identified artifacts. It does **not** establish standalone
+installation, updating an existing installation, data migration, restore,
+rollback, ARM64, Windows/macOS support, operation with a real AI provider,
+or the operational validation of Story 0287. Content screening is bounded
+and is not universal proof that every possible secret is absent. `rc.2` is a
+prerelease, not a stable release. The active installation was not replaced.
+Stories 0286–0291 remain `COMPLETED`; ADR-088 remains `ACCEPTED`; ADR-089
+remains `DRAFT`; Story 0287 operational validation remains suspended.
+
+The canonical Story transition is intentionally separate from this report
+and must be performed only after this document is integrated. At this
+addendum's creation, the canonical Story 0292 status remains `IN_PROGRESS`.
+The later documentation integration commit is not the source revision of
+`v0.4.0-rc.2`. No new release, rerun, rebuild, installation, migration,
+provider call, synchronization or projection refresh was performed.
