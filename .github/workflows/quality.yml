@@ -328,6 +328,12 @@ jobs:
     if: always()
 
     steps:
+      - name: Checkout the validated source for aggregate status evaluation
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
+          persist-credentials: false
+
       - name: Pass only when the gate and every required job succeeded
         env:
           RUN_FAST_VALIDATION: ${{ github.event_name == 'pull_request' || inputs.run_fast_validation }}
