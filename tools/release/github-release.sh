@@ -7,7 +7,11 @@ api="repos/$GITHUB_REPOSITORY"
 
 matching_releases() {
     gh api --paginate "$api/releases?per_page=100" \
-        --jq ".[] | select(.tag_name == \"$RELEASE_VERSION\") | .id"
+        --jq "if type != \"array\" then error(\"Invalid release-list response.\") else
+              .[] | if ((.id | type) != \"number\" or (.tag_name | type) != \"string\" or
+                         (.draft | type) != \"boolean\") then error(\"Invalid release entry.\") else
+                  select(.tag_name == \"$RELEASE_VERSION\") | .id
+              end end"
 }
 
 check_tag_absent() {
@@ -47,6 +51,48 @@ read_draft() {
         'select(.draft and .prerelease and .tag_name == $version and .target_commitish == $revision)' <<< "$draft"
 }
 
+confirm_new_reservation() {
+    local attempt matches draft response
+    for attempt in 1 2 3; do
+        if ! matches=$(matching_releases); then
+            echo "Cannot read version reservations; refusing to stage the release." >&2
+            return 1
+        fi
+
+        if [[ -n "$matches" ]]; then
+            if [[ "$matches" != "$draft_id" ]]; then
+                echo "A conflicting version reservation was observed; refusing to stage the release." >&2
+                return 1
+            fi
+
+            if draft=$(gh api "$api/releases/$draft_id" 2>&1); then
+                if ! jq -e --arg version "$RELEASE_VERSION" --arg revision "$SOURCE_SHA" \
+                    --argjson id "$draft_id" \
+                    'select(.id == $id and .draft and .prerelease and .tag_name == $version and
+                            .target_commitish == $revision and .assets == [])' <<< "$draft" >/dev/null; then
+                    echo "Created reservation identity or state does not match; refusing to stage the release." >&2
+                    return 1
+                fi
+                check_tag_absent || return 1
+                return 0
+            else
+                response=$draft
+                if ! grep -Eq '\(HTTP 404\)$' <<< "$response"; then
+                    printf '%s\n' "$response" >&2
+                    echo "Cannot read the created version reservation; refusing to stage the release." >&2
+                    return 1
+                fi
+            fi
+        fi
+
+        if (( attempt < 3 )); then
+            sleep "$attempt"
+        fi
+    done
+    echo "Version reservation remained temporarily unobservable after 3 reads; refusing to stage the release." >&2
+    return 1
+}
+
 upload_asset() {
     local path=$1
     gh api "https://uploads.github.com/$api/releases/$draft_id/assets?name=${path##*/}" \
@@ -82,8 +128,7 @@ case "$operation" in
             -f body="Release candidate in preparation. This draft makes no availability or validation claim." \
             -F draft=true -F prerelease=true -f make_latest=false --jq .id)
         [[ "$draft_id" =~ ^[0-9]+$ ]]
-        draft=$(read_draft)
-        jq -e '.assets == []' <<< "$draft" >/dev/null
+        confirm_new_reservation
         upload_asset "$directory/devlog-mcp.jar"
         upload_asset "$directory/devlog-mcp.jar.sha256"
         printf 'draft_id=%s\n' "$draft_id"

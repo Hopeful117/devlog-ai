@@ -138,6 +138,17 @@ checksum-only fallback.
 1. Preflight checks inputs and visible releases/tags. After shared quality and
    all four builds, the write-scoped staging step also checks drafts, reserves
    the unused version and uploads the JAR and checksum to that exact draft ID.
+   The create response's numeric release ID is authoritative for subsequent
+   reads. Reservation confirmation requires the complete matching-release
+   listing to contain only that ID and a direct read to confirm the same ID,
+   version, source revision, draft/prerelease state and empty asset list; the
+   tag must still be absent. A successful listing that does not yet show the
+   created ID, or a direct-read 404, is inconclusive and is retried at most
+   three times (with 1- and 2-second delays). No second draft is created during
+   reconciliation. A different/multiple ID, mismatched draft identity/state,
+   tag conflict, authorization/infrastructure failure, or malformed response
+   stops immediately; persistent non-observation also fails closed without
+   uploading assets.
 2. The workflow stages images privately without changing their digests, then
    attests the exact build output identities. A failure can leave individually
    usable images, an incomplete draft, or attestations. No release is available.
