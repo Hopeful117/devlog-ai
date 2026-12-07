@@ -2,12 +2,24 @@
 
 ## Status and authority
 
-**IN_PROGRESS — design and implementation authorization approved; human acceptance is pending.**
+**COMPLETED — human accepted with an explicit waiver of the remaining dedicated
+standalone-installation acceptance campaign.** Acceptance evidence and the
+unverified criteria remain distinguished in
+[`acceptance-report.md`](acceptance-report.md); no unexecuted criterion is
+represented as passed.
 
 Canonical DevLog Story UUID: `84fc3077-75cc-4f09-b0c8-29ff402c4e6a`.
-Canonical status is `IN_PROGRESS`; implementation is limited to this approved
-Story. Release dispatch, production installation, deployment, and acceptance
-remain separately gated.
+Canonical status is `COMPLETED`, recorded through the standard Story lifecycle
+at target commit `5bc916cfbad108a430540127ef903cb89d43ad4b`. The project owner
+accepted the official `v0.4.0-rc.3` release and independently verified
+distribution evidence, and explicitly waived the remaining dedicated
+installation campaign for current development objectives. This disposition
+does not change any AC evidence status, claim a successful fresh installation,
+authorize deployment or migration, or change ADR-089 from `DRAFT`.
+
+The acceptance report and this status clarification are documentation-only;
+their protected-branch integration does not authorize implementation, release,
+deployment, or installation activity.
 
 ```text
 STORY_NUMBER: 0293
@@ -371,7 +383,9 @@ This document records the approved design and acceptance contract. The human
 approved implementation and the canonical Story transitioned from `REGISTERED`
 to `IN_PROGRESS` at base revision `8dd61674bcfcdb4d32d54dfdd56e8b4386b80a0b`.
 
-Do not commit, push, merge, dispatch a release, install to a durable user
-location, modify the active installation, or declare Story acceptance under
-this implementation. Await human validation of this Story and separate
-authorization for each applicable gate.
+The project owner subsequently accepted Story 0293 with the explicit waiver
+recorded in `acceptance-report.md`. The dedicated clean-install campaign is
+waived, not completed. This acceptance does not authorize committing,
+publishing, deploying, installing to a durable user location, modifying an
+active installation, or migrating existing data; each applicable operation
+retains its separate authorization and safeguards.
