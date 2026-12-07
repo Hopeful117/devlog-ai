@@ -12,15 +12,16 @@ After review, merge the workflow through the ordinary protected `main` process.
 Obtain separate human approval to dispatch it. In GitHub Actions, select
 **DevLog Release Candidate → Run workflow → main** and provide:
 
-- `release_version`: an unused `v`-prefixed SemVer prerelease, initially
-  `v0.4.0-rc.1`. Internal Maven, Python and frontend versions are independent.
+- `release_version`: an unused `v`-prefixed SemVer prerelease. The next
+  approved target is `v0.4.0-rc.2`; the `v0.4.0-rc.1` attempt was abandoned
+  unpublished. Internal Maven, Python and frontend versions are independent.
 - `source_sha`: the full lowercase Git SHA. It must exist in the authorized
   `main` history captured by the dispatch and in the fetched `origin/main`.
   Select the reviewed integration revision when producing the first candidate.
-- `confirm_public_release_assets`: affirm the publication audience when the
-  repository is public. At implementation review `Hopeful117/devlog-ai` was
-  `public`, so final Release assets will be public. The workflow rechecks
-  visibility before publication and never changes visibility or access rules.
+- `confirm_public_release_assets=true`: explicitly authorize public OCI
+  staging and public GitHub Release assets from `Hopeful117/devlog-ai`.
+  The workflow requires that repository to be public and rechecks its
+  visibility before draft creation and finalization.
 
 The shared `quality.yml` checks the exact source SHA. A separate read-only
 runner tests the MCP module from that SHA. The release build uses the three
@@ -35,10 +36,11 @@ reproducibility is not claimed.
 
 | Stage | Job token rights |
 |---|---|
-| Preflight, shared quality and MCP tests | `contents: read` |
-| Build and stage | `contents: write` for the restricted draft and `packages: write` for private OCI staging |
+| Preflight | `contents: read`, `packages: read` |
+| Shared quality and MCP tests | `contents: read` |
+| Build and stage | `contents: write` for the restricted draft and `packages: write` for authorized OCI staging |
 | Attest | `contents: read`, `attestations: write`, `id-token: write` |
-| Verify and publish | `contents: write`, `packages: read`, `attestations: write`, `id-token: write` |
+| Verify and publish | `contents: write`, `attestations: write`, `id-token: write`; public OCI retrieval needs no package grant |
 
 The release workflow runs on explicit dispatch from `main`. PR quality remains
 read-only. There is no deploy action, release environment, or additional
@@ -52,30 +54,75 @@ Only identity metadata crosses jobs. Verification and finalization share a
 fresh runner with draft access, and do not pass the job token to the smoke
 environment.
 
-Before the first dispatch, a maintainer must confirm the namespaces
-`ghcr.io/hopeful117/devlog-ai-{core,ai-engine,frontend}` are either new or
-private and accessible to this repository's job token. A `404` under the
-review credentials does not distinguish an absent package from an inaccessible
-one. GHCR creates first uploads private by default. The workflow rejects
-known non-private packages before push and requires a private metadata result
-and authenticated pull afterward. If the job token cannot query package
-metadata, link/access a package, create the release tag/draft, or produce or
-verify an attestation, publication stops. Do not change settings or supply a
-standing token as a workaround without human approval. Public Release assets
-and attestation metadata do not grant pull access to the private images.
-Consumers of images need an authorized GHCR credential with read access to all
-three private packages; a GitHub Release or its manifest does not grant that
-access. A consumer outside the repository must separately be granted package
-access by an authorized maintainer. The draft's uploaded JAR and checksum are
-restricted to authorized repository users and workflow credentials; after the
-Release is finalized, its assets are public because this repository is public.
-Thus image distribution remains access-controlled while the JAR, checksum and
-manifest become publicly downloadable. Consumers that cannot use authorized
-GHCR credentials can verify the JAR and manifest but cannot retrieve or run the
-three images. Runners need the stage-specific token rights in the table above;
-consumers need `packages: read`-equivalent access to each private image and no
-GitHub write permission. Staged and published digests and GitHub Release assets
-are retained under existing policies.
+### Public destinations and provisioning
+
+The official OCI destinations are `ghcr.io/hopeful117/devlog-ai-release-core`,
+`ghcr.io/hopeful117/devlog-ai-release-ai-engine`, and
+`ghcr.io/hopeful117/devlog-ai-release-frontend`. The public repository
+`Hopeful117/devlog-ai` is the source, release authority, GitHub Release
+target, and native attestation repository. The retired `rc.1` package names,
+digests and attestations are excluded from `rc.2`.
+
+All three packages must already exist and return public metadata for the exact
+owner, name, container type and repository association. In preflight and
+before staging the workflow reads the
+[public user-package metadata](https://docs.github.com/en/rest/packages/packages#get-a-package-for-a-user).
+Staging also checks the bounded version listing for conflicts with the exact
+`run-<run-id>-<attempt>` tag. A missing or unreadable package, including HTTP
+404, never authorizes creation. A malformed response, wrong association or
+unknown tag availability blocks. These observations cannot make a registry
+push atomic with package administration; avoid concurrent edits or writes.
+
+Before any real dispatch, the owner inventories each exact name, including
+untagged versions, and reconciles its repository link and **Manage Actions
+access**. Do not overwrite any existing version or use a package of uncertain
+identity. [GHCR creates a package private by default on first
+push](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+If a destination is confirmed absent in the owner's inventory, a first push
+of a separately approved `scratch` marker with a unique setup tag may be
+needed. Use a reviewed, owner-authorized operation with native Actions
+`packages: write`, containing only a fixed public text file and the public
+repository association label. No candidate code, data or dependencies go
+into that marker. If the package already exists, skip the first push.
+After separate authorization, the owner uses **Package settings → Danger
+Zone → Change visibility → Public** on each verified package that needs it.
+GitHub documents that [public visibility cannot be reverted to
+private](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
+Keep write access limited to the intended repository and reviewed workflows;
+no forks or PR jobs need package write privileges. Confirm public metadata
+and anonymous access to the setup digest (or an identified existing version)
+before dispatch. Do not create a PAT or let the release pipeline change
+visibility or access settings.
+
+### Boundary before exposure
+
+The native workflow checks the exact source SHA and runs the shared and MCP
+quality jobs before building. Release tooling exports explicit, tracked
+Dockerfile inputs from that commit into separate Java, AI Engine and Frontend
+contexts; `.git`, untracked `.env`, installation state and runner credentials
+are outside these contexts. The Dockerfiles use explicit copy instructions;
+the build receives no publication token or secret build arguments.
+
+Before any reservation, artifact upload or OCI push, the staging entry point
+checks explicit public authorization, the digests and exact four-artifact
+inventory, the JAR/checksum, OCI platform and source labels, and targeted
+content rules. It checks OCI config and history, the manifest/config/layer
+hashes, and every distributed layer, including files removed in a later
+layer. The JAR and nested ZIP/JAR entries are inspected without execution.
+Known token formats, private key material, sensitive configuration literals
+and installation paths block. Public certificates are allowed; the exact
+public GnuTLS self-test keys are allowed only in the system GnuTLS library.
+Malformed or unsupported required formats block; logs do not reveal matches
+or potentially sensitive paths. This is bounded screening, not proof of the
+absence of all possible secrets or a dependency audit.
+
+Public OCI staging after these checks is intentional. A staging tag or an
+accessible digest does not identify an official release. Only the published
+GitHub prerelease and its verified, attested manifest identify the officially
+validated combination. A failed run can leave accessible staging images and
+an unpublished draft without an official candidate. Publication, installation
+and activation are separate; an ordinary merge triggers no publication or
+deployment.
 
 ## Manifest and verification
 
@@ -119,8 +166,9 @@ checksum is only an integrity comparison and is not a signature or publisher
 authentication. This is the reviewed workflow's signed build statement; it
 is not an independently reproducible build guarantee.
 
-With an authenticated, attestation-capable GitHub CLI and authorized GHCR login, download
-all three GitHub Release assets to one directory. Confirm the trusted source
+Download all three GitHub Release assets publicly to one directory. Fetch the
+OCI references by digest without GHCR credentials. Use the attestation-capable
+GitHub CLI for cryptographic verification. Confirm the trusted source
 and workflow/run identifiers from the approved release record independently
 of the downloaded manifest. Set `RELEASE_VERSION`, `SOURCE_SHA`,
 `GITHUB_REPOSITORY`, `GITHUB_WORKFLOW_SHA`, `GITHUB_RUN_ID` and
@@ -149,12 +197,13 @@ checksum-only fallback.
    tag conflict, authorization/infrastructure failure, or malformed response
    stops immediately; persistent non-observation also fails closed without
    uploading assets.
-2. The workflow stages images privately without changing their digests, then
+2. The workflow stages images publicly after content validation, without changing their digests, then
    attests the exact build output identities. A failure can leave individually
    usable images, an incomplete draft, or attestations. No release is available.
-3. A fresh job downloads the JAR and checksum from the reserved draft,
-   verifies their integrity and provenance, and pulls exact image digests from
-   GHCR and verifies provenance, platform and source labels. It starts the
+3. A fresh job downloads the JAR and checksum from the reserved draft with
+   the job token, verifies their integrity and provenance, and pulls exact
+   image digests from GHCR with an empty registry credential configuration.
+   It verifies provenance, platform and source labels, then starts the
    images on an internal network, with no host ports, a new PostgreSQL
    volume, a synthetic OIDC realm, and independent synthetic secrets. No
    installed data, live identity or provider is used. It checks AI Engine
@@ -164,7 +213,11 @@ checksum-only fallback.
 4. The verified manifest is created and attested. The job adds the manifest
    to the exact draft ID, downloads all three assets again, compares bytes
    and checks the asset identities before and after finalization. It creates
-   the exact Git tag using a create-only operation and verifies the ref.
+   the exact Git tag using a create-only operation and verifies the ref. A
+   subsequent unauthenticated read checks the published ID/tag and compares
+   all three public download assets with the verified bytes. A failed public
+   readback requires investigation; it does not automatically delete or
+   roll back an already published object.
    Publication does not run an installer or deploy anything.
 
 Dispatches share one concurrency group; do not queue multiple releases or
@@ -175,6 +228,7 @@ a draft remain, preserve the run and review what was written. Prefer a new
 prerelease number; reusing the failed number requires an explicit,
 independently verified human decision that its draft/tag are unpublished
 and have been retired. The workflow never deletes historical artifacts.
+The abandoned `v0.4.0-rc.1` is permanently excluded from production.
 If the response to final publication is lost, inspect the draft ID, tag,
 assets and proofs before retrying anything. GitHub does not provide an atomic
 transaction for inspecting assets, creating a tag and publishing a draft.
@@ -189,3 +243,24 @@ the Java 21 STDIO smoke test. The smoke harness uses source-controlled test
 fixtures and a fresh schema, not a pre-existing installation. It validates
 neither an installer nor full user workflows, additional platforms,
 upgrades, rollback, restore, or reconnection of existing MCP clients.
+
+## Finalization protocol for v0.4.0-rc.2
+
+1. Review the local correction and approve integration. Commit, push, and
+   open a dedicated PR; require the six normal CI checks on its exact HEAD.
+   After human approval, merge that HEAD and independently verify the
+   integration SHA on `origin/main`.
+2. Complete the separate public-package provisioning if required. Verify that
+   `v0.4.0-rc.2` has no conflicting draft, Release, tag or active dispatch.
+   Obtain separate authorization for one fresh dispatch on `main` with that
+   version, the full approved source SHA and `confirm_public_release_assets=true`.
+3. Let the workflow build all four artifacts, screen them, confirm the
+   reservation and stage the exact bytes. Attest, retrieve by digest/checksum,
+   verify cryptographic provenance, run the provider-free smoke, attest and
+   verify the manifest, finalize, and compare the public readback.
+4. Independently re-read the published Release and tag and check the public
+   asset URLs and OCI digests. Report the job, provenance, smoke and public
+   availability evidence against AC01–AC12 and PUB-01–PUB-10.
+   Preserve the `rc.1` draft and historical
+   evidence. On failure, stop for arbitration without cleanup, rerun or
+   release substitution. Close Story 0292 only after human acceptance.

@@ -8,11 +8,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tarfile
+import zipfile
+
+from check_content import ContentError, scan_candidate
+from ghcr import COMPONENTS, REPOSITORY, image_name
 
 
 WORKFLOW = ".github/workflows/release.yml"
 PREDICATE_TYPE = "https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1"
-COMPONENTS = ("core", "ai-engine", "frontend")
 JAR = "devlog-mcp.jar"
 CHECKSUM = JAR + ".sha256"
 MANIFEST = "release-manifest.json"
@@ -73,7 +77,7 @@ def release_identity():
     source_sha = os.environ["SOURCE_SHA"]
     validate_request(version, source_sha)
     repository = os.environ["GITHUB_REPOSITORY"]
-    require(re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository), "Invalid repository identity.")
+    require(repository == REPOSITORY, "Invalid release repository identity.")
     workflow_sha = os.environ["GITHUB_WORKFLOW_SHA"]
     require(re.fullmatch(r"[0-9a-f]{40}", workflow_sha), "Invalid signing workflow SHA.")
     run_id = positive_integer(os.environ["GITHUB_RUN_ID"])
@@ -88,10 +92,6 @@ def release_identity():
 def positive_integer(value):
     require(re.fullmatch(r"[1-9][0-9]{0,18}", value), "Invalid workflow run or attempt number.")
     return int(value)
-
-
-def image_name(repository, component):
-    return f"ghcr.io/{repository.lower()}-{component}"
 
 
 def file_sha256(path):
@@ -247,7 +247,7 @@ def read_verified_manifest(directory, identity):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=(
-        "preflight", "inventory", "attestation-inputs", "verify-staged", "verify-artifacts",
+        "preflight", "check-built", "attestation-inputs", "verify-staged", "verify-artifacts",
         "manifest", "verify-manifest",
     ))
     parser.add_argument("directory", type=Path)
@@ -258,10 +258,14 @@ def main():
     if args.operation == "preflight":
         require(os.environ["GITHUB_REF"] == "refs/heads/main", "Dispatch the workflow on main.")
         require(identity["workflow"]["attempt"] == 1, "Use a fresh dispatch, not a workflow rerun.")
+        require(identity["releaseVersion"] != "v0.4.0-rc.1", "This historical release version is retired.")
         authorize_source(directory, identity["source"]["sha"], identity["workflow"]["sha"])
-    elif args.operation == "inventory":
+    elif args.operation == "check-built":
         inventory = create_inventory(directory, identity)
+        check_jar(inventory, directory)
+        scan_candidate(directory, inventory, identity)
         write_json(directory / "inventory.json", inventory)
+        print("Exact four-artifact inventory and candidate content checks passed.")
     elif args.operation == "attestation-inputs":
         write_attestation_inputs(directory, read_json(directory / "inventory.json"), identity)
     elif args.operation == "verify-artifacts":
@@ -281,5 +285,8 @@ if __name__ == "__main__":
         main()
     except ReleaseError as error:
         sys.exit(f"Release validation blocked: {error}")
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+    except ContentError as error:
+        sys.exit(f"Candidate content blocked: {error}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError,
+            RuntimeError, tarfile.TarError, zipfile.BadZipFile, subprocess.TimeoutExpired):
         sys.exit("Release validation blocked: required input, tooling or verification data unavailable or invalid.")

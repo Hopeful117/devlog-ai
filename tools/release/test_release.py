@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -90,7 +91,8 @@ class ReleaseContractTest(unittest.TestCase):
     def test_all_artifacts_must_be_present_with_immutable_distinct_refs(self):
         for wrong in (
             {"core": self.images["core"]},
-            {**self.images, "core": "ghcr.io/hopeful117/devlog-ai-core:latest"},
+            {**self.images, "core": "ghcr.io/hopeful117/devlog-ai-release-core:latest"},
+            {**self.images, "core": "ghcr.io/hopeful117/devlog-ai-core@sha256:" + "1" * 64},
             {**self.images, "core": self.images["core"][:-1]},
             {**self.images, "core": self.images["ai-engine"]},
             {**self.images, "core": self.images["core"][:-64] + "2" * 64},
@@ -424,9 +426,19 @@ class BuildIsolationTest(unittest.TestCase):
             source = root / "source"
             source.mkdir()
             commands = {
-                "git": 'test "$1" = -C && test "$2" = "$SOURCE_DIR" && printf "%s\\n" "$SOURCE_SHA"',
+                "git": """
+test "$1" = -C && test "$2" = "$SOURCE_DIR"
+case "$3" in
+    rev-parse) printf "%s\\n" "$SOURCE_SHA" ;;
+    archive) test "$4" = "$SOURCE_SHA" && tar -cf - --files-from /dev/null ;;
+    *) exit 1 ;;
+esac
+""",
                 "docker": """
 test "$PWD" != "$SOURCE_DIR" || exit 1
+if [[ "$2" == build ]]; then
+    [[ "${@: -1}" != "$SOURCE_DIR"* ]] || exit 1
+fi
 for arg in "$@"; do
     case "$arg" in
         type=local,dest=*) touch "${arg#*=local,dest=}/devlog-mcp.jar" ;;
@@ -436,6 +448,10 @@ done
 """,
                 "python3": """
 test "$PWD" != "$SOURCE_DIR" && test "$1" = -I || exit 1
+if [[ "$2" == "$RELEASE_TOOLING/ghcr.py" || "$2" == "$RELEASE_TOOLING/check_content.py" ]]; then
+    exec "$REAL_PYTHON" "$@"
+fi
+test "$2" = -m && test "$3" = zipfile
 printf 'BOOT-INF/classes/\\n'
 """,
             }
@@ -449,6 +465,7 @@ printf 'BOOT-INF/classes/\\n'
                 capture_output=True, check=False,
                 env={
                     **os.environ, **ENV, "PATH": f"{root}:{os.environ['PATH']}", "SOURCE_DIR": str(source),
+                    "RELEASE_TOOLING": str(script.parent), "REAL_PYTHON": sys.executable,
                 },
             )
             self.assertEqual(result.returncode, 0, result.stderr.decode())

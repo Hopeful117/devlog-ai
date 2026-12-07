@@ -7,9 +7,30 @@ tooling=$(realpath "$(dirname "$0")")
 mkdir -p "$output"
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$SOURCE_SHA"
 
+work=$(mktemp -d)
+for context in java ai-engine frontend; do
+    mkdir "$work/$context"
+done
+# Export only committed Dockerfile inputs. No .git data, checkout credentials,
+# untracked overrides or workspace files enter any BuildKit context.
+git -C "$source_dir" archive "$SOURCE_SHA" -- \
+    pom.xml backend/Dockerfile backend/.mvn backend/mvnw backend/pom.xml backend/src \
+    devlog-contracts/pom.xml devlog-contracts/src mcp-server/pom.xml mcp-server/src \
+    | tar -xf - -C "$work/java"
+git -C "$source_dir" archive "$SOURCE_SHA" -- \
+    ai-engine/Dockerfile ai-engine/.dockerignore ai-engine/pyproject.toml ai-engine/uv.lock \
+    ai-engine/README.md ai-engine/app ai-engine/scripts/runtime_smoke.py \
+    | tar -xf - -C "$work/ai-engine" --strip-components=1
+git -C "$source_dir" archive "$SOURCE_SHA" -- \
+    frontend/Dockerfile frontend/.dockerignore frontend/package.json frontend/package-lock.json \
+    frontend/angular.json frontend/tsconfig.json frontend/tsconfig.app.json frontend/tsconfig.spec.json \
+    frontend/public frontend/src frontend/nginx.conf \
+    | tar -xf - -C "$work/frontend" --strip-components=1
+python3 -I "$tooling/check_content.py" "$work"
+
 build_image() {
-    local component=$1 dockerfile=$2 context=$3
-    local package="ghcr.io/${GITHUB_REPOSITORY,,}-$component"
+    local component=$1 dockerfile=$2 context=$3 package
+    package=$(python3 -I "$tooling/ghcr.py" image-name "$component")
     docker buildx build \
         --platform linux/amd64 --provenance=false \
         --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
@@ -18,7 +39,7 @@ build_image() {
         --tag "$package:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
         --metadata-file "$output/$component.build.json" \
         --output "type=oci,dest=$output/$component.tar" \
-        --file "$source_dir/$dockerfile" "$source_dir/$context"
+        --file "$work/$context/$dockerfile" "$work/$context"
     jq -er '."containerimage.digest" | select(test("^sha256:[0-9a-f]{64}$"))' \
         "$output/$component.build.json" > "$output/$component.digest"
     # Log only resolved Docker material identities when furnished by BuildKit.
@@ -29,11 +50,11 @@ build_image() {
 
 docker buildx version
 docker buildx build --platform linux/amd64 --provenance=false \
-    --output "type=local,dest=$output" --file "$tooling/mcp.Dockerfile" "$source_dir"
+    --output "type=local,dest=$output" --file "$tooling/mcp.Dockerfile" "$work/java"
 python3 -I -m zipfile -l "$output/devlog-mcp.jar" > "$output/mcp-jar-entries.txt"
 grep -q '^BOOT-INF/classes/' "$output/mcp-jar-entries.txt"
 (cd "$output" && sha256sum devlog-mcp.jar > devlog-mcp.jar.sha256)
 
-build_image core backend/Dockerfile .
-build_image ai-engine ai-engine/Dockerfile ai-engine
-build_image frontend frontend/Dockerfile frontend
+build_image core backend/Dockerfile java
+build_image ai-engine Dockerfile ai-engine
+build_image frontend Dockerfile frontend

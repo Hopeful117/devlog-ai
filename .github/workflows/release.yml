@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Unused SemVer prerelease tag (for example v0.4.0-rc.1)"
+        description: "Unused SemVer prerelease tag (for example v0.4.0-rc.2)"
         required: true
         type: string
       source_sha:
@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       confirm_public_release_assets:
-        description: "For a public repository, explicitly approve public GitHub Release assets"
+        description: "Explicitly approve public OCI staging and public GitHub Release assets"
         default: false
         type: boolean
 
@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      packages: read
     outputs:
       sha: ${{ steps.authorize.outputs.sha }}
       visibility: ${{ steps.authorize.outputs.visibility }}
@@ -60,18 +61,16 @@ jobs:
             exit 1
           fi
           visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
-          case "$visibility" in
-            public)
-              if [[ "$CONFIRM_PUBLIC_ASSETS" != true ]]; then
-                echo "Public repository: explicitly approve public Release assets before dispatch."
-                exit 1
-              fi
-              ;;
-            private|internal) ;;
-            *) echo "Cannot confirm repository visibility."; exit 1 ;;
-          esac
+          if [[ "$visibility" != public || "$CONFIRM_PUBLIC_ASSETS" != true ]]; then
+            echo "Public repository and explicit approval of public OCI staging and Release assets are required."
+            exit 1
+          fi
           echo "Repository visibility: $visibility"
           printf 'sha=%s\nvisibility=%s\n' "$SOURCE_SHA" "$visibility" >> "$GITHUB_OUTPUT"
+      - name: Confirm the approved public GHCR destinations before building
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/ghcr.py check
 
   quality:
     name: Shared quality checks for exact source
@@ -107,7 +106,7 @@ jobs:
           compgen -G 'mcp-server/target/surefire-reports/TEST-*.xml' >/dev/null
 
   build:
-    name: Build and stage the four artifacts privately
+    name: Build, screen and stage the four artifacts
     needs: [preflight, quality, mcp-quality]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
@@ -116,7 +115,7 @@ jobs:
       contents: write
       packages: write
     outputs:
-      draft_id: ${{ steps.prepare.outputs.draft_id }}
+      draft_id: ${{ steps.stage.outputs.draft_id }}
       inventory: ${{ steps.stage.outputs.inventory }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -138,28 +137,16 @@ jobs:
           skopeo --version
       - name: Build executable MCP JAR and OCI archives in BuildKit sandboxes
         run: bash tooling/tools/release/build.sh source built
-      - name: Validate complete inventory before any write
-        run: |
-          set -euo pipefail
-          python3 tooling/tools/release/release.py inventory built
-          (cd built && sha256sum --strict --check devlog-mcp.jar.sha256)
-      - name: Reserve version and stage JAR in the restricted draft
-        id: prepare
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY_VISIBILITY: ${{ needs.preflight.outputs.visibility }}
-        run: bash tooling/tools/release/github-release.sh prepare built >> "$GITHUB_OUTPUT"
-      - name: Stage images without rebuilding or changing digests
+      - name: Screen the exact bytes before reserving or staging any artifact
         id: stage
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          bash tooling/tools/release/registry.sh built
-          printf 'inventory=%s\n' "$(jq -c . built/inventory.json)" >> "$GITHUB_OUTPUT"
+          REPOSITORY_VISIBILITY: ${{ needs.preflight.outputs.visibility }}
+          CONFIRM_PUBLIC_ASSETS: ${{ inputs.confirm_public_release_assets }}
+        run: bash tooling/tools/release/stage.sh built >> "$GITHUB_OUTPUT"
 
   attest:
-    name: Attest the privately staged artifact identities
+    name: Attest the staged artifact identities
     needs: build
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
@@ -190,14 +177,13 @@ jobs:
           show-summary: false
 
   publish:
-    name: Verify private remote artifacts and finalize prerelease
+    name: Verify remote artifacts and finalize the public prerelease
     needs: [preflight, build, attest]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
       contents: write
-      packages: read
       attestations: write
       id-token: write
     steps:
@@ -213,16 +199,13 @@ jobs:
         run: |
           set -euo pipefail
           gh --version
-          for component in core ai-engine frontend; do
-            package="${GITHUB_REPOSITORY#*/}-$component"
-            visibility=$(gh api "users/${GITHUB_REPOSITORY%/*}/packages/container/${package,,}" --jq .visibility)
-            [[ "$visibility" == private ]] || { echo "GHCR visibility is not private: $package"; exit 1; }
-          done
           bash tools/release/github-release.sh fetch staged "$DRAFT_ID"
           printf '%s\n' "$INVENTORY" > staged/inventory.json
           python3 tools/release/release.py attestation-inputs staged
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$DOCKER_CONFIG/config.json"
+          unset REGISTRY_AUTH_FILE
           python3 tools/release/release.py verify-staged staged
           unset GH_TOKEN
           python3 tools/release/smoke.py staged
@@ -243,3 +226,7 @@ jobs:
           set -euo pipefail
           python3 tools/release/release.py verify-manifest staged
           bash tools/release/github-release.sh publish staged "$DRAFT_ID"
+      - name: Verify the published tag and anonymous Release downloads
+        env:
+          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+        run: bash tools/release/github-release.sh verify-public staged "$DRAFT_ID"
