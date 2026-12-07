@@ -60,7 +60,15 @@ jobs:
           marker='Public GHCR package setup marker. Synthetic administrative provisioning only; not a DevLog AI artifact.'
 
           check_absent() {
-            python3 - "$1" <<'PY'
+            if [[ "$#" -ne 2 ]]; then
+              printf 'check_absent expects exactly a package name and setup tag (received %s arguments).\n' "$#" >&2
+              return 2
+            fi
+            if [[ "$2" != "$tag" ]]; then
+              printf 'check_absent received an unexpected setup tag.\n' >&2
+              return 2
+            fi
+            python3 - "$1" "$2" <<'PY'
           import os
           import json
           import re
@@ -68,6 +76,11 @@ jobs:
           import urllib.error
           import urllib.request
 
+          if len(sys.argv) != 3:
+              raise SystemExit(
+                  f"check_absent expects exactly 2 arguments (package name and setup tag); "
+                  f"received {len(sys.argv) - 1}."
+              )
           name = sys.argv[1]
           tag = sys.argv[2]
           if name not in {
@@ -78,6 +91,14 @@ jobs:
               raise SystemExit("Unapproved GHCR package name.")
           if not re.fullmatch(r"setup-[1-9][0-9]*-1", tag):
               raise SystemExit("Invalid synthetic setup tag.")
+          expected_tag = (
+              f"setup-{os.environ.get('GITHUB_RUN_ID', '')}-"
+              f"{os.environ.get('GITHUB_RUN_ATTEMPT', '')}"
+          )
+          if tag != expected_tag:
+              raise SystemExit(
+                  f"Unexpected synthetic setup tag; expected {expected_tag!r}."
+              )
 
           def get_response(path):
               request = urllib.request.Request(
