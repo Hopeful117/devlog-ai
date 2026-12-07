@@ -106,7 +106,7 @@ jobs:
           compgen -G 'mcp-server/target/surefire-reports/TEST-*.xml' >/dev/null
 
   build:
-    name: Build, screen and stage the four artifacts
+    name: Build, screen and stage the five attested subjects
     needs: [preflight, quality, mcp-quality]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest

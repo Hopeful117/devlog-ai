@@ -17,7 +17,7 @@ import release
 import smoke
 
 
-VERSION = "v0.4.0-rc.2"
+VERSION = "v0.4.0-test.29"
 SOURCE = "1" * 40
 ENV = {
     "GITHUB_REPOSITORY": ghcr.REPOSITORY, "RELEASE_VERSION": VERSION, "SOURCE_SHA": SOURCE,
@@ -26,6 +26,8 @@ ENV = {
 }
 TOOLS = Path(__file__).resolve().parent
 SYNTHETIC_TOKEN = b"ghp_" + b"A" * 36
+BUNDLE = release.bundle_asset(VERSION)
+INFRASTRUCTURE = release.read_json(TOOLS.parent / "standalone" / "infrastructure.json")
 
 
 def version(*tags):
@@ -84,7 +86,38 @@ def tar_member(archive, name, data):
     archive.addfile(info, io.BytesIO(data))
 
 
+def standalone_bundle(directory):
+    resources = {
+        name: f"synthetic resource: {name}\n".encode()
+        for name in sorted(check_content.INSTALL_BUNDLE_FILES)
+    }
+    inventory = json.dumps({
+        "schemaVersion": 1,
+        "files": [
+            {"path": name, "sha256": hashlib.sha256(data).hexdigest()}
+            for name, data in resources.items()
+        ],
+    }).encode()
+    bundle = directory / BUNDLE
+    with tarfile.open(bundle, "w:gz") as archive:
+        for name, data in resources.items():
+            tar_member(archive, name, data)
+        tar_member(archive, "bundle-inventory.json", inventory)
+    release.write_json(directory / "bundle.json", {
+        "bundle": {
+            "asset": BUNDLE,
+            "sha256": release.file_sha256(bundle),
+            "sourceSha": SOURCE,
+            "platform": release.PLATFORM,
+            "compatibilityScope": release.INSTALL_COMPATIBILITY,
+            "inventorySha256": hashlib.sha256(inventory).hexdigest(),
+        },
+        "infrastructure": INFRASTRUCTURE,
+    })
+
+
 def candidate(directory, *, layer_secret=False, mcp_secret=False, invalid_layer=False):
+    standalone_bundle(directory)
     jar = directory / release.JAR
     nested = io.BytesIO()
     with zipfile.ZipFile(nested, "w") as archive:
@@ -240,21 +273,34 @@ class RemoteValidationTest(unittest.TestCase):
                   "frontend": "fixture/frontend@sha256:" + "c" * 64}
         with patch.object(smoke, "docker", side_effect=release.ReleaseError("Pull failed.")) as docker:
             with self.assertRaisesRegex(release.ReleaseError, "Pull failed"):
-                smoke.runtime(images, Path("fixture.jar"))
+                smoke.runtime(images, INFRASTRUCTURE, Path("fixture.jar"))
             docker.assert_called_once()
             self.assertEqual(docker.call_args.args[0][:3], ["pull", "--platform", "linux/amd64"])
-        with patch.object(smoke, "docker", return_value="linux/amd64 fixture") as docker, patch.object(
+        def healthy_dependencies(arguments, *, stage, env=None):
+            if arguments[:2] == ["image", "inspect"]:
+                return "linux/amd64 fixture"
+            if arguments[0] == "run":
+                self.assertEqual(arguments[-2:], [INFRASTRUCTURE["images"]["keycloak"]["image"], "--version"])
+                return "Keycloak 26.0.8"
+            if "psql" in arguments:
+                return "PostgreSQL 17.12\n0.8.7"
+            return ""
+
+        with patch.object(smoke, "docker", side_effect=healthy_dependencies) as docker, patch.object(
             smoke, "expect_http", side_effect=release.ReleaseError("Health failed."),
         ):
             with self.assertRaisesRegex(release.ReleaseError, "Health failed"):
-                smoke.runtime(images, Path("fixture.jar"))
+                smoke.runtime(images, INFRASTRUCTURE, Path("fixture.jar"))
             self.assertEqual(docker.call_args.args[0][-4:], ["down", "--volumes", "--timeout", "5"])
 
     def test_public_readback_requires_exact_tag_and_all_downloaded_bytes(self):
-        for case in ("match", "wrong-tag", "wrong-bytes", "missing-download", "extra-pending-asset"):
+        for case in (
+            "match", "wrong-tag", "wrong-bytes", "missing-download", "extra-pending-asset",
+            "missing-bundle", "wrong-bundle-bytes", "bundle-download-failed",
+        ):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
-                for name in (release.JAR, release.CHECKSUM, release.MANIFEST):
+                for name in (release.JAR, release.CHECKSUM, release.MANIFEST, BUNDLE):
                     (root / name).write_bytes(name.encode())
                 curl = root / "curl"
                 curl.write_text("""#!/usr/bin/env python3
@@ -265,9 +311,11 @@ assert not any(argument.startswith(("Authorization:", "--user")) for argument in
 url = sys.argv[-1]
 case = os.environ["PUBLIC_FIXTURE"]
 version = os.environ["RELEASE_VERSION"]
-assets = ("devlog-mcp.jar", "devlog-mcp.jar.sha256", "release-manifest.json")
+bundle = f"devlog-install-{version}-linux-amd64.tar.gz"
+assets = ("devlog-mcp.jar", "devlog-mcp.jar.sha256", "release-manifest.json", bundle)
 if "/releases/tags/" in url:
-    listing = [{"name": name, "state": "uploaded"} for name in assets]
+    listing = [{"name": name, "state": "uploaded"} for name in assets
+               if case != "missing-bundle" or name != bundle]
     if case == "extra-pending-asset":
         listing.append({"name": "unknown", "state": "starter"})
     print(json.dumps({"id": 42, "tag_name": version, "draft": False, "prerelease": True,
@@ -282,6 +330,10 @@ else:
         if case == "missing-download":
             sys.exit(22)
         asset = "different-bytes"
+    if asset == bundle and case in ("wrong-bundle-bytes", "bundle-download-failed"):
+        if case == "bundle-download-failed":
+            sys.exit(22)
+        asset = "different-bundle-bytes"
     sys.stdout.write(asset)
 """)
                 curl.chmod(0o755)

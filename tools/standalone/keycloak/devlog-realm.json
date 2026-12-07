@@ -1,0 +1,38 @@
+{
+  "realm": "devlog",
+  "enabled": true,
+  "registrationAllowed": false,
+  "clients": [
+    {
+      "clientId": "devlog-core",
+      "name": "DevLog Core",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "implicitFlowEnabled": false,
+      "standardFlowEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "devlog-core-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "devlog-core",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ],
+      "redirectUris": ["http://devlog.localhost:18083/*"],
+      "webOrigins": ["http://devlog.localhost:18083"]
+    }
+  ],
+  "roles": {
+    "realm": [
+      {"name": "PROJECT_READER"},
+      {"name": "PROJECT_OWNER"}
+    ]
+  }
+}

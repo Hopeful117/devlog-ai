@@ -1,0 +1,8 @@
+# Copy to the user-selected installation directory only after release verification.
+# Compose substitutes the local listener ports and application digest references.
+INSTALL_ROOT=
+FRONTEND_PORT=18083
+KEYCLOAK_PORT=18084
+KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog
+KEYCLOAK_ISSUER_ORIGIN=http://devlog.localhost:18084
+AI_ENGINE_PUBLIC_BASE_URL=http://127.0.0.1:18081

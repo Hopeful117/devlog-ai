@@ -21,6 +21,20 @@ JAR = "devlog-mcp.jar"
 CHECKSUM = JAR + ".sha256"
 MANIFEST = "release-manifest.json"
 PLATFORM = "linux/amd64"
+MANIFEST_V1 = 1
+MANIFEST_V2 = 2
+INSTALL_COMPATIBILITY = "fresh-install-linux-amd64-v1"
+BUNDLE_SUFFIX = "-linux-amd64.tar.gz"
+INFRASTRUCTURE_IMAGES = {
+    "postgres": {
+        "repository": "pgvector/pgvector:pg17",
+        "version": re.compile(r"PostgreSQL 17\.[0-9]+; pgvector 0\.[0-9]+\.[0-9]+"),
+    },
+    "keycloak": {
+        "repository": "quay.io/keycloak/keycloak:26.0",
+        "version": re.compile(r"Keycloak 26\.0\.[0-9]+"),
+    },
+}
 CONFIGURATION = (
     "docs/stories/0291-configuration-surface-reduction-validation/standard-installation-contract.md"
 )
@@ -67,7 +81,7 @@ def authorize_source(directory, source_sha, workflow_sha):
         cwd=directory,
         stage="Source SHA is absent from fetched origin/main.",
     )
-    for path in (CONFIGURATION, MIGRATIONS):
+    for path in (CONFIGURATION, MIGRATIONS, "tools/standalone/infrastructure.json"):
         run(["git", "cat-file", "-e", f"{source_sha}:{path}"], cwd=directory,
             stage="Source revision lacks a required configuration or migration reference.")
 
@@ -124,6 +138,100 @@ def create_inventory(directory, identity):
     return inventory
 
 
+def bundle_asset(release_version):
+    return f"devlog-install-{release_version}{BUNDLE_SUFFIX}"
+
+
+def validate_infrastructure(infrastructure):
+    require(
+        type(infrastructure) is dict and infrastructure.keys() == {"platform", "images"}
+        and infrastructure["platform"] == PLATFORM,
+        "Invalid standalone infrastructure contract.",
+    )
+    images = infrastructure["images"]
+    require(
+        type(images) is dict and images.keys() == set(INFRASTRUCTURE_IMAGES),
+        "Both pinned infrastructure images are required.",
+    )
+    for component, policy in INFRASTRUCTURE_IMAGES.items():
+        image = images[component]
+        require(
+            type(image) is dict
+            and image.keys() == {"image", "indexDigest", "version", "platform"}
+            and image["platform"] == PLATFORM,
+            f"Invalid {component} image identity.",
+        )
+        require(
+            isinstance(image["image"], str)
+            and re.fullmatch(rf"{re.escape(policy['repository'])}@sha256:{SHAPE}", image["image"]),
+            f"Invalid immutable image reference for {component}.",
+        )
+        require(
+            isinstance(image["indexDigest"], str)
+            and re.fullmatch(rf"sha256:{SHAPE}", image["indexDigest"]),
+            f"Invalid image-index digest for {component}.",
+        )
+        require(
+            isinstance(image["version"], str) and policy["version"].fullmatch(image["version"]),
+            f"Invalid tested upstream version for {component}.",
+        )
+
+
+def validate_bundle_identity(bundle, identity, infrastructure):
+    require(
+        type(bundle) is dict and bundle.keys() == {
+            "asset", "sha256", "sourceSha", "platform", "compatibilityScope", "inventorySha256",
+        },
+        "Invalid standalone bundle identity.",
+    )
+    require(bundle["asset"] == bundle_asset(identity["releaseVersion"]),
+            "Standalone bundle asset name does not match the release.")
+    require(bundle["sourceSha"] == identity["source"]["sha"],
+            "Standalone bundle source revision differs from the application artifacts.")
+    require(bundle["platform"] == PLATFORM, "Unsupported standalone bundle platform.")
+    require(bundle["compatibilityScope"] == INSTALL_COMPATIBILITY,
+            "Unsupported standalone compatibility scope.")
+    require(isinstance(bundle["sha256"], str) and re.fullmatch(SHAPE, bundle["sha256"]),
+            "Invalid standalone bundle checksum.")
+    require(isinstance(bundle["inventorySha256"], str) and re.fullmatch(SHAPE, bundle["inventorySha256"]),
+            "Invalid standalone inventory checksum.")
+    validate_infrastructure(infrastructure)
+
+
+def create_v2_inventory(directory, identity):
+    inventory = create_inventory(directory, identity)
+    metadata = read_json(directory / "bundle.json")
+    require(
+        type(metadata) is dict and metadata.keys() == {"bundle", "infrastructure"},
+        "Invalid standalone build metadata.",
+    )
+    validate_bundle_identity(metadata["bundle"], identity, metadata["infrastructure"])
+    bundle_path = directory / metadata["bundle"]["asset"]
+    require(bundle_path.is_file(), "Standalone bundle asset is missing.")
+    require(file_sha256(bundle_path) == metadata["bundle"]["sha256"],
+            "Standalone bundle digest does not match build metadata.")
+    return {
+        **inventory,
+        "standalone": metadata["bundle"],
+        "infrastructure": metadata["infrastructure"],
+    }
+
+
+def validate_v2_inventory(inventory, identity):
+    require(
+        type(inventory) is dict
+        and inventory.keys() == {"images", "mcp", "standalone", "infrastructure"},
+        "Invalid v2 artifact inventory.",
+    )
+    validate_inventory({"images": inventory["images"], "mcp": inventory["mcp"]}, identity)
+    validate_bundle_identity(inventory["standalone"], identity, inventory["infrastructure"])
+    digests = [reference.partition("@sha256:")[2] for reference in inventory["images"].values()]
+    for image in inventory["infrastructure"]["images"].values():
+        digests.extend((image["image"].partition("@sha256:")[2], image["indexDigest"][7:]))
+    require(len(digests) == len(set(digests)),
+            "Release components unexpectedly share an image or index digest.")
+
+
 def validate_inventory(inventory, identity):
     require(type(inventory) is dict and inventory.keys() == {"images", "mcp"}, "Invalid artifact inventory.")
     images = inventory["images"]
@@ -149,11 +257,16 @@ def subjects(inventory):
         name, digest = reference.split("@sha256:")
         expected[name] = digest
     expected[JAR] = inventory["mcp"]["sha256"]
+    if "standalone" in inventory:
+        expected[inventory["standalone"]["asset"]] = inventory["standalone"]["sha256"]
     return expected
 
 
 def write_attestation_inputs(directory, inventory, identity):
-    validate_inventory(inventory, identity)
+    if "standalone" in inventory:
+        validate_v2_inventory(inventory, identity)
+    else:
+        validate_inventory(inventory, identity)
     write_json(directory / "predicate.json", identity)
     (directory / "subjects.sha256").write_text(
         "".join(f"{digest}  {name}\n" for name, digest in subjects(inventory).items())
@@ -191,11 +304,23 @@ def verify_attestation(identity, name, digest, artifact):
             "Verified attestation does not bind the required subject, source SHA and run.")
 
 
-def verify_artifacts(inventory, directory, identity):
-    validate_inventory(inventory, identity)
-    check_jar(inventory, directory)
+def verify_artifacts(inventory, directory, identity, infrastructure=None):
+    if "standalone" in inventory:
+        if infrastructure is not None:
+            inventory = {**inventory, "infrastructure": infrastructure}
+        validate_v2_inventory(inventory, identity)
+        bundle = inventory["standalone"]
+        require((directory / bundle["asset"]).is_file(), "Standalone bundle artifact is missing.")
+        require(file_sha256(directory / bundle["asset"]) == bundle["sha256"],
+                "Standalone bundle failed SHA-256 verification.")
+    else:
+        validate_inventory(inventory, identity)
+    check_jar({"mcp": inventory["mcp"]}, directory)
     for name, digest in subjects(inventory).items():
-        artifact = directory / JAR if name == JAR else f"oci://{name}@sha256:{digest}"
+        if name == JAR or (inventory.get("standalone") and name == inventory["standalone"]["asset"]):
+            artifact = directory / name
+        else:
+            artifact = f"oci://{name}@sha256:{digest}"
         verify_attestation(identity, name, digest, artifact)
 
 
@@ -204,7 +329,7 @@ def manifest_for(identity, inventory):
     revision = identity["source"]
     root = f"https://github.com/{revision['repository']}"
     return {
-        "manifestSchemaVersion": 1,
+        "manifestSchemaVersion": MANIFEST_V1,
         **identity,
         "artifacts": inventory,
         "validatedPlatforms": [PLATFORM],
@@ -229,8 +354,42 @@ def manifest_for(identity, inventory):
     }
 
 
+def manifest_v2_for(identity, inventory):
+    validate_v2_inventory(inventory, identity)
+    manifest = manifest_for(identity, {"images": inventory["images"], "mcp": inventory["mcp"]})
+    manifest["manifestSchemaVersion"] = MANIFEST_V2
+    manifest["artifacts"]["standalone"] = inventory["standalone"]
+    manifest["infrastructure"] = inventory["infrastructure"]
+    asset = inventory["standalone"]["asset"]
+    digest = inventory["standalone"]["sha256"]
+    manifest["provenance"]["attestations"][asset] = (
+        f"https://api.github.com/repos/{identity['source']['repository']}/attestations/sha256:{digest}"
+    )
+    return manifest
+
+
 def validate_manifest(manifest, identity):
-    expected = manifest_for(identity, manifest["artifacts"])
+    require(type(manifest) is dict and type(manifest.get("manifestSchemaVersion")) is int,
+            "Unsupported release manifest schema.")
+    if manifest["manifestSchemaVersion"] == MANIFEST_V1:
+        expected = manifest_for(identity, manifest["artifacts"])
+    elif manifest["manifestSchemaVersion"] == MANIFEST_V2:
+        require(
+            type(manifest.get("artifacts")) is dict
+            and manifest["artifacts"].keys() == {"images", "mcp", "standalone"}
+            and "infrastructure" in manifest,
+            "Incomplete v2 standalone manifest.",
+        )
+        inventory = {
+            "images": manifest["artifacts"]["images"],
+            "mcp": manifest["artifacts"]["mcp"],
+            "standalone": manifest["artifacts"]["standalone"],
+            "infrastructure": manifest["infrastructure"],
+        }
+        validate_v2_inventory(inventory, identity)
+        expected = manifest_v2_for(identity, inventory)
+    else:
+        raise ReleaseError("Unsupported release manifest schema.")
     # Canonical serialization also distinguishes booleans from integers.
     require(json.dumps(manifest, sort_keys=True) == json.dumps(expected, sort_keys=True),
             "Manifest does not match the exact release identity, schema, contracts and validation scope.")
@@ -261,23 +420,30 @@ def main():
         require(identity["releaseVersion"] != "v0.4.0-rc.1", "This historical release version is retired.")
         authorize_source(directory, identity["source"]["sha"], identity["workflow"]["sha"])
     elif args.operation == "check-built":
-        inventory = create_inventory(directory, identity)
+        inventory = create_v2_inventory(directory, identity)
         check_jar(inventory, directory)
         scan_candidate(directory, inventory, identity)
+        from check_content import scan_install_bundle
+        scan_install_bundle(directory / inventory["standalone"]["asset"], inventory["standalone"])
         write_json(directory / "inventory.json", inventory)
-        print("Exact four-artifact inventory and candidate content checks passed.")
+        print("Exact application and standalone artifact inventory and content checks passed.")
     elif args.operation == "attestation-inputs":
         write_attestation_inputs(directory, read_json(directory / "inventory.json"), identity)
     elif args.operation == "verify-artifacts":
         manifest = read_verified_manifest(directory, identity)
-        verify_artifacts(manifest["artifacts"], directory, identity)
+        verify_artifacts(manifest["artifacts"], directory, identity, manifest.get("infrastructure"))
     elif args.operation == "verify-staged":
         verify_artifacts(read_json(directory / "inventory.json"), directory, identity)
     elif args.operation == "manifest":
-        write_json(directory / MANIFEST, manifest_for(identity, read_json(directory / "inventory.json")))
+        write_json(directory / MANIFEST, manifest_v2_for(identity, read_json(directory / "inventory.json")))
     else:
         manifest = read_verified_manifest(directory, identity)
-        check_jar(manifest["artifacts"], directory)
+        check_jar({"mcp": manifest["artifacts"]["mcp"]}, directory)
+        if manifest["manifestSchemaVersion"] == MANIFEST_V2:
+            bundle = manifest["artifacts"]["standalone"]
+            require((directory / bundle["asset"]).is_file()
+                    and file_sha256(directory / bundle["asset"]) == bundle["sha256"],
+                    "Standalone bundle failed SHA-256 verification.")
 
 
 if __name__ == "__main__":
