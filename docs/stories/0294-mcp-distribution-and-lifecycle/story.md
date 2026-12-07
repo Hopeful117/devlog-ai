@@ -105,9 +105,13 @@ without changing the installed artifact.
 
 Define one authoritative installation-owned artifact location and deterministic
 resolution rules for the deployment target, supervisor watch path, and client
-configuration. Preserve a documented explicit override only when its
-compatibility and integrity can be validated. Detect path divergence before
-claiming a deployment or reload succeeded.
+configuration for the existing OpenCode local STDIO runtime. Preserve any
+explicit client override as user-owned configuration; do not rewrite it or
+redirect an unrelated client. An override is in the supported path only when
+its selected artifact identity and compatibility can be verified; otherwise
+report it as unsupported or unknown. Detect path divergence before claiming a
+deployment or reload succeeded. No support claim is made for other clients
+without separate evidence.
 
 ### WP3 — Compatibility-safe lifecycle
 
@@ -117,11 +121,14 @@ instances; partial failures; timeouts; and active sessions. An operation must
 not report global success if any intended instance remains unknown, mismatched,
 or failed. Do not interrupt an active session absent an authorized procedure.
 Verify that each intended client uses the selected artifact and that the
-supervisor observes that same artifact. Preserve explicit compatible client
-overrides, and document any unsupported override as unknown or unsupported
-rather than silently changing it. Verify safe reconnection of the intended
-client after an authorized lifecycle transition; do not force reconnect active
-sessions or claim recovery from installation/reload evidence alone.
+supervisor observes that same artifact. Activation is an explicit operator
+action through the existing deployment path, never an automatic consequence of
+release publication or artifact availability. Preserve explicit compatible
+client overrides, and document any unsupported override as unknown or
+unsupported rather than silently changing it. Safe reconnection is limited to
+an operator-initiated reconnect after the client is already stopped or
+disconnected; never terminate or force-reconnect an active client session, and
+never claim client recovery from installation/reload evidence alone.
 
 ### WP4 — Diagnostics and verification
 
@@ -140,10 +147,12 @@ failure paths as well as successful isolated resolution/reload.
   artifact identities are separately represented. A missing or unequal
   identity is reported as mismatch/unknown, never inferred to be success from
   a successful download, probe, or atomic copy alone.
-- **AC03 — Single effective path:** The deployment target, supervisor watch
-  target, and intended client's effective JAR path are resolved and checked
-  before activation. Divergent paths fail closed or produce an explicit
-  non-success diagnostic without modifying unrelated paths.
+- **AC03 — Single effective path:** For the existing OpenCode local STDIO
+  runtime, the deployment target, supervisor watch target, and intended
+  client's effective JAR path are resolved and checked before activation.
+  Divergent paths fail closed or produce an explicit non-success diagnostic
+  without modifying unrelated paths. No other client is claimed supported by
+  this Story without separate evidence.
 - **AC04 — Compatibility evidence:** The artifact is checked against the
   supported MCP STDIO protocol/runtime contract and the declared client scope.
   Unsupported and untested combinations remain explicitly unsupported or
@@ -169,12 +178,14 @@ failure paths as well as successful isolated resolution/reload.
   ownership, compatibility limits, per-instance status interpretation,
   recovery from failed/partial reload, and the boundary between release
   publication and explicit installation activation.
-- **AC11 — Client adoption and safe reconnection:** For each declared supported
-  client configuration, evidence shows that the intended client resolves and
+- **AC11 — Client adoption and safe reconnection:** For the existing OpenCode
+  local STDIO runtime, evidence shows that the intended client resolves and
   starts the selected artifact, the supervisor observes that same artifact for
-  the intended instance, and a safe reconnect after an authorized transition
-  uses that artifact. Existing explicit compatible overrides are preserved and
-  individually identified. Client adoption, supervisor observation, and
+  the intended instance, and a safe operator-initiated reconnect after the
+  client is stopped or disconnected uses that artifact. Existing explicit
+  client overrides are preserved and individually identified; compatible
+  overrides are validated, while unsupported or unobservable overrides remain
+  `UNKNOWN` or unsupported. Client adoption, supervisor observation, and
   reconnection are separate outcomes; missing evidence is `UNKNOWN`, not
   success. No active or unrelated client is terminated, rewritten, or forced to
   reconnect.
@@ -187,8 +198,7 @@ failure paths as well as successful isolated resolution/reload.
 - Existing supervisor/runtime behavior in Story 0172 and authentication/
   reconnection safeguards in Story 0174.
 - Story 0288's configuration ownership and artifact-path divergence findings.
-- Human review of this proposal and explicit implementation authorization before
-  production code, client cutover, or installation activation.
+- Human review of this proposal and explicit implementation authorization.
 
 ## Required validation
 
@@ -206,15 +216,13 @@ failure paths as well as successful isolated resolution/reload.
   installation, client configuration, official release, or unrelated workflow
   was modified.
 
-## Human decisions required before implementation
+## Fixed implementation constraints
 
-- Which client/runtime configurations are in the initial supported compatibility
-  scope.
-- Whether installation activation is a manual operator action or may be
-  initiated by the existing deploy command, and what explicit authorization is
-  required. Any activation path must prove client adoption and supervisor
-  observation without disrupting an active session.
-- Whether any path override is supported and, if so, its validation and
-  precedence rules.
-- Which client/runtime evidence is sufficient to verify safe reconnection
-  without forcing an active session to restart.
+None beyond human review and explicit implementation authorization. The
+implementation contract is fixed: the initial claimed client scope is the
+existing OpenCode local STDIO runtime; other clients remain unsupported or
+unknown absent separate evidence; activation remains explicit and operator
+initiated; existing overrides are preserved and never silently rewritten; and
+reconnection may be tested only after the intended client is already stopped
+or disconnected. No implementation may interrupt an active or unrelated
+session.
