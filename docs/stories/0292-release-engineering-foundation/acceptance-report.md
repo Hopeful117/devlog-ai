@@ -319,3 +319,197 @@ This dependency remediation does not complete Story 0292 or authorize a
 release dispatch, publication, deployment, merge, or human acceptance. Story
 0292 remains `IN_PROGRESS`; the remediation PR and its CI checks remain subject
 to review, and all release-production gates remain separate.
+
+## GHCR confidentiality incident and publication boundary correction
+
+The human accepted SEC-01–SEC-10 for the scoped Piscina remediation and the
+qualifications of the residual findings. PR #302 was merged at
+`0f3f6f0a582563afd8030525f3ab4147fdb7ecbf`, with the initial release pipeline
+and reservation fix already in its history. That integration SHA was both
+the workflow and source revision of the second explicit dispatch,
+[run `47746390745`, attempt 1](https://github.com/Hopeful117/devlog-ai/actions/runs/47746390745/attempts/1).
+The input version was `v0.4.0-rc.1` with public Release assets explicitly
+confirmed. Quality, the four builds, and staged artifact attestation issuance
+succeeded. Reservation was functional on this execution: the corrected
+step reserved draft [471802230](https://github.com/Hopeful117/devlog-ai/releases/tag/untagged-f384e947c812874a8f33)
+and staged `devlog-mcp.jar` (SHA-256
+`90eb16b1f580c54b37d17a0c792f671543a95286de7f326d594d912b30a01714`)
+and `devlog-mcp.jar.sha256`. The log does not show whether reconciliation
+was needed. The cause of the first reservation failure remains unknown.
+
+The [staging log](https://github.com/Hopeful117/devlog-ai/actions/runs/47746390745/job/146391398539)
+records the three writes on 2026-12-07 UTC. The
+[verification job](https://github.com/Hopeful117/devlog-ai/actions/runs/47746390745/job/146393611091)
+stopped at 04:14:28 UTC on `GHCR visibility is not private: devlog-ai-core`.
+No Git tag, published Release, manifest, attestation verification, or remote
+smoke resulted. The draft's numeric ID and two assets are retained. The
+attestation bundles for the three exact OCI digests and JAR digest are
+available by digest in the repository attestation API; they contain the
+attempt-1 subjects and predicate. Reading a bundle is not verifying it.
+
+The GitHub pages displayed `Public` and anonymous GHCR requests returned
+`200` with the exact manifest digests on 2026-12-07 UTC (read-only
+reconfirmation and layer examination around 04:29 UTC).
+
+| Package owner: `Hopeful117`; tag: `run-47746390745-1` | Version ID | SHA-256 manifest digest | Staging log (UTC) |
+|---|---:|---|---|
+| `devlog-ai-core` | 1712464902 | `7046a225d0c305eaa8a146fc28cfd4861bcc61f9d7a3bc69c500be3326a68fbe` | 04:13:05 |
+| `devlog-ai-ai-engine` | 1712466669 | `658bd70ad52e09183593b19df04ef8c2afe4d153f80b7b517f3c655553499464` | 04:13:38 |
+| `devlog-ai-frontend` | 1712467738 | `5b1da8e75ce7105048fa70b698340e92ea48dddf6ffe79bc9ed4f20de413660e` | 04:13:57 |
+
+These are staging timestamps, not the start of public exposure or package
+creation timestamps. Each package page showed its link to `Hopeful117/devlog-ai`,
+one tagged version, and a total download count of one at inspection.
+That counter does not establish download timing or identity. The available
+local API credentials lack `read:packages`; numeric package IDs, exact
+creation dates, visibility history, untagged inventory and current Actions
+ACLs were not independently readable. The staging guard at the old SHA
+allowed a package metadata `404`. The log does not prove which branch of that
+guard was taken or why the packages were public.
+
+Read-only inspection verified the three manifests, three configs and 33
+compressed layers by SHA-256. It examined OCI history and metadata and
+scanned 24,059 regular files across all layers, including layers with
+whiteouts. Core's runtime properties, AI Engine's copied source/configuration,
+and the final Nginx configuration matched the public source revision. The
+images also expose compiled Core and browser assets, system/runtime
+dependencies and an AI Engine package cache containing upstream packages.
+Core's nested dependency JARs were checked for common key/token formats.
+Complete PEM blocks flagged in the two GnuTLS libraries matched public
+upstream self-test fixtures. This static sample detected no live DevLog
+secret, installation data or other confidential data; it does not rule out
+unrecognized encodings, credentials or data. No image was executed, no value
+from a credential match was printed, and no rotation was authorized.
+
+**Containment pending human authorization:** preserve the signed subjects,
+draft, run and redacted evidence. The owner should reconcile each exact
+version ID/digest against the private administrative inventory, confirm
+untagged versions and any consumers, then remove only the three named
+versions if approved. Recheck anonymous retrieval by digest and tag after
+removal; denial then cannot revoke copies already obtained. Do not remove
+entire packages or unrelated versions as part of this proposal. No deletion
+has taken place.
+
+**Publication correction:** `v0.4.0-rc.1` is abandoned unpublished. The
+approved strategy is fresh production of `v0.4.0-rc.2` after a separate
+authorization. The common metadata check now gates preflight, OCI staging
+and remote validation/finalization; uncertainty never authorizes a push.
+The next candidate uses the new stable image names in the
+[release contract](release-contract.md), with fresh provenance for those
+exact names and digests. Native Actions access to private metadata and the
+required private destinations are not yet demonstrated. No bootstrap push,
+rerun, release dispatch, additional publication or deployment has occurred
+in this correction. AC05, AC06, AC08, AC09 and AC10 still require real release
+evidence; Story 0292 remains `IN_PROGRESS`.
+
+### Containment recheck and synthetic bootstrap review gate
+
+On 2026-12-07 at 04:38 UTC, the exact version pages and staging tag were
+reconciled with the digest table above. Anonymous GHCR manifest requests by
+digest and by `run-47746390745-1` all returned HTTP 200 with the expected
+digest. A restricted local archive outside the temporary workspace retains
+the unchanged original evidence, signed bundle lookups, redacted excerpts,
+the new observation and SHA-256 checksums. The manifest, config and every OCI
+layer digest were independently checked against the archive. No raw image
+bytes or credential values were added to Git.
+
+The running local installation's three component images were identified
+through read-only Docker metadata. They used local `main-…` image tags with
+no GHCR repository digests; no dependency on the exposed versions was found
+in the active components or tracked build/run configuration. Other consumers
+and untagged or alternative references remain unverified. The local GitHub
+credential receives HTTP 403 with `read:packages` required for every version
+lookup and for package inventory. No deletion request was sent. The owner
+must use each exact version's **Delete version** action under GitHub Packages,
+after matching the approved ID/digest/tag and checking consumers; never use
+**Delete package**. Check administrative inventory and both anonymous
+references afterward. The original observation of public access stands until
+independently disproved after removal. Preserve the draft and attestations.
+
+The public pages for all three approved replacement names returned 404.
+Neither absence nor private visibility is proven. GitHub reports a protected
+`main`, a public repository with zero forks observed, and a read-only default
+job token; the checked-in PR workflow requests only `contents: read`.
+GitHub documents that granular package access granted to a public repository
+can also permit fork access. Repository defaults and the diagnostic's owner
+trigger limit the reviewed workflow, but do not prove that other workflows
+or untrusted refs cannot request package read access. No fork was created,
+no package ACL was changed, and no synthetic push or native read proof has
+occurred. Review `.github/workflows/ghcr-bootstrap.yml` and the package ACL
+preconditions in the release contract before integrating or executing it.
+Do not dispatch `DevLog Release Candidate` to qualify bootstrap.
+
+## Containment closure and prospective public distribution
+
+The owner reported removing the three old packages. The independent recheck
+on 2026-12-07 at 04:54 UTC found 404 on the old package and exact-version
+pages, no matching references in the redirected public versions listings,
+and anonymous denial for all three digests and `run-47746390745-1` tags.
+A known public GHCR control remained reachable. All three exact-version REST
+reads returned 404; the administrative list returned 403, so full purge was
+not verified. Reconciling these facts with the owner action establishes
+confinement of the known public references, not deletion of copies obtained
+earlier. The three OCI configs, 33 layers, redacted investigation evidence
+and rechecks remain in the restricted durable local archive with checksums.
+Static screening did not detect active DevLog secrets or installation data;
+the known GnuTLS keys were public test vectors. This does not rule out
+unrecognized secret formats. No rotation was requested.
+
+The human accepted `GHCR_EXPOSED_VERSIONS_CONTAINED` within that scope.
+`rc.1` remains permanently abandoned and unpublished. Its historical runs,
+draft `471802230` with both assets, attestations and accepted dependency
+qualification are preserved. **AC10 failed on `rc.1` under the then-current
+private distribution contract.** The above incident and private-bootstrap
+investigation sections are retained as historical evidence.
+
+The owner subsequently approved public distribution, including OCI staging
+before GitHub Release finalization after content checks. This policy applies
+prospectively. `Hopeful117/devlog-ai` remains the source, Release and native
+attestation repository. The retired private-bootstrap proposal is not part
+of the workflow; its diff is retained separately in the restricted evidence
+archive. BOOT-01–BOOT-08 are not applicable, not passed. The previous CONF
+criteria are requalified as follows:
+
+| Historical criteria | Prospective disposition |
+|---|---|
+| CONF-01, CONF-09 | Retained: exact names, consistent inventory and subjects. |
+| CONF-02, CONF-05–07 | Replaced: positive identity/public metadata before build; content and conflict gates before staging; credential-free OCI retrieval, verified manifest and public Release readback. No private visibility gate. |
+| CONF-03, CONF-04 | Retained as fail-closed destination checks: 404 or failed/invalid responses never authorize a push. Private-specific classifications are retired. |
+| CONF-08 | Retained: minimum job permissions and protected write path. Anonymous readers need no registry grant. |
+| CONF-10 | Retained with new negative paths: unsafe content, mismatched digest, uncertain destination and missing authorization block staging. |
+
+| Criterion | Local or simulated evidence / real evidence still required |
+|---|---|
+| PUB-01 | Three exact public OCI names in the shared identity function and inventory verifier; requires real destination metadata and owner verification before dispatch. |
+| PUB-02 | Owner decision recorded; the workflow requires a public repository and explicit authorization input. Real authorization is required for each dispatch. |
+| PUB-03 | Local workflow ordering and synthetic screening of OCI blobs/layers, build metadata and nested JAR content before any artifact write. The real candidate must pass the same gate. |
+| PUB-04 | Negative simulations block before reservation/upload/staging and redact matched values. |
+| PUB-05 | The intended OCI retrieval path has no GHCR login or package grant. Real credential-free retrieval of all three `rc.2` digests is pending. |
+| PUB-06 | The post-publication step uses unauthenticated downloads and byte comparison. Real public Release and tag verification are pending. |
+| PUB-07 | Existing native signer, predicate and exact subject verification preserved; absent/failed proofs block in simulations. Real issuance and verification of all four subjects and the separate manifest are pending. |
+| PUB-08 | Staging tags are not official release identifiers; draft readback, create-only tag and verified manifest remain necessary. Partial runs must be reported as such. |
+| PUB-09 | Job declarations and dispatch checks reviewed locally; native staging rights remain to be established on the approved packages. |
+| PUB-10 | Production remains separate from installation/activation; no active installation operation is included or performed. |
+
+AC01–AC04, AC07 and AC11 retain their exact-version/source, artifact identity,
+partial-publication and compatibility requirements. AC05 and AC06 still
+require the real manifest and cryptographic provenance. AC08 now requires
+anonymous OCI retrieval and a published public download check, while allowing
+the job token to read the restricted draft. AC09 retains the remote,
+provider-free smoke. AC10 applies the new authorization, content security,
+write protection and redaction policy; AC12 still separates release
+availability from installation and activation. No operational criterion is
+promoted by the local simulations. No package provisioning, Git integration,
+dispatch or production was performed for this revision.
+
+Local validation passed all 32 release-tooling tests, shell syntax checks
+and `git diff --check`. `actionlint` was unavailable; local YAML
+parsing, inline shell syntax and structural workflow assertions do not
+replace GitHub Actions validation. The three actual tracked build contexts
+were exported and checked with Docker stubbed out. The content screening was
+also replayed read-only against the three preserved `rc.1` OCI configurations
+and all 33 layers; this is regression evidence, not candidate verification.
+The three approved GHCR public pages returned 404 during preparation; this
+is not proof of absence.
+Owner inventory and separately authorized public provisioning remain
+preconditions for `rc.2`.

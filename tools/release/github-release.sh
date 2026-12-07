@@ -115,6 +115,11 @@ asset_snapshot() {
     jq -c '[.assets[] | {name, id, digest, size, state}] | sort_by(.name)' <<< "$1"
 }
 
+public_get() {
+    curl --disable --fail --silent --show-error --location \
+        --proto '=https' --proto-redir '=https' --max-time 120 "$1"
+}
+
 case "$operation" in
     check)
         check_available
@@ -175,6 +180,23 @@ case "$operation" in
         jq -er --arg version "$RELEASE_VERSION" \
             'select(.draft == false and .prerelease == true and .tag_name == $version) | .html_url' <<< "$published"
         [[ "$(gh api "$api/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" == "$SOURCE_SHA" ]]
+        ;;
+    verify-public)
+        directory=$2
+        draft_id=$3
+        [[ "$GITHUB_REPOSITORY" == Hopeful117/devlog-ai && "$draft_id" =~ ^[0-9]+$ ]]
+        published=$(public_get "https://api.github.com/$api/releases/tags/$RELEASE_VERSION")
+        jq -e --argjson id "$draft_id" --arg version "$RELEASE_VERSION" \
+            '.id == $id and .draft == false and .prerelease == true and .tag_name == $version and
+             all(.assets[]; .state == "uploaded") and ([.assets[].name] | sort) ==
+             ["devlog-mcp.jar","devlog-mcp.jar.sha256","release-manifest.json"]' <<< "$published" >/dev/null
+        ref=$(public_get "https://api.github.com/$api/git/ref/tags/$RELEASE_VERSION")
+        jq -e --arg sha "$SOURCE_SHA" '.object.type == "commit" and .object.sha == $sha' <<< "$ref" >/dev/null
+        for asset in devlog-mcp.jar devlog-mcp.jar.sha256 release-manifest.json; do
+            public_get "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_VERSION/$asset" \
+                | cmp -s "$directory/$asset" - || { echo "Public Release asset readback failed: $asset"; exit 1; }
+        done
+        echo "Public Release assets and tag match the verified candidate."
         ;;
     *) exit 2 ;;
 esac
