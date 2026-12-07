@@ -1,0 +1,172 @@
+name: DevLog GHCR Public Package Setup
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_package_creation:
+        description: "Confirm the owner's current inventory shows all three approved GHCR destinations absent"
+        required: true
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: devlog-ghcr-public-package-setup
+  cancel-in-progress: false
+
+jobs:
+  provision:
+    name: Create the three synthetic GHCR packages
+    if: >-
+      github.repository == 'Hopeful117/devlog-ai' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == 'Hopeful117' &&
+      github.actor_id == '135059935' &&
+      github.triggering_actor == 'Hopeful117' &&
+      github.run_attempt == '1' &&
+      inputs.confirm_package_creation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      packages: write
+    steps:
+      - name: Confirm owner, main ref, and explicit operation approval
+        env:
+          CONFIRM_PACKAGE_CREATION: ${{ inputs.confirm_package_creation }}
+          INITIAL_ACTOR: ${{ github.actor }}
+          INITIAL_ACTOR_ID: ${{ github.actor_id }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == "Hopeful117/devlog-ai" ]]
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          [[ "$INITIAL_ACTOR" == "Hopeful117" ]]
+          [[ "$INITIAL_ACTOR_ID" == "135059935" ]]
+          [[ "$TRIGGERING_ACTOR" == "Hopeful117" ]]
+          [[ "$RUN_ATTEMPT" == "1" ]]
+          [[ "$CONFIRM_PACKAGE_CREATION" == "true" ]]
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Create only the fixed synthetic marker images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="setup-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          marker='Public GHCR package setup marker. Synthetic administrative provisioning only; not a DevLog AI artifact.'
+
+          check_absent() {
+            python3 - "$1" <<'PY'
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          name = sys.argv[1]
+          if name not in {
+              "devlog-ai-release-core",
+              "devlog-ai-release-ai-engine",
+              "devlog-ai-release-frontend",
+          }:
+              raise SystemExit("Unapproved GHCR package name.")
+
+          def get_status(path):
+              request = urllib.request.Request(
+                  f"https://api.github.com{path}",
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                      "X-GitHub-Api-Version": "2022-11-28",
+                      "User-Agent": "devlog-ghcr-package-setup",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      return response.status
+              except urllib.error.HTTPError as error:
+                  return error.code
+              except (OSError, TimeoutError):
+                  raise SystemExit(
+                      f"Package API unavailable; refusing to write: {name}"
+                  ) from None
+
+          package_path = f"/users/Hopeful117/packages/container/{name}"
+          package_status = get_status(package_path)
+          if package_status == 200:
+              raise SystemExit(
+                  f"Destination exists, contradicting the owner's inventory; refusing to write: {name}"
+              )
+          if package_status != 404:
+              raise SystemExit(
+                  f"Package API could not establish a compatible state for {name} (HTTP {package_status})."
+              )
+
+          versions_status = get_status(f"{package_path}/versions?per_page=100")
+          if versions_status == 200:
+              raise SystemExit(
+                  f"Package versions are visible, contradicting the owner's inventory; refusing to write: {name}"
+              )
+          if versions_status != 404:
+              raise SystemExit(
+                  f"Package version API could not establish a compatible state for {name} "
+                  f"(HTTP {versions_status})."
+              )
+
+          print(
+              f"Package and version APIs returned 404 for {name}; this is not proof of absence. "
+              "Creation relies on the owner's confirmed inventory; the exact setup-tag conflict "
+              "cannot be independently established through these API responses."
+          )
+          PY
+          }
+
+          for name in \
+            devlog-ai-release-core \
+            devlog-ai-release-ai-engine \
+            devlog-ai-release-frontend; do
+            check_absent "$name"
+          done
+
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
+          context=""
+          cleanup() {
+            docker logout ghcr.io >/dev/null 2>&1 || true
+            if [[ -n "$context" && -d "$context" ]]; then
+              rm -rf -- "$context"
+            fi
+          }
+          trap cleanup EXIT
+
+          for component in core ai-engine frontend; do
+            name="devlog-ai-release-${component}"
+            destination="ghcr.io/hopeful117/${name}"
+            check_absent "$name"
+            context=$(mktemp -d)
+            printf '%s\n' 'FROM scratch' > "$context/Dockerfile"
+            printf '%s' "$marker" > "$context/PROVISIONING-MARKER.txt"
+            printf '%s\n' \
+              'COPY PROVISIONING-MARKER.txt /PROVISIONING-MARKER.txt' \
+              'LABEL org.opencontainers.image.source="https://github.com/Hopeful117/devlog-ai"' \
+              >> "$context/Dockerfile"
+            docker buildx build \
+              --platform linux/amd64 \
+              --provenance=false \
+              --sbom=false \
+              --label org.opencontainers.image.source=https://github.com/Hopeful117/devlog-ai \
+              --tag "${destination}:${tag}" \
+              --load \
+              "$context"
+
+            check_absent "$name"
+            push_log="$RUNNER_TEMP/${component}-push.log"
+            docker push "${destination}:${tag}" 2>&1 | tee "$push_log"
+            digest=$(sed -nE "s/^${tag}: digest: (sha256:[0-9a-f]{64}).*/\\1/p" "$push_log" | tail -n 1)
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "Created synthetic setup image ${destination}@${digest} (tag ${tag}); not a release artifact."
+            rm -rf -- "$context"
+            context=""
+          done
