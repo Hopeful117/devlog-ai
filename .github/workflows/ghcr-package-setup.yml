@@ -62,19 +62,24 @@ jobs:
           check_absent() {
             python3 - "$1" <<'PY'
           import os
+          import json
+          import re
           import sys
           import urllib.error
           import urllib.request
 
           name = sys.argv[1]
+          tag = sys.argv[2]
           if name not in {
               "devlog-ai-release-core",
               "devlog-ai-release-ai-engine",
               "devlog-ai-release-frontend",
           }:
               raise SystemExit("Unapproved GHCR package name.")
+          if not re.fullmatch(r"setup-[1-9][0-9]*-1", tag):
+              raise SystemExit("Invalid synthetic setup tag.")
 
-          def get_status(path):
+          def get_response(path):
               request = urllib.request.Request(
                   f"https://api.github.com{path}",
                   headers={
@@ -86,16 +91,19 @@ jobs:
               )
               try:
                   with urllib.request.urlopen(request, timeout=15) as response:
-                      return response.status
+                      body = response.read(2 * 1024 * 1024 + 1)
+                      if len(body) > 2 * 1024 * 1024:
+                          raise SystemExit("Package API response exceeded the inspection limit.")
+                      return response.status, body
               except urllib.error.HTTPError as error:
-                  return error.code
+                  return error.code, b""
               except (OSError, TimeoutError):
                   raise SystemExit(
                       f"Package API unavailable; refusing to write: {name}"
                   ) from None
 
           package_path = f"/users/Hopeful117/packages/container/{name}"
-          package_status = get_status(package_path)
+          package_status, _ = get_response(package_path)
           if package_status == 200:
               raise SystemExit(
                   f"Destination exists, contradicting the owner's inventory; refusing to write: {name}"
@@ -105,10 +113,31 @@ jobs:
                   f"Package API could not establish a compatible state for {name} (HTTP {package_status})."
               )
 
-          versions_status = get_status(f"{package_path}/versions?per_page=100")
+          versions_status, versions_body = get_response(
+              f"{package_path}/versions?per_page=100"
+          )
           if versions_status == 200:
+              try:
+                  versions = json.loads(versions_body)
+                  if not isinstance(versions, list):
+                      raise ValueError
+                  for version in versions:
+                      tags = version["metadata"]["container"]["tags"]
+                      if not isinstance(tags, list) or not all(
+                          isinstance(value, str) for value in tags
+                      ):
+                          raise ValueError
+                      if tag in tags:
+                          raise SystemExit(
+                              f"Synthetic setup tag already exists; refusing to write: {name}:{tag}"
+                          )
+              except (ValueError, KeyError, TypeError):
+                  raise SystemExit(
+                      f"Package version API response is invalid; refusing to write: {name}"
+                  ) from None
               raise SystemExit(
-                  f"Package versions are visible, contradicting the owner's inventory; refusing to write: {name}"
+                  f"Package versions are visible, contradicting the owner's inventory; "
+                  f"refusing to write: {name}"
               )
           if versions_status != 404:
               raise SystemExit(
@@ -119,7 +148,7 @@ jobs:
           print(
               f"Package and version APIs returned 404 for {name}; this is not proof of absence. "
               "Creation relies on the owner's confirmed inventory; the exact setup-tag conflict "
-              "cannot be independently established through these API responses."
+              f"cannot be independently established through these API responses for tag {tag}."
           )
           PY
           }
@@ -128,7 +157,7 @@ jobs:
             devlog-ai-release-core \
             devlog-ai-release-ai-engine \
             devlog-ai-release-frontend; do
-            check_absent "$name"
+            check_absent "$name" "$tag"
           done
 
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin >/dev/null
@@ -144,7 +173,7 @@ jobs:
           for component in core ai-engine frontend; do
             name="devlog-ai-release-${component}"
             destination="ghcr.io/hopeful117/${name}"
-            check_absent "$name"
+            check_absent "$name" "$tag"
             context=$(mktemp -d)
             printf '%s\n' 'FROM scratch' > "$context/Dockerfile"
             printf '%s' "$marker" > "$context/PROVISIONING-MARKER.txt"
@@ -161,7 +190,7 @@ jobs:
               --load \
               "$context"
 
-            check_absent "$name"
+            check_absent "$name" "$tag"
             push_log="$RUNNER_TEMP/${component}-push.log"
             docker push "${destination}:${tag}" 2>&1 | tee "$push_log"
             digest=$(sed -nE "s/^${tag}: digest: (sha256:[0-9a-f]{64}).*/\\1/p" "$push_log" | tail -n 1)
