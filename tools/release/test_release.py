@@ -300,6 +300,130 @@ class ReleaseContractTest(unittest.TestCase):
             with self.assertRaises(check_content.ContentError):
                 check_content.scan_install_bundle(tampered, tampered_identity)
 
+    def test_real_install_bundle_builder_emits_canonical_inventory_and_passes_screening(self):
+        tooling = Path(__file__).parent
+        resources = Path(__file__).parents[1] / "standalone"
+        validator = Path(__file__).parents[1] / "standalone" / "verify_manifest.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "built"
+            subprocess.run(
+                [
+                    sys.executable, "-I", str(tooling / "build_install_bundle.py"),
+                    str(resources), str(output), VERSION, SOURCE, "1700000000",
+                ],
+                check=True, capture_output=True,
+            )
+            metadata = release.read_json(output / "bundle.json")
+            bundle_identity = metadata["bundle"]
+            bundle = output / bundle_identity["asset"]
+            bundle_digest_before_validation = release.file_sha256(bundle)
+            with __import__("tarfile").open(bundle, "r:gz") as archive:
+                members = {member.name: member for member in archive.getmembers()}
+                inventory_raw = archive.extractfile("bundle-inventory.json").read()
+            self.assertEqual(
+                set(members),
+                set(check_content.INSTALL_BUNDLE_FILES) | {"bundle-inventory.json"},
+            )
+            executable = {"bootstrap.sh", "compose.sh", "diagnose.sh", "postgres-init.sh"}
+            current_umask = os.umask(0)
+            os.umask(current_umask)
+            for name, member in members.items():
+                self.assertTrue(member.isfile(), name)
+                expected_mode = (
+                    0o755 if name in executable else
+                    0o666 & ~current_umask if name == "bundle-inventory.json" else
+                    0o644
+                )
+                self.assertEqual(member.mode & 0o777, expected_mode, name)
+                self.assertEqual((member.uid, member.gid, member.uname, member.gname), (0, 0, "", ""))
+                self.assertEqual(member.mtime, 1700000000)
+            with bundle.open("rb") as stream:
+                gzip_header = stream.read(10)
+            self.assertEqual(gzip_header[4:8], b"\0\0\0\0")
+            generated_inventory = json.loads(inventory_raw)
+            expected_paths = [
+                "README.md", "bootstrap.sh", "compose.sh", "compose.yaml",
+                "config.example", "diagnose.sh", "infrastructure.json",
+                "keycloak-secrets.sh", "keycloak/devlog-realm.json",
+                "postgres-init.sh", "verify_manifest.py",
+            ]
+            self.assertEqual(
+                [entry["path"] for entry in generated_inventory["files"]],
+                expected_paths,
+            )
+            self.assertLess(
+                expected_paths.index("keycloak-secrets.sh"),
+                expected_paths.index("keycloak/devlog-realm.json"),
+            )
+            self.assertEqual(bundle_identity["sourceSha"], SOURCE)
+            self.assertEqual(bundle_identity["platform"], "linux/amd64")
+            self.assertEqual(
+                bundle_identity["compatibilityScope"],
+                release.INSTALL_COMPATIBILITY,
+            )
+            self.assertEqual(
+                metadata["infrastructure"],
+                json.loads((resources / "infrastructure.json").read_text()),
+            )
+
+            check_content.scan_install_bundle(bundle, {
+                "sha256": bundle_identity["sha256"],
+                "inventorySha256": bundle_identity["inventorySha256"],
+            })
+            inventory = {
+                **self.inventory,
+                "standalone": bundle_identity,
+                "infrastructure": metadata["infrastructure"],
+            }
+            manifest = release.manifest_v2_for(self.identity, inventory)
+            release.validate_manifest(manifest, self.identity)
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest))
+            result = subprocess.run(
+                [sys.executable, "-I", str(validator), str(manifest_path),
+                 "--bundle", str(bundle)],
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            self.assertEqual(release.file_sha256(bundle), bundle_digest_before_validation)
+            self.assertEqual(
+                __import__("hashlib").sha256(inventory_raw).hexdigest(),
+                bundle_identity["inventorySha256"],
+            )
+
+            # The exact-byte screen remains fail-closed for incomplete and
+            # non-canonical inventories, even when their enclosing digest is
+            # updated to match the modified tarball.
+            for case in ("incomplete", "unordered"):
+                with self.subTest(case=case):
+                    modified = copy.deepcopy(generated_inventory)
+                    if case == "incomplete":
+                        modified["files"].pop()
+                    else:
+                        modified["files"][7], modified["files"][8] = (
+                            modified["files"][8], modified["files"][7],
+                        )
+                    bad_raw = (json.dumps(modified, indent=2, sort_keys=True) + "\n").encode()
+                    tampered = root / f"{case}.tar.gz"
+                    with __import__("tarfile").open(bundle, "r:gz") as source_archive:
+                        members = {
+                            member.name: source_archive.extractfile(member).read()
+                            for member in source_archive.getmembers()
+                            if member.isfile()
+                        }
+                    members["bundle-inventory.json"] = bad_raw
+                    with __import__("tarfile").open(tampered, "w:gz") as target_archive:
+                        for name, data in members.items():
+                            info = __import__("tarfile").TarInfo(name)
+                            info.size = len(data)
+                            target_archive.addfile(info, __import__("io").BytesIO(data))
+                    with self.assertRaises(check_content.ContentError):
+                        check_content.scan_install_bundle(tampered, {
+                            "sha256": release.file_sha256(tampered),
+                            "inventorySha256": __import__("hashlib").sha256(bad_raw).hexdigest(),
+                        })
+
     def test_postgres_bootstrap_preinstalls_vector_without_escalating_core_role(self):
         init = Path(__file__).parents[1] / "standalone" / "postgres-init.sh"
         script = init.read_text()

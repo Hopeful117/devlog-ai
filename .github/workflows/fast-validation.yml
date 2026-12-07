@@ -1,0 +1,27 @@
+name: Fast Validation Gate
+
+on:
+  workflow_call:
+    inputs:
+      source_sha:
+        description: Exact source revision to validate
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fast-validation:
+    name: Fast Validation Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact source revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+
+      - name: Run deterministic release validation
+        run: bash tools/release/fast-validation.sh
