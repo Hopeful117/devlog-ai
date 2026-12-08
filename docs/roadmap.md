@@ -134,9 +134,9 @@ scope.
 ### Phase 08 — Deployment Management
 
 [Story 0296 — Standalone Deployment Management](stories/0296-standalone-deployment-management/story.md)
-has human-accepted representative functional evidence and a bounded exception
-for protected integration and canonical closure, pending those workflow gates.
-Its [acceptance report](stories/0296-standalone-deployment-management/acceptance-report.md)
+is **COMPLETED** at integrated revision
+`f8b3c3b6d29c567c02d5df19042bbd0bc9bd91cc` (PR #316). Its
+[acceptance report](stories/0296-standalone-deployment-management/acceptance-report.md)
 preserves the original AC01–AC16 definitions, evidence
 levels, partial criteria, and deferred official provenance. It defines a bounded
 operator-invoked update workflow only for installations created through the

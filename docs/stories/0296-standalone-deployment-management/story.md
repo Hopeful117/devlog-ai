@@ -2,7 +2,13 @@
 
 ## Status and authority
 
-**IN_PROGRESS — approved for implementation by the human owner on 2026-12-08.**
+**COMPLETED — human accepted with the bounded official-v3-provenance exception
+recorded in the acceptance report.** Canonical DevLog lifecycle transitioned to
+`COMPLETED` at integrated revision
+`f8b3c3b6d29c567c02d5df19042bbd0bc9bd91cc` after protected PR #316 integration.
+All AC01–AC16 evidence levels and partial criteria remain as reported; this
+closure does not claim genuine official v3 provenance, schema-changing upgrade
+compatibility, or shared Docker daemon restart validation.
 
 This is the proposed Phase 08 increment in the ADR-089 Installation & Lifecycle
 progression. It covers operator-invoked updates of supported standalone
@@ -20,14 +26,18 @@ IMPLEMENTATION_PLAN: APPROVED_BY_HUMAN
 DEVLOG_CONTEXT: RETRIEVED — stale/partially fresh, truncated; ADR-089 and Phase 09 context not established
 DEVLOG_STORY_UUID: 6655553c-0bb6-4edb-afd0-50187e621829
 DEVLOG_BASE_COMMIT: 83aeddcbf20d2f1f9b8e1c5a27abe0bc685bf0d8
-DEVLOG_STATUS: IN_PROGRESS
+DEVLOG_STATUS: COMPLETED
 DEVLOG_CONTEXT_TASK: 1e49c611-f10c-421f-8dbc-ce7f856cd0ae
 IMPLEMENTATION_AUTHORIZATION: GRANTED_BY_HUMAN
+INTEGRATED_REVISION: f8b3c3b6d29c567c02d5df19042bbd0bc9bd91cc
+INTEGRATION_PR: 316
 ```
 
 The accepted evidence levels and bounded acceptance exception are recorded in
-the [acceptance report](acceptance-report.md); Story closure remains pending
-protected integration and canonical DevLog completion.
+the [acceptance report](acceptance-report.md). The exception permits integration
+and closure only; it does not bypass production trust verification. Phase 09
+effective-path, MCP adoption, supervisor-observation, safe reconnection, and
+historical installation migration remain deferred, separately authorized work.
 
 ## Objective and repository evidence
 
