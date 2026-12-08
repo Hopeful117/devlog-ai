@@ -118,6 +118,17 @@ remains explicit and fail-closed. Its OpenCode effective-path, compatibility,
 adoption, supervisor-observation, and reconnection evidence is **deferred, not
 passed**, to:
 
+### Phase 07 — Data Protection & Recovery
+
+Proposed next increment: [Story 0295 — Data Protection & Recovery](stories/0295-data-protection-and-recovery/story.md).
+The proposal covers a consistent, integrity-verifiable, confidential backup set
+and non-destructive isolated restoration for standalone PostgreSQL, AI Engine
+stores and their keys, Keycloak identity data, workspaces, and required
+installation configuration. It is **PROPOSED** only; human review must resolve
+the backup-encryption and recovery-key custody design item before
+implementation authorization. No scheduled/cloud backup service or new
+orchestration platform is proposed.
+
 ### Phase 09 — Existing Installation Migration
 
 Before any existing-installation activation or replacement, use an isolated
