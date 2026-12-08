@@ -2,10 +2,16 @@
 
 ## Status and authority
 
-**IN_PROGRESS** — canonical Story UUID
-`2bb30134-fccf-4c0d-abe4-c71d30874ad3`. Implementation is authorized by the
-human mandate dated 2026-12-08. Base revision:
-`e9f996c14d7107ffa57f0ecd4b823ba7210905de`.
+**COMPLETED — human accepted the approved scope-reconciled Phase 06
+deliverable.** This does not claim that every criterion in the original scope
+was verified or passed. Canonical Story UUID:
+`2bb30134-fccf-4c0d-abe4-c71d30874ad3`.
+
+Canonical DevLog lifecycle transitioned to `COMPLETED` at integrated revision
+`deecf809271373e973eac9c40e06ae67ff8e15c3`. PR #312 merged reviewed commit
+`b662a0359d875fc988c9c7a636e46f4c67c8a250`; all seven reported protected CI
+checks passed. The complete MCP runtime suite passed 134 tests before
+integration; the reviewed implementation was unchanged afterward.
 
 This Story is the Phase 06 increment in the roadmap recorded by ADR-089. It
 does not accept ADR-089, authorize an installation cutover, or reopen Story
@@ -25,8 +31,11 @@ UNKNOWN, AC04 PARTIAL, and AC11 NOT PROVEN.
 
 The residual risks, mandatory Phase 09 safeguards, and evidence checklist are
 recorded in `operational-runbook.md` and the Installation & Lifecycle roadmap
-entry in `docs/roadmap.md`. Story closure must preserve those limitations and
-must not claim full OpenCode compatibility or adoption.
+entry in `docs/roadmap.md`. Human approval of this scope-reconciled closure does
+not claim full OpenCode compatibility or adoption. The original AC01–AC11
+definitions remain unchanged; their actual evidence disposition is recorded
+below and in the runbook. In particular, AC03 remains incomplete / UNKNOWN,
+AC04 remains PARTIAL, and AC11 remains NOT PROVEN.
 
 ## Objective
 
