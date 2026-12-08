@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -24,6 +25,9 @@ class RepositorySyncJobStateService {
 
     private final RepositorySyncJobRepository jobs;
     private final SourceRepository sources;
+
+    @Value("${devlog.recovery.safe-mode:false}")
+    private boolean recoverySafeMode;
 
     /**
      * Claims a pending job by marking it RUNNING and returning an immutable
@@ -77,6 +81,9 @@ class RepositorySyncJobStateService {
     @EventListener(ApplicationReadyEvent.class)
     @Transactional
     void requeueInterruptedJobs() {
+        if (recoverySafeMode) {
+            return;
+        }
         List<RepositorySyncJob> interrupted =
                 jobs.findByStatus(RepositorySyncJob.SyncStatus.RUNNING);
         for (RepositorySyncJob job : interrupted) {

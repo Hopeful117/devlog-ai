@@ -29,18 +29,33 @@ DEVLOG_CREDENTIAL_ENCRYPTION_KEY=$(read_secret devlog-credential-encryption '^[A
 export DEVLOG_DB_PASSWORD KEYCLOAK_DB_PASSWORD KC_DB_PASSWORD KC_BOOTSTRAP_ADMIN_PASSWORD
 export DEVLOG_SERVICE_AUTH_SECRET DEVLOG_CREDENTIAL_ENCRYPTION_KEY
 
-project="devlog-$(basename "$root" | tr -cd 'a-zA-Z0-9' | cut -c1-30)"
+installation_id="devlog-$(basename "$root" | tr -cd 'a-zA-Z0-9' | cut -c1-30)"
 if [[ -f "$root/.project" ]]; then
-  project=$(<"$root/.project")
+  installation_id=$(<"$root/.project")
 fi
-[[ "$project" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$ ]] || {
+[[ "$installation_id" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$ ]] || {
   printf 'Installation blocked: invalid Compose project identity.\n' >&2
   exit 1
 }
-export DEVLOG_STANDALONE_INSTALLATION_ID="$project"
-compose=(docker compose --env-file .env --project-name "$project" -f compose.yaml)
+compose_project=${DEVLOG_COMPOSE_PROJECT:-$installation_id}
+[[ "$compose_project" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$ ]] || {
+  printf 'Installation blocked: invalid Compose project identity.\n' >&2
+  exit 1
+}
+export DEVLOG_STANDALONE_INSTALLATION_ID="$installation_id"
+compose=(docker compose --env-file .env --project-name "$compose_project" -f compose.yaml)
+if [[ "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" ]]; then
+  [[ -f "$root/recovery.override.yaml" ]] || {
+    printf 'Recovery blocked: isolated Compose override is missing.\n' >&2
+    exit 1
+  }
+  export REPOSITORY_OBSERVATION_ENABLED=false
+  export RETRIEVAL_BACKFILL_ENABLED=false
+  export RETRIEVAL_ADR_INDEXING_ENABLED=false
+  compose+=(-f recovery.override.yaml)
+fi
 if [[ "${1:-}" == provision-first-project ]]; then
-  if [[ $# != 3 || ! "$project" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
+  if [[ $# != 3 || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
     printf 'Usage from a fresh standalone installation: %s provision-first-project CONFIRMED_SUBJECT PROJECT_NAME\n' "$0" >&2
     exit 1
   fi
@@ -51,9 +66,9 @@ if [[ "${1:-}" == provision-first-project ]]; then
     fi
     printf '\n' >&2
     printf '%s\n' "$identity_proof" | "${compose[@]}" exec -T core \
-      java -jar /app/app.jar provision-first-project "$project" "$2" "$3"
+      java -jar /app/app.jar provision-first-project "$installation_id" "$2" "$3"
     exit
   fi
-  exec "${compose[@]}" exec -T core java -jar /app/app.jar provision-first-project "$project" "$2" "$3"
+  exec "${compose[@]}" exec -T core java -jar /app/app.jar provision-first-project "$installation_id" "$2" "$3"
 fi
 exec "${compose[@]}" "$@"

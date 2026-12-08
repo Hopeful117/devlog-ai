@@ -23,6 +23,8 @@ INSTALL_BUNDLE_FILES = {
     "bootstrap.sh",
     "compose.yaml",
     "compose.sh",
+    "backup.sh",
+    "recover.sh",
     "config.example",
     "diagnose.sh",
     "infrastructure.json",
@@ -30,6 +32,7 @@ INSTALL_BUNDLE_FILES = {
     "keycloak/devlog-realm.json",
     "postgres-init.sh",
     "verify_manifest.py",
+    "recovery.py",
 }
 LAYER_FORMATS = {
     "application/vnd.oci.image.layer.v1.tar": "r|",

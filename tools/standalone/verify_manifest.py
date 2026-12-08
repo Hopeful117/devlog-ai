@@ -18,9 +18,10 @@ HEX = r"[0-9a-f]{64}"
 SHA = r"[0-9a-f]{40}"
 COMPONENTS = ("core", "ai-engine", "frontend")
 BUNDLE_FILES = {
-    "README.md", "bootstrap.sh", "compose.yaml", "compose.sh", "config.example",
+    "README.md", "backup.sh", "bootstrap.sh", "compose.yaml", "compose.sh", "config.example",
     "diagnose.sh", "infrastructure.json", "keycloak-secrets.sh",
-    "keycloak/devlog-realm.json", "postgres-init.sh", "verify_manifest.py",
+    "keycloak/devlog-realm.json", "postgres-init.sh", "recover.sh", "recovery.py",
+    "verify_manifest.py",
 }
 MAX_BUNDLE_BYTES = 8 * 1024 * 1024
 MAX_MEMBER_BYTES = 1024 * 1024

@@ -133,6 +133,115 @@ and AI Engine have no host port. Use the printed `devlog.localhost` URL and do
 not substitute an unrelated hostname.
 
 Use `./diagnose.sh` from the installation directory for redacted service
-status. Data volumes are persistent. Backups, restoration, upgrades, rollback,
-secret rotation, custom-domain TLS, and existing-installation migration are
-outside this foundation.
+status. Data volumes are persistent.
+
+## Backup and recovery prerequisites
+
+The operator-invoked backup and recovery workflow is specified by Story 0295.
+`age` is not required to start or operate the ordinary installation. It is
+required for backup creation, full authenticated backup verification, and
+restoration; those commands fail before quiescing or writing if the supported
+CLI is unavailable.
+
+The minimum supported CLI is upstream FiloSottile `age` v1.2.1 on Linux/amd64.
+The operator obtains the matching official release archive and its Sigsum proof
+from the upstream age release endpoint, verifies the proof using the
+upstream-published verification keys and `sigsum-generic-2025-1` policy, then
+extracts and installs the binary using the operator's approved host package or
+administrator-managed tool path. Keep `age` outside the active installation's
+release bundle. DevLog does not install, download, or upgrade it. Backup and
+recovery preflight requires `age --version` to report v1.2.1 or later.
+
+For official release verification details, see
+[age's Sigsum instructions](https://github.com/FiloSottile/age/blob/main/SIGSUM.md).
+
+### Key setup and backup
+
+Generate and retain the recovery identity outside the installation and backup
+destination. Keep an independently protected recovery copy; DevLog does not
+escrow or recover it:
+
+```sh
+umask 077
+age-keygen -o "$HOME/devlog-recovery.agekey"
+chmod 600 "$HOME/devlog-recovery.agekey"
+age-keygen -y "$HOME/devlog-recovery.agekey"
+```
+
+Copy only the printed `age1…` public recipient into
+`BACKUP_AGE_RECIPIENT` in the installation `.env`. Never put the private
+identity in the installation, a backup set, command arguments, or logs. Keep
+the identity file mode 0600 or stricter. Losing every copy permanently loses
+access to the corresponding backups.
+
+Run the operator-invoked operation from a trusted terminal. The destination
+must be a new path outside the installation:
+
+```sh
+./backup.sh /protected-backup-location/devlog-backup-2026-12-08.age \
+  "$HOME/devlog-recovery.agekey"
+```
+
+Preflight checks the exact `age` version, recipient/identity match, locked
+memory-backed key staging, pinned local images, named volumes, output path,
+Docker and tar prerequisites before quiescing. The operation stops application
+writers followed by PostgreSQL, verifies that no running container retains
+access to a source volume, snapshots each Docker volume as a deterministic
+stream, encrypts the archive directly to a private candidate file, fully
+decrypts and verifies it, then restores only the services that were running
+before the maintenance window. It publishes the backup atomically only after
+the original service state is restored successfully. No plaintext archive is
+written to persistent storage or copied in full to scratch. If the operation
+fails, its encrypted candidate is removed and the prior service state is
+restored where possible; inspect `diagnose.sh` if the command reports a service
+restart failure.
+
+The archive's authenticated embedded manifest lists the version, installation
+and pinned release identities, consistency evidence, payload paths, sizes and
+SHA-256 digests. The exact credential-encryption key and all installation
+secrets are inside the encrypted payload and never in the manifest or report.
+`age` authenticates the ciphertext; it does not identify or prove the sender.
+
+### Verification and isolated recovery
+
+Verification consumes the full ciphertext, requires a successful `age` exit,
+checks the embedded manifest and every digest, validates the PostgreSQL data
+volume and other volume archive paths, and refuses a wrong key, truncation,
+corruption, missing payload, or unsupported format:
+
+```sh
+python3 -I ./recovery.py verify \
+  --backup /protected-backup-location/devlog-backup-2026-12-08.age \
+  --identity "$HOME/devlog-recovery.agekey"
+```
+
+Restore only to a new destination outside source checkouts and active
+installation mounts:
+
+```sh
+./recover.sh /protected-backup-location/devlog-backup-2026-12-08.age \
+  "$HOME/devlog-recovery.agekey" /srv/devlog-recovery-2026-12-08
+```
+
+Restore performs complete read-only cryptographic and compatibility preflight
+before creating that destination. It uses a unique Compose project and named
+volumes, removes host-published ports, puts services on an internal network,
+disables Core scheduled processing, and keeps AI provider selection disabled.
+Thus recovered queues remain inert and providers/integrations cannot call
+external services during verification. It starts the matching pinned services
+only in that isolated project, verifies PostgreSQL/Core, Keycloak identity,
+AI Engine credential decryption, workspace presence, and service health, writes
+a redacted report, then stops the isolated services. Scheduled processing,
+startup backfills, and automatic requeueing of persisted repository-sync work
+are disabled. This does not activate or modify the source installation. A failed
+restore leaves a
+`RECOVERY-QUARANTINED` marker; do not start or reuse that destination. A retry
+requires another new path.
+
+Use retention and recovery-key custody policies independent of the installation
+and backup storage. Schedule a maintenance window appropriate to the full
+shutdown, volume scan, encryption, authentication, and service restart. An old
+application image is not a data rollback, and data restoration may discard
+later writes. Existing-installation migration, destructive restore, automatic
+activation, application rollback, secret rotation, and cloud backup remain
+outside this workflow.
