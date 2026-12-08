@@ -109,6 +109,33 @@ Output:
 
 DevLog AI can generate documentation from validated project knowledge.
 
+## Installation & Lifecycle (ADR-089)
+
+The approved installation progression and its ordering are governed by
+[ADR-089](decisions/ADR-089.md). Story 0294 (Phase 06, MCP Distribution &
+Lifecycle) delivers verified non-activating artifact preparation; activation
+remains explicit and fail-closed. Its OpenCode effective-path, compatibility,
+adoption, supervisor-observation, and reconnection evidence is **deferred, not
+passed**, to:
+
+### Phase 09 — Existing Installation Migration
+
+Before any existing-installation activation or replacement, use an isolated
+test client and establish the intended client identity, effective configuration
+and artifact path, release/JAR identity, supervisor instance and terminal
+loaded-artifact observation, and active-session safety. Verify an operator-led
+reconnection only after the intended client is stopped or disconnected. Preserve
+explicit overrides and unrelated clients; do not terminate, rewrite, or force
+reconnect active or unassociated instances. Record evidence separately for
+client adoption, supervisor observation, and reconnection; any unavailable
+identity or observation remains `UNKNOWN`.
+
+The current Story 0294 runbook is the supporting verification record, including
+the tested OpenCode 2.4.2 limitation and the AC03 / AC04 / AC11 evidence
+disposition. Its isolated protocol probe is not proof of client compatibility.
+These obligations remain open until Phase 09 evidence is collected; this
+roadmap entry does not change Story 0294 acceptance-criteria wording or statuses.
+
 ## Future Evolution
 
 Potential future capabilities include:
