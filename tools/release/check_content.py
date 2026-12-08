@@ -33,6 +33,7 @@ INSTALL_BUNDLE_FILES = {
     "postgres-init.sh",
     "verify_manifest.py",
     "recovery.py",
+    "maintenance.py",
 }
 LAYER_FORMATS = {
     "application/vnd.oci.image.layer.v1.tar": "r|",

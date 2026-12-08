@@ -97,12 +97,55 @@ PY
     actual=$(sha256sum "$work/$asset" | cut -d' ' -f1)
     [[ "$actual" == "$expected" ]] || fail "bundle checksum mismatch"
     verify_subject "$work/release-manifest.json" "$asset" "$expected" "$work/$asset"
+    manager=""
+    compatibility=""
+    schema=$(python3 -I - "$work/release-manifest.json" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["manifestSchemaVersion"])
+PY
+)
+    if [[ "$schema" == 3 ]]; then
+      manager=$(python3 -I - "$work/release-manifest.json" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["artifacts"]["deploymentManager"]["asset"])
+PY
+)
+      compatibility=$(python3 -I - "$work/release-manifest.json" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["artifacts"]["compatibilityReport"]["asset"])
+PY
+)
+      for subject in "$manager" "$compatibility"; do
+        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+          "$base/$subject" -o "$work/$subject" || fail "release subject download failed"
+        digest=$(sha256sum "$work/$subject" | cut -d' ' -f1)
+        expected=$(python3 -I - "$work/release-manifest.json" "$subject" <<'PY'
+import json,sys
+m=json.load(open(sys.argv[1],encoding="utf-8"))
+for value in m["artifacts"].values():
+ if isinstance(value,dict) and value.get("asset")==sys.argv[2]:
+  print(value["sha256"]); break
+else: raise SystemExit(1)
+PY
+) || fail "release subject is not declared by the manifest"
+        [[ "$digest" == "$expected" ]] || fail "release subject checksum mismatch"
+        verify_subject "$work/release-manifest.json" "$subject" "$digest" "$work/$subject"
+      done
+    fi
     python3 -I "$SCRIPT_DIR/verify_manifest.py" "$work/release-manifest.json" \
       --bundle "$work/$asset" >/dev/null || fail "bundle inventory or content verification failed"
     [[ ! -e ./release-manifest.json && ! -e "./$asset" ]] \
       || fail "release output already exists in the current directory"
+    if [[ -n "$manager" ]]; then
+      [[ ! -e "./$manager" && ! -e "./$compatibility" ]] \
+        || fail "release output already exists in the current directory"
+    fi
     cp "$work/release-manifest.json" "./release-manifest.json"
     cp "$work/$asset" "./$asset"
+    if [[ -n "$manager" ]]; then
+      cp "$work/$manager" "./$manager"
+      cp "$work/$compatibility" "./$compatibility"
+    fi
     printf 'Verified release inputs fetched: %s\n' "$version"
     ;;
   install)
@@ -144,6 +187,33 @@ PY
 )
     [[ "$bundle_digest" == "$expected_bundle_digest" ]] || fail "bundle checksum mismatch"
     verify_subject "$manifest" "$asset" "$bundle_digest" "$bundle"
+    schema=$(python3 -I - "$manifest" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["manifestSchemaVersion"])
+PY
+)
+    if [[ "$schema" == 3 ]]; then
+      manager_path=""
+      compatibility_path=""
+      for subject in deploymentManager compatibilityReport; do
+        name=$(python3 -I - "$manifest" "$subject" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["artifacts"][sys.argv[2]]["asset"])
+PY
+)
+        path="$(dirname "$manifest")/$name"
+        [[ -f "$path" && -r "$path" ]] || fail "verified v3 release subject is missing: $subject"
+        digest=$(sha256sum "$path" | cut -d' ' -f1)
+        expected=$(python3 -I - "$manifest" "$subject" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["artifacts"][sys.argv[2]]["sha256"])
+PY
+)
+        [[ "$digest" == "$expected" ]] || fail "release subject checksum mismatch: $subject"
+        verify_subject "$manifest" "$name" "$digest" "$path"
+        if [[ "$subject" == deploymentManager ]]; then manager_path=$path; else compatibility_path=$path; fi
+      done
+    fi
     extracted="$work/install-files"
     python3 -I "$SCRIPT_DIR/verify_manifest.py" "$manifest" \
       --bundle "$bundle" --extract "$extracted" >/dev/null \
@@ -206,6 +276,35 @@ for client in r["clients"]:
         client["webOrigins"]=[origin]
 open(p,"w",encoding="utf-8").write(json.dumps(r,indent=2)+"\n")
 PY
+    if [[ "$schema" == 3 ]]; then
+      manifest_digest=$(sha256sum "$manifest" | cut -d' ' -f1)
+      release_dir="$root/releases/$manifest_digest"
+      (umask 077; mkdir -p "$release_dir")
+      cp -- "$manifest" "$release_dir/release-manifest.json"
+      cp -- "$bundle" "$release_dir/$(basename "$bundle")"
+      cp -- "$manager_path" "$release_dir/$(basename "$manager_path")"
+      cp -- "$compatibility_path" "$release_dir/$(basename "$compatibility_path")"
+      python3 -I - "$root/compose.yaml" "$release_dir/compose.yaml" "$manifest" "$root/.active-release" "$manifest_digest" <<'PY'
+import json,sys
+template=open(sys.argv[1],encoding="utf-8").read()
+m=json.load(open(sys.argv[3],encoding="utf-8"))
+images={
+ "CORE_IMAGE":m["artifacts"]["images"]["core"],
+ "AI_ENGINE_IMAGE":m["artifacts"]["images"]["ai-engine"],
+ "FRONTEND_IMAGE":m["artifacts"]["images"]["frontend"],
+ "POSTGRES_IMAGE":m["infrastructure"]["images"]["postgres"]["image"],
+ "KEYCLOAK_IMAGE":m["infrastructure"]["images"]["keycloak"]["image"],
+}
+for key,value in images.items():
+ token="${"+key+":?"+("verified release image required" if key.endswith("_IMAGE") and key in
+  ("CORE_IMAGE","AI_ENGINE_IMAGE","FRONTEND_IMAGE") else "verified infrastructure image required")+"}"
+ if template.count(token) != 1: raise SystemExit(1)
+ template=template.replace(token,value)
+open(sys.argv[2],"x",encoding="utf-8").write(template)
+open(sys.argv[4],"x",encoding="ascii").write(sys.argv[5]+"\n")
+PY
+      chmod 600 "$root/.active-release"
+    fi
     printf 'Prepared installation files in %s\n' "$root"
     printf 'Review local port choices in %s/.env before starting.\n' "$root"
     printf 'Starting pinned services; this may take several minutes.\n'

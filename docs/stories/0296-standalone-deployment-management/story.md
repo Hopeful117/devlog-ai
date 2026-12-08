@@ -2,7 +2,7 @@
 
 ## Status and authority
 
-**PROPOSED — for human review; no implementation authorization.**
+**IN_PROGRESS — approved for implementation by the human owner on 2026-12-08.**
 
 This is the proposed Phase 08 increment in the ADR-089 Installation & Lifecycle
 progression. It covers operator-invoked updates of supported standalone
@@ -14,11 +14,20 @@ Phase 09 migration of the historical DevLog installation.
 STORY_NUMBER: 0296
 PHASE: 08 — Deployment Management
 REFERENCE_REVISION: 3212a073a608eb0c598d441862fee9dab9f00777
+APPROVED_BASELINE: 83aeddcbf20d2f1f9b8e1c5a27abe0bc685bf0d8
 REPOSITORY_ANALYSIS: APPROVED_BY_HUMAN
-DEVLOG_CONTEXT: NOT_RETRIED — previously stale/truncated with provider-incomplete result
-DEVLOG_STORY_UUID: 6655553c-0bb6-4edb-afd0-50187e621829 (REGISTERED; not approval)
-IMPLEMENTATION_AUTHORIZATION: NOT_GRANTED
+IMPLEMENTATION_PLAN: APPROVED_BY_HUMAN
+DEVLOG_CONTEXT: RETRIEVED — stale/partially fresh, truncated; ADR-089 and Phase 09 context not established
+DEVLOG_STORY_UUID: 6655553c-0bb6-4edb-afd0-50187e621829
+DEVLOG_BASE_COMMIT: 83aeddcbf20d2f1f9b8e1c5a27abe0bc685bf0d8
+DEVLOG_STATUS: IN_PROGRESS
+DEVLOG_CONTEXT_TASK: 1e49c611-f10c-421f-8dbc-ce7f856cd0ae
+IMPLEMENTATION_AUTHORIZATION: GRANTED_BY_HUMAN
 ```
+
+The accepted evidence levels and bounded acceptance exception are recorded in
+the [acceptance report](acceptance-report.md); Story closure remains pending
+protected integration and canonical DevLog completion.
 
 ## Objective and repository evidence
 

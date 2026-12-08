@@ -1,7 +1,8 @@
 # DevLog AI standalone installation bundle
 
-This bundle is a Linux/amd64 first-install foundation for the exact release
-named by its release manifest. It is not a general deployment manager.
+This bundle is a Linux/amd64 standalone installation foundation for the exact
+release named by its release manifest. Story 0296 adds an explicitly verified,
+operator-invoked update manager; it is not a general deployment framework.
 
 ## Trust before execution
 
@@ -23,7 +24,7 @@ already installed on the host. For GitHub CLI 2.106.1 or later:
    https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1
    --format json`. Require successful verification and inspect the JSON
    subject, source, workflow and predicate.
-3. Check that the manifest is schema v2, names this exact release and
+ 3. Check that the manifest is schema v2 or v3, names this exact release and
    `linux/amd64`, pins all three application images and both infrastructure
    images by digest, and names the exact bundle filename and SHA-256.
 4. Download the bundle attestation from the same API endpoint using the
@@ -134,6 +135,22 @@ not substitute an unrelated hostname.
 
 Use `./diagnose.sh` from the installation directory for redacted service
 status. Data volumes are persistent.
+
+## Managed updates
+
+The signed deployment manager is a separate release asset. Verify the signed
+manifest, then verify the complete manager package against that manifest's
+declared digest and the same repository/workflow/predicate policy before
+extracting or executing it. Legacy schema-v2 installations must use this
+independently verified manager; do not make their installed verifier accept
+schema v3. The manager offers read-only preflight, one-confirmation update and
+read-only reconciliation. Releases without a tested exact compatibility pair
+are intentionally not upgradeable.
+
+Read [the Story 0296 update runbook](https://github.com/Hopeful117/devlog-ai/blob/main/docs/stories/0296-standalone-deployment-management/operational-runbook.md)
+for trust bootstrap, commands, lock/backup behavior, interruption handling and
+Story 0295 recovery boundaries. Phase 09 MCP activation, adoption, observation
+and reconnection remain deferred.
 
 ## Backup and recovery prerequisites
 

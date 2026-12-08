@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -118,6 +119,11 @@ def standalone_bundle(directory):
 
 def candidate(directory, *, layer_secret=False, mcp_secret=False, invalid_layer=False):
     standalone_bundle(directory)
+    manager = directory / f"devlog-deploy-{VERSION}.tar.gz"
+    manager.write_bytes(b"synthetic manager package")
+    release.write_json(directory / "deployment-manager.json", {
+        "asset": manager.name, "sha256": release.file_sha256(manager),
+    })
     jar = directory / release.JAR
     nested = io.BytesIO()
     with zipfile.ZipFile(nested, "w") as archive:
@@ -257,6 +263,51 @@ http.client.HTTPSConnection = FixtureConnection
         self.assertIn(b"retired", result.stderr)
 
 
+class CandidateStageTest(unittest.TestCase):
+    def test_candidate_validation_precedes_upload_and_failure_cannot_emit_inventory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            shutil.copyfile(TOOLS / "stage.sh", root / "stage.sh")
+            directory = root / "built"
+            directory.mkdir()
+            (directory / "inventory.json").write_text('{"screened":true}')
+            (root / "release.py").write_text('print("screened")')
+            (root / "ghcr.py").write_text('print("checked")')
+            (root / "registry.sh").write_text('printf "registry\\n" >> "$TRACE"\n')
+            (root / "github-release.sh").write_text(
+                'printf "%s\\n" "$1" >> "$TRACE"\n'
+                'if [[ "$1" != upload ]]; then printf "draft_id=42\\n"; fi\n'
+            )
+            (root / "candidate_upgrade.py").write_text(
+                'import os\n'
+                'with open(os.environ["TRACE"], "a") as stream:\n'
+                '    stream.write("validate\\n")\n'
+                'assert "GH_TOKEN" not in os.environ and "GITHUB_TOKEN" not in os.environ\n'
+                'raise SystemExit(int(os.environ["VALIDATION_STATUS"]))\n'
+            )
+            trace = root / "trace"
+            environment = {
+                **os.environ, "TRACE": str(trace), "REPOSITORY_VISIBILITY": "public",
+                "CONFIRM_PUBLIC_ASSETS": "true", "GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "1",
+                "GH_TOKEN": "fixture", "GITHUB_TOKEN": "fixture",
+                "COMPATIBILITY_SOURCE_VERSION": "v0.4.0-rc.3",
+                "COMPATIBILITY_SOURCE_MANIFEST_SHA256": "1" * 64,
+            }
+            for status, steps in (
+                ("0", ["reserve", "registry", "validate", "upload"]),
+                ("1", ["reserve", "registry", "validate"]),
+            ):
+                with self.subTest(status=status):
+                    trace.write_text("")
+                    result = subprocess.run(
+                        ["bash", str(root / "stage.sh"), str(directory)], capture_output=True,
+                        env={**environment, "VALIDATION_STATUS": status},
+                    )
+                    self.assertEqual(result.returncode, int(status), result.stderr)
+                    self.assertEqual(trace.read_text().splitlines(), steps)
+                    self.assertEqual(b"inventory=" in result.stdout, status == "0")
+
+
 class RemoteValidationTest(unittest.TestCase):
     def test_missing_or_unverifiable_attestation_blocks(self):
         with patch.dict(os.environ, ENV):
@@ -300,7 +351,10 @@ class RemoteValidationTest(unittest.TestCase):
         ):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
-                for name in (release.JAR, release.CHECKSUM, release.MANIFEST, BUNDLE):
+                manager = f"devlog-deploy-{VERSION}.tar.gz"
+                compatibility = f"devlog-compatibility-{VERSION}.json"
+                for name in (release.JAR, release.CHECKSUM, release.MANIFEST, BUNDLE,
+                             manager, compatibility):
                     (root / name).write_bytes(name.encode())
                 curl = root / "curl"
                 curl.write_text("""#!/usr/bin/env python3
@@ -312,7 +366,10 @@ url = sys.argv[-1]
 case = os.environ["PUBLIC_FIXTURE"]
 version = os.environ["RELEASE_VERSION"]
 bundle = f"devlog-install-{version}-linux-amd64.tar.gz"
-assets = ("devlog-mcp.jar", "devlog-mcp.jar.sha256", "release-manifest.json", bundle)
+manager = f"devlog-deploy-{version}.tar.gz"
+compatibility = f"devlog-compatibility-{version}.json"
+assets = ("devlog-mcp.jar", "devlog-mcp.jar.sha256", "release-manifest.json",
+          bundle, manager, compatibility)
 if "/releases/tags/" in url:
     listing = [{"name": name, "state": "uploaded"} for name in assets
                if case != "missing-bundle" or name != bundle]

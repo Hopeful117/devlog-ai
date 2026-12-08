@@ -5,7 +5,9 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 
 echo "Checking release and standalone shell syntax."
-bash -n tools/release/*.sh tools/standalone/*.sh
+for script in tools/release/*.sh tools/standalone/*.sh; do
+    bash -n "$script"
+done
 
 echo "Compiling release and standalone Python sources."
 pycache=$(mktemp -d)

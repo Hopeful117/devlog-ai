@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strict, dependency-free v2 release-manifest validator for the installer."""
+"""Strict, dependency-free standalone v2/v3 manifest and bundle validation."""
 
 import hashlib
 import json
@@ -21,10 +21,13 @@ BUNDLE_FILES = {
     "README.md", "backup.sh", "bootstrap.sh", "compose.yaml", "compose.sh", "config.example",
     "diagnose.sh", "infrastructure.json", "keycloak-secrets.sh",
     "keycloak/devlog-realm.json", "postgres-init.sh", "recover.sh", "recovery.py",
-    "verify_manifest.py",
+    "verify_manifest.py", "maintenance.py",
 }
+V2_BUNDLE_FILES = BUNDLE_FILES - {"maintenance.py"}
+V2_INITIAL_BUNDLE_FILES = V2_BUNDLE_FILES - {"backup.sh", "recover.sh", "recovery.py"}
 MAX_BUNDLE_BYTES = 8 * 1024 * 1024
 MAX_MEMBER_BYTES = 1024 * 1024
+MAX_COMPATIBILITY_PAIRS = 8
 
 
 def fail(message):
@@ -40,6 +43,53 @@ def positive_integer(value):
     return type(value) is int and value > 0
 
 
+def validate_upgrade_contract(contract, artifacts, target_version):
+    exact_keys(contract, {"schemaVersion", "pairs"}, "upgrade compatibility")
+    if type(contract["schemaVersion"]) is not int or contract["schemaVersion"] != 1:
+        fail("unsupported upgrade compatibility schema")
+    pairs = contract["pairs"]
+    if type(pairs) is not list or len(pairs) > MAX_COMPATIBILITY_PAIRS:
+        fail("upgrade compatibility pair list exceeds its bound")
+    seen_digests = set()
+    seen_versions = set()
+    for pair in pairs:
+        exact_keys(pair, {"source", "configuration", "secretContractSha256", "migration", "evidence"},
+                   "compatibility pair")
+        source = pair["source"]
+        exact_keys(source, {"manifestSha256", "releaseVersion", "sourceSha", "artifacts"},
+                   "compatibility source")
+        if (not re.fullmatch(HEX, source["manifestSha256"])
+                or not re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-[0-9A-Za-z.-]+",
+                                    source["releaseVersion"])
+                or not re.fullmatch(SHA, source["sourceSha"])):
+            fail("invalid compatibility source identity")
+        exact_keys(source["artifacts"], {
+            "core", "ai-engine", "frontend", "mcpSha256", "standaloneSha256",
+            "postgresImageSha256", "keycloakImageSha256",
+        }, "compatibility source artifacts")
+        if any(not isinstance(value, str) or not re.fullmatch(HEX, value)
+               for value in source["artifacts"].values()):
+            fail("invalid compatibility source artifact digest")
+        if (source["manifestSha256"] in seen_digests or source["releaseVersion"] in seen_versions
+                or source["releaseVersion"] == target_version):
+            fail("duplicate compatibility source pair")
+        seen_digests.add(source["manifestSha256"])
+        seen_versions.add(source["releaseVersion"])
+        exact_keys(pair["configuration"], {"sourceSha256", "targetSha256"}, "configuration contract")
+        if any(not isinstance(value, str) or not re.fullmatch(HEX, value)
+               for value in pair["configuration"].values()):
+            fail("invalid configuration contract digest")
+        if not isinstance(pair["secretContractSha256"], str) or not re.fullmatch(HEX, pair["secretContractSha256"]):
+            fail("invalid secret contract digest")
+        exact_keys(pair["migration"], {"sourceFingerprint", "targetFingerprint"}, "migration fingerprints")
+        if any(not isinstance(value, str) or not re.fullmatch(HEX, value)
+               for value in pair["migration"].values()):
+            fail("invalid migration fingerprint")
+        exact_keys(pair["evidence"], {"asset", "sha256"}, "compatibility evidence")
+        if pair["evidence"] != artifacts["compatibilityReport"]:
+            fail("compatibility evidence does not match the report asset")
+
+
 def sha256_stream(stream):
     digest = hashlib.sha256()
     while chunk := stream.read(1024 * 1024):
@@ -49,6 +99,7 @@ def sha256_stream(stream):
 
 def validate_bundle(path, manifest, extract_to=None):
     identity = manifest["artifacts"]["standalone"]
+    expected_files = V2_BUNDLE_FILES if manifest["manifestSchemaVersion"] == 2 else BUNDLE_FILES
     bundle_path = Path(path)
     if bundle_path.stat().st_size > MAX_BUNDLE_BYTES:
         fail("standalone bundle exceeds its size limit")
@@ -75,10 +126,13 @@ def validate_bundle(path, manifest, extract_to=None):
                     continue
                 if not member.isfile() or member.size > MAX_MEMBER_BYTES:
                     fail("standalone bundle contains an unsupported member")
-                if raw not in BUNDLE_FILES | {"bundle-inventory.json"}:
+                if raw not in expected_files | {"bundle-inventory.json"}:
                     fail("standalone bundle contains an unexpected file")
                 regular[raw] = member
-            if set(regular) != BUNDLE_FILES | {"bundle-inventory.json"}:
+            if (manifest["manifestSchemaVersion"] == 2
+                    and set(regular) == V2_INITIAL_BUNDLE_FILES | {"bundle-inventory.json"}):
+                expected_files = V2_INITIAL_BUNDLE_FILES
+            if set(regular) != expected_files | {"bundle-inventory.json"}:
                 fail("standalone bundle inventory is incomplete")
 
             inventory_stream = archive.extractfile(regular["bundle-inventory.json"])
@@ -102,14 +156,14 @@ def validate_bundle(path, manifest, extract_to=None):
             files = inventory["files"]
             if type(files) is not list:
                 fail("invalid bundle inventory file list")
-            expected_paths = sorted(BUNDLE_FILES)
+            expected_paths = sorted(expected_files)
             if [entry.get("path") for entry in files if type(entry) is dict] != expected_paths:
                 fail("bundle inventory paths are incomplete or unordered")
             total = len(inventory_raw)
             for entry in files:
                 exact_keys(entry, {"path", "sha256"}, "bundle file identity")
                 name = entry["path"]
-                if name not in BUNDLE_FILES or not re.fullmatch(HEX, entry["sha256"]):
+                if name not in expected_files or not re.fullmatch(HEX, entry["sha256"]):
                     fail("invalid bundle file identity")
                 member = regular[name]
                 total += member.size
@@ -123,7 +177,7 @@ def validate_bundle(path, manifest, extract_to=None):
             if extract_to is not None:
                 destination = Path(extract_to)
                 destination.mkdir(mode=0o700, parents=True, exist_ok=True)
-                for name in sorted(BUNDLE_FILES):
+                for name in sorted(expected_files):
                     member = regular[name]
                     target = destination.joinpath(*PurePosixPath(name).parts)
                     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -146,12 +200,16 @@ def validate(path, expected_version=None):
 
     with open(path, encoding="utf-8") as stream:
         manifest = json.load(stream, object_pairs_hook=unique)
-    exact_keys(manifest, {
+    schema = manifest.get("manifestSchemaVersion")
+    manifest_keys = {
         "manifestSchemaVersion", "releaseVersion", "source", "workflow", "artifacts",
         "validatedPlatforms", "provenance", "contracts", "validation", "infrastructure",
-    }, "manifest")
-    if type(manifest["manifestSchemaVersion"]) is not int or manifest["manifestSchemaVersion"] != 2:
-        fail("only manifest schema v2 is standalone-installable")
+    }
+    if schema == 3:
+        manifest_keys.add("upgradeCompatibility")
+    exact_keys(manifest, manifest_keys, "manifest")
+    if type(schema) is not int or schema not in (2, 3):
+        fail("only manifest schema v2 or v3 is standalone-installable")
     version = manifest["releaseVersion"]
     if (type(version) is not str
             or not re.fullmatch(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-[0-9A-Za-z.-]+", version)
@@ -172,7 +230,10 @@ def validate(path, expected_version=None):
     if manifest["validatedPlatforms"] != [PLATFORM]:
         fail("unsupported release platform")
 
-    exact_keys(manifest["artifacts"], {"images", "mcp", "standalone"}, "artifact inventory")
+    expected_artifact_keys = {"images", "mcp", "standalone"}
+    if schema == 3:
+        expected_artifact_keys |= {"deploymentManager", "compatibilityReport"}
+    exact_keys(manifest["artifacts"], expected_artifact_keys, "artifact inventory")
     artifacts = manifest["artifacts"]
     exact_keys(artifacts["images"], COMPONENTS, "application image inventory")
     digests = []
@@ -198,6 +259,16 @@ def validate(path, expected_version=None):
             or bundle["compatibilityScope"] != COMPATIBILITY
             or not re.fullmatch(HEX, bundle["inventorySha256"])):
         fail("invalid standalone bundle identity")
+    if schema == 3:
+        for key, name in (
+            ("deploymentManager", f"devlog-deploy-{version}.tar.gz"),
+            ("compatibilityReport", f"devlog-compatibility-{version}.json"),
+        ):
+            asset = artifacts[key]
+            exact_keys(asset, {"asset", "sha256"}, f"{key} identity")
+            if asset["asset"] != name or not re.fullmatch(HEX, asset["sha256"]):
+                fail(f"invalid {key} asset identity")
+        validate_upgrade_contract(manifest["upgradeCompatibility"], artifacts, version)
 
     exact_keys(manifest["infrastructure"], {"platform", "images"}, "infrastructure")
     infra = manifest["infrastructure"]
@@ -239,6 +310,12 @@ def validate(path, expected_version=None):
     expected_attestations[bundle["asset"]] = (
         f"https://api.github.com/repos/{REPOSITORY}/attestations/sha256:{bundle['sha256']}"
     )
+    if schema == 3:
+        for key in ("deploymentManager", "compatibilityReport"):
+            asset = artifacts[key]
+            expected_attestations[asset["asset"]] = (
+                f"https://api.github.com/repos/{REPOSITORY}/attestations/sha256:{asset['sha256']}"
+            )
     exact_keys(manifest["provenance"], {"policy", "predicateType", "attestations", "run"}, "provenance")
     provenance = manifest["provenance"]
     expected_run = f"{root}/actions/runs/{workflow['runId']}/attempts/{workflow['attempt']}"

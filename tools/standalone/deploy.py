@@ -1,0 +1,1152 @@
+#!/usr/bin/env python3
+"""Operator-invoked, fail-closed standalone release preflight and reconciliation."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+_maintenance_spec = importlib.util.spec_from_file_location(
+    "devlog_maintenance", Path(__file__).with_name("maintenance.py"),
+)
+if _maintenance_spec is None or _maintenance_spec.loader is None:
+    raise RuntimeError("verified maintenance helper is unavailable")
+maintenance = importlib.util.module_from_spec(_maintenance_spec)
+_maintenance_spec.loader.exec_module(maintenance)
+_bundle_spec = importlib.util.spec_from_file_location(
+    "devlog_bundle_validator", Path(__file__).with_name("verify_manifest.py"),
+)
+bundle_validator = importlib.util.module_from_spec(_bundle_spec)
+_bundle_spec.loader.exec_module(bundle_validator)
+
+
+REPOSITORY = "Hopeful117/devlog-ai"
+RELEASE_BASE = f"https://github.com/{REPOSITORY}/releases/download"
+COMPONENTS = ("core", "ai-engine", "frontend")
+SERVICES = maintenance.SERVICES
+CONTROL_FILES = ("maintenance.py", "recovery.py", "recover.sh", "backup.sh", "compose.sh")
+# Story 0295 controls from the approved baseline; the first official v2
+# bundle predates backup/recovery. Known controls may be replaced; local
+# modifications may not.
+LEGACY_RECOVERY_DIGESTS = {
+    "backup.sh": "0007b8370c629a70831359f4b8c1ac7620d5d66cec90ff2e9d7edcf163819c9b",
+    "recover.sh": "82a88305c54ed3de1266c2733ce545a26722fc138c419638d03ed32a860688da",
+    "recovery.py": "645dcbbde5e89e23237e32da1c4ba4c53c3931ebf31d1eabd465eab110915f61",
+}
+VOLUME_MOUNTS = {
+    "postgres": ("postgres-data", "/var/lib/postgresql/data"),
+    "keycloak": ("keycloak-data", "/opt/keycloak/data"),
+    "ai-engine": ("ai-data", "/data"),
+    "core": ("core-workspaces", "/var/lib/devlog-ai/workspaces"),
+}
+SECRET_CONTRACT = {
+    "schemaVersion": 1,
+    "secrets": {
+        "postgres-bootstrap": "lowercase-hex-64:0600",
+        "devlog-db": "lowercase-hex-64:0600",
+        "keycloak-db": "lowercase-hex-64:0600",
+        "keycloak-admin": "lowercase-hex-64:0600",
+        "devlog-service-auth": "lowercase-hex-64:0600",
+        "devlog-credential-encryption": "base64-32-byte:0600",
+    },
+}
+
+
+class DeploymentBlocked(Exception):
+    pass
+
+
+def json_file(path: Path) -> dict:
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024**2:
+        raise DeploymentBlocked("release manifest is missing, unsafe or exceeds its size limit")
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise DeploymentBlocked("manifest contains a duplicate JSON key")
+            result[key] = value
+        return result
+    try:
+        with path.open(encoding="utf-8") as stream:
+            value = json.load(stream, object_pairs_hook=unique)
+    except (OSError, ValueError) as error:
+        raise DeploymentBlocked("release manifest is unreadable or malformed") from error
+    if type(value) is not dict:
+        raise DeploymentBlocked("release manifest has an unsupported shape")
+    return value
+
+
+def env_values(path: Path) -> dict[str, str]:
+    if path.is_symlink() or not path.is_file():
+        raise DeploymentBlocked("installation configuration is missing or unsafe")
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        key, separator, value = stripped.partition("=")
+        if not separator or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key) or key in values:
+            raise DeploymentBlocked("installation configuration has an unsupported shape")
+        values[key] = value
+    return values
+
+
+def source_asset(version: str, name: str, limit: int) -> bytes:
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+", version) or ".." in version:
+        raise DeploymentBlocked("compatibility source release version is invalid")
+    url = f"{RELEASE_BASE}/{version}/{name}"
+    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            if not response.geturl().startswith("https://"):
+                raise DeploymentBlocked("source release download left HTTPS")
+            raw = response.read(limit + 1)
+    except (OSError, TimeoutError) as error:
+        raise DeploymentBlocked("official source release manifest is unavailable") from error
+    if len(raw) > limit:
+        raise DeploymentBlocked("official source release manifest exceeds its size limit")
+    return raw
+
+
+def identity_from_manifest(manifest: dict, raw: bytes) -> dict:
+    artifacts = manifest.get("artifacts", {})
+    images = artifacts.get("images", {})
+    return {
+        "manifestSha256": hashlib.sha256(raw).hexdigest(),
+        "releaseVersion": manifest.get("releaseVersion", ""),
+        "components": {
+            **{
+                name: images.get(name, "").partition("@sha256:")[2]
+                for name in COMPONENTS
+            },
+            "mcpSha256": artifacts.get("mcp", {}).get("sha256", ""),
+            "standaloneSha256": artifacts.get("standalone", {}).get("sha256", ""),
+            "postgresImageSha256": manifest.get("infrastructure", {}).get(
+                "images", {},
+            ).get("postgres", {}).get("image", "").partition("@sha256:")[2],
+            "keycloakImageSha256": manifest.get("infrastructure", {}).get(
+                "images", {},
+            ).get("keycloak", {}).get("image", "").partition("@sha256:")[2],
+        },
+    }
+
+
+def verify_manifest_with_release_tool(path: Path, *, artifacts: bool) -> dict:
+    if path.is_symlink() or not path.is_file():
+        raise DeploymentBlocked("release manifest is missing or unsafe")
+    raw = path.read_bytes()
+    manifest = json_file(path)
+    workflow = manifest.get("workflow", {})
+    source = manifest.get("source", {})
+    env = {
+        **os.environ,
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "RELEASE_VERSION": str(manifest.get("releaseVersion", "")),
+        "SOURCE_SHA": str(source.get("sha", "")),
+        "GITHUB_WORKFLOW_SHA": str(workflow.get("sha", "")),
+        "GITHUB_RUN_ID": str(workflow.get("runId", "")),
+        "GITHUB_RUN_ATTEMPT": str(workflow.get("attempt", "")),
+    }
+    release_tool = Path(__file__).resolve().parents[1] / "release" / "release.py"
+    operation = "verify-artifacts" if artifacts else "verify-manifest-only"
+    try:
+        result = subprocess.run(
+            [
+                sys.executable, "-I", "-c",
+                "import runpy,sys; sys.path.insert(0,sys.argv[1]); "
+                "script=sys.argv[2]; sys.argv=sys.argv[2:]; "
+                "runpy.run_path(script,run_name='__main__')",
+                str(release_tool.parent), str(release_tool), operation, str(path.parent),
+            ],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=180, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("official manifest provenance verification is unavailable") from error
+    if result.returncode or path.read_bytes() != raw:
+        raise DeploymentBlocked("official manifest provenance verification failed")
+    return manifest
+
+
+def component_refs(values: dict[str, str]) -> dict[str, str]:
+    result = {}
+    for component in COMPONENTS:
+        ref = values.get(f"{component.upper().replace('-', '_')}_IMAGE", "")
+        match = re.fullmatch(
+            rf"ghcr\.io/{REPOSITORY.lower()}-release-{re.escape(component)}@sha256:([0-9a-f]{{64}})",
+            ref,
+        )
+        if not match:
+            raise DeploymentBlocked("configured component identity is not an immutable official digest")
+        result[component] = match.group(1)
+    for component, repository in (
+        ("postgres", "pgvector/pgvector:pg17"),
+        ("keycloak", "quay.io/keycloak/keycloak:26.0"),
+    ):
+        ref = values.get(f"{component.upper()}_IMAGE", "")
+        match = re.fullmatch(re.escape(repository) + r"@sha256:([0-9a-f]{64})", ref)
+        if not match:
+            raise DeploymentBlocked("configured infrastructure identity is not an immutable official digest")
+        result[f"{component}ImageSha256"] = match.group(1)
+    return result
+
+
+def release_images(manifest: dict) -> dict[str, str]:
+    return {
+        **manifest["artifacts"]["images"],
+        **{name: image["image"] for name, image in manifest["infrastructure"]["images"].items()},
+    }
+
+
+def verified_bundle(directory: Path, manifest: dict, output: Path) -> None:
+    asset = directory / manifest["artifacts"]["standalone"]["asset"]
+    if asset.is_symlink() or not asset.is_file():
+        raise DeploymentBlocked("verified standalone bundle is missing or unsafe")
+    bundle_validator.validate_bundle(asset, manifest, output)
+
+
+def configuration_digest(bundle: Path) -> str:
+    # Story 0295 added an operator-held backup recipient outside the
+    # application configuration contract. Backup preflight validates it.
+    values = env_values(bundle / "config.example")
+    values.pop("BACKUP_AGE_RECIPIENT", None)
+    return hashlib.sha256(json.dumps(values, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def compose_status(root: Path) -> dict[str, dict]:
+    output = run_command(
+        [str(root / "compose.sh"), "ps", "--all", "--format", "json"], cwd=root, timeout=30,
+    )
+    try:
+        rows = (json.loads(output) if output.startswith("[")
+                else [json.loads(line) for line in output.splitlines()])
+        by_service = {row["Service"]: row for row in rows}
+        if len(by_service) != len(rows) or set(by_service) != set(SERVICES):
+            raise ValueError
+    except (ValueError, KeyError, TypeError) as error:
+        raise DeploymentBlocked("required installation containers are missing, ambiguous or unknown") from error
+    return by_service
+
+
+def observe_runtime(root: Path, manifest: dict, *, stopped: bool | None = False) -> dict[str, dict]:
+    rows = compose_status(root)
+    project = maintenance.installation_identity(root)
+    for service, image in release_images(manifest).items():
+        row = rows[service]
+        if (row.get("Project") != project or row.get("Image") != image
+                or not re.fullmatch(r"[a-f0-9]{12,64}", row.get("ID", ""))):
+            raise DeploymentBlocked("container project or image does not match the verified installation")
+        if stopped is True and row.get("State") not in {"exited", "created"}:
+            raise DeploymentBlocked("all five supported installation services must be observed stopped")
+        if stopped is False and (row.get("State"), row.get("Health")) != ("running", "healthy"):
+            raise DeploymentBlocked("all five supported installation services must be observed healthy")
+        # Inspect only identity and volume metadata; never request container environments.
+        info = json.loads(run_command([
+            "docker", "inspect", "--type", "container", "--format",
+            '[{{json .Image}},{{json .Mounts}},{{json .HostConfig.RestartPolicy.Name}},'
+            '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},'
+            '{{json (index .Config.Labels "com.docker.compose.project.environment_file")}}]',
+            row["ID"],
+        ], cwd=root, timeout=20))
+        local_id = run_command(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image], cwd=root, timeout=20,
+        )
+        if info[0] != local_id or not re.fullmatch(r"sha256:[a-f0-9]{64}", local_id):
+            raise DeploymentBlocked("container image contents differ from the pinned image")
+        # Compose versions that keep the first file's directory as the
+        # project directory may report the selected release subdirectory.
+        working_directory = Path(info[3])
+        if (working_directory != root and working_directory.parent != root / "releases"
+                or info[4] != str(root / ".env")):
+            raise DeploymentBlocked("container configuration belongs to a different installation")
+        if service in VOLUME_MOUNTS:
+            logical, destination = VOLUME_MOUNTS[service]
+            expected_volume = f"{project}_{logical}"
+            if not any(mount.get("Name") == expected_volume and mount.get("Type") == "volume"
+                       and mount.get("Destination") == destination for mount in info[1]):
+                raise DeploymentBlocked("container data mount does not match the installation volume")
+            labels = json.loads(run_command([
+                "docker", "volume", "inspect", "--format", "{{json .Labels}}", expected_volume,
+            ], cwd=root, timeout=20))
+            if (not labels or labels.get("com.docker.compose.project") != project
+                    or labels.get("com.docker.compose.volume") != logical):
+                raise DeploymentBlocked("data volume ownership does not match the installation")
+        row["RestartPolicy"] = info[2]
+    return rows
+
+
+def check_installation(root: Path) -> dict:
+    project = maintenance.installation_identity(root)
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}", project):
+        raise DeploymentBlocked("installation identity is not a supported Story 0293 project")
+    if (os.environ.get("DEVLOG_COMPOSE_PROJECT", project) != project
+            or os.environ.get("DEVLOG_RECOVERY_SAFE_MODE", "false") == "true"
+            or os.environ.get("DEVLOG_COMPOSE_RELEASE_DIGEST")):
+        raise DeploymentBlocked("Compose execution does not match the installation identity")
+    values = env_values(root / ".env")
+    if values.get("INSTALL_ROOT") != str(root):
+        raise DeploymentBlocked("configured installation root does not match canonical root")
+    secrets = root / "secrets"
+    if secrets.is_symlink() or not secrets.is_dir():
+        raise DeploymentBlocked("installation secret directory is missing or unsafe")
+    for name in SECRET_CONTRACT["secrets"]:
+        secret = secrets / name
+        if secret.is_symlink() or not secret.is_file() or secret.stat().st_mode & 0o077:
+            raise DeploymentBlocked("required installation secret is missing or has unsafe permissions")
+        value = secret.read_text(encoding="ascii").rstrip("\n")
+        if name == "devlog-credential-encryption":
+            valid = bool(re.fullmatch(r"[A-Za-z0-9+/]{43}=", value)) and (
+                base64.b64encode(base64.b64decode(value)).decode("ascii") == value
+            )
+        else:
+            valid = bool(re.fullmatch(r"[0-9a-f]{64}", value))
+        if not valid:
+            raise DeploymentBlocked("required installation secret format is unsupported")
+    return values
+
+
+def assert_controls(root: Path, *, legacy_bundle: Path | None = None) -> None:
+    for name in CONTROL_FILES:
+        installed = root / name
+        expected = [Path(__file__).with_name(name).read_bytes()]
+        legacy_file = legacy_bundle / name if legacy_bundle else None
+        if legacy_file and legacy_file.is_file():
+            expected.append(legacy_file.read_bytes())
+        if legacy_file and not legacy_file.exists() and not installed.exists() and not installed.is_symlink():
+            continue
+        if installed.is_symlink() or not installed.is_file():
+            raise DeploymentBlocked("installation control is missing or unsafe")
+        raw = installed.read_bytes()
+        if legacy_file and hashlib.sha256(raw).hexdigest() == LEGACY_RECOVERY_DIGESTS.get(name):
+            continue
+        if raw not in expected:
+            raise DeploymentBlocked("installation controls are unknown; use the independently verified manager")
+
+
+def protected_configuration(root: Path) -> dict[str, str]:
+    names = (".env", ".project", "keycloak/devlog-realm.json",
+             *(f"secrets/{name}" for name in SECRET_CONTRACT["secrets"]))
+    hashes = {}
+    for name in names:
+        path = root / name
+        if path.is_symlink() or not path.is_file() or path.parent.is_symlink():
+            raise DeploymentBlocked("protected installation configuration is missing or unsafe")
+        hashes[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashes
+
+
+def database_fingerprint(root: Path) -> str:
+    compose = root / "compose.sh"
+    flyway_sql = (
+        "SELECT COALESCE(string_agg(COALESCE(version,'') || ':' || "
+        "COALESCE(checksum::text,'') || ':' || success::text, E'\\n' "
+        "ORDER BY installed_rank), '') FROM flyway_schema_history"
+    )
+    try:
+        flyway = subprocess.run(
+            [str(compose), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
+             "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", flyway_sql],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        sqlite = subprocess.run(
+            [str(compose), "exec", "-T", "ai-engine", "python", "-c", r"""
+import json, sqlite3
+from pathlib import Path
+result={}
+for name in ("ai-bindings.sqlite3","ai-credentials.sqlite3","ai-oauth.sqlite3"):
+ p=Path("/data")/name
+ if not p.is_file(): raise SystemExit(2)
+ c=sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+ try:
+  result[name]={
+   "userVersion":c.execute("PRAGMA user_version").fetchone()[0],
+   "schema":[list(row) for row in c.execute(
+    "SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_master "
+    "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")],
+  }
+ finally: c.close()
+print(json.dumps(result,sort_keys=True,separators=(",",":")))
+"""],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("database migration state could not be read") from error
+    if flyway.returncode or sqlite.returncode:
+        raise DeploymentBlocked("database migration history or AI Engine schema is unavailable")
+    try:
+        sqlite_data = json.loads(sqlite.stdout)
+    except ValueError as error:
+        raise DeploymentBlocked("AI Engine schema observation is malformed") from error
+    history = flyway.stdout.decode("utf-8", errors="strict").strip().splitlines()
+    if not history or any(not row.endswith(":true") for row in history):
+        raise DeploymentBlocked("Flyway history is empty or contains unsuccessful migrations")
+    state = {"flyway": "\n".join(history), "sqlite": sqlite_data}
+    return hashlib.sha256(
+        json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def preflight(root_value: str, target_dir_value: str,
+              maintenance_fd: int | None = None) -> dict:
+    root = maintenance.canonical_root(root_value)
+    maintenance.assert_available(root, maintenance_fd)
+    installation_id = maintenance.installation_identity(root)
+    values = check_installation(root)
+    assert_controls(root)
+
+    target_dir = Path(target_dir_value).resolve(strict=True)
+    target_path = target_dir / "release-manifest.json"
+    target = verify_manifest_with_release_tool(target_path, artifacts=True)
+    if target.get("manifestSchemaVersion") != 3:
+        raise DeploymentBlocked("target release does not provide the strict v3 compatibility contract")
+    contract = target.get("upgradeCompatibility", {})
+    if type(contract) is not dict or type(contract.get("pairs")) is not list:
+        raise DeploymentBlocked("target release compatibility declarations are invalid")
+    active_digest = None
+    configured = component_refs(values)
+    selector = root / ".active-release"
+    if selector.is_symlink():
+        raise DeploymentBlocked("active release selector is unsafe")
+    if selector.exists():
+        active_digest = selector.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[0-9a-f]{64}", active_digest):
+            raise DeploymentBlocked("active release selector is malformed")
+        active_manifest_path = root / "releases" / active_digest / "release-manifest.json"
+        if (active_manifest_path.is_symlink() or not active_manifest_path.is_file()
+                or hashlib.sha256(active_manifest_path.read_bytes()).hexdigest() != active_digest):
+            raise DeploymentBlocked("active verified release evidence is missing or changed")
+        active_manifest = verify_manifest_with_release_tool(active_manifest_path, artifacts=False)
+        source_claim = identity_from_manifest(active_manifest, active_manifest_path.read_bytes())["components"]
+    else:
+        # A legacy v2 installation may not retain its manifest. These local
+        # references only narrow the candidates; the candidate's signed
+        # manifest and observed containers below establish identity.
+        source_claim = configured
+    matching = []
+    for pair in contract["pairs"]:
+        source = pair.get("source", {})
+        artifacts = source.get("artifacts", {})
+        if (all(artifacts.get(component) == source_claim.get(component) for component in source_claim)
+                and (active_digest is None or source.get("manifestSha256") == active_digest)):
+            matching.append(pair)
+    if len(matching) != 1:
+        raise DeploymentBlocked("no unique exact source-to-target compatibility pair matches this installation")
+    pair = matching[0]
+    if pair["configuration"]["sourceSha256"] != pair["configuration"]["targetSha256"]:
+        raise DeploymentBlocked("configuration contract changes require an unsupported operator transformation")
+    local_secret_contract = hashlib.sha256(
+        json.dumps(SECRET_CONTRACT, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    if pair["secretContractSha256"] != local_secret_contract:
+        raise DeploymentBlocked("target secret contract differs from the supported unchanged secret contract")
+    source_version = pair["source"]["releaseVersion"]
+    source_bytes = source_asset(source_version, "release-manifest.json", 2 * 1024**2)
+    if hashlib.sha256(source_bytes).hexdigest() != pair["source"]["manifestSha256"]:
+        raise DeploymentBlocked("official source manifest digest does not match compatibility declaration")
+    with tempfile.TemporaryDirectory(prefix="devlog-source-manifest-") as temporary:
+        source_path = Path(temporary) / "release-manifest.json"
+        source_path.write_bytes(source_bytes)
+        source_manifest_value = verify_manifest_with_release_tool(source_path, artifacts=False)
+        if source_manifest_value["manifestSchemaVersion"] not in (2, 3):
+            raise DeploymentBlocked("source is not a supported standalone release")
+        bundle = source_manifest_value["artifacts"]["standalone"]["asset"]
+        source_bundle = Path(temporary) / "source-bundle"
+        target_bundle = Path(temporary) / "target-bundle"
+        (Path(temporary) / bundle).write_bytes(
+            source_asset(source_version, bundle, bundle_validator.MAX_BUNDLE_BYTES),
+        )
+        verified_bundle(Path(temporary), source_manifest_value, source_bundle)
+        verified_bundle(target_dir, target, target_bundle)
+        if (configuration_digest(source_bundle) != pair["configuration"]["sourceSha256"]
+                or configuration_digest(target_bundle) != pair["configuration"]["targetSha256"]):
+            raise DeploymentBlocked("compatibility declaration does not match the signed configuration contracts")
+        if (root / "compose.yaml").is_symlink() or not (root / "compose.yaml").is_file():
+            raise DeploymentBlocked("installation Compose template is missing or unsafe")
+        if active_digest is None and (root / "compose.yaml").read_bytes() != (source_bundle / "compose.yaml").read_bytes():
+            raise DeploymentBlocked("installed Compose template differs from the verified legacy bundle")
+    source_identity = identity_from_manifest(source_manifest_value, source_bytes)
+    if (source_identity["releaseVersion"] != pair["source"]["releaseVersion"]
+            or source_manifest_value["source"]["sha"] != pair["source"]["sourceSha"]
+            or source_identity["components"] != pair["source"]["artifacts"]):
+        raise DeploymentBlocked("official source release manifest does not match the exact declared pair")
+    if active_digest is not None and source_identity["manifestSha256"] != active_digest:
+        raise DeploymentBlocked("selected active release and verified source identity differ")
+
+    by_service = observe_runtime(root, source_manifest_value)
+    current_migration = database_fingerprint(root)
+    if current_migration != pair["migration"]["sourceFingerprint"]:
+        raise DeploymentBlocked("observed database migration fingerprint is not the declared source state")
+    if shutil.disk_usage(root).free < 5 * 1024**3:
+        raise DeploymentBlocked("at least 5 GiB free disk space is required for verified staging and backup")
+    target_identity = identity_from_manifest(target, target_path.read_bytes())
+    if (target_identity["manifestSha256"] == source_identity["manifestSha256"]
+            or target_identity["releaseVersion"] == source_identity["releaseVersion"]):
+        raise DeploymentBlocked("target must be a different verified release")
+    return {
+        "result": "COMPATIBLE",
+        "installationId": installation_id,
+        "source": source_identity,
+        "target": target_identity,
+        "installedSource": source_identity,
+        "selectedTarget": target_identity,
+        "configured": configured,
+        "compatibilityPair": {
+            "sourceManifestSha256": pair["source"]["manifestSha256"],
+            "migration": pair["migration"],
+            "configuration": pair["configuration"],
+            "observedSourceFingerprint": current_migration,
+        },
+        "runtime": {name: by_service[name]["Image"] for name in SERVICES},
+        "sourceManifest": source_manifest_value,
+        "sourceManifestBytes": source_bytes,
+        "protectedConfiguration": protected_configuration(root),
+    }
+
+
+def run_command(argv: list[str], *, cwd: Path, env: dict | None = None,
+                pass_fds: tuple[int, ...] = (), timeout: int = 300) -> str:
+    operation = Path(argv[0]).name
+    if operation in {"compose.sh", "docker"}:
+        operation += f" {argv[1]}"
+    try:
+        result = subprocess.run(
+            argv, cwd=cwd, env=env, pass_fds=pass_fds,
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked(f"required operation failed or timed out: {operation}") from error
+    if result.returncode:
+        raise DeploymentBlocked(f"required operation failed: {operation}")
+    return result.stdout.decode("utf-8", errors="strict").strip()
+
+
+def durable_stage(root: Path, record: dict, stage: str) -> None:
+    record["lastProvenStage"] = stage
+    maintenance.write_record(root, record)
+
+
+def make_release_compose(template: Path, output: Path, release_dir: Path,
+                         manifest: dict) -> None:
+    text = template.read_text(encoding="utf-8")
+    images = {
+        "CORE_IMAGE": manifest["artifacts"]["images"]["core"],
+        "AI_ENGINE_IMAGE": manifest["artifacts"]["images"]["ai-engine"],
+        "FRONTEND_IMAGE": manifest["artifacts"]["images"]["frontend"],
+        "POSTGRES_IMAGE": manifest["infrastructure"]["images"]["postgres"]["image"],
+        "KEYCLOAK_IMAGE": manifest["infrastructure"]["images"]["keycloak"]["image"],
+    }
+    for key, image in images.items():
+        message = (
+            "verified release image required"
+            if key in {"CORE_IMAGE", "AI_ENGINE_IMAGE", "FRONTEND_IMAGE"}
+            else "verified infrastructure image required"
+        )
+        token = "${" + key + ":?" + message + "}"
+        if text.count(token) != 1:
+            raise DeploymentBlocked("verified Compose template has an unexpected image contract")
+        text = text.replace(token, image)
+    # The realm import is installation-owned: bootstrap has already rendered
+    # its origin. Keep that configuration and mount only release-owned scripts.
+    for name in ("keycloak-secrets.sh", "postgres-init.sh"):
+        old = f"${{INSTALL_ROOT}}/{name}"
+        new = f"${{INSTALL_ROOT}}/releases/{release_dir.name}/{name}"
+        if text.count(old) != 1:
+            raise DeploymentBlocked("verified Compose template has an unexpected installation-control mount")
+        text = text.replace(old, new)
+    output.write_text(text, encoding="utf-8")
+    output.chmod(0o600)
+    with output.open("rb") as stream:
+        os.fsync(stream.fileno())
+    if text.count("restart: unless-stopped") != len(SERVICES):
+        raise DeploymentBlocked("Compose services do not declare the reviewed restart policy")
+    maintenance_text = text.replace("restart: unless-stopped", 'restart: "no"')
+    maintenance_output = output.with_name("compose-maintenance.yaml")
+    maintenance_output.write_text(maintenance_text, encoding="utf-8")
+    maintenance_output.chmod(0o600)
+    with maintenance_output.open("rb") as stream:
+        os.fsync(stream.fileno())
+
+
+def install_release(root: Path, target_dir: Path, target: dict, manifest_digest: str) -> None:
+    releases = root / "releases"
+    if releases.is_symlink():
+        raise DeploymentBlocked("release directory must not be a symlink")
+    releases.mkdir(mode=0o700, exist_ok=True)
+    release_dir = releases / manifest_digest
+    if release_dir.is_symlink():
+        raise DeploymentBlocked("target release directory is unsafe")
+    temporary = Path(tempfile.mkdtemp(prefix=f".{manifest_digest}.staging-", dir=releases))
+    try:
+        assets = {"release-manifest.json": manifest_digest}
+        for key in ("standalone", "deploymentManager", "compatibilityReport"):
+            asset = target["artifacts"][key]
+            assets[asset["asset"]] = asset["sha256"]
+        for name, digest in assets.items():
+            source = target_dir / name
+            if source.is_symlink() or not source.is_file():
+                raise DeploymentBlocked("verified target release asset is missing or unsafe")
+            destination = temporary / name
+            shutil.copyfile(source, destination)
+            with destination.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                    raise DeploymentBlocked("verified release input changed before staging")
+                os.fsync(stream.fileno())
+        extracted = temporary / "install-files"
+        verified_bundle(temporary, target, extracted)
+        compose_path = temporary / "compose.yaml"
+        make_release_compose(
+            extracted / "compose.yaml", compose_path, release_dir, target,
+        )
+        for name in ("keycloak-secrets.sh", "postgres-init.sh"):
+            shutil.copyfile(extracted / name, temporary / name)
+            with (temporary / name).open("rb") as stream:
+                os.fsync(stream.fileno())
+        shutil.rmtree(extracted)
+        sync_directory(temporary)
+        if release_dir.exists():
+            if not release_dir.is_dir() or {
+                path.name for path in release_dir.iterdir()
+            } != {path.name for path in temporary.iterdir()}:
+                raise DeploymentBlocked("staged release inventory differs from the verified release")
+            for expected in temporary.iterdir():
+                installed = release_dir / expected.name
+                if installed.is_symlink() or not installed.is_file() or installed.read_bytes() != expected.read_bytes():
+                    raise DeploymentBlocked("staged release bytes differ from the verified release")
+        else:
+            os.replace(temporary, release_dir)
+        sync_directory(releases)
+        sync_directory(root)
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def activate_release(root: Path, manifest_digest: str) -> None:
+    temporary = root / f".active-release.{os.getpid()}.tmp"
+    if temporary.exists() or temporary.is_symlink():
+        raise DeploymentBlocked("temporary release selector path already exists")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as stream:
+        stream.write(manifest_digest + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, root / ".active-release")
+    sync_directory(root)
+
+
+def sync_directory(path: Path) -> None:
+    directory_fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def observe_target(root: Path, target: dict, expected_manifest_digest: str, *, identity_only=False) -> dict:
+    selector = root / ".active-release"
+    if selector.is_symlink() or not selector.is_file():
+        raise DeploymentBlocked("active target selector is unavailable or unsafe")
+    if selector.read_text(encoding="ascii").strip() != expected_manifest_digest:
+        raise DeploymentBlocked("active release selector does not name the exact target manifest")
+    if identity_only:
+        return observe_runtime(root, target, stopped=None)
+    return observe_runtime(root, target)
+
+
+def restore_verified_restart_policy(root: Path, target: dict, fd: int, *, healthy: bool) -> dict:
+    maintenance.validate_inherited(root, fd)
+    record = maintenance.read_record(root)
+    if not record or record["outcome"] != "SUCCEEDED" or record["migration"] != "SUCCEEDED":
+        raise DeploymentBlocked("restart policy requires a verified successful deployment")
+    digest = record["target"]["manifestSha256"]
+    path = root / "releases" / digest / "release-manifest.json"
+    if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
+        raise DeploymentBlocked("verified target manifest path is unsafe")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise DeploymentBlocked("verified target manifest has changed")
+    rows = observe_target(root, target, digest, identity_only=not healthy)
+    ids = {name: row["ID"] for name, row in rows.items()}
+    if record.get("verifiedContainers", ids) != ids:
+        raise DeploymentBlocked("running installation no longer matches the verified target containers")
+    pending = [row["ID"] for row in rows.values() if row["RestartPolicy"] != "unless-stopped"]
+    if record["lastProvenStage"] == "VERIFIED" and pending:
+        raise DeploymentBlocked("restart policies changed after the recorded operation")
+    if pending:
+        # A previous process may have replaced the record but died before
+        # syncing its directory. Reestablish durability before any Docker write.
+        maintenance.write_record(root, record)
+        # The deployment proof must already be durable. Docker can update a
+        # subset before returning an error or losing the client connection.
+        run_command(["docker", "update", "--restart", "unless-stopped", *pending],
+                    cwd=root, pass_fds=(fd,), timeout=30)
+        rows = observe_target(root, target, digest, identity_only=not healthy)
+    if ({name: row["ID"] for name, row in rows.items()} != ids
+            or any(row["RestartPolicy"] != "unless-stopped" for row in rows.values())):
+        raise DeploymentBlocked("restart policies could not be proven for the same target containers")
+    if record["lastProvenStage"] != "VERIFIED":
+        durable_stage(root, record, "VERIFIED")
+    return rows
+
+
+def restore_restart_policy(root_value: str) -> dict:
+    root = maintenance.canonical_root(root_value)
+    check_installation(root)
+    assert_controls(root)
+    fd = maintenance.acquire(root)
+    try:
+        record = maintenance.read_record(root)
+        if not record or record["outcome"] != "SUCCEEDED":
+            raise DeploymentBlocked("restart policy requires a verified successful deployment")
+        path = root / "releases" / record["target"]["manifestSha256"] / "release-manifest.json"
+        target = verify_manifest_with_release_tool(path, artifacts=False)
+        if identity_from_manifest(target, path.read_bytes()) != record["target"]:
+            raise DeploymentBlocked("selected target identity differs from the verified deployment record")
+        rows = restore_verified_restart_policy(root, target, fd, healthy=False)
+        return {"result": "RESTART_POLICY_RESTORED", "deploymentOutcome": "SUCCEEDED",
+                "restartPolicy": "RESTORED", "installationId": record["installationId"],
+                "observedServices": {name: {"state": row.get("State", "UNKNOWN"),
+                                           "health": row.get("Health") or "UNKNOWN"}
+                                     for name, row in rows.items()}}
+    finally:
+        os.close(fd)
+
+
+def wait_source_healthy(root: Path, source: dict) -> None:
+    deadline = time.monotonic() + 300
+    while True:
+        rows = compose_status(root)
+        if all((row.get("State"), row.get("Health")) == ("running", "healthy")
+               for row in rows.values()):
+            observe_runtime(root, source)
+            return
+        if time.monotonic() >= deadline:
+            raise DeploymentBlocked("source service health was not restored")
+        time.sleep(2)
+
+
+def retain_source_manifest(root: Path, plan: dict) -> None:
+    releases = root / "releases"
+    release_dir = releases / plan["source"]["manifestSha256"]
+    if releases.is_symlink() or release_dir.is_symlink():
+        raise DeploymentBlocked("source release evidence directory is unsafe")
+    release_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = release_dir / "release-manifest.json"
+    if path.is_symlink():
+        raise DeploymentBlocked("source release manifest path is unsafe")
+    raw = plan["sourceManifestBytes"]
+    if path.exists():
+        if not path.is_file() or path.read_bytes() != raw:
+            raise DeploymentBlocked("retained source manifest differs from verified release")
+        return
+    with path.open("xb") as stream:
+        stream.write(raw)
+        stream.flush()
+        os.fsync(stream.fileno())
+    for directory in (release_dir, releases, root):
+        sync_directory(directory)
+
+
+def validate_backup_prerequisites(root: Path, backup: Path, identity: Path) -> None:
+    recovery = root / "recovery.py"
+    run_command(
+        [sys.executable, "-I", str(recovery), "preflight",
+         "--installation", str(root), "--output", str(backup), "--identity", str(identity)],
+        cwd=root,
+    )
+
+
+def assert_no_legacy_backup_process(root: Path) -> None:
+    names = {b"backup.sh", b"recover.sh", b"recovery.py"}
+    absolute_names = {os.fsencode(root / os.fsdecode(name)) for name in names}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            command = entry.joinpath("cmdline").read_bytes().split(b"\0")
+            current_directory = entry.joinpath("cwd").readlink()
+        except OSError:
+            continue
+        if any(token in absolute_names or (current_directory == root and token.removeprefix(b"./") in names)
+               for token in command):
+            raise DeploymentBlocked(
+                "legacy backup/recovery process is present; finish its maintenance window before bootstrapping"
+            )
+
+
+def check_legacy_installation(root: Path, manifest: dict, bundle: Path) -> None:
+    values = check_installation(root)
+    if (root / ".active-release").exists() or (root / ".active-release").is_symlink():
+        raise DeploymentBlocked("control bootstrap is only for legacy installations")
+    if any(values.get(f"{service.upper().replace('-', '_')}_IMAGE") != image
+           for service, image in release_images(manifest).items()):
+        raise DeploymentBlocked("configured legacy images differ from the verified source release")
+    assert_controls(root, legacy_bundle=bundle)
+    for name in ("compose.yaml", "bootstrap.sh", "keycloak-secrets.sh", "postgres-init.sh"):
+        path = root / name
+        if path.is_symlink() or not path.is_file() or path.read_bytes() != (bundle / name).read_bytes():
+            raise DeploymentBlocked("legacy installation files differ from the verified standalone bundle")
+    observe_runtime(root, manifest, stopped=True)
+    assert_no_legacy_backup_process(root)
+
+
+def bootstrap_controls(root_value: str, source_dir_value: str, *, input_stream=None, output_stream=None) -> dict:
+    """Install lock-aware stable controls as a separate, explicitly authorized migration."""
+    root = maintenance.canonical_root(root_value)
+    source_dir = Path(source_dir_value).resolve(strict=True)
+    temporary = tempfile.TemporaryDirectory(prefix="devlog-legacy-controls-")
+    with temporary:
+        manifest = verify_manifest_with_release_tool(source_dir / "release-manifest.json", artifacts=False)
+        if manifest["manifestSchemaVersion"] != 2:
+            raise DeploymentBlocked("control bootstrap requires a verified schema-v2 standalone release")
+        bundle = Path(temporary.name) / "bundle"
+        verified_bundle(source_dir, manifest, bundle)
+        return install_legacy_controls(root, manifest, bundle, input_stream, output_stream)
+
+
+def install_legacy_controls(root: Path, manifest: dict, bundle: Path, input_stream, output_stream) -> dict:
+    maintenance.assert_available(root)
+    check_legacy_installation(root, manifest, bundle)
+    ask = input_stream or sys.stdin
+    tell = output_stream or sys.stderr
+    print(
+        "Install shared-lock-aware backup, Compose, recovery and maintenance controls. "
+        "All services must remain stopped; this does not update application images or data. "
+        "Proceed? [y/N] ",
+        file=tell, end="", flush=True,
+    )
+    if ask.readline().strip().lower() not in {"y", "yes"}:
+        raise DeploymentBlocked("operator declined the control bootstrap")
+    fd = maintenance.acquire(root, timeout=3.0)
+    staged = []
+    try:
+        maintenance.assert_available(root, fd)
+        check_legacy_installation(root, manifest, bundle)
+        manager_dir = Path(__file__).resolve().parent
+        for name in CONTROL_FILES:
+            destination = root / name
+            with tempfile.NamedTemporaryFile(dir=root, prefix=f".{name}.bootstrap-", delete=False) as outgoing:
+                staged.append((Path(outgoing.name), destination))
+                outgoing.write((manager_dir / name).read_bytes())
+                os.fchmod(outgoing.fileno(), 0o755 if name.endswith(".sh") else 0o600)
+                outgoing.flush()
+                os.fsync(outgoing.fileno())
+        check_legacy_installation(root, manifest, bundle)
+        for path, destination in staged:
+            os.replace(path, destination)
+            sync_directory(root)
+        return {
+            "result": "CONTROLS_INSTALLED",
+            "installationId": maintenance.installation_identity(root),
+            "controls": list(CONTROL_FILES),
+            "servicesRemainStopped": True,
+        }
+    finally:
+        for path, _ in staged:
+            path.unlink(missing_ok=True)
+        os.close(fd)
+
+
+def update(root_value: str, target_dir_value: str, backup_value: str,
+           identity_value: str, *, input_stream=None, output_stream=None) -> dict:
+    root = maintenance.canonical_root(root_value)
+    target_dir = Path(target_dir_value).resolve(strict=True)
+    backup = Path(backup_value).absolute()
+    identity = Path(identity_value).absolute()
+    if backup.is_symlink() or identity.is_symlink():
+        raise DeploymentBlocked("backup destination and recovery identity must not be symlinks")
+    plan = preflight(str(root), str(target_dir))
+    validate_backup_prerequisites(root, backup, identity)
+    ask = input_stream or sys.stdin
+    tell = output_stream or sys.stderr
+    print(
+        f"Update {plan['source']['releaseVersion']} -> {plan['target']['releaseVersion']} "
+        f"for {plan['installationId']} will stop all services and create a verified backup. "
+        "No automatic data rollback is possible. Proceed? [y/N] ",
+        file=tell, end="", flush=True,
+    )
+    if ask.readline().strip().lower() not in {"y", "yes"}:
+        raise DeploymentBlocked("operator declined the update")
+
+    fd = maintenance.acquire(root, timeout=3.0)
+    try:
+        current = preflight(str(root), str(target_dir), fd)
+        if current != plan:
+            raise DeploymentBlocked("installation or release evidence changed after confirmation")
+        validate_backup_prerequisites(root, backup, identity)
+        return deploy_under_lock(root, target_dir, backup, identity, plan, fd)
+    finally:
+        os.close(fd)
+
+
+def verify_backup(root: Path, backup: Path, identity: Path, plan: dict, fd: int) -> dict:
+    run_command(
+        [str(root / "backup.sh"), str(backup), str(identity)],
+        cwd=root, env={**os.environ, "DEVLOG_MAINTENANCE_FD": str(fd)},
+        pass_fds=(fd,), timeout=1800,
+    )
+    verified = json.loads(run_command(
+        [sys.executable, "-I", str(root / "recovery.py"), "verify",
+         "--backup", str(backup), "--identity", str(identity)],
+        cwd=root, timeout=1800,
+    ))
+    expected_release = {
+        f"{service.upper().replace('-', '_')}_IMAGE": image
+        for service, image in plan["runtime"].items()
+    }
+    if (verified.get("result") != "VERIFIED"
+            or verified.get("installationId") != plan["installationId"]
+            or verified.get("release") != expected_release
+            or plan["source"]["manifestSha256"] not in verified.get("retainedReleaseManifests", [])):
+        raise DeploymentBlocked("verified backup does not match the installation and exact source release")
+    return verified
+
+
+def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path,
+                      plan: dict, fd: int) -> dict:
+    source = plan["sourceManifest"]
+    target_digest = plan["target"]["manifestSha256"]
+    target_path = target_dir / "release-manifest.json"
+    target = json_file(target_path)
+    if hashlib.sha256(target_path.read_bytes()).hexdigest() != target_digest:
+        raise DeploymentBlocked("target manifest changed after verification")
+    original_rows = observe_runtime(root, source)
+    original_ids = {name: row["ID"] for name, row in original_rows.items()}
+    record = maintenance.new_record(root, plan["source"], plan["target"])
+    env = {**os.environ, "DEVLOG_MAINTENANCE_FD": str(fd)}
+    target_env = {**env, "DEVLOG_COMPOSE_RELEASE_DIGEST": target_digest}
+    compose = root / "compose.sh"
+    durable_stage(root, record, "CONFIRMED")
+    stopping = False
+    try:
+        retain_source_manifest(root, plan)
+        durable_stage(root, record, "QUIESCING")
+        stopping = True
+        for service in reversed(SERVICES):
+            run_command([str(compose), "stop", service], cwd=root, env=env, pass_fds=(fd,))
+        observe_runtime(root, source, stopped=True)
+        durable_stage(root, record, "WRITERS_STOPPED")
+        backup_verified = verify_backup(root, backup, identity, plan, fd)
+        observe_runtime(root, source, stopped=True)
+        record["backupSetId"] = backup_verified["backupSetId"]
+        durable_stage(root, record, "BACKUP_VERIFIED")
+        durable_stage(root, record, "STAGING_TARGET")
+        install_release(root, target_dir, target, target_digest)
+        durable_stage(root, record, "TARGET_STAGED")
+        run_command([str(compose), "pull"], cwd=root, env=target_env, pass_fds=(fd,), timeout=1800)
+        durable_stage(root, record, "TARGET_IMAGES_READY")
+        observe_runtime(root, source, stopped=True)
+        if protected_configuration(root) != plan["protectedConfiguration"]:
+            raise DeploymentBlocked("protected installation configuration changed before activation")
+
+        # Set the conservative in-memory boundary first. Even a failed
+        # directory sync may already have published the POSSIBLE marker.
+        record["migration"] = "POSSIBLE"
+        durable_stage(root, record, "MIGRATION_POSSIBLE")
+        activate_release(root, target_digest)
+        durable_stage(root, record, "TARGET_SELECTED")
+        run_command(
+            [str(compose), "create", "--force-recreate", "--pull", "never"],
+            cwd=root, env=target_env, pass_fds=(fd,), timeout=300,
+        )
+        created = observe_runtime(root, target, stopped=True)
+        if any(row["State"] != "created" or row["RestartPolicy"] != "no"
+               or row["ID"] in original_ids.values() for row in created.values()):
+            raise DeploymentBlocked("target containers were not newly created with restart disabled")
+        durable_stage(root, record, "TARGET_CREATED")
+        run_command(
+            [str(compose), "up", "-d", "--no-recreate", "--pull", "never", "--wait", "--wait-timeout", "300"],
+            cwd=root, env=target_env, pass_fds=(fd,), timeout=360,
+        )
+        durable_stage(root, record, "TARGET_STARTED")
+        rows = observe_target(root, target, target_digest)
+        if any(row["RestartPolicy"] != "no" or row["ID"] != created[name]["ID"]
+               for name, row in rows.items()):
+            raise DeploymentBlocked("running target services differ from the inspected restart-disabled containers")
+        if plan["compatibilityPair"]["migration"]["targetFingerprint"] != database_fingerprint(root):
+            raise DeploymentBlocked("post-deployment migration fingerprint does not match target evidence")
+        if protected_configuration(root) != plan["protectedConfiguration"]:
+            raise DeploymentBlocked("protected installation configuration changed during activation")
+        record["migration"] = "SUCCEEDED"
+    except Exception as error:
+        if record["migration"] == "NOT_ATTEMPTED":
+            try:
+                if stopping:
+                    rows = compose_status(root)
+                    if ({name: row["ID"] for name, row in rows.items()} != original_ids
+                            or protected_configuration(root) != plan["protectedConfiguration"]):
+                        raise DeploymentBlocked("original source containers or configuration changed")
+                    durable_stage(root, record, "RESTORING_SOURCE")
+                    for service in SERVICES:
+                        run_command([str(compose), "start", service],
+                                    cwd=root, env=env, pass_fds=(fd,), timeout=60)
+                    wait_source_healthy(root, source)
+                record["outcome"] = "FAILED_PRE_MIGRATION"
+                maintenance.write_record(root, record)
+            except Exception as recovery_error:
+                raise DeploymentBlocked(
+                    "source service restoration could not be proven; run reconcile",
+                ) from recovery_error
+        else:
+            try:
+                record["outcome"] = "UNKNOWN"
+                if record["migration"] != "SUCCEEDED":
+                    record["migration"] = "UNKNOWN"
+                maintenance.write_record(root, record)
+            except Exception:
+                pass
+            try:
+                run_command([str(compose), "stop"], cwd=root, env=env, pass_fds=(fd,), timeout=300)
+            except Exception:
+                pass
+            raise DeploymentBlocked(
+                "target activation is unresolved; run reconcile and consult Story 0295 isolated recovery",
+            ) from error
+        raise
+
+    # Keep the successful deployment proof even if restart-policy restoration
+    # fails. Before this write returns, no target restart policy is enabled.
+    record["outcome"] = "SUCCEEDED"
+    record["verifiedContainers"] = {name: row["ID"] for name, row in rows.items()}
+    durable_stage(root, record, "DEPLOYMENT_VERIFIED")
+    try:
+        rows = restore_verified_restart_policy(root, target, fd, healthy=True)
+    except (DeploymentBlocked, maintenance.MaintenanceError, OSError, ValueError, KeyError, TypeError) as error:
+        raise DeploymentBlocked(
+            "deployment and migration verified; restart policy incomplete, run restore-restart-policy",
+        ) from error
+    return {
+        "result": "SUCCEEDED",
+        "installationId": plan["installationId"],
+        "sourceRelease": plan["source"]["releaseVersion"],
+        "targetRelease": plan["target"]["releaseVersion"],
+        "installedRelease": plan["target"],
+        "selectedRelease": plan["target"],
+        "configuredRelease": plan["configured"],
+        "backupSetId": backup_verified["backupSetId"],
+        "migration": "SUCCEEDED",
+        "restartPolicy": "RESTORED",
+        "activeRelease": {name: rows[name]["Image"] for name in SERVICES},
+        "mcpEffectiveClientState": "UNKNOWN",
+    }
+
+
+def reconcile(root_value: str) -> dict:
+    root = maintenance.canonical_root(root_value)
+    installation = maintenance.installation_identity(root)
+    if maintenance.read_record(root) is None:
+        return {"result": "NO_PENDING_OPERATION", "installationId": installation}
+    fd = maintenance.acquire_observation_lock(root)
+    try:
+        record = maintenance.read_record(root)
+        if record is None:
+            return {"result": "NO_PENDING_OPERATION", "installationId": installation}
+        assert_controls(root)
+        try:
+            runtime = compose_status(root)
+            observed = {
+                name: {
+                    "state": row.get("State", "UNKNOWN"),
+                    "health": row.get("Health") or "UNKNOWN",
+                    "exitCode": row.get("ExitCode", "UNKNOWN"),
+                    "image": row.get("Image", "UNKNOWN"),
+                }
+                for name, row in runtime.items()
+            }
+        except Exception:
+            observed = "UNKNOWN"
+        try:
+            migration_fingerprint = database_fingerprint(root)
+        except Exception:
+            migration_fingerprint = "UNKNOWN"
+        selected = root / ".active-release"
+        selected_digest = "UNKNOWN"
+        if not selected.exists() and not selected.is_symlink():
+            selected_digest = "LEGACY"
+        elif not selected.is_symlink() and selected.is_file():
+            digest = selected.read_text(encoding="ascii").strip()
+            if re.fullmatch(r"[a-f0-9]{64}", digest):
+                manifest = root / "releases" / digest / "release-manifest.json"
+                if manifest.is_file() and not manifest.is_symlink() and hashlib.sha256(manifest.read_bytes()).hexdigest() == digest:
+                    selected_digest = digest
+        return {
+            "result": ("RESTART_POLICY_PENDING" if record["lastProvenStage"] == "DEPLOYMENT_VERIFIED"
+                       else "LAST_OPERATION" if record["outcome"] in {"SUCCEEDED", "FAILED_PRE_MIGRATION"}
+                       else "READ_ONLY_RECONCILIATION_REQUIRED"),
+            "operationId": record.get("operationId"),
+            "installationId": record.get("installationId"),
+            "lastProvenStage": record.get("lastProvenStage"),
+            "migration": record.get("migration"),
+            "outcome": record.get("outcome"),
+            "restartPolicy": {"DEPLOYMENT_VERIFIED": "PENDING", "VERIFIED": "RESTORED"}.get(
+                record["lastProvenStage"], "NOT_RESTORED",
+            ),
+            "source": record["source"],
+            "target": record["target"],
+            "backupSetId": record["backupSetId"],
+            "observedServices": observed,
+            "observedSelectedManifestSha256": selected_digest,
+            "observedMigrationFingerprint": migration_fingerprint,
+        }
+    finally:
+        os.close(fd)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    preflight_parser = subparsers.add_parser("preflight")
+    preflight_parser.add_argument("root")
+    preflight_parser.add_argument("target_directory")
+    preflight_parser.add_argument("backup_path", nargs="?")
+    preflight_parser.add_argument("recovery_identity", nargs="?")
+    update_parser = subparsers.add_parser("update")
+    update_parser.add_argument("root")
+    update_parser.add_argument("target_directory")
+    update_parser.add_argument("backup_path")
+    update_parser.add_argument("recovery_identity")
+    reconcile_parser = subparsers.add_parser("reconcile")
+    reconcile_parser.add_argument("root")
+    restart_parser = subparsers.add_parser("restore-restart-policy")
+    restart_parser.add_argument("root")
+    bootstrap_parser = subparsers.add_parser("bootstrap-controls")
+    bootstrap_parser.add_argument("root")
+    bootstrap_parser.add_argument("source_directory")
+    args = parser.parse_args()
+    if args.command == "preflight":
+        result = preflight(args.root, args.target_directory)
+        if bool(args.backup_path) != bool(args.recovery_identity):
+            parser.error("provide both backup path and recovery identity for backup readiness")
+        if args.backup_path:
+            validate_backup_prerequisites(Path(args.root).resolve(), Path(args.backup_path).absolute(),
+                                          Path(args.recovery_identity).absolute())
+        result["backupReadiness"] = "VERIFIED" if args.backup_path else "NOT_CHECKED"
+        del result["sourceManifest"], result["sourceManifestBytes"], result["protectedConfiguration"]
+    elif args.command == "update":
+        result = update(args.root, args.target_directory, args.backup_path, args.recovery_identity)
+    elif args.command == "bootstrap-controls":
+        result = bootstrap_controls(args.root, args.source_directory)
+    elif args.command == "restore-restart-policy":
+        result = restore_restart_policy(args.root)
+    else:
+        result = reconcile(args.root)
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (DeploymentBlocked, maintenance.MaintenanceError) as error:
+        sys.exit(f"Deployment blocked: {error}")
+    except (OSError, ValueError, KeyError, TypeError):
+        sys.exit("Deployment blocked: required installation or release evidence is incomplete or invalid")

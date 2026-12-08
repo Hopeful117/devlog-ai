@@ -1,0 +1,195 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import maintenance
+
+
+class MaintenanceTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        (self.root / ".project").write_text("devlog-test-install\n")
+
+    def test_lock_excludes_independent_operator_and_releases_at_exit(self):
+        fd = maintenance.acquire(self.root, timeout=0.1)
+        other = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; sys.path.insert(0, sys.argv[1]); import maintenance; "
+             "maintenance.acquire(__import__('pathlib').Path(sys.argv[2]), .1)",
+             str(Path(__file__).parent), str(self.root)],
+            capture_output=True,
+        )
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn(b"maintenance is busy", other.stderr)
+        os.close(fd)
+        fd = maintenance.acquire(self.root, timeout=0.1)
+        os.close(fd)
+
+    def test_inherited_descriptor_requires_held_lock_and_canonical_identity(self):
+        fd = maintenance.acquire(self.root)
+        try:
+            self.assertEqual(maintenance.validate_inherited(self.root, fd), fd)
+            mismatch = self.root / "other"
+            mismatch.mkdir()
+            (mismatch / ".project").write_text("another-installation\n")
+            with self.assertRaises(maintenance.MaintenanceError):
+                maintenance.validate_inherited(mismatch, fd)
+        finally:
+            os.close(fd)
+        fd = os.open(self.root / maintenance.LOCK_NAME, os.O_RDWR)
+        try:
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "valid held"):
+                maintenance.validate_inherited(self.root, fd)
+        finally:
+            os.close(fd)
+
+    def test_operation_record_is_closed_atomic_and_redacted(self):
+        identity = lambda digest: {
+            "manifestSha256": digest * 64,
+            "releaseVersion": "v1.0.0-rc.1",
+            "components": {
+                "core": "1" * 64, "ai-engine": "2" * 64,
+                "frontend": "3" * 64, "mcpSha256": "4" * 64,
+                "standaloneSha256": "5" * 64, "postgresImageSha256": "6" * 64,
+                "keycloakImageSha256": "7" * 64,
+            },
+        }
+        record = maintenance.new_record(self.root, identity("a"), identity("b"))
+        maintenance.write_record(self.root, record)
+        self.assertEqual(maintenance.read_record(self.root), record)
+        self.assertNotIn("secret", json.dumps(record).lower())
+        record["unexpected"] = "value"
+        with self.assertRaises(maintenance.MaintenanceError):
+            maintenance.write_record(self.root, record)
+
+    def test_unresolved_record_blocks_ordinary_service_start(self):
+        record = maintenance.new_record(self.root, {}, {})
+        # A nonterminal test fixture can be read even before a real release is
+        # written; record persistence itself enforces complete identities.
+        record["source"] = {
+            "manifestSha256": "a" * 64, "releaseVersion": "v1.0.0-rc.1",
+            "components": {"core": "1" * 64, "ai-engine": "2" * 64,
+                           "frontend": "3" * 64, "mcpSha256": "4" * 64,
+                           "standaloneSha256": "5" * 64, "postgresImageSha256": "6" * 64,
+                           "keycloakImageSha256": "7" * 64},
+        }
+        record["target"] = {
+            "manifestSha256": "b" * 64, "releaseVersion": "v1.0.0-rc.2",
+            "components": {"core": "5" * 64, "ai-engine": "6" * 64,
+                           "frontend": "7" * 64, "mcpSha256": "8" * 64,
+                           "standaloneSha256": "9" * 64, "postgresImageSha256": "a" * 64,
+                           "keycloakImageSha256": "b" * 64},
+        }
+        maintenance.write_record(self.root, record)
+        for command in ("start", "stop", "kill", "down"):
+            with self.subTest(command=command):
+                result = subprocess.run(
+                    [sys.executable, str(Path(__file__).parent / "maintenance.py"),
+                     "compose-guard", str(self.root), "--compose-command", command, "--fd", "10000"],
+                    capture_output=True,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"valid held maintenance lock", result.stderr)
+        record["outcome"] = "SUCCEEDED"
+        path = self.root / maintenance.RECORD_NAME
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "contradicts"):
+            maintenance.read_record(self.root)
+
+    def test_read_only_reconciliation_lock_leaves_owner_metadata_unchanged(self):
+        fd = maintenance.acquire(self.root)
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "maintenance is busy"):
+            maintenance.acquire_observation_lock(self.root)
+        os.close(fd)
+        lock_path = self.root / maintenance.LOCK_NAME
+        before = lock_path.read_bytes(), lock_path.stat().st_mtime_ns
+        observer = maintenance.acquire_observation_lock(self.root)
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "maintenance is busy"):
+            maintenance.acquire(self.root, timeout=0)
+        os.close(observer)
+        self.assertEqual((lock_path.read_bytes(), lock_path.stat().st_mtime_ns), before)
+
+    def test_process_death_releases_lock_but_does_not_resolve_migration(self):
+        helper = str(Path(maintenance.__file__).parent)
+        with subprocess.Popen(
+            [sys.executable, "-c", """
+import sys, signal
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import maintenance
+root = Path(sys.argv[2])
+fd = maintenance.acquire(root)
+keys = ('core', 'ai-engine', 'frontend', 'mcpSha256', 'standaloneSha256',
+        'postgresImageSha256', 'keycloakImageSha256')
+def release(digest, version):
+    return {'manifestSha256': digest * 64, 'releaseVersion': version,
+            'components': dict.fromkeys(keys, 'a' * 64)}
+record = maintenance.new_record(root, release('b','v1.0.0-rc.1'), release('c','v1.0.0-rc.2'))
+record.update(migration='POSSIBLE', lastProvenStage='MIGRATION_POSSIBLE',
+              backupSetId='11111111-1111-4111-8111-111111111111')
+maintenance.write_record(root, record)
+print('DURABLE', flush=True)
+signal.pause()
+""", helper, str(self.root)],
+            text=True, stdout=subprocess.PIPE,
+        ) as child:
+            try:
+                self.assertEqual(child.stdout.readline().strip(), "DURABLE")
+                with self.assertRaisesRegex(maintenance.MaintenanceError, "maintenance is busy"):
+                    maintenance.acquire(self.root, timeout=0)
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+
+        fd = maintenance.acquire(self.root, timeout=0)
+        try:
+            self.assertEqual(maintenance.read_record(self.root)["migration"], "POSSIBLE")
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "requires read-only reconciliation"):
+                maintenance.assert_available(self.root, fd)
+        finally:
+            os.close(fd)
+
+    def test_uncertain_migration_uses_restart_disabled_compose_profile(self):
+        record = maintenance.new_record(
+            self.root,
+            {
+                "manifestSha256": "a" * 64, "releaseVersion": "v1.0.0-rc.1",
+                "components": {"core": "1" * 64, "ai-engine": "2" * 64,
+                               "frontend": "3" * 64, "mcpSha256": "4" * 64,
+                               "standaloneSha256": "5" * 64, "postgresImageSha256": "6" * 64,
+                               "keycloakImageSha256": "7" * 64},
+            },
+            {
+                "manifestSha256": "b" * 64, "releaseVersion": "v1.0.0-rc.2",
+                "components": {"core": "8" * 64, "ai-engine": "9" * 64,
+                               "frontend": "a" * 64, "mcpSha256": "b" * 64,
+                               "standaloneSha256": "c" * 64, "postgresImageSha256": "d" * 64,
+                               "keycloakImageSha256": "e" * 64},
+            },
+        )
+        record["migration"] = "POSSIBLE"
+        maintenance.write_record(self.root, record)
+        helper = Path(__file__).with_name("maintenance.py")
+        result = subprocess.run(
+            [sys.executable, str(helper), "compose-profile", str(self.root)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "maintenance")
+        record["migration"] = "SUCCEEDED"
+        maintenance.write_record(self.root, record)
+        result = subprocess.run(
+            [sys.executable, str(helper), "compose-profile", str(self.root)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.stdout.strip(), "steady")
+
+
+if __name__ == "__main__":
+    unittest.main()

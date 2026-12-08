@@ -13,7 +13,7 @@ import time
 
 from release import (
     JAR, PLATFORM, ReleaseError, check_jar, read_json, release_identity,
-    require, validate_v2_inventory,
+    require, validate_v2_inventory, validate_v3_inventory,
 )
 
 # Reuse the read-only STDIO probe. Do not invoke the install/reload commands.
@@ -181,7 +181,10 @@ def main():
     args = parser.parse_args()
     identity = release_identity()
     inventory = read_json(args.directory / "inventory.json")
-    validate_v2_inventory(inventory, identity)
+    if "deploymentManager" in inventory:
+        validate_v3_inventory(inventory, identity)
+    else:
+        validate_v2_inventory(inventory, identity)
     check_jar(inventory, args.directory)
     runtime(inventory["images"], inventory["infrastructure"], args.directory / JAR,
             source_sha=identity["source"]["sha"])
