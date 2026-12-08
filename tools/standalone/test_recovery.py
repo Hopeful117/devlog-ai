@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import contextlib
 import shutil
 import subprocess
 import tarfile
@@ -258,6 +259,216 @@ class RecoveryArchiveTest(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertEqual(list(self.root.glob(".failed-backup.age.*.partial")), [])
         self.assertEqual(set(Path("/dev/shm").glob("devlog-recovery-*")), temp_keys_before)
+
+    def test_backup_fails_closed_when_writer_remains_after_quiescence(self):
+        installation = self.root / "writer-installation"
+        installation.mkdir()
+        (installation / ".project").write_text("devlog-writer0295\n")
+        (installation / ".env").write_text("fixture=true\n")
+        (installation / "recovery.py").write_text("# disposable harness\n")
+        (installation / "backup.sh").write_bytes(
+            (Path(recovery.__file__).parent / "backup.sh").read_bytes())
+        (installation / "backup.sh").chmod(0o755)
+        compose_log = self.root / "compose.log"
+        python_bin = self.root / "bin"
+        python_bin.mkdir()
+        (installation / "secrets").mkdir()
+        secret_value = "SYNTHETIC_SECRET_SHOULD_NOT_APPEAR"
+        for secret in (
+            "postgres-bootstrap", "devlog-db", "keycloak-db",
+            "keycloak-admin", "devlog-service-auth",
+            "devlog-credential-encryption",
+        ):
+            (installation / "secrets" / secret).write_text(secret_value)
+        compose = installation / "compose.sh"
+        compose.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "case \"$1\" in\n"
+            "  ps) printf '%s\\n' '{\"Service\":\"core\",\"State\":\"running\"}' ;;\n"
+            "  stop|start) printf '%s:%s\\n' \"$1\" \"$2\" >> \"$COMPOSE_LOG\" ;;\n"
+            "  *) exit 0 ;;\n"
+            "esac\n")
+        compose.chmod(0o755)
+        real_python = shutil.which("python3")
+        wrapper = python_bin / "python3"
+        wrapper.write_text(
+            f"#!{real_python}\n"
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "real = os.environ['REAL_PYTHON']\n"
+            "if len(args) >= 2 and args[0] == '-I' and args[1] == '-':\n"
+            "    raise SystemExit(0)  # disposable preflight stub\n"
+            "if len(args) >= 3 and args[0] == '-I' and args[1].endswith('recovery.py') and args[2] == 'backup':\n"
+            "    open(os.environ['SNAPSHOT_MARKER'], 'w').write('snapshot started')\n"
+            "    raise SystemExit(0)\n"
+            "os.execv(real, [real, *args])\n")
+        wrapper.chmod(0o755)
+        output = self.root / "writer-backup.age"
+        result = subprocess.run(
+            [str(installation / "backup.sh"), str(output), str(self.identity)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                "PATH": f"{python_bin}:{os.environ['PATH']}",
+                "REAL_PYTHON": real_python,
+                "COMPOSE_LOG": str(compose_log),
+                "SNAPSHOT_MARKER": str(self.root / "snapshot-started"),
+            },
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("one or more Compose writers remain running", result.stderr)
+        self.assertNotIn(secret_value, result.stderr)
+        self.assertNotIn("VERIFIED", result.stdout)
+        self.assertFalse(output.exists())
+        self.assertFalse((self.root / "snapshot-started").exists())
+        self.assertIn("stop:core", compose_log.read_text())
+        self.assertIn("start:core", compose_log.read_text())
+
+    def make_restore_failure_backup(self):
+        release = {
+            "CORE_IMAGE": "fixture/core@sha256:" + "a" * 64,
+            "AI_ENGINE_IMAGE": "fixture/ai@sha256:" + "b" * 64,
+            "FRONTEND_IMAGE": "fixture/frontend@sha256:" + "c" * 64,
+            "POSTGRES_IMAGE": "fixture/postgres@sha256:" + "d" * 64,
+            "KEYCLOAK_IMAGE": "fixture/keycloak@sha256:" + "e" * 64,
+        }
+        installation = {
+            ".project": b"devlog-test0295\n",
+            ".env": ("\n".join(f"{key}={value}" for key, value in release.items())
+                     + "\n").encode(),
+            "compose.yaml": b"services: {}\n",
+            "compose.sh": b"#!/bin/sh\nexit 0\n",
+            "secrets/postgres-bootstrap": b"synthetic fixture\n",
+            "secrets/devlog-db": b"synthetic fixture\n",
+            "secrets/keycloak-db": b"synthetic fixture\n",
+            "secrets/keycloak-admin": b"synthetic fixture\n",
+            "secrets/devlog-service-auth": b"synthetic fixture\n",
+            "secrets/devlog-credential-encryption": b"synthetic fixture\n",
+        }
+        payloads = []
+        archive_bytes = io.BytesIO()
+        with tarfile.open(fileobj=archive_bytes, mode="w") as archive:
+            for name, data in installation.items():
+                path = f"installation/{name}"
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                info.mode = 0o755 if name == "compose.sh" else 0o600
+                archive.addfile(info, io.BytesIO(data))
+                payloads.append({
+                    "path": path, "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "mode": info.mode, "kind": "file",
+                })
+            for volume_name in recovery.VOLUME_NAMES:
+                nested_bytes = io.BytesIO()
+                with tarfile.open(fileobj=nested_bytes, mode="w") as nested:
+                    marker = b"fixture"
+                    info = tarfile.TarInfo("sentinel")
+                    info.size = len(marker)
+                    nested.addfile(info, io.BytesIO(marker))
+                data = nested_bytes.getvalue()
+                path = f"volumes/{volume_name}.tar"
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                info.mode = 0o600
+                archive.addfile(info, io.BytesIO(data))
+                payloads.append({
+                    "path": path, "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "mode": 0o600, "kind": "docker-volume-tar",
+                })
+            manifest = {
+                "schemaVersion": 1,
+                "backupSetId": "12345678-1234-1234-1234-123456789abc",
+                "createdAt": "2026-12-08T00:00:00+00:00",
+                "installationId": "devlog-test0295",
+                "release": release,
+                "platform": "linux/amd64",
+                "ageVersion": "v1.2.1",
+                "consistency": {
+                    "mode": "fixture",
+                    "startedAt": "2026-12-08T00:00:00+00:00",
+                    "writersVerifiedStopped": True,
+                },
+                "payloads": payloads,
+            }
+            raw_manifest = (
+                json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n"
+            ).encode()
+            info = tarfile.TarInfo("manifest.json")
+            info.size = len(raw_manifest)
+            info.mode = 0o600
+            archive.addfile(info, io.BytesIO(raw_manifest))
+        return self.encrypt(archive_bytes.getvalue(), name="restore-failure.age"), manifest
+
+    def test_post_start_restore_failure_quarantines_and_stops_isolated_services(self):
+        backup, _manifest = self.make_restore_failure_backup()
+        destination = self.root / "isolated-failed-restore"
+        source_installation = self.root / "untouched-source"
+        source_installation.mkdir()
+        source_sentinel = source_installation / "sentinel.txt"
+        source_sentinel.write_text("unchanged source fixture\n")
+        source_before = source_sentinel.read_bytes()
+        started_projects = []
+        stopped_projects = []
+        compose_roots = []
+
+        def fake_run(command, *args, **kwargs):
+            if command[:4] == ["docker", "compose", "version", "--short"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"v2.24.0\n", stderr=b"")
+            if command[:3] == ["docker", "image", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            if command and command[0].endswith("/compose.sh"):
+                if command[1] == "up":
+                    started_projects.append(kwargs["env"]["DEVLOG_COMPOSE_PROJECT"])
+                elif command[1] == "stop":
+                    stopped_projects.append(kwargs["env"]["DEVLOG_COMPOSE_PROJECT"])
+                return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+        def consume_volume(payload, *_args):
+            while payload.read(recovery.CHUNK):
+                pass
+
+        def fake_compose_cli(root, *_args, **_kwargs):
+            compose_roots.append(Path(root).resolve())
+            return subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+
+        args = type("Args", (), {
+            "backup": str(backup),
+            "identity": str(self.identity),
+            "destination": str(destination),
+        })()
+        standard_output = io.StringIO()
+        with (
+            mock.patch.object(recovery, "age_binary", return_value=AGE),
+            mock.patch.object(recovery, "assert_isolated_destination"),
+            mock.patch.object(recovery, "run_checked"),
+            mock.patch.object(recovery, "compose_cli", side_effect=fake_compose_cli),
+            mock.patch.object(recovery, "extract_volume_member", side_effect=consume_volume),
+            mock.patch.object(recovery, "isolated_checks",
+                              side_effect=recovery.RecoveryError("injected post-start verification failure")),
+            mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
+            contextlib.redirect_stdout(standard_output),
+        ):
+            with self.assertRaisesRegex(recovery.RecoveryError, "injected post-start"):
+                recovery.restore(args)
+
+            self.assertTrue((destination / "RECOVERY-QUARANTINED").is_file())
+            self.assertEqual(len(started_projects), 1)
+            self.assertEqual(stopped_projects, started_projects)
+            self.assertTrue(compose_roots)
+            self.assertEqual(set(compose_roots), {destination.resolve()})
+            self.assertNotIn("VERIFIED_ISOLATED_RESTORE", standard_output.getvalue())
+            self.assertEqual(source_sentinel.read_bytes(), source_before)
+
+            with self.assertRaisesRegex(recovery.RecoveryError, "new, empty path"):
+                recovery.restore(args)
+            self.assertEqual(len(started_projects), 1)
 
 
 if __name__ == "__main__":
