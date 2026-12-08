@@ -134,14 +134,30 @@ scope.
 ### Phase 08 — Deployment Management
 
 [Story 0296 — Standalone Deployment Management](stories/0296-standalone-deployment-management/story.md)
-is **PROPOSED for review; implementation is not authorized**. It defines a
-bounded operator-invoked update workflow only for installations created through
-the supported standalone distribution flow, reusing verified release
-selection, Compose controls, MCP safeguards, and Story 0295 backup/recovery.
-Compatibility must be established for the exact release, configuration, secret,
-and database migration state; unknown compatibility blocks deployment. This
-proposal does not migrate the historical DevLog installation, which remains
-Phase 09, or introduce a general deployment framework.
+has human-accepted representative functional evidence and a bounded exception
+for protected integration and canonical closure, pending those workflow gates.
+Its [acceptance report](stories/0296-standalone-deployment-management/acceptance-report.md)
+preserves the original AC01–AC16 definitions, evidence
+levels, partial criteria, and deferred official provenance. It defines a bounded
+operator-invoked update workflow only for installations created through the
+supported standalone distribution flow, reusing verified release selection,
+Compose controls, MCP safeguards, and Story 0295 backup/recovery. Compatibility
+must be established for the exact release, configuration, secret, and database
+migration state; unknown compatibility blocks deployment. The same-schema
+functional transition does not establish a schema-changing migration path.
+The release tooling can derive an exact-pair declaration from an isolated
+candidate upgrade before report and manifest attestation. During the next
+legitimate applicable release campaign, verify genuine attestations for the
+exact v3 target manifest, complete deployment-manager package, exact
+compatibility report, and corresponding immutable artifacts. Keep the current
+release candidate's pair list empty absent genuine evidence; publication alone
+does not authorize deployment. A shared Docker daemon restart remains untested;
+the restart-policy restoration tests covered process interruptions and partial
+policy application. The historical DevLog installation remains Phase 09.
+Phase 09 repository analysis may propose the necessary migration operations;
+any actual operation
+requires explicit, appropriately scoped human authorization, without requiring
+Phase 09 completion first.
 
 ### Phase 09 — Existing Installation Migration
 

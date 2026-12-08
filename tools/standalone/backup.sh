@@ -16,6 +16,17 @@ backup_output=$(realpath -m "$1")
 identity_file=$(realpath "$2")
 cd "$root"
 
+if [[ -z "${DEVLOG_MAINTENANCE_FD:-}" ]]; then
+  exec python3 -I "$root/maintenance.py" run-locked "$root" --compose-command backup.sh -- "$@"
+fi
+backup_mode=$(python3 -I "$root/maintenance.py" backup-guard "$root" \
+  --fd "${DEVLOG_MAINTENANCE_FD:-}")
+if [[ "${DEVLOG_COMPOSE_PROJECT:-$(<"$root/.project")}" != "$(<"$root/.project")" \
+      || "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" ]]; then
+  printf 'Backup blocked: Compose execution does not match the installation identity.\n' >&2
+  exit 2
+fi
+
 python3 -I - "$root/recovery.py" "$root" "$backup_output" "$identity_file" <<'PY'
 import importlib.util
 import sys
@@ -35,15 +46,20 @@ candidate="$(dirname "$backup_output")/.$(basename "$backup_output").candidate.$
   printf 'Backup blocked: candidate path already exists.\n' >&2
   exit 2
 }
-while IFS= read -r service; do
-  [[ -n "$service" ]] && was_running+=("$service")
-done < <("$root/compose.sh" ps --format json | python3 -c '
+running=$("$root/compose.sh" ps --format json | python3 -c '
 import json,sys
 for line in sys.stdin:
     if not line.strip(): continue
     item=json.loads(line)
     if item.get("State") == "running": print(item.get("Service", ""))
 ')
+if [[ -n "$running" ]]; then
+  if [[ "$backup_mode" == deployment ]]; then
+    printf 'Backup blocked: deployment writers must already be stopped.\n' >&2
+    exit 2
+  fi
+  mapfile -t was_running <<< "$running"
+fi
 
 cleanup_candidate_artifacts() {
   python3 - "$candidate" <<'PY' || return 1
@@ -117,6 +133,20 @@ if ! ln -- "$candidate" "$backup_output"; then
   exit 2
 fi
 cleanup_candidate_artifacts
+if ! python3 -I - "$(dirname "$backup_output")" <<'PY'
+import os
+import sys
+
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+PY
+then
+  printf 'Backup blocked: final backup path durability could not be verified.\n' >&2
+  exit 2
+fi
 digest=$(sha256sum "$backup_output" | cut -d' ' -f1)
 printf '{"result":"VERIFIED","backup":"%s","encryptedSha256":"%s"}\n' \
   "$backup_output" "$digest"

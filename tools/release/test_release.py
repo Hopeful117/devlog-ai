@@ -169,6 +169,183 @@ class ReleaseContractTest(unittest.TestCase):
         self.assertEqual(manifest["manifestSchemaVersion"], 1)
         release.validate_manifest(manifest, identity)
 
+    def test_v3_compatibility_contract_is_bounded_exact_and_report_bound(self):
+        pair = {
+            "source": {
+                "manifestSha256": "1" * 64,
+                "releaseVersion": "v0.4.0-rc.2",
+                "sourceSha": "3" * 40,
+                "artifacts": {
+                    "core": "4" * 64, "ai-engine": "5" * 64,
+                    "frontend": "6" * 64, "mcpSha256": "7" * 64,
+                    "standaloneSha256": "8" * 64,
+                    "postgresImageSha256": "9" * 64,
+                    "keycloakImageSha256": "a" * 64,
+                },
+            },
+            "configuration": {"sourceSha256": "9" * 64, "targetSha256": "9" * 64},
+            "secretContractSha256": "b" * 64,
+            "migration": {"sourceFingerprint": "c" * 64, "targetFingerprint": "d" * 64},
+            "evidence": {
+                "asset": f"devlog-compatibility-{VERSION}.json", "sha256": "e" * 64,
+            },
+        }
+        contract = {"schemaVersion": 1, "pairs": [pair]}
+        inventory = {
+            **self.inventory,
+            "standalone": {
+                "asset": release.bundle_asset(VERSION), "sha256": "f" * 64,
+                "sourceSha": SOURCE, "platform": "linux/amd64",
+                "compatibilityScope": release.INSTALL_COMPATIBILITY,
+                "inventorySha256": "0" * 64,
+            },
+            "infrastructure": {
+                "platform": "linux/amd64",
+                "images": {
+                    "postgres": {
+                        "image": "pgvector/pgvector:pg17@sha256:" + "d" * 64,
+                        "indexDigest": "sha256:" + "4" * 64,
+                        "version": "PostgreSQL 17.12; pgvector 0.8.7", "platform": "linux/amd64",
+                    },
+                    "keycloak": {
+                        "image": "quay.io/keycloak/keycloak:26.0@sha256:" + "e" * 64,
+                        "indexDigest": "sha256:" + "5" * 64,
+                        "version": "Keycloak 26.0.8", "platform": "linux/amd64",
+                    },
+                },
+            },
+            "deploymentManager": {
+                "asset": f"devlog-deploy-{VERSION}.tar.gz", "sha256": "5" * 64,
+            },
+            "compatibilityReport": dict(pair["evidence"]),
+        }
+        report = {
+            "schemaVersion": 1,
+            "targetReleaseVersion": VERSION,
+            "targetSourceSha": SOURCE,
+            "targetArtifacts": {
+                "core": "1" * 64, "ai-engine": "2" * 64, "frontend": "3" * 64,
+                "mcpSha256": "a" * 64, "standaloneSha256": "f" * 64,
+                "deploymentManagerSha256": "5" * 64,
+                "postgresImageSha256": "d" * 64, "keycloakImageSha256": "e" * 64,
+            },
+            "pairs": [{
+                "sourceManifestSha256": pair["source"]["manifestSha256"],
+                "sourceReleaseVersion": pair["source"]["releaseVersion"],
+                "sourceSha": pair["source"]["sourceSha"],
+                "sourceArtifacts": pair["source"]["artifacts"],
+                "configuration": pair["configuration"],
+                "secretContractSha256": pair["secretContractSha256"],
+                "migration": pair["migration"],
+                "result": "PASS",
+                "checks": list(release.CANDIDATE_CHECKS),
+            }],
+        }
+        release.validate_v3_inventory(inventory, self.identity)
+        release.validate_compatibility_contract(contract, inventory)
+        release.validate_compatibility_report(report, contract, inventory, self.identity)
+        manifest = release.manifest_v3_for(self.identity, inventory, contract)
+        release.validate_manifest(manifest, self.identity)
+        self.assertEqual(manifest["manifestSchemaVersion"], 3)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "release-manifest.json"
+            path.write_text(json.dumps(manifest))
+            verifier = Path(__file__).parents[1] / "standalone" / "verify_manifest.py"
+            result = subprocess.run(
+                [sys.executable, "-I", str(verifier), str(path)],
+                capture_output=True, text=True,
+            )
+            if result.returncode:
+                spec = __import__("importlib.util", fromlist=["spec_from_file_location"])
+                module_spec = spec.spec_from_file_location("standalone_manifest_validator", verifier)
+                module = spec.module_from_spec(module_spec)
+                module_spec.loader.exec_module(module)
+                module.validate(path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), inventory["standalone"]["asset"])
+            directory = path.parent
+            for key in ("standalone", "deploymentManager"):
+                artifact = directory / inventory[key]["asset"]
+                artifact.write_text(key)
+                inventory[key]["sha256"] = release.file_sha256(artifact)
+            report["targetArtifacts"]["standaloneSha256"] = inventory["standalone"]["sha256"]
+            report["targetArtifacts"]["deploymentManagerSha256"] = inventory["deploymentManager"]["sha256"]
+            report_path = directory / inventory["compatibilityReport"]["asset"]
+            release.write_json(report_path, report)
+            # The runner starts with no supported pair and only finalizes
+            # evidence after the disposable validation returns all observations.
+            import candidate_upgrade
+
+            release.write_json(report_path, release.compatibility_report(self.identity, inventory, []))
+            inventory["compatibilityReport"]["sha256"] = release.file_sha256(report_path)
+            release.write_json(directory / "inventory.json", inventory)
+            baseline = report_path.read_bytes()
+            self.assertEqual(release.compatibility_from_report(directory, inventory, self.identity)["pairs"], [])
+            with patch.object(candidate_upgrade, "validate_candidate",
+                              side_effect=release.ReleaseError("unhealthy candidate")):
+                with self.assertRaisesRegex(release.ReleaseError, "unhealthy candidate"):
+                    candidate_upgrade.record_candidate(directory, self.identity, "v0.4.0-rc.2", "1" * 64)
+            self.assertEqual(report_path.read_bytes(), baseline)
+            incomplete = {**report["pairs"][0], "checks": []}
+            with patch.object(candidate_upgrade, "validate_candidate", return_value=incomplete):
+                with self.assertRaises(release.ReleaseError):
+                    candidate_upgrade.record_candidate(directory, self.identity, "v0.4.0-rc.2", "1" * 64)
+            self.assertEqual(report_path.read_bytes(), baseline)
+            with patch.object(candidate_upgrade, "validate_candidate", return_value=report["pairs"][0]):
+                candidate_upgrade.record_candidate(directory, self.identity, "v0.4.0-rc.2", "1" * 64)
+            inventory = release.read_json(directory / "inventory.json")
+            inventory["compatibilityReport"]["sha256"] = release.file_sha256(report_path)
+            pair["evidence"] = dict(inventory["compatibilityReport"])
+            path.unlink()
+            derived = release.compatibility_from_report(directory, inventory, self.identity)
+            self.assertEqual(derived, contract)
+            release.write_attestation_inputs(directory, inventory, self.identity)
+            self.assertFalse(path.exists())
+            final = release.manifest_v3_for(self.identity, inventory, derived)
+            self.assertEqual(final["upgradeCompatibility"], contract)
+            self.assertNotIn(release.MANIFEST, release.subjects(inventory))
+            self.assertNotIn(release.MANIFEST, report["targetArtifacts"])
+            for bad in ({"result": "FAIL"}, {"checks": []}, {"migration": {}}):
+                rejected = copy.deepcopy(report)
+                rejected["pairs"][0].update(bad)
+                release.write_json(report_path, rejected)
+                with self.assertRaisesRegex(release.ReleaseError, "SHA-256"):
+                    release.compatibility_from_report(directory, inventory, self.identity)
+                changed = {**inventory, "compatibilityReport": {
+                    **inventory["compatibilityReport"], "sha256": release.file_sha256(report_path),
+                }}
+                with self.assertRaises(release.ReleaseError):
+                    release.compatibility_from_report(directory, changed, self.identity)
+            release.write_json(report_path, report)
+            with patch.object(release, "check_jar"), patch.object(release, "verify_attestation") as attest:
+                release.verify_artifacts(inventory, directory, self.identity, compatibility=contract)
+                for key in ("standalone", "deploymentManager", "compatibilityReport"):
+                    asset = inventory[key]
+                    attest.assert_any_call(self.identity, asset["asset"], asset["sha256"],
+                                           directory / asset["asset"])
+                (directory / inventory["deploymentManager"]["asset"]).write_text("tampered manager")
+                with self.assertRaisesRegex(release.ReleaseError, "deploymentManager asset failed SHA-256"):
+                    release.verify_artifacts(inventory, directory, self.identity, compatibility=contract)
+
+        invalid_contracts = []
+        duplicate = copy.deepcopy(contract)
+        duplicate["pairs"].append(copy.deepcopy(pair))
+        invalid_contracts.append(duplicate)
+        too_many = copy.deepcopy(contract)
+        too_many["pairs"] = [dict(pair, source={**pair["source"], "manifestSha256": f"{i:064x}"})
+                             for i in range(release.MAX_COMPATIBILITY_PAIRS + 1)]
+        invalid_contracts.append(too_many)
+        unsupported = copy.deepcopy(contract)
+        unsupported["pairs"][0]["unexpected"] = True
+        invalid_contracts.append(unsupported)
+        mismatched_report = copy.deepcopy(report)
+        mismatched_report["targetArtifacts"]["core"] = "9" * 64
+        for invalid in invalid_contracts:
+            with self.subTest(invalid=invalid), self.assertRaises(release.ReleaseError):
+                release.validate_compatibility_contract(invalid, inventory)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_compatibility_report(mismatched_report, contract, inventory, self.identity)
+
     def test_external_install_manifest_validator_enforces_v2_and_exact_shape(self):
         inventory = {
             **self.inventory,
@@ -209,8 +386,9 @@ class ReleaseContractTest(unittest.TestCase):
                 path.write_text("reviewed resource\n")
             files = [
                 {"path": name, "sha256": release.file_sha256(source / name)}
-                for name in sorted(check_content.INSTALL_BUNDLE_FILES)
+                for name in sorted(check_content.INSTALL_BUNDLE_FILES - {"maintenance.py"})
             ]
+            (source / "maintenance.py").unlink()
             inventory_raw = (json.dumps(
                 {"schemaVersion": 1, "files": files}, indent=2, sort_keys=True,
             ) + "\n").encode()
@@ -349,7 +527,7 @@ class ReleaseContractTest(unittest.TestCase):
                 "README.md", "backup.sh", "bootstrap.sh", "compose.sh", "compose.yaml",
                 "config.example", "diagnose.sh", "infrastructure.json",
                 "keycloak-secrets.sh", "keycloak/devlog-realm.json",
-                "postgres-init.sh", "recover.sh", "recovery.py", "verify_manifest.py",
+                "maintenance.py", "postgres-init.sh", "recover.sh", "recovery.py", "verify_manifest.py",
             ]
             self.assertEqual(
                 [entry["path"] for entry in generated_inventory["files"]],
@@ -378,8 +556,10 @@ class ReleaseContractTest(unittest.TestCase):
                 **self.inventory,
                 "standalone": bundle_identity,
                 "infrastructure": metadata["infrastructure"],
+                "deploymentManager": {"asset": f"devlog-deploy-{VERSION}.tar.gz", "sha256": "1" * 64},
+                "compatibilityReport": {"asset": f"devlog-compatibility-{VERSION}.json", "sha256": "2" * 64},
             }
-            manifest = release.manifest_v2_for(self.identity, inventory)
+            manifest = release.manifest_v3_for(self.identity, inventory, {"schemaVersion": 1, "pairs": []})
             release.validate_manifest(manifest, self.identity)
             manifest_path = root / "manifest.json"
             manifest_path.write_text(json.dumps(manifest))
@@ -427,6 +607,43 @@ class ReleaseContractTest(unittest.TestCase):
                             "inventorySha256": __import__("hashlib").sha256(bad_raw).hexdigest(),
                         })
 
+    def test_deployment_manager_builder_is_deterministic_and_exactly_inventoried(self):
+        repository = Path(__file__).parents[2]
+        builder = Path(__file__).with_name("build_deployment_manager.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            outputs = [root / "first", root / "second"]
+            for output in outputs:
+                subprocess.run(
+                    [sys.executable, "-I", str(builder), str(repository), str(repository),
+                     str(output), VERSION, "1700000000"],
+                    check=True, capture_output=True,
+                )
+            metadata = release.read_json(outputs[0] / "deployment-manager.json")
+            package = outputs[0] / metadata["asset"]
+            self.assertEqual(metadata["sha256"], release.file_sha256(package))
+            second = outputs[1] / metadata["asset"]
+            self.assertEqual(package.read_bytes(), second.read_bytes())
+            with __import__("tarfile").open(package, "r:gz") as archive:
+                names = {member.name for member in archive.getmembers()}
+                inventory = json.load(archive.extractfile("manager-inventory.json"))
+                for entry in inventory["files"]:
+                    member = archive.getmember(entry["path"])
+                    self.assertTrue(member.isfile())
+                    self.assertEqual(archive.extractfile(member).read(),
+                                     (repository / entry["path"]).read_bytes())
+                    self.assertEqual(entry["sha256"], release.file_sha256(repository / entry["path"]))
+            expected = {
+                "tools/release/check_content.py", "tools/release/ghcr.py",
+                "tools/release/release.py", "tools/standalone/backup.sh",
+                "tools/standalone/compose.sh", "tools/standalone/compose.yaml",
+                "tools/standalone/deploy.py", "tools/standalone/deploy.sh",
+                "tools/standalone/maintenance.py", "tools/standalone/recover.sh", "tools/standalone/recovery.py",
+                "tools/standalone/verify_manifest.py",
+            }
+            self.assertEqual(names, expected | {"manager-inventory.json"})
+            self.assertEqual({entry["path"] for entry in inventory["files"]}, expected)
+
     def test_postgres_bootstrap_preinstalls_vector_without_escalating_core_role(self):
         init = Path(__file__).parents[1] / "standalone" / "postgres-init.sh"
         script = init.read_text()
@@ -439,6 +656,7 @@ class ReleaseContractTest(unittest.TestCase):
 
     def test_compose_rejects_missing_or_malformed_secrets_before_docker(self):
         wrapper = Path(__file__).parents[1] / "standalone" / "compose.sh"
+        maintenance_helper = Path(__file__).parents[1] / "standalone" / "maintenance.py"
         fixtures = {
             "postgres-bootstrap": "1" * 64,
             "devlog-db": "2" * 64,
@@ -450,6 +668,7 @@ class ReleaseContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "compose.sh").write_bytes(wrapper.read_bytes())
+            (root / "maintenance.py").write_bytes(maintenance_helper.read_bytes())
             (root / ".project").write_text("standalone-fixture\n")
             secrets = root / "secrets"
             secrets.mkdir()
@@ -609,8 +828,16 @@ class PublishSimulationTest(unittest.TestCase):
             (path / "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz").write_text(
                 "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz\n"
             )
+            (path / "devlog-deploy-v0.4.0-rc.1.tar.gz").write_text(
+                "devlog-deploy-v0.4.0-rc.1.tar.gz\n"
+            )
+            (path / "devlog-compatibility-v0.4.0-rc.1.json").write_text(
+                "devlog-compatibility-v0.4.0-rc.1.json\n"
+            )
             (path / "inventory.json").write_text(json.dumps({
-                "standalone": {"asset": "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz"}
+                "standalone": {"asset": "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz"},
+                "deploymentManager": {"asset": "devlog-deploy-v0.4.0-rc.1.tar.gz"},
+                "compatibilityReport": {"asset": "devlog-compatibility-v0.4.0-rc.1.json"},
             }))
             trace = path / "trace"
             for name in (release.JAR, release.CHECKSUM, release.MANIFEST):
@@ -653,6 +880,8 @@ elif endpoint.endswith("/releases/42"):
             {"id": 100 + index, "name": name, "state": "uploaded"}
             for index, name in enumerate(("devlog-mcp.jar", "devlog-mcp.jar.sha256",
                                           "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz",
+                                          "devlog-deploy-v0.4.0-rc.1.tar.gz",
+                                          "devlog-compatibility-v0.4.0-rc.1.json",
                                           "release-manifest.json"))
         ]
         assets = [asset for asset in assets if f"/assets?name={asset['name']} --method" in history]
@@ -670,7 +899,9 @@ elif "/releases/assets/" in endpoint:
         sys.exit(1)
     index = int(endpoint.rsplit("/", 1)[1]) - 100
     names = ("devlog-mcp.jar", "devlog-mcp.jar.sha256",
-             "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz", "release-manifest.json")
+             "devlog-install-v0.4.0-rc.1-linux-amd64.tar.gz",
+             "devlog-deploy-v0.4.0-rc.1.tar.gz",
+             "devlog-compatibility-v0.4.0-rc.1.json", "release-manifest.json")
     print("different bytes" if behavior == "asset-changed" else names[index])
 else:
     print("private")
@@ -689,7 +920,7 @@ else:
                     ["bash", str(script), "publish", str(path), "42"],
                     capture_output=True, check=False, env=env,
                 )
-            return result, trace.read_text()
+            return result, trace.read_text() if trace.exists() else ""
 
     def test_existing_version_is_refused_before_any_mutation(self):
         for behavior in ("existing-release", "existing-tag"):
@@ -885,6 +1116,9 @@ class BuildIsolationTest(unittest.TestCase):
                 "recover.sh": "#!/bin/bash\n",
                 "recovery.py": "print('recovery')\n",
                 "verify_manifest.py": "print('validator')\n",
+                "maintenance.py": "print('maintenance')\n",
+                "deploy.py": "print('deployment')\n",
+                "deploy.sh": "#!/bin/bash\n",
             }.items():
                 (standalone / name).write_text(content)
             commands = {

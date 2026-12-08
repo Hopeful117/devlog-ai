@@ -15,6 +15,14 @@ on:
         description: "Explicitly approve public OCI staging and public GitHub Release assets"
         default: false
         type: boolean
+      compatibility_source_version:
+        description: "Optional official v2 source release for one disposable upgrade"
+        required: false
+        type: string
+      compatibility_source_manifest_sha256:
+        description: "Exact SHA-256 of that source manifest (required with source release)"
+        required: false
+        type: string
 
 permissions: {}
 
@@ -117,11 +125,11 @@ jobs:
           compgen -G 'mcp-server/target/surefire-reports/TEST-*.xml' >/dev/null
 
   build:
-    name: Build, screen and stage the five attested subjects
+    name: Build, screen and stage seven attested subjects
     needs: [preflight, fast-validation, quality, mcp-quality]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
     permissions:
       contents: write
       packages: write
@@ -148,12 +156,26 @@ jobs:
           skopeo --version
       - name: Build executable MCP JAR and OCI archives in BuildKit sandboxes
         run: bash tooling/tools/release/build.sh source built
-      - name: Screen the exact bytes before reserving or staging any artifact
+      - name: Install pinned candidate backup tooling
+        if: ${{ inputs.compatibility_source_version != '' }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz \
+            -o age.tar.gz
+          printf '%s  %s\n' 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50 age.tar.gz | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          printf '%s\n' "$work/age" >> "$GITHUB_PATH"
+      - name: Screen candidate bytes and validate the optional disposable upgrade before attestation
         id: stage
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY_VISIBILITY: ${{ needs.preflight.outputs.visibility }}
           CONFIRM_PUBLIC_ASSETS: ${{ inputs.confirm_public_release_assets }}
+          COMPATIBILITY_SOURCE_VERSION: ${{ inputs.compatibility_source_version }}
+          COMPATIBILITY_SOURCE_MANIFEST_SHA256: ${{ inputs.compatibility_source_manifest_sha256 }}
         run: bash tooling/tools/release/stage.sh built >> "$GITHUB_OUTPUT"
 
   attest:
@@ -174,9 +196,12 @@ jobs:
       - name: Validate exact subjects from this build
         env:
           INVENTORY: ${{ needs.build.outputs.inventory }}
+          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir staged
+          bash tools/release/github-release.sh fetch staged "$DRAFT_ID"
           printf '%s\n' "$INVENTORY" > staged/inventory.json
           python3 tools/release/release.py attestation-inputs staged
       - name: Sign release build identity and exact subjects

@@ -24,6 +24,7 @@ FILES = (
     "postgres-init.sh",
     "verify_manifest.py",
     "recovery.py",
+    "maintenance.py",
 )
 
 

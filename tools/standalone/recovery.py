@@ -271,6 +271,11 @@ def installation_files(root: Path, destination: Path) -> list[tuple[str, Path]]:
         relative = path.relative_to(root)
         if path.resolve(strict=False) == excluded or excluded in path.resolve(strict=False).parents:
             continue
+        if relative.as_posix() in {
+            ".standalone-maintenance.lock",
+            ".standalone-operation.json",
+        }:
+            continue
         if ".git" in relative.parts:
             continue
         mode = path.lstat().st_mode
@@ -309,6 +314,36 @@ def env_values(path: Path) -> dict[str, str]:
     return parse_env(path.read_text(encoding="utf-8"))
 
 
+def effective_release_values(root: Path) -> dict[str, str]:
+    values = env_values(root / ".env")
+    selector = root / ".active-release"
+    if not selector.exists():
+        return values
+    if selector.is_symlink() or not selector.is_file():
+        fail("active release selector is unsafe")
+    digest = selector.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        fail("active release selector is malformed")
+    manifest_path = root / "releases" / digest / "release-manifest.json"
+    if (manifest_path.is_symlink() or not manifest_path.is_file()
+            or hashlib.sha256(manifest_path.read_bytes()).hexdigest() != digest):
+        fail("active release manifest is missing or changed")
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        images = manifest["artifacts"]["images"]
+        infrastructure = manifest["infrastructure"]["images"]
+        values.update({
+            "CORE_IMAGE": images["core"],
+            "AI_ENGINE_IMAGE": images["ai-engine"],
+            "FRONTEND_IMAGE": images["frontend"],
+            "POSTGRES_IMAGE": infrastructure["postgres"]["image"],
+            "KEYCLOAK_IMAGE": infrastructure["keycloak"]["image"],
+        })
+    except (OSError, ValueError, KeyError, TypeError):
+        fail("active release image identities are unavailable")
+    return values
+
+
 def parse_env(contents: str) -> dict[str, str]:
     result = {}
     for line in contents.splitlines():
@@ -330,7 +365,7 @@ def backup(args):
     if not destination.parent.is_dir() or not os.access(destination.parent, os.W_OK):
         fail("backup parent must exist and be writable")
     recipient = parse_recipient(root / ".env")
-    volumes = env_values(root / ".env")
+    volumes = effective_release_values(root)
     project = (root / ".project").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", project):
         fail("installation identity is invalid")
@@ -464,7 +499,7 @@ def preflight(args):
     with secure_identity(Path(args.identity)) as (_, _, identity_recipient):
         if identity_recipient != recipient:
             fail("recovery identity does not match the configured age recipient")
-    values = env_values(root / ".env")
+    values = effective_release_values(root)
     helper_image = values.get("POSTGRES_IMAGE")
     if not helper_image:
         fail("the pinned PostgreSQL helper image is not configured")
@@ -698,14 +733,35 @@ def read_authenticated_member(path: Path, identity: Path, member_name: str,
     return found
 
 
-def validate_release_configuration(manifest: dict, protected_env: bytes) -> None:
+def validate_release_configuration(manifest: dict, protected_env: bytes,
+                                   active_selector: bytes | None = None,
+                                   active_manifest: bytes | None = None) -> None:
     try:
         configured_images = parse_env(protected_env.decode("utf-8"))
     except UnicodeDecodeError:
         fail("protected installation configuration is not valid UTF-8")
-    if any(configured_images.get(key) != value
-           for key, value in manifest["release"].items()):
-        fail("backup release identity does not match its protected installation configuration")
+    if active_selector is None:
+        if any(configured_images.get(key) != value
+               for key, value in manifest["release"].items()):
+            fail("backup release identity does not match its protected installation configuration")
+        return
+    try:
+        digest = active_selector.decode("ascii").strip()
+        if (not re.fullmatch(r"[0-9a-f]{64}", digest) or active_manifest is None
+                or hashlib.sha256(active_manifest).hexdigest() != digest):
+            fail("backup active release selector does not match its verified manifest")
+        active = json.loads(active_manifest)
+        expected = {
+            "CORE_IMAGE": active["artifacts"]["images"]["core"],
+            "AI_ENGINE_IMAGE": active["artifacts"]["images"]["ai-engine"],
+            "FRONTEND_IMAGE": active["artifacts"]["images"]["frontend"],
+            "POSTGRES_IMAGE": active["infrastructure"]["images"]["postgres"]["image"],
+            "KEYCLOAK_IMAGE": active["infrastructure"]["images"]["keycloak"]["image"],
+        }
+    except (UnicodeDecodeError, ValueError, KeyError, TypeError):
+        fail("backup active release identity is malformed")
+    if any(manifest["release"].get(key) != value for key, value in expected.items()):
+        fail("backup release identity does not match its active immutable release manifest")
 
 
 def verify(args):
@@ -717,9 +773,15 @@ def verify(args):
     with secure_identity(Path(args.identity)) as (directory, identity, _):
         manifest = verify_file(path, identity)
     assert_restore_inventory(manifest)
+    retained = [
+        item["sha256"]
+        for item in manifest["payloads"]
+        if item["path"] == f"installation/releases/{item['sha256']}/release-manifest.json"
+    ]
     print(json.dumps({"result": "VERIFIED", "backupSetId": manifest["backupSetId"],
                       "payloadCount": len(manifest["payloads"]),
-                      "installationId": manifest["installationId"]}))
+                      "installationId": manifest["installationId"],
+                      "release": manifest["release"], "retainedReleaseManifests": retained}))
 
 
 def compose_cli(root: Path, project: str, *args, recovery=True):
@@ -736,7 +798,8 @@ def prepare_restore_compose(root: Path, project: str, manifest: dict):
     values = env_values(env_path)
     if "POSTGRES_IMAGE" not in values:
         fail("backup has no pinned PostgreSQL image")
-    if any(values.get(key) != value for key, value in manifest["release"].items()):
+    release_values = effective_release_values(root)
+    if any(release_values.get(key) != value for key, value in manifest["release"].items()):
         fail("backup manifest release identity does not match protected installation configuration")
     values["INSTALL_ROOT"] = str(root)
     with env_path.open("w", encoding="utf-8") as stream:
@@ -761,7 +824,7 @@ def extract_volume_member(payload, root: Path, project: str, name: str):
     logical = PurePosixPath(name).name.removesuffix(".tar")
     if logical not in VOLUME_NAMES:
         fail("backup references an unsupported persistent volume")
-    values = env_values(root / ".env")
+    values = effective_release_values(root)
     image = values.get("POSTGRES_IMAGE", "")
     command = [
         "docker", "run", "--pull=never", "--rm", "--network", "none", "-i", "--user", "0:0",
@@ -919,7 +982,7 @@ def isolated_checks(root: Path, project: str, manifest: dict):
     workspace = subprocess.run(
         ["docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0", "--mount",
          f"type=volume,source={project}_core-workspaces,target=/workspace,readonly",
-         "--entrypoint", "find", env_values(root / ".env")["POSTGRES_IMAGE"], "/workspace",
+         "--entrypoint", "find", effective_release_values(root)["POSTGRES_IMAGE"], "/workspace",
          "-mindepth", "1", "-print", "-quit"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     if workspace.returncode or not workspace.stdout.strip():
@@ -973,7 +1036,23 @@ def restore(args):
                         if item["path"] == "installation/.env")
         protected_env = read_authenticated_member(
             original_backup, identity, "installation/.env", env_item["sha256"])
-        validate_release_configuration(manifest, protected_env)
+        payload_by_path = {item["path"]: item for item in manifest["payloads"]}
+        selector_item = payload_by_path.get("installation/.active-release")
+        if selector_item:
+            selector_bytes = read_authenticated_member(
+                original_backup, identity, "installation/.active-release",
+                selector_item["sha256"])
+            digest = selector_bytes.decode("ascii").strip()
+            release_path = f"installation/releases/{digest}/release-manifest.json"
+            release_item = payload_by_path.get(release_path)
+            if not release_item:
+                fail("backup omits the selected immutable release manifest")
+            active_manifest_bytes = read_authenticated_member(
+                original_backup, identity, release_path, release_item["sha256"])
+            validate_release_configuration(
+                manifest, protected_env, selector_bytes, active_manifest_bytes)
+        else:
+            validate_release_configuration(manifest, protected_env)
         installed_images = subprocess.run(
             ["docker", "image", "inspect", *manifest["release"].values()],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
@@ -1150,6 +1229,18 @@ def main():
     restore_parser.set_defaults(func=restore)
     args = parser.parse_args()
     try:
+        if args.command == "backup":
+            root = Path(args.installation).resolve(strict=True)
+            fd = os.environ.get("DEVLOG_MAINTENANCE_FD", "")
+            if not fd.isdecimal():
+                fail("backup requires a held installation lock; use backup.sh")
+            check = subprocess.run(
+                [sys.executable, "-I", str(root / "maintenance.py"), "backup-guard",
+                 str(root), "--fd", fd],
+                pass_fds=(int(fd),), stdout=subprocess.DEVNULL, check=False,
+            )
+            if check.returncode:
+                fail("backup requires a held installation lock; use backup.sh")
         args.func(args)
     except RecoveryError as error:
         print(f"Recovery blocked: {error}", file=sys.stderr)

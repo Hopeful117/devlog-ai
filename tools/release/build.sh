@@ -67,3 +67,6 @@ git -C "$source_dir" archive "$SOURCE_SHA" -- tools/standalone | tar -xf - -C "$
 source_epoch=$(git -C "$source_dir" show -s --format=%ct "$SOURCE_SHA")
 python3 -I "$tooling/build_install_bundle.py" "$standalone" "$output" \
     "$RELEASE_VERSION" "$SOURCE_SHA" "$source_epoch"
+python3 -I "$tooling/build_deployment_manager.py" "$source_dir" \
+    "$(dirname "$(dirname "$tooling")")" "$output" \
+    "$RELEASE_VERSION" "$source_epoch"

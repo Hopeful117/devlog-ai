@@ -23,6 +23,12 @@ MANIFEST = "release-manifest.json"
 PLATFORM = "linux/amd64"
 MANIFEST_V1 = 1
 MANIFEST_V2 = 2
+MANIFEST_V3 = 3
+MAX_COMPATIBILITY_PAIRS = 8
+CANDIDATE_CHECKS = (
+    "source-identity-and-health", "verified-quiescent-backup", "target-identity-and-health",
+    "migration-fingerprints", "authoritative-state-preserved",
+)
 INSTALL_COMPATIBILITY = "fresh-install-linux-amd64-v1"
 BUNDLE_SUFFIX = "-linux-amd64.tar.gz"
 INFRASTRUCTURE_IMAGES = {
@@ -217,6 +223,43 @@ def create_v2_inventory(directory, identity):
     }
 
 
+def create_v3_inventory(directory, identity):
+    base = create_v2_inventory(directory, identity)
+    manager_metadata = read_json(directory / "deployment-manager.json")
+    require(type(manager_metadata) is dict and manager_metadata.keys() == {"asset", "sha256"},
+            "Invalid deployment-manager build metadata.")
+    manager_path = directory / manager_metadata["asset"]
+    require(manager_path.is_file() and file_sha256(manager_path) == manager_metadata["sha256"],
+            "Deployment-manager package failed its build digest check.")
+    report_name = f"devlog-compatibility-{identity['releaseVersion']}.json"
+    inventory = {**base, "deploymentManager": manager_metadata}
+    report_path = directory / report_name
+    write_json(report_path, compatibility_report(identity, inventory, []))
+    inventory["compatibilityReport"] = {"asset": report_name, "sha256": file_sha256(report_path)}
+    return inventory
+
+
+def target_artifact_digests(inventory):
+    return {
+        **{name: ref.partition("@sha256:")[2] for name, ref in inventory["images"].items()},
+        "mcpSha256": inventory["mcp"]["sha256"],
+        "standaloneSha256": inventory["standalone"]["sha256"],
+        "deploymentManagerSha256": inventory["deploymentManager"]["sha256"],
+        **{f"{name}ImageSha256": item["image"].partition("@sha256:")[2]
+           for name, item in inventory["infrastructure"]["images"].items()},
+    }
+
+
+def compatibility_report(identity, inventory, observed_pairs):
+    return {
+        "schemaVersion": 1,
+        "targetReleaseVersion": identity["releaseVersion"],
+        "targetSourceSha": identity["source"]["sha"],
+        "targetArtifacts": target_artifact_digests(inventory),
+        "pairs": observed_pairs,
+    }
+
+
 def validate_v2_inventory(inventory, identity):
     require(
         type(inventory) is dict
@@ -230,6 +273,172 @@ def validate_v2_inventory(inventory, identity):
         digests.extend((image["image"].partition("@sha256:")[2], image["indexDigest"][7:]))
     require(len(digests) == len(set(digests)),
             "Release components unexpectedly share an image or index digest.")
+
+
+def validate_v3_inventory(inventory, identity):
+    require(
+        type(inventory) is dict and inventory.keys() == {
+            "images", "mcp", "standalone", "infrastructure",
+            "deploymentManager", "compatibilityReport",
+        },
+        "Invalid v3 artifact inventory.",
+    )
+    validate_v2_inventory(
+        {key: inventory[key] for key in ("images", "mcp", "standalone", "infrastructure")},
+        identity,
+    )
+    for key in ("deploymentManager", "compatibilityReport"):
+        asset = inventory[key]
+        require(type(asset) is dict and asset.keys() == {"asset", "sha256"},
+                f"Invalid {key} asset identity.")
+        expected = (
+            f"devlog-deploy-{identity['releaseVersion']}.tar.gz"
+            if key == "deploymentManager"
+            else f"devlog-compatibility-{identity['releaseVersion']}.json"
+        )
+        require(asset["asset"] == expected and isinstance(asset["sha256"], str)
+                and re.fullmatch(SHAPE, asset["sha256"]),
+                f"Invalid {key} asset name or checksum.")
+
+
+def validate_compatibility_contract(contract, inventory):
+    require(type(contract) is dict and contract.keys() == {"schemaVersion", "pairs"}
+            and type(contract["schemaVersion"]) is int and contract["schemaVersion"] == 1,
+            "Invalid compatibility contract schema.")
+    pairs = contract["pairs"]
+    require(type(pairs) is list and len(pairs) <= MAX_COMPATIBILITY_PAIRS,
+            "Compatibility contract exceeds its bounded pair limit.")
+    seen_digests = set()
+    seen_versions = set()
+    for pair in pairs:
+        require(type(pair) is dict and pair.keys() == {
+            "source", "configuration", "secretContractSha256", "migration", "evidence",
+        }, "Invalid exact-pair compatibility declaration.")
+        source = pair["source"]
+        require(type(source) is dict and source.keys() == {
+            "manifestSha256", "releaseVersion", "sourceSha", "artifacts",
+        }, "Invalid compatibility source identity.")
+        for field in ("manifestSha256",):
+            require(isinstance(source[field], str) and re.fullmatch(SHAPE, source[field]),
+                    "Invalid source manifest digest.")
+        require(isinstance(source["releaseVersion"], str)
+                and RC_VERSION.fullmatch(source["releaseVersion"])
+                and isinstance(source["sourceSha"], str)
+                and re.fullmatch(r"[0-9a-f]{40}", source["sourceSha"]),
+                "Invalid source release identity.")
+        require(type(source["artifacts"]) is dict and source["artifacts"].keys() == {
+            "core", "ai-engine", "frontend", "mcpSha256", "standaloneSha256",
+            "postgresImageSha256", "keycloakImageSha256",
+        }, "Compatibility source artifact identities are incomplete.")
+        for digest in source["artifacts"].values():
+            require(isinstance(digest, str) and re.fullmatch(SHAPE, digest),
+                    "Invalid compatibility source artifact digest.")
+        require(source["manifestSha256"] not in seen_digests
+                and source["releaseVersion"] not in seen_versions,
+                "Duplicate compatibility source pair.")
+        seen_digests.add(source["manifestSha256"])
+        seen_versions.add(source["releaseVersion"])
+        configuration = pair["configuration"]
+        require(type(configuration) is dict and configuration.keys() == {"sourceSha256", "targetSha256"}
+                 and all(isinstance(value, str) and re.fullmatch(SHAPE, value)
+                         for value in configuration.values())
+                 and configuration["sourceSha256"] == configuration["targetSha256"],
+                 "Invalid configuration compatibility contract.")
+        require(isinstance(pair["secretContractSha256"], str)
+                and re.fullmatch(SHAPE, pair["secretContractSha256"]),
+                "Invalid secret compatibility contract.")
+        migration = pair["migration"]
+        require(type(migration) is dict and migration.keys() == {
+            "sourceFingerprint", "targetFingerprint",
+        } and all(isinstance(value, str) and re.fullmatch(SHAPE, value)
+                  for value in migration.values()),
+                "Invalid migration-state compatibility fingerprints.")
+        evidence = pair["evidence"]
+        require(type(evidence) is dict and evidence.keys() == {"asset", "sha256"}
+                and evidence == inventory["compatibilityReport"],
+                "Compatibility test evidence does not match the attested report asset.")
+
+
+def validate_compatibility_report(report, contract, inventory, identity):
+    require(type(report) is dict and report.keys() == {
+        "schemaVersion", "targetReleaseVersion", "targetSourceSha",
+        "targetArtifacts", "pairs",
+    } and type(report["schemaVersion"]) is int and report["schemaVersion"] == 1,
+        "Invalid digest-bound compatibility test report.")
+    require(report["targetReleaseVersion"] == identity["releaseVersion"]
+            and report["targetSourceSha"] == identity["source"]["sha"],
+            "Compatibility report target release identity mismatch.")
+    require(report["targetArtifacts"] == target_artifact_digests(inventory),
+            "Compatibility report does not bind the exact target artifacts.")
+    report_pairs = report["pairs"]
+    require(type(report_pairs) is list and len(report_pairs) == len(contract["pairs"]),
+            "Compatibility report pair count mismatch.")
+    expected_pairs = []
+    for pair in contract["pairs"]:
+        source = pair["source"]
+        expected_pairs.append({
+            "sourceManifestSha256": source["manifestSha256"],
+            "sourceReleaseVersion": source["releaseVersion"],
+            "sourceSha": source["sourceSha"],
+            "sourceArtifacts": source["artifacts"],
+            "configuration": pair["configuration"],
+            "secretContractSha256": pair["secretContractSha256"],
+            "migration": pair["migration"],
+            "result": "PASS",
+            "checks": list(CANDIDATE_CHECKS),
+        })
+    require(report_pairs == expected_pairs,
+             "Compatibility report does not contain passing evidence for every declared exact pair.")
+
+
+def compatibility_from_report(directory, inventory, identity):
+    validate_v3_inventory(inventory, identity)
+    evidence = inventory["compatibilityReport"]
+    path = directory / evidence["asset"]
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size <= 64 * 1024
+            and file_sha256(path) == evidence["sha256"],
+            "Compatibility report asset failed size or SHA-256 verification.")
+    report = read_json(path)
+    require(type(report) is dict and type(report.get("pairs")) is list
+            and len(report["pairs"]) <= MAX_COMPATIBILITY_PAIRS,
+            "Compatibility report exceeds its bounded pair limit.")
+    contract = {"schemaVersion": 1, "pairs": [{
+        "source": {"manifestSha256": result["sourceManifestSha256"],
+                   "releaseVersion": result["sourceReleaseVersion"],
+                   "sourceSha": result["sourceSha"], "artifacts": result["sourceArtifacts"]},
+        "configuration": result["configuration"],
+        "secretContractSha256": result["secretContractSha256"],
+        "migration": result["migration"],
+        "evidence": evidence,
+    } for result in report["pairs"]]}
+    validate_compatibility_contract(contract, inventory)
+    validate_compatibility_report(report, contract, inventory, identity)
+    return contract
+
+
+def manifest_v3_for(identity, inventory, compatibility):
+    validate_v3_inventory(inventory, identity)
+    validate_compatibility_contract(compatibility, inventory)
+    require(all(pair["source"]["releaseVersion"] != identity["releaseVersion"]
+                for pair in compatibility["pairs"]),
+            "An upgrade pair requires different source and target releases.")
+    base_inventory = {
+        key: inventory[key] for key in (
+            "images", "mcp", "standalone", "infrastructure",
+        )
+    }
+    manifest = manifest_v2_for(identity, base_inventory)
+    manifest["manifestSchemaVersion"] = MANIFEST_V3
+    manifest["artifacts"]["deploymentManager"] = inventory["deploymentManager"]
+    manifest["artifacts"]["compatibilityReport"] = inventory["compatibilityReport"]
+    for key in ("deploymentManager", "compatibilityReport"):
+        asset = inventory[key]["asset"]
+        digest = inventory[key]["sha256"]
+        manifest["provenance"]["attestations"][asset] = (
+            f"https://api.github.com/repos/{identity['source']['repository']}/attestations/sha256:{digest}"
+        )
+    manifest["upgradeCompatibility"] = compatibility
+    return manifest
 
 
 def validate_inventory(inventory, identity):
@@ -259,11 +468,17 @@ def subjects(inventory):
     expected[JAR] = inventory["mcp"]["sha256"]
     if "standalone" in inventory:
         expected[inventory["standalone"]["asset"]] = inventory["standalone"]["sha256"]
+    for key in ("deploymentManager", "compatibilityReport"):
+        if key in inventory:
+            expected[inventory[key]["asset"]] = inventory[key]["sha256"]
     return expected
 
 
 def write_attestation_inputs(directory, inventory, identity):
-    if "standalone" in inventory:
+    if "deploymentManager" in inventory:
+        compatibility = compatibility_from_report(directory, inventory, identity)
+        manifest_v3_for(identity, inventory, compatibility)
+    elif "standalone" in inventory:
         validate_v2_inventory(inventory, identity)
     else:
         validate_inventory(inventory, identity)
@@ -304,8 +519,20 @@ def verify_attestation(identity, name, digest, artifact):
             "Verified attestation does not bind the required subject, source SHA and run.")
 
 
-def verify_artifacts(inventory, directory, identity, infrastructure=None):
-    if "standalone" in inventory:
+def verify_artifacts(inventory, directory, identity, infrastructure=None, compatibility=None):
+    if "deploymentManager" in inventory:
+        if infrastructure is not None:
+            inventory = {**inventory, "infrastructure": infrastructure}
+        validate_v3_inventory(inventory, identity)
+        observed = compatibility_from_report(directory, inventory, identity)
+        require(compatibility is None or observed == compatibility,
+                "Compatibility report differs from the signed manifest declarations.")
+        for key in ("standalone", "deploymentManager"):
+            asset = inventory[key]
+            path = directory / asset["asset"]
+            require(path.is_file() and file_sha256(path) == asset["sha256"],
+                    f"{key} asset failed SHA-256 verification.")
+    elif "standalone" in inventory:
         if infrastructure is not None:
             inventory = {**inventory, "infrastructure": infrastructure}
         validate_v2_inventory(inventory, identity)
@@ -316,8 +543,12 @@ def verify_artifacts(inventory, directory, identity, infrastructure=None):
     else:
         validate_inventory(inventory, identity)
     check_jar({"mcp": inventory["mcp"]}, directory)
+    file_subjects = {JAR}
+    for key in ("standalone", "deploymentManager", "compatibilityReport"):
+        if key in inventory:
+            file_subjects.add(inventory[key]["asset"])
     for name, digest in subjects(inventory).items():
-        if name == JAR or (inventory.get("standalone") and name == inventory["standalone"]["asset"]):
+        if name in file_subjects:
             artifact = directory / name
         else:
             artifact = f"oci://{name}@sha256:{digest}"
@@ -388,6 +619,17 @@ def validate_manifest(manifest, identity):
         }
         validate_v2_inventory(inventory, identity)
         expected = manifest_v2_for(identity, inventory)
+    elif manifest["manifestSchemaVersion"] == MANIFEST_V3:
+        require(type(manifest.get("artifacts")) is dict
+                and "deploymentManager" in manifest["artifacts"]
+                and "compatibilityReport" in manifest["artifacts"]
+                and "upgradeCompatibility" in manifest,
+                "Incomplete v3 upgrade manifest.")
+        inventory = {
+            **manifest["artifacts"],
+            "infrastructure": manifest.get("infrastructure"),
+        }
+        expected = manifest_v3_for(identity, inventory, manifest["upgradeCompatibility"])
     else:
         raise ReleaseError("Unsupported release manifest schema.")
     # Canonical serialization also distinguishes booleans from integers.
@@ -407,7 +649,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=(
         "preflight", "check-built", "attestation-inputs", "verify-staged", "verify-artifacts",
-        "manifest", "verify-manifest",
+        "manifest", "verify-manifest", "verify-manifest-only",
     ))
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -420,22 +662,31 @@ def main():
         require(identity["releaseVersion"] != "v0.4.0-rc.1", "This historical release version is retired.")
         authorize_source(directory, identity["source"]["sha"], identity["workflow"]["sha"])
     elif args.operation == "check-built":
-        inventory = create_v2_inventory(directory, identity)
+        inventory = create_v3_inventory(directory, identity)
         check_jar(inventory, directory)
         scan_candidate(directory, inventory, identity)
         from check_content import scan_install_bundle
         scan_install_bundle(directory / inventory["standalone"]["asset"], inventory["standalone"])
+        validate_v3_inventory(inventory, identity)
+        compatibility_from_report(directory, inventory, identity)
         write_json(directory / "inventory.json", inventory)
         print("Exact application and standalone artifact inventory and content checks passed.")
     elif args.operation == "attestation-inputs":
         write_attestation_inputs(directory, read_json(directory / "inventory.json"), identity)
     elif args.operation == "verify-artifacts":
         manifest = read_verified_manifest(directory, identity)
-        verify_artifacts(manifest["artifacts"], directory, identity, manifest.get("infrastructure"))
+        verify_artifacts(
+            manifest["artifacts"], directory, identity, manifest.get("infrastructure"),
+            manifest.get("upgradeCompatibility"),
+        )
     elif args.operation == "verify-staged":
         verify_artifacts(read_json(directory / "inventory.json"), directory, identity)
+    elif args.operation == "verify-manifest-only":
+        read_verified_manifest(directory, identity)
     elif args.operation == "manifest":
-        write_json(directory / MANIFEST, manifest_v2_for(identity, read_json(directory / "inventory.json")))
+        inventory = read_json(directory / "inventory.json")
+        compatibility = compatibility_from_report(directory, inventory, identity)
+        write_json(directory / MANIFEST, manifest_v3_for(identity, inventory, compatibility))
     else:
         manifest = read_verified_manifest(directory, identity)
         check_jar({"mcp": manifest["artifacts"]["mcp"]}, directory)
@@ -444,6 +695,12 @@ def main():
             require((directory / bundle["asset"]).is_file()
                     and file_sha256(directory / bundle["asset"]) == bundle["sha256"],
                     "Standalone bundle failed SHA-256 verification.")
+        elif manifest["manifestSchemaVersion"] == MANIFEST_V3:
+            for key in ("standalone", "deploymentManager", "compatibilityReport"):
+                asset = manifest["artifacts"][key]
+                require((directory / asset["asset"]).is_file()
+                        and file_sha256(directory / asset["asset"]) == asset["sha256"],
+                        f"{key} artifact failed SHA-256 verification.")
 
 
 if __name__ == "__main__":

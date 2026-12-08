@@ -290,6 +290,7 @@ class RecoveryArchiveTest(unittest.TestCase):
             "  *) exit 0 ;;\n"
             "esac\n")
         compose.chmod(0o755)
+        shutil.copyfile(Path(__file__).with_name("maintenance.py"), installation / "maintenance.py")
         real_python = shutil.which("python3")
         wrapper = python_bin / "python3"
         wrapper.write_text(
@@ -327,6 +328,47 @@ class RecoveryArchiveTest(unittest.TestCase):
         self.assertFalse((self.root / "snapshot-started").exists())
         self.assertIn("stop:core", compose_log.read_text())
         self.assertIn("start:core", compose_log.read_text())
+
+    def test_backup_cannot_report_success_when_final_directory_sync_fails(self):
+        installation = self.root / "sync-installation"
+        installation.mkdir()
+        (installation / ".project").write_text("devlog-sync0296\n")
+        for name in ("maintenance.py", "backup.sh"):
+            shutil.copyfile(Path(recovery.__file__).with_name(name), installation / name)
+        compose = installation / "compose.sh"
+        compose.write_text("#!/bin/sh\nexit 0\n")
+        for name in ("backup.sh", "compose.sh"):
+            (installation / name).chmod(0o700)
+        output = self.root / "candidate.age"
+        real_python = shutil.which("python3")
+        bin_path = self.root / "bin"
+        bin_path.mkdir()
+        wrapper = bin_path / "python3"
+        wrapper.write_text(f"""#!{real_python}
+import os
+from pathlib import Path
+import sys
+
+args = sys.argv[1:]
+if args[:2] == ["-I", "-"]:
+    if "os.fsync" in sys.stdin.read():
+        assert Path(os.environ["FINAL_PATH"]).read_bytes() == b"encrypted fixture"
+        raise SystemExit(1)
+    raise SystemExit(0)
+if args[0] == "-I" and args[1].endswith("recovery.py") and args[2] == "backup":
+    Path(args[args.index("--output") + 1]).write_bytes(b"encrypted fixture")
+    raise SystemExit(0)
+os.execv(sys.executable, [sys.executable, *args])
+""")
+        wrapper.chmod(0o700)
+        result = subprocess.run(
+            [str(installation / "backup.sh"), str(output), str(self.identity)], capture_output=True,
+            env={**os.environ, "PATH": f"{bin_path}:{os.environ['PATH']}", "FINAL_PATH": str(output)},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"final backup path durability could not be verified", result.stderr)
+        self.assertNotIn(b"VERIFIED", result.stdout)
+        self.assertEqual(list(self.root.glob(".candidate.age.candidate.*")), [])
 
     def make_restore_failure_backup(self):
         release = {
