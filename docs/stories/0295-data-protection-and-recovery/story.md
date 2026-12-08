@@ -2,11 +2,18 @@
 
 ## Status and authority
 
-**PROPOSED — for human review; no implementation authorization.**
+**COMPLETED — technically accepted and integrated.**
 
-This is the proposed Phase 07 increment in the ADR-089 Installation & Lifecycle
-progression. It is intentionally limited to a verifiable local backup set and
-safe restoration of the supported standalone installation. It does not accept
+| Lifecycle record | Value |
+|---|---|
+| DevLog Story UUID | `ae3aa593-42bb-4026-bcc8-663f37f32b2e` |
+| Implementation base | `cba700338a97d643b587764bc1d7d1701381414f` |
+| Integrated target | `3212a073a608eb0c598d441862fee9dab9f00777` |
+| Pull request | [#314](https://github.com/Hopeful117/devlog-ai/pull/314) |
+
+This completed Phase 07 increment in the ADR-089 Installation & Lifecycle
+progression is intentionally limited to a verifiable local backup set and safe
+restoration of the supported standalone installation. It does not accept
 ADR-089, authorize changes to an active installation, or authorize destructive
 restoration.
 
