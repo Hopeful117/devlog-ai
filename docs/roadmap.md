@@ -125,8 +125,9 @@ The proposal covers a consistent, integrity-verifiable, confidential backup set
 and non-destructive isolated restoration for standalone PostgreSQL, AI Engine
 stores and their keys, Keycloak identity data, workspaces, and required
 installation configuration. It is **PROPOSED** only; human review must resolve
-the backup-encryption and recovery-key custody design item before
-implementation authorization. No scheduled/cloud backup service or new
+the Story and provide separate implementation authorization. Story 0295 now
+specifies age-based encryption, external recovery-key custody, and explicit
+decryptability verification. No scheduled/cloud backup service or new
 orchestration platform is proposed.
 
 ### Phase 09 — Existing Installation Migration
