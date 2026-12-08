@@ -120,15 +120,28 @@ passed**, to:
 
 ### Phase 07 — Data Protection & Recovery
 
-Proposed next increment: [Story 0295 — Data Protection & Recovery](stories/0295-data-protection-and-recovery/story.md).
-The proposal covers a consistent, integrity-verifiable, confidential backup set
-and non-destructive isolated restoration for standalone PostgreSQL, AI Engine
-stores and their keys, Keycloak identity data, workspaces, and required
-installation configuration. It is **PROPOSED** only; human review must resolve
-the Story and provide separate implementation authorization. Story 0295 now
-specifies age-based encryption, external recovery-key custody, and explicit
-decryptability verification. No scheduled/cloud backup service or new
-orchestration platform is proposed.
+[Story 0295 — Data Protection & Recovery](stories/0295-data-protection-and-recovery/story.md)
+is **COMPLETED** at integrated revision
+`3212a073a608eb0c598d441862fee9dab9f00777` (PR #314). Its eleven acceptance
+criteria passed, including authenticated age-encrypted backups, recovery-key
+custody, failure handling, and representative isolated restoration. The
+operator-invoked workflow covers the standalone PostgreSQL cluster, AI Engine
+stores and their encryption key, Keycloak identity data, workspaces, and
+required installation configuration. Scheduled/cloud backup, destructive
+restore, automatic activation, and a new orchestration platform remain out of
+scope.
+
+### Phase 08 — Deployment Management
+
+[Story 0296 — Standalone Deployment Management](stories/0296-standalone-deployment-management/story.md)
+is **PROPOSED for review; implementation is not authorized**. It defines a
+bounded operator-invoked update workflow only for installations created through
+the supported standalone distribution flow, reusing verified release
+selection, Compose controls, MCP safeguards, and Story 0295 backup/recovery.
+Compatibility must be established for the exact release, configuration, secret,
+and database migration state; unknown compatibility blocks deployment. This
+proposal does not migrate the historical DevLog installation, which remains
+Phase 09, or introduce a general deployment framework.
 
 ### Phase 09 — Existing Installation Migration
 

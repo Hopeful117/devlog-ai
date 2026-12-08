@@ -1,16 +1,19 @@
 # Story 0295 — Implementation review
 
-**READY_FOR_HUMAN_REVIEW**
+**TECHNICALLY_ACCEPTED_AND_COMPLETED**
 
-This report records implementation evidence; it is not Story acceptance,
-canonical closure, or ADR-089 acceptance. Story 0295 remains governed by its
-canonical lifecycle.
+Human technical acceptance was recorded after the final failure-injection
+evidence. PR #314 passed mandatory CI and was merged; the canonical DevLog Story
+lifecycle is complete. This does not constitute ADR-089 acceptance.
 
 ```text
 STORY_UUID: ae3aa593-42bb-4026-bcc8-663f37f32b2e
 BASE: cba700338a97d643b587764bc1d7d1701381414f
 DEVLOG_PREFLIGHT: COMPLETED_WITH_LIMITATIONS
 SCOPE: STORY_0295_WORK_PACKAGES_1_THROUGH_5
+INTEGRATED_TARGET: 3212a073a608eb0c598d441862fee9dab9f00777
+PULL_REQUEST: 314
+DEVLOG_STATUS: COMPLETED
 ```
 
 ## WP1–WP5 and AC01–AC11 evidence
@@ -60,10 +63,12 @@ SCOPE: STORY_0295_WORK_PACKAGES_1_THROUGH_5
   disposable runtime evidence were used. This limitation does not change the
   approved baseline or Story scope.
 - No active installation was changed. No release was published, no ADR status
-  was changed, and no Story was closed by this report.
+  was changed. Story 0295's canonical DevLog completion is recorded in its
+  lifecycle record above and in `story.md`.
 
-## Readiness
+## Completion
 
-**READY_FOR_HUMAN_REVIEW** — implementation and representative recovery evidence
-are available for review. Human PR validation and mandatory CI remain required.
-This report does not authorize or claim merge, Story acceptance, or closure.
+**COMPLETED** — human technical acceptance, mandatory CI, protected integration,
+and canonical DevLog lifecycle completion are recorded above. The implementation
+does not modify an active installation, publish a release, change ADR-089's
+status, or close the deferred Phase 09 obligations.
