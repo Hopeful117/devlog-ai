@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from runtime import diagnostic_for_code, process_start_time, required_configuration, state_root, validate_configuration
+from distribution import DistributionError, read_only_status, verify_release
 
 
 def read_json(path: Path) -> dict:
@@ -188,10 +189,44 @@ def configuration_status() -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read-only DevLog MCP runtime diagnostics")
-    parser.add_argument("command", choices=("status", "doctor"), nargs="?", default="status")
+    parser.add_argument("command", choices=("status", "doctor", "distribution"), nargs="?", default="status")
     parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("--release-dir", type=Path)
+    parser.add_argument("--client-config", type=Path)
+    parser.add_argument("--client-server", default="devlog")
+    parser.add_argument("--target", type=Path)
+    parser.add_argument("--supervisor-watch", type=Path)
     args = parser.parse_args()
     root = state_root()
+    if args.command == "distribution":
+        configuration = required_configuration()
+        selected = None
+        error = None
+        if args.release_dir:
+            try:
+                selected = verify_release(args.release_dir, Path(__file__).resolve().parents[2])
+            except DistributionError as exception:
+                error = str(exception)
+        if not args.client_config:
+            error = error or "CLIENT_CONFIGURATION_UNKNOWN"
+        result = read_only_status(
+            selected,
+            args.target or Path(configuration["jar"]),
+            args.supervisor_watch or Path(configuration["jar"]),
+            args.client_config or Path("/nonexistent/opencode.json"),
+            root,
+            args.client_server,
+        )
+        if error:
+            result["diagnostic"] = error
+        if args.as_json:
+            print(json.dumps(result, indent=2, sort_keys=True))
+        else:
+            print(f"selected={result['selected']['sha256']} verification={result['selected']['verification']}")
+            print(f"pathStatus={result['paths'].get('pathStatus', 'UNKNOWN')}")
+            for name, instance in result["instances"].items():
+                print(f"instance={name} state={instance['state']} loaded={instance['loaded']}")
+        return 0
     instances = [instance_status(path) for path in sorted(root.iterdir()) if path.is_dir()] if root.is_dir() else []
     result = {"runtimeRoot": str(root), "pid": os.getpid(), "instances": instances}
     if args.command == "doctor":

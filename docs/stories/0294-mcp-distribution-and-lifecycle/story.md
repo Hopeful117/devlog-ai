@@ -2,12 +2,31 @@
 
 ## Status and authority
 
-**PROPOSED — pending human review and implementation authorization.**
+**IN_PROGRESS** — canonical Story UUID
+`2bb30134-fccf-4c0d-abe4-c71d30874ad3`. Implementation is authorized by the
+human mandate dated 2026-12-08. Base revision:
+`e9f996c14d7107ffa57f0ecd4b823ba7210905de`.
 
 This Story is the Phase 06 increment in the roadmap recorded by ADR-089. It
-does not accept ADR-089, authorize implementation, authorize an installation
-cutover, or reopen Story 0293. Story 0293's AC evidence and explicit acceptance
-waiver remain unchanged.
+does not accept ADR-089, authorize an installation cutover, or reopen Story
+0293. Implementation authorization is the separate human mandate recorded
+above. Story 0293's AC evidence and explicit acceptance waiver remain unchanged.
+
+## Human-approved scope reconciliation — 2026-12-08
+
+The deliverable for this increment is verified, non-activating MCP artifact
+preparation, with activation kept explicit and fail-closed. The remaining
+OpenCode effective-path, compatibility, adoption, supervisor-observation, and
+reconnection evidence is deferred to Phase 09 — Existing Installation
+Migration, as approved by the human on 2026-12-08. This reconciles delivery
+scope only; it does not rewrite or waive AC01–AC11. The actual evidence
+disposition remains recorded in the operational runbook: AC03 incomplete /
+UNKNOWN, AC04 PARTIAL, and AC11 NOT PROVEN.
+
+The residual risks, mandatory Phase 09 safeguards, and evidence checklist are
+recorded in `operational-runbook.md` and the Installation & Lifecycle roadmap
+entry in `docs/roadmap.md`. Story closure must preserve those limitations and
+must not claim full OpenCode compatibility or adoption.
 
 ## Objective
 

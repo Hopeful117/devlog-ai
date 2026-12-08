@@ -2,8 +2,9 @@
 
 Usage::
 
-    python3 -m tools.devlog_mcp.deploy --jar PATH [--expect-tool NAME ...]
-    python3 -m tools.devlog_mcp.deploy --build COMMIT [--expect-tool NAME ...]
+    python3 -m tools.devlog_mcp.deploy --release-dir PATH --prepare-root PATH
+    python3 -m tools.devlog_mcp.deploy --release-dir PATH --target PATH
+        --supervisor-watch PATH --client-config PATH [--expect-tool NAME ...]
 
 Steps (A4-D6):
 
@@ -33,7 +34,13 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from tools.devlog_mcp.runtime import file_sha256, required_configuration, state_root
+from tools.devlog_mcp.runtime import file_sha256, state_root
+from tools.devlog_mcp.distribution import (
+    DistributionError,
+    aggregate_instances,
+    path_status,
+    verify_release,
+)
 
 PROBE_ENV = {
     "DEVLOG_MCP_BEARER_TOKEN": "deploy-probe-dummy-token",
@@ -122,6 +129,81 @@ def install(candidate: Path, target: Path) -> str:
         temporary.unlink(missing_ok=True)
 
 
+def prepare_verified_release(
+    release_dir: Path,
+    prepare_root: Path,
+    selected: dict[str, Any],
+    repository_root: Path,
+    expected_tools: list[str],
+    probe_fn=probe,
+    verify_fn=verify_release,
+) -> dict[str, Any]:
+    """Stage a verified release bundle in a new directory without activating it."""
+    release_dir = release_dir.resolve()
+    prepare_root = prepare_root.expanduser().resolve()
+    if prepare_root == release_dir or release_dir in prepare_root.parents:
+        raise DeployError("PREPARE_ROOT_OVERLAPS_RELEASE_SOURCE")
+
+    manifest_path = release_dir / "release-manifest.json"
+    inventory_path = release_dir / "inventory.json"
+    try:
+        inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+        local_assets = [inventory["mcp"]["asset"]]
+        standalone = inventory.get("standalone")
+        if isinstance(standalone, dict):
+            local_assets.append(standalone["asset"])
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        raise DeployError("RELEASE_BUNDLE_INCOMPLETE") from None
+
+    for asset in local_assets:
+        if not isinstance(asset, str) or Path(asset).name != asset or not (release_dir / asset).is_file():
+            raise DeployError("RELEASE_BUNDLE_INCOMPLETE")
+    candidate = release_dir / inventory["mcp"]["asset"]
+    probed = probe_fn(candidate)
+    missing = sorted(set(expected_tools) - set(probed["tools"]))
+    if missing:
+        raise DeployError("PROBE_MISSING_TOOLS", ", ".join(missing))
+
+    prepare_root.mkdir(parents=True, exist_ok=True)
+    prepared_dir = Path(tempfile.mkdtemp(prefix="devlog-mcp-prepared-", dir=prepare_root))
+    try:
+        for source in (manifest_path, inventory_path, *(release_dir / asset for asset in local_assets)):
+            install(source, prepared_dir / source.name)
+        staged = verify_fn(prepared_dir, repository_root)
+    except OSError as error:
+        shutil.rmtree(prepared_dir)
+        raise DeployError("PREPARATION_COPY_FAILED", type(error).__name__) from None
+    except DistributionError as error:
+        shutil.rmtree(prepared_dir)
+        raise DeployError("PREPARED_RELEASE_VERIFICATION_FAILED", str(error)) from None
+
+    prepared_jar = prepared_dir / inventory["mcp"]["asset"]
+    digest = file_sha256(prepared_jar)
+    if digest != selected.get("sha256") or staged.get("sha256") != selected.get("sha256"):
+        shutil.rmtree(prepared_dir)
+        raise DeployError("PREPARED_ARTIFACT_IDENTITY_MISMATCH")
+    return {
+        "status": "PREPARED_NOT_ACTIVATED",
+        "selected": selected,
+        "prepared": {
+            "directory": str(prepared_dir),
+            "artifact": str(prepared_jar),
+            "sha256": digest,
+        },
+        "activation": "NOT_PERFORMED",
+        "supervisorObservation": "NOT_PERFORMED",
+        "clientAdoption": "UNKNOWN",
+        "reconnection": "UNKNOWN",
+        "compatibility": {
+            "stdioProbe": "PASSED",
+            "openCodeAdoption": "UNKNOWN",
+            "testedScope": "MCP_STDIO_PROTOCOL_ONLY",
+            "otherClients": "UNSUPPORTED_OR_UNKNOWN",
+        },
+        "toolCount": len(probed["tools"]),
+    }
+
+
 def running_instances(root: Path) -> list[Path]:
     instances: list[Path] = []
     if not root.is_dir():
@@ -191,18 +273,57 @@ def build(commit: str, repository: Path) -> tuple[Path, Path]:
 
 
 def deploy(candidate: Path, target: Path, expected_tools: list[str], timeout: float,
-           probe_fn=probe, root: Path | None = None) -> dict[str, Any]:
+           probe_fn=probe, root: Path | None = None,
+           selected: dict[str, Any] | None = None) -> dict[str, Any]:
     probed = probe_fn(candidate)
     missing = sorted(set(expected_tools) - set(probed["tools"]))
     if missing:
         raise DeployError("PROBE_MISSING_TOOLS", ", ".join(missing))
+    if selected and len(running_instances(root or state_root())) > 1:
+        raise DeployError("MULTIPLE_ACTIVE_INSTANCES_UNRESOLVED")
     previous_sha = file_sha256(target) if target.is_file() else None
     sha = file_sha256(candidate)
     if sha == previous_sha:
-        return {"status": "UNCHANGED", "sha256": sha, "toolCount": len(probed["tools"])}
+        status = "UNCHANGED_ADOPTION_UNKNOWN" if selected else "UNCHANGED"
+        return {
+            "status": status,
+            "sha256": sha,
+            "selected": selected or {"sha256": sha, "verification": "UNVERIFIED"},
+            "installed": {"sha256": previous_sha},
+            "observedLoaded": {},
+            "clientAdoption": "UNKNOWN",
+            "compatibility": {
+                "stdioProbe": "PASSED",
+                "openCodeAdoption": "UNKNOWN",
+                "testedScope": "MCP_STDIO_PROTOCOL_ONLY",
+                "otherClients": "UNSUPPORTED_OR_UNKNOWN",
+            },
+            "toolCount": len(probed["tools"]),
+        }
     installed_sha = install(candidate, target)
     outcome = wait_for_reload(installed_sha, timeout, root)
-    return {"status": outcome["status"], "previousSha256": previous_sha, "sha256": installed_sha,
+    aggregate = aggregate_instances(outcome.get("instances", {}))
+    status = outcome["status"]
+    if outcome.get("waitingFor"):
+        aggregate = "TIMEOUT" if status == "TIMEOUT" else "PARTIAL"
+    if aggregate != "COMPLETED":
+        status = aggregate
+    elif selected:
+        status = "RELOAD_COMPLETED_ADOPTION_UNKNOWN"
+    return {"status": status, "previousSha256": previous_sha, "sha256": installed_sha,
+            "selected": selected or {"sha256": sha, "verification": "UNVERIFIED"},
+            "installed": {"sha256": installed_sha},
+            "observedLoaded": {
+                name: event.get("newSha256", "UNKNOWN")
+                for name, event in outcome.get("instances", {}).items()
+            },
+            "clientAdoption": "UNKNOWN",
+            "compatibility": {
+                "stdioProbe": "PASSED",
+                "openCodeAdoption": "UNKNOWN",
+                "testedScope": "MCP_STDIO_PROTOCOL_ONLY",
+                "otherClients": "UNSUPPORTED_OR_UNKNOWN",
+            },
             "toolCount": len(probed["tools"]), "listChangedDeclared": sorted(
                 name for name, value in probed["capabilities"].items()
                 if isinstance(value, dict) and value.get("listChanged") is True),
@@ -211,29 +332,59 @@ def deploy(candidate: Path, target: Path, expected_tools: list[str], timeout: fl
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--jar", type=Path)
-    source.add_argument("--build", metavar="COMMIT")
     parser.add_argument("--expect-tool", action="append", default=[])
     parser.add_argument("--timeout", type=float, default=180.0)
-    parser.add_argument("--target", type=Path, default=Path(required_configuration()["jar"]))
-    parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--target", type=Path)
+    parser.add_argument(
+        "--prepare-root",
+        type=Path,
+        help="Create a unique, non-activating verified release bundle under this directory.",
+    )
+    parser.add_argument("--release-dir", type=Path, required=True,
+                        help="Directory containing assets from one officially verified release.")
+    parser.add_argument("--client-config", type=Path,
+                        help="Declared OpenCode config source; not proof of effective runtime configuration.")
+    parser.add_argument("--client-server", default="devlog",
+                        help="MCP server key in the OpenCode config (default: devlog).")
+    parser.add_argument("--supervisor-watch", type=Path,
+                        help="Expected DEVLOG_MCP_JAR path used by the supervisor.")
     arguments = parser.parse_args(argv)
-    worktree: Path | None = None
     try:
-        candidate = arguments.jar
-        if arguments.build:
-            candidate, worktree = build(arguments.build, arguments.repository)
-        result = deploy(candidate, arguments.target, arguments.expect_tool, arguments.timeout)
+        repository_root = Path(__file__).resolve().parents[2]
+        selected = verify_release(arguments.release_dir, repository_root)
+        if arguments.prepare_root:
+            if arguments.target or arguments.client_config or arguments.supervisor_watch:
+                raise DeployError("PREPARATION_CANNOT_INCLUDE_ACTIVATION_PATHS")
+            result = prepare_verified_release(
+                arguments.release_dir,
+                arguments.prepare_root,
+                selected,
+                repository_root,
+                arguments.expect_tool,
+            )
+            print(json.dumps(result, sort_keys=True))
+            return 0
+        if not arguments.target or not arguments.client_config or not arguments.supervisor_watch:
+            raise DeployError("PATH_EVIDENCE_REQUIRED")
+        paths = path_status(
+            selected, arguments.target, arguments.supervisor_watch,
+            arguments.client_config, arguments.client_server,
+        )
+        if paths["deploymentWatchStatus"] != "MATCH":
+            raise DeployError("ARTIFACT_PATH_MISMATCH")
+        if paths["clientConfigurationResolution"] != "RESOLVED":
+            raise DeployError("CLIENT_EFFECTIVE_CONFIGURATION_UNKNOWN")
+        candidate = arguments.release_dir / "devlog-mcp.jar"
+        result = deploy(candidate, arguments.target, arguments.expect_tool, arguments.timeout,
+                        selected=selected)
     except DeployError as error:
         print(json.dumps({"status": "REJECTED", "code": error.code, "detail": error.detail}))
         return 2
-    finally:
-        if worktree is not None:
-            subprocess.run(["git", "-C", str(arguments.repository), "worktree", "remove", "--force", str(worktree)],
-                           capture_output=True)
+    except DistributionError as error:
+        print(json.dumps({"status": "REJECTED", "code": str(error)}))
+        return 2
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["status"] in {"COMPLETED", "UNCHANGED"} else 1
+    return 0 if result["status"] in {"COMPLETED", "UNCHANGED", "PREPARED_NOT_ACTIVATED"} else 1
 
 
 if __name__ == "__main__":
