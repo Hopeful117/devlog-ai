@@ -1,0 +1,1170 @@
+#!/usr/bin/env python3
+"""Streaming, age-encrypted backup and isolated recovery for standalone installs."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import datetime as dt
+from contextlib import contextmanager
+import hashlib
+import io
+import json
+import mmap
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import uuid
+
+
+FORMAT_VERSION = 1
+MIN_AGE = (1, 2, 1)
+VOLUME_NAMES = ("postgres-data", "ai-data", "core-workspaces", "keycloak-data")
+CHUNK = 1024 * 1024
+
+
+class RecoveryError(Exception):
+    pass
+
+
+def fail(message: str) -> "NoReturn":
+    raise RecoveryError(message)
+
+
+def run_checked(argv: list[str], *, stdin=None, stdout=None, stderr=subprocess.PIPE):
+    try:
+        result = subprocess.run(argv, stdin=stdin, stdout=stdout, stderr=stderr, check=False)
+    except OSError:
+        fail(f"required recovery command is unavailable: {Path(argv[0]).name}")
+    if result.returncode:
+        # Never relay subprocess diagnostics: they may contain credentials or paths.
+        fail(f"recovery command failed: {Path(argv[0]).name}")
+    return result
+
+
+def age_binary() -> str:
+    executable = shutil.which("age")
+    if not executable:
+        fail("age v1.2.1 or later is required; install it explicitly, then retry")
+    try:
+        output = subprocess.check_output([executable, "--version"], stderr=subprocess.DEVNULL).decode().strip()
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError):
+        fail("could not determine the age CLI version")
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", output)
+    if not match or tuple(map(int, match.groups())) < MIN_AGE:
+        fail("age v1.2.1 or later is required; no dependency was installed")
+    return executable
+
+
+def parse_recipient(path: Path) -> str:
+    recipient = env_values(path).get("BACKUP_AGE_RECIPIENT", "").strip()
+    if not re.fullmatch(r"age1[0-9a-z]{20,}", recipient):
+        fail("configure BACKUP_AGE_RECIPIENT with the operator's native age public recipient")
+    return recipient
+
+
+@contextmanager
+def secure_identity(identity: Path):
+    if not identity.is_file() or identity.is_symlink():
+        fail("the operator-supplied age identity is missing or unsafe")
+    info = identity.stat()
+    if info.st_mode & 0o077:
+        fail("recovery identity permissions must be 0600 or stricter")
+    if not Path("/dev/shm").is_dir():
+        fail("memory-backed /dev/shm is unavailable; refusing persistent key staging")
+    directory = Path(tempfile.mkdtemp(prefix="devlog-recovery-", dir="/dev/shm"))
+    directory.chmod(0o700)
+    target = directory / "identity"
+    shutil.copyfile(identity, target)
+    target.chmod(0o600)
+    key_map = None
+    lock_address = None
+    try:
+        if target.stat().st_size == 0:
+            fail("operator-supplied age identity is empty")
+        with target.open("r+b") as identity_stream:
+            key_map = mmap.mmap(identity_stream.fileno(), 0)
+        lock_address = ctypes.addressof(ctypes.c_char.from_buffer(key_map))
+        if ctypes.CDLL(None, use_errno=True).mlock(
+                ctypes.c_void_p(lock_address), ctypes.c_size_t(len(key_map))) != 0:
+            fail("could not lock the recovery identity in memory; refusing swap-exposed key access")
+        keygen = shutil.which("age-keygen")
+        if not keygen:
+            fail("age-keygen is required to verify the recovery identity")
+        public = subprocess.check_output([keygen, "-y", str(target)],
+                                         stderr=subprocess.DEVNULL, timeout=15).decode().strip()
+        yield directory, target, public
+    finally:
+        if key_map is not None:
+            if lock_address is not None:
+                ctypes.CDLL(None, use_errno=True).munlock(
+                    ctypes.c_void_p(lock_address), ctypes.c_size_t(len(key_map)))
+            key_map.close()
+        try:
+            target.unlink(missing_ok=True)
+            directory.rmdir()
+        except OSError:
+            fail("temporary recovery identity cleanup failed")
+
+
+def volume_command(volume: str, image: str) -> list[str]:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", volume):
+        fail("installation volume name is invalid")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", image):
+        fail("pinned PostgreSQL helper image is invalid")
+    return [
+        "docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0",
+        "--mount", f"type=volume,source={volume},target=/source,readonly",
+        "--entrypoint", "tar", image, "--create", "--file=-", "--directory=/source",
+        "--numeric-owner", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
+        "--format=pax", "--pax-option=delete=atime,delete=ctime", ".",
+    ]
+
+
+def volume_size(volume: str, image: str) -> int:
+    command = [
+        "docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0",
+        "--mount", f"type=volume,source={volume},target=/source,readonly",
+        "--entrypoint", "du", image, "--apparent-size", "--bytes", "--summarize", "/source",
+    ]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            check=False)
+    if result.returncode:
+        fail("could not measure persistent-volume capacity before quiescence")
+    match = re.match(rb"(\d+)\s+", result.stdout)
+    if not match:
+        fail("persistent-volume capacity result is invalid")
+    return int(match.group(1))
+
+
+def stream_command(argv: list[str]) -> tuple[int, str]:
+    """Run a bounded-output command, hashing its stdout without staging it."""
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        fail(f"required snapshot command is unavailable: {Path(argv[0]).name}")
+    assert process.stdout is not None
+    while True:
+        block = process.stdout.read(CHUNK)
+        if not block:
+            break
+        digest.update(block)
+        size += len(block)
+    process.stdout.close()
+    if process.wait():
+        fail(f"snapshot stream failed: {Path(argv[0]).name}")
+    return size, digest.hexdigest()
+
+
+def stream_into_tar(archive: tarfile.TarFile, info: tarfile.TarInfo,
+                   argv: list[str], expected_digest: str) -> None:
+    try:
+        process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        fail(f"required snapshot command is unavailable: {Path(argv[0]).name}")
+    assert process.stdout is not None
+
+    class VerifiedReader:
+        def __init__(self):
+            self.remaining = info.size
+            self.digest = hashlib.sha256()
+
+        def read(self, size=-1):
+            if self.remaining == 0:
+                return b""
+            block = process.stdout.read(min(size if size >= 0 else CHUNK, self.remaining))
+            self.remaining -= len(block)
+            self.digest.update(block)
+            return block
+
+    reader = VerifiedReader()
+    try:
+        archive.addfile(info, reader)
+        extra = process.stdout.read(1)
+        status = process.wait()
+        if (reader.remaining != 0 or extra or status != 0
+                or reader.digest.hexdigest() != expected_digest):
+            fail("persistent volume changed between snapshot verification and encryption")
+    except Exception:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        raise
+    finally:
+        process.stdout.close()
+
+
+def validate_postgres_volume(volume: str, image: str):
+    command = [
+        "docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0",
+        "--mount", f"type=volume,source={volume},target=/source,readonly",
+        "--entrypoint", "pg_controldata", image, "/source",
+    ]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            check=False)
+    if result.returncode or b"Database cluster state:" not in result.stdout:
+        fail("stopped PostgreSQL cluster control data is unreadable")
+    if b"shut down" not in result.stdout.lower():
+        fail("PostgreSQL volume was not cleanly shut down; refusing inconsistent backup")
+
+
+AI_STORE_CHECK = r"""
+import base64, sqlite3
+from pathlib import Path
+from app.security.credential_store import EncryptedCredentialStore
+
+root = Path("/data")
+key = Path("/run/secrets/credential-key").read_text().strip()
+for name in ("ai-bindings.sqlite3", "ai-credentials.sqlite3", "ai-oauth.sqlite3"):
+    path = root / name
+    if not path.is_file():
+        raise SystemExit(11)
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise SystemExit(12)
+        if name == "ai-credentials.sqlite3":
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "provider_credentials" in tables:
+                rows = list(connection.execute(
+                    "SELECT handle, provider FROM provider_credentials"))
+            else:
+                rows = []
+    finally:
+        connection.close()
+
+store = object.__new__(EncryptedCredentialStore)
+store._key = base64.urlsafe_b64decode(key.encode("ascii"))
+store._path = str(root / "ai-credentials.sqlite3")
+for handle, provider in rows:
+    store.get(handle, provider)
+print("AI_STORE_VERIFIED:" + str(len(rows)))
+"""
+
+
+def validate_ai_volume(volume: str, image: str, key_path: Path):
+    command = [
+        "docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0",
+        "--mount", f"type=volume,source={volume},target=/data,readonly",
+        "--mount", f"type=bind,source={key_path},target=/run/secrets/credential-key,readonly",
+        "--entrypoint", "python", image, "-c", AI_STORE_CHECK,
+    ]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            check=False)
+    if result.returncode or not re.fullmatch(rb"AI_STORE_VERIFIED:\d+\s*", result.stdout):
+        fail("AI Engine SQLite integrity or stored-credential decryptability check failed")
+
+
+def installation_files(root: Path, destination: Path) -> list[tuple[str, Path]]:
+    entries: list[tuple[str, Path]] = []
+    excluded = destination.resolve(strict=False)
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if path.resolve(strict=False) == excluded or excluded in path.resolve(strict=False).parents:
+            continue
+        if ".git" in relative.parts:
+            continue
+        mode = path.lstat().st_mode
+        if stat.S_ISDIR(mode):
+            continue
+        if not stat.S_ISREG(mode):
+            fail(f"installation contains an unsupported filesystem object: {relative.as_posix()}")
+        if relative.parts[0] in {"postgres-data", "ai-data", "core-workspaces", "keycloak-data"}:
+            fail("installation paths collide with reserved recovery payload names")
+        entries.append((f"installation/{relative.as_posix()}", path))
+    for required in (".env", ".project", "secrets/postgres-bootstrap",
+                     "secrets/devlog-db", "secrets/keycloak-db",
+                     "secrets/keycloak-admin", "secrets/devlog-service-auth",
+                     "secrets/devlog-credential-encryption", "compose.yaml"):
+        if not (root / required).is_file():
+            fail(f"required installation input is missing: {required}")
+    return entries
+
+
+def digest_file(path: Path) -> tuple[int, str]:
+    before = path.stat()
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as stream:
+        while block := stream.read(CHUNK):
+            size += len(block)
+            digest.update(block)
+    after = path.stat()
+    if (before.st_ino, before.st_size, before.st_mtime_ns) != (
+            after.st_ino, after.st_size, after.st_mtime_ns):
+        fail("an installation file changed during backup preflight")
+    return size, digest.hexdigest()
+
+
+def env_values(path: Path) -> dict[str, str]:
+    return parse_env(path.read_text(encoding="utf-8"))
+
+
+def parse_env(contents: str) -> dict[str, str]:
+    result = {}
+    for line in contents.splitlines():
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        result[key] = value
+    return result
+
+
+def backup(args):
+    age = age_binary()
+    root = Path(args.installation).resolve(strict=True)
+    destination = Path(args.output).resolve(strict=False)
+    if not root.is_dir() or root == destination or root in destination.parents:
+        fail("backup destination must be outside the installation directory")
+    if destination.exists() or destination.is_symlink():
+        fail("backup output already exists; refusing to overwrite")
+    if not destination.parent.is_dir() or not os.access(destination.parent, os.W_OK):
+        fail("backup parent must exist and be writable")
+    recipient = parse_recipient(root / ".env")
+    volumes = env_values(root / ".env")
+    project = (root / ".project").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", project):
+        fail("installation identity is invalid")
+    volume_map = {name: f"{project}_{name}" for name in VOLUME_NAMES}
+    for volume in volume_map.values():
+        run_checked(["docker", "volume", "inspect", volume], stdout=subprocess.DEVNULL)
+        result = subprocess.run(["docker", "ps", "-q", "--filter", f"volume={volume}"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        if result.returncode or result.stdout.strip():
+            fail("a running container still references an installation data volume")
+    capture_started = dt.datetime.now(dt.timezone.utc).isoformat()
+    files = installation_files(root, destination)
+    identity_context = secure_identity(Path(args.identity))
+    identity_dir, identity_path, identity_recipient = identity_context.__enter__()
+    if recipient != identity_recipient:
+        identity_context.__exit__(None, None, None)
+        fail("recovery identity does not match the configured age recipient")
+    items = []
+    try:
+        validate_postgres_volume(volume_map["postgres-data"], volumes["POSTGRES_IMAGE"])
+        validate_ai_volume(volume_map["ai-data"], volumes["AI_ENGINE_IMAGE"],
+                           root / "secrets/devlog-credential-encryption")
+        for name, path in files:
+            size, digest = digest_file(path)
+            items.append({"path": name, "size": size, "sha256": digest, "kind": "file",
+                          "mode": stat.S_IMODE(path.stat().st_mode)})
+        helper_image = volumes.get("POSTGRES_IMAGE")
+        if not helper_image:
+            fail("the pinned PostgreSQL image is required for offline volume snapshots")
+        for logical, volume in volume_map.items():
+            command = volume_command(volume, helper_image)
+            size, digest = stream_command(command)
+            items.append({"path": f"volumes/{logical}.tar", "size": size,
+                          "sha256": digest, "kind": "docker-volume-tar", "mode": 0o600})
+        manifest = {
+            "schemaVersion": FORMAT_VERSION,
+            "backupSetId": str(uuid.uuid4()),
+            "installationId": project,
+            "release": {key: value for key, value in volumes.items()
+                        if key.endswith("_IMAGE") and value},
+            "platform": "linux/amd64",
+            "ageVersion": subprocess.check_output([age, "--version"]).decode().strip(),
+            "consistency": {
+                "mode": "all-compose-services-stopped; PostgreSQL cleanly stopped",
+                "startedAt": capture_started,
+                "writersVerifiedStopped": True,
+            },
+            "payloads": items,
+        }
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        partial = destination.parent / f".{destination.name}.{uuid.uuid4().hex}.partial"
+        fd = os.open(partial, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                encrypt = subprocess.Popen([age, "--encrypt", "--recipient", recipient],
+                                           stdin=subprocess.PIPE, stdout=output,
+                                           stderr=subprocess.DEVNULL)
+                try:
+                    assert encrypt.stdin is not None
+                    with tarfile.open(fileobj=encrypt.stdin, mode="w|") as archive:
+                        for item in items:
+                            info = tarfile.TarInfo(item["path"])
+                            info.size = item["size"]
+                            info.mode = item["mode"]
+                            info.mtime = 0
+                            if item["kind"] == "file":
+                                local = root / item["path"].removeprefix("installation/")
+                                with local.open("rb") as stream:
+                                    archive.addfile(info, stream)
+                            else:
+                                source_name = item["path"].removeprefix("volumes/").removesuffix(".tar")
+                                stream_into_tar(
+                                    archive, info,
+                                    volume_command(volume_map[source_name], helper_image),
+                                    item["sha256"])
+                        completed = dt.datetime.now(dt.timezone.utc).isoformat()
+                        manifest["createdAt"] = completed
+                        manifest["consistency"]["completedAt"] = completed
+                        manifest_bytes = (
+                            json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n"
+                        ).encode()
+                        info = tarfile.TarInfo("manifest.json")
+                        info.size = len(manifest_bytes)
+                        info.mode = 0o600
+                        info.mtime = 0
+                        archive.addfile(info, io.BytesIO(manifest_bytes))
+                    encrypt.stdin.close()
+                except Exception:
+                    encrypt.kill()
+                    encrypt.wait()
+                    raise
+                if encrypt.wait():
+                    fail("age encryption failed; no backup was published")
+                output.flush()
+                os.fsync(output.fileno())
+            verified = verify_file(partial, identity_path)
+            assert_restore_inventory(verified)
+            os.link(partial, destination)
+            partial.unlink()
+            directory_fd = os.open(destination.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except Exception:
+            partial.unlink(missing_ok=True)
+            raise
+        print(json.dumps({"result": "VERIFIED", "backupSetId": manifest["backupSetId"],
+                          "backup": str(destination), "payloadCount": len(items)}))
+    finally:
+        identity_context.__exit__(None, None, None)
+
+
+def preflight(args):
+    age = age_binary()
+    root = Path(args.installation).resolve(strict=True)
+    destination = Path(args.output).resolve(strict=False)
+    if not root.is_dir() or root == destination or root in destination.parents:
+        fail("backup destination must be outside the installation directory")
+    if destination.exists() or destination.is_symlink():
+        fail("backup output already exists; refusing to overwrite")
+    if not destination.parent.is_dir() or not os.access(destination.parent, os.W_OK):
+        fail("backup parent must exist and be writable")
+    if not Path("/dev/shm").is_dir():
+        fail("memory-backed /dev/shm is unavailable; refusing persistent key staging")
+    info = os.statvfs("/dev/shm")
+    required = Path(args.identity).stat().st_size + 1024 * 1024
+    if info.f_bavail * info.f_frsize < required:
+        fail("insufficient protected memory-backed scratch for the recovery identity")
+    recipient = parse_recipient(root / ".env")
+    with secure_identity(Path(args.identity)) as (_, _, identity_recipient):
+        if identity_recipient != recipient:
+            fail("recovery identity does not match the configured age recipient")
+    values = env_values(root / ".env")
+    helper_image = values.get("POSTGRES_IMAGE")
+    if not helper_image:
+        fail("the pinned PostgreSQL helper image is not configured")
+    if not shutil.which("docker") or not shutil.which("tar"):
+        fail("Docker and GNU tar are required for persistent-volume snapshots")
+    project = (root / ".project").read_text(encoding="utf-8").strip()
+    for logical in VOLUME_NAMES:
+        run_checked(["docker", "volume", "inspect", f"{project}_{logical}"],
+                    stdout=subprocess.DEVNULL)
+    run_checked(["docker", "image", "inspect", helper_image], stdout=subprocess.DEVNULL)
+    run_checked(["docker", "run", "--pull=never", "--rm", "--network", "none",
+                 "--user", "0:0", "--entrypoint", "tar", helper_image, "--version"],
+                stdout=subprocess.DEVNULL)
+    run_checked(["docker", "run", "--pull=never", "--rm", "--network", "none",
+                 "--user", "0:0", "--entrypoint", "pg_controldata", helper_image, "--version"],
+                stdout=subprocess.DEVNULL)
+    run_checked(["docker", "run", "--pull=never", "--rm", "--network", "none",
+                 "--user", "0:0", "--entrypoint", "du", helper_image, "--version"],
+                stdout=subprocess.DEVNULL)
+    ai_image = values.get("AI_ENGINE_IMAGE")
+    if not ai_image:
+        fail("the exact AI Engine image is not configured")
+    run_checked(["docker", "image", "inspect", ai_image], stdout=subprocess.DEVNULL)
+    required_disk = sum(volume_size(f"{project}_{logical}", helper_image)
+                        for logical in VOLUME_NAMES)
+    required_disk += sum(path.stat().st_size for _, path in installation_files(root, destination))
+    required_disk = int(required_disk * 1.05) + 16 * 1024 * 1024
+    disk = os.statvfs(destination.parent)
+    if disk.f_bavail * disk.f_frsize < required_disk:
+        fail("insufficient destination filesystem capacity for a streaming encrypted backup")
+    return {"ageVersion": subprocess.check_output([age, "--version"]).decode().strip(),
+            "identity": "MATCHED", "scratch": "AVAILABLE"}
+
+
+def safe_member(name: str) -> bool:
+    path = PurePosixPath(name)
+    return (not path.is_absolute() and ".." not in path.parts and "\\" not in name
+            and str(path) == name and name not in {"", "."})
+
+
+class HashingReader:
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+        self.size = 0
+
+    def read(self, size=-1):
+        block = self.stream.read(size)
+        if block:
+            self.size += len(block)
+            self.digest.update(block)
+        return block
+
+
+def validate_volume_stream(source):
+    previous_name = None
+    try:
+        with tarfile.open(fileobj=source, mode="r|") as inner:
+            for item in inner:
+                name = item.name
+                while name.startswith("./"):
+                    name = name[2:]
+                name = str(PurePosixPath(name))
+                if name in ("", "."):
+                    continue
+                if (not safe_member(name)
+                        or (previous_name is not None and name <= previous_name)):
+                    fail("volume snapshot contains an unsafe, duplicate, or unordered path")
+                previous_name = name
+                if not (item.isfile() or item.isdir() or item.issym()):
+                    fail("volume snapshot contains an unsupported filesystem object")
+                if item.issym():
+                    target = PurePosixPath(name).parent.joinpath(item.linkname)
+                    parts = []
+                    if target.is_absolute():
+                        fail("volume snapshot contains an absolute symbolic link")
+                    for part in target.parts:
+                        if part in ("", "."):
+                            continue
+                        if part == "..":
+                            if not parts:
+                                fail("volume snapshot contains an escaping symbolic link")
+                            parts.pop()
+                        else:
+                            parts.append(part)
+    except (tarfile.TarError, OSError):
+        fail("volume snapshot archive is unreadable")
+    while source.read(CHUNK):
+        pass
+
+
+def read_and_verify_tar(stream):
+    observed = []
+    manifest = None
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as archive:
+            for member in archive:
+                if not safe_member(member.name) or not member.isfile():
+                    fail("encrypted backup contains an unsafe archive member")
+                payload = archive.extractfile(member)
+                if payload is None:
+                    fail("encrypted backup member is unreadable")
+                if member.name == "manifest.json":
+                    raw = payload.read(4 * 1024 * 1024 + 1)
+                    if len(raw) > 4 * 1024 * 1024:
+                        fail("embedded manifest exceeds its limit")
+                    manifest = json.loads(raw, object_pairs_hook=unique_json_keys)
+                    if archive.next() is not None:
+                        fail("manifest must be the final archive member")
+                    break
+                reader = HashingReader(payload)
+                if member.name.startswith("volumes/") and member.name.endswith(".tar"):
+                    validate_volume_stream(reader)
+                else:
+                    while reader.read(CHUNK):
+                        pass
+                observed.append({"path": member.name, "size": reader.size,
+                                 "sha256": reader.digest.hexdigest(), "mode": member.mode & 0o777})
+    except (tarfile.TarError, OSError, json.JSONDecodeError, KeyError, TypeError):
+        fail("encrypted backup archive is incomplete or unreadable")
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("payloads"), list):
+        fail("embedded manifest has an unsupported structure")
+    if manifest.get("schemaVersion") != FORMAT_VERSION:
+        fail("encrypted backup has no supported embedded manifest")
+    if set(manifest) != {
+            "schemaVersion", "backupSetId", "createdAt", "installationId",
+            "release", "platform", "ageVersion", "consistency", "payloads"}:
+        fail("embedded manifest has an unsupported structure")
+    if (not isinstance(manifest["consistency"], dict)
+            or not isinstance(manifest["release"], dict)
+            or set(manifest["release"]) != {
+                "CORE_IMAGE", "AI_ENGINE_IMAGE", "FRONTEND_IMAGE",
+                "POSTGRES_IMAGE", "KEYCLOAK_IMAGE"}
+            or any(not isinstance(image, str) or
+                   not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}", image)
+                   for image in manifest["release"].values())
+            or not re.fullmatch(r"[0-9a-f-]{36}", str(manifest["backupSetId"]))
+            or not re.fullmatch(r"devlog-[A-Za-z0-9_-]{1,60}", manifest["installationId"])
+            or manifest["platform"] != "linux/amd64"
+            or manifest["consistency"].get("writersVerifiedStopped") is not True):
+        fail("embedded manifest identity or consistency attestation is invalid")
+    try:
+        expected = []
+        seen = set()
+        for item in manifest["payloads"]:
+            if (not isinstance(item, dict)
+                    or set(item) != {"path", "size", "sha256", "kind", "mode"}
+                    or not safe_member(item["path"])
+                    or not isinstance(item["size"], int) or item["size"] < 0
+                    or not isinstance(item["mode"], int) or item["mode"] < 0
+                    or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+                    or item["kind"] not in {"file", "docker-volume-tar"}
+                    or item["path"] in seen):
+                fail("embedded manifest payload inventory is invalid")
+            seen.add(item["path"])
+            expected.append({key: item[key] for key in ("path", "size", "sha256", "mode")})
+    except (KeyError, TypeError):
+        fail("embedded manifest payload inventory is invalid")
+    if observed != expected:
+        fail("encrypted backup payload inventory or digest does not match its manifest")
+    return manifest
+
+
+def unique_json_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            fail("embedded manifest contains duplicate keys")
+        result[key] = value
+    return result
+
+
+def decrypt_stream(path: Path, identity: Path):
+    age = age_binary()
+    process = subprocess.Popen([age, "--decrypt", "--identity", str(identity), str(path)],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert process.stdout is not None
+    return process, process.stdout
+
+
+def verify_file(path: Path, identity: Path):
+    process, stream = decrypt_stream(path, identity)
+    try:
+        manifest = read_and_verify_tar(stream)
+        # Force authenticated EOF; age returns success only after full input.
+        while stream.read(CHUNK):
+            fail("data follows the embedded manifest")
+        stream.close()
+        if process.wait():
+            fail("authenticated decryption failed; check the recovery identity and backup integrity")
+        return manifest
+    except Exception:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        stream.close()
+        raise
+
+
+def read_authenticated_member(path: Path, identity: Path, member_name: str,
+                              expected_digest: str, limit: int = 1024 * 1024) -> bytes:
+    process, stream = decrypt_stream(path, identity)
+    found = None
+    try:
+        with tarfile.open(fileobj=stream, mode="r|") as archive:
+            for member in archive:
+                if not safe_member(member.name) or not member.isfile():
+                    fail("encrypted backup contains an unsafe archive member")
+                payload = archive.extractfile(member)
+                if payload is None:
+                    fail("encrypted backup member is unreadable")
+                if member.name == member_name:
+                    found = payload.read(limit + 1)
+                    if len(found) > limit:
+                        fail("protected installation configuration exceeds its size limit")
+                    if hashlib.sha256(found).hexdigest() != expected_digest:
+                        fail("protected installation configuration changed after preflight")
+        while stream.read(CHUNK):
+            pass
+        stream.close()
+        if process.wait():
+            fail("authenticated configuration preflight failed")
+    except Exception:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        stream.close()
+        raise
+    if found is None:
+        fail("required protected installation configuration is missing")
+    return found
+
+
+def validate_release_configuration(manifest: dict, protected_env: bytes) -> None:
+    try:
+        configured_images = parse_env(protected_env.decode("utf-8"))
+    except UnicodeDecodeError:
+        fail("protected installation configuration is not valid UTF-8")
+    if any(configured_images.get(key) != value
+           for key, value in manifest["release"].items()):
+        fail("backup release identity does not match its protected installation configuration")
+
+
+def verify(args):
+    age_binary()
+    raw_path = Path(args.backup)
+    if raw_path.is_symlink() or not raw_path.is_file():
+        fail("backup set is not a regular file")
+    path = raw_path.resolve(strict=True)
+    with secure_identity(Path(args.identity)) as (directory, identity, _):
+        manifest = verify_file(path, identity)
+    assert_restore_inventory(manifest)
+    print(json.dumps({"result": "VERIFIED", "backupSetId": manifest["backupSetId"],
+                      "payloadCount": len(manifest["payloads"]),
+                      "installationId": manifest["installationId"]}))
+
+
+def compose_cli(root: Path, project: str, *args, recovery=True):
+    env = os.environ.copy()
+    env["DEVLOG_COMPOSE_PROJECT"] = project
+    env["DEVLOG_RECOVERY_SAFE_MODE"] = "true" if recovery else "false"
+    command = [str(root / "compose.sh"), *args]
+    return subprocess.run(command, cwd=root, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, check=False)
+
+
+def prepare_restore_compose(root: Path, project: str, manifest: dict):
+    env_path = root / ".env"
+    values = env_values(env_path)
+    if "POSTGRES_IMAGE" not in values:
+        fail("backup has no pinned PostgreSQL image")
+    if any(values.get(key) != value for key, value in manifest["release"].items()):
+        fail("backup manifest release identity does not match protected installation configuration")
+    values["INSTALL_ROOT"] = str(root)
+    with env_path.open("w", encoding="utf-8") as stream:
+        for key, value in values.items():
+            stream.write(f"{key}={value}\n")
+    (root / "recovery.override.yaml").write_text(
+        "services:\n"
+        "  frontend:\n"
+        "    ports: !override []\n"
+        "networks:\n"
+        "  default:\n"
+        "    internal: true\n",
+        encoding="utf-8",
+    )
+    (root / "recovery.override.yaml").chmod(0o600)
+    created = compose_cli(root, project, "create", "--no-build", "--pull", "never")
+    if created.returncode:
+        fail("could not create isolated recovery containers; check pinned images and Docker")
+
+
+def extract_volume_member(payload, root: Path, project: str, name: str):
+    logical = PurePosixPath(name).name.removesuffix(".tar")
+    if logical not in VOLUME_NAMES:
+        fail("backup references an unsupported persistent volume")
+    values = env_values(root / ".env")
+    image = values.get("POSTGRES_IMAGE", "")
+    command = [
+        "docker", "run", "--pull=never", "--rm", "--network", "none", "-i", "--user", "0:0",
+        "--mount", f"type=volume,source={project}_{logical},target=/restore",
+        "--entrypoint", "tar", image, "--extract", "--file=-", "--directory=/restore",
+        "--numeric-owner", "--same-permissions",
+    ]
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+    except OSError:
+        fail("could not start isolated volume restore helper")
+    assert process.stdin is not None
+    try:
+        while block := payload.read(CHUNK):
+            process.stdin.write(block)
+        process.stdin.close()
+    except Exception:
+        process.kill()
+        process.wait()
+        raise
+    if process.wait():
+        fail("isolated persistent-volume restore failed")
+
+
+def assert_restore_inventory(manifest):
+    paths = {item["path"] for item in manifest["payloads"]}
+    required = {
+        "installation/.project", "installation/.env", "installation/compose.yaml",
+        "installation/secrets/postgres-bootstrap", "installation/secrets/devlog-db",
+        "installation/secrets/keycloak-db", "installation/secrets/keycloak-admin",
+        "installation/secrets/devlog-service-auth",
+        "installation/secrets/devlog-credential-encryption",
+        *{f"volumes/{name}.tar" for name in VOLUME_NAMES},
+    }
+    if not required.issubset(paths):
+        fail("backup set is incomplete; required persistence or configuration is missing")
+
+
+def assert_isolated_destination(destination: Path):
+    cursor = destination.parent
+    while cursor != cursor.parent:
+        if (cursor / ".git").exists():
+            fail("restore destination must be outside source checkouts")
+        cursor = cursor.parent
+    active = subprocess.run(["docker", "ps", "-q"], stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, check=False)
+    if active.returncode:
+        fail("could not inspect running container mounts before restore")
+    identifiers = active.stdout.decode().split()
+    if not identifiers:
+        return
+    mounts = subprocess.run(["docker", "inspect", *identifiers],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if mounts.returncode:
+        fail("could not verify destination isolation against running containers")
+    try:
+        records = json.loads(mounts.stdout)
+        target = destination.resolve(strict=False)
+        for record in records:
+            for mount in record.get("Mounts", []):
+                source = Path(mount.get("Source", "")).resolve(strict=False)
+                if (target == source or source in target.parents or target in source.parents):
+                    fail("restore destination collides with a running container's mounted data")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        fail("running container mount inventory is unreadable")
+
+
+def recovery_credential_check(root: Path, project: str) -> tuple[bool, int]:
+    script = r"""
+import base64
+import os
+import sqlite3
+from app.security.credential_store import EncryptedCredentialStore
+
+root = "/data"
+credential_path = root + "/ai-credentials.sqlite3"
+store = object.__new__(EncryptedCredentialStore)
+store._key = base64.urlsafe_b64decode(
+    os.environ["DEVLOG_CREDENTIAL_ENCRYPTION_KEY"].encode("ascii"))
+store._path = credential_path
+credential_count = 0
+
+for name in ("ai-bindings.sqlite3", "ai-credentials.sqlite3", "ai-oauth.sqlite3"):
+    path = root + "/" + name
+    connection = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
+    try:
+        if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            raise SystemExit(11)
+        if name == "ai-credentials.sqlite3":
+            tables = {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")}
+            if "provider_credentials" in tables:
+                for handle, provider in connection.execute(
+                        "SELECT handle, provider FROM provider_credentials"):
+                    store.get(handle, provider)
+                    credential_count += 1
+    finally:
+        connection.close()
+
+print("AI_STORES_VERIFIED:CREDENTIALS=" + str(credential_count))
+"""
+    result = compose_cli(root, project, "exec", "-T", "ai-engine", "python", "-c", script)
+    if result.returncode:
+        return False, 0
+    match = re.search(rb"AI_STORES_VERIFIED:CREDENTIALS=(\d+)", result.stdout)
+    return (match is not None, int(match.group(1)) if match else 0)
+
+
+def isolated_checks(root: Path, project: str, manifest: dict):
+    health = compose_cli(root, project, "ps", "--format", "json")
+    if health.returncode:
+        fail("could not inspect isolated recovery service health")
+    rows = []
+    try:
+        rows = [json.loads(line) for line in health.stdout.decode().splitlines() if line.strip()]
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        fail("isolated service health response is invalid")
+    expected = {"postgres", "keycloak", "ai-engine", "core", "frontend"}
+    healthy = {row.get("Service") for row in rows
+               if row.get("State") == "running" and row.get("Health") == "healthy"}
+    if healthy != expected:
+        fail("one or more isolated application services did not become healthy")
+    postgres = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+                           "-U", "devlog_bootstrap", "-d", "postgres", "-Atc",
+                           "select count(*) from pg_database where datname in ('devlog_ai','keycloak')")
+    if postgres.returncode or postgres.stdout.strip() != b"2":
+        fail("restored PostgreSQL databases did not pass the recovery check")
+    roles = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+                        "-U", "devlog_bootstrap", "-d", "postgres", "-Atc",
+                        "select count(*) from pg_roles where rolname in ('devlog','keycloak')")
+    if roles.returncode or roles.stdout.strip() != b"2":
+        fail("restored PostgreSQL application roles did not pass the recovery check")
+    extension = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+                            "-U", "devlog_bootstrap", "-d", "devlog_ai", "-Atc",
+                            "select count(*) from pg_extension where extname='vector'")
+    if extension.returncode or extension.stdout.strip() != b"1":
+        fail("restored PostgreSQL vector extension did not pass the recovery check")
+    core = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+                       "-U", "devlog_bootstrap", "-d", "devlog_ai", "-Atc",
+                       "select count(*) from projects")
+    if (core.returncode or not re.fullmatch(rb"\d+", core.stdout.strip())
+            or int(core.stdout.strip()) < 1):
+        fail("restored Core data did not pass the recovery check")
+    keycloak = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+                           "-U", "devlog_bootstrap", "-d", "keycloak", "-Atc",
+                           "select (select count(*) from realm)::text || ':' || "
+                           "(select count(*) from user_entity)::text")
+    if (keycloak.returncode or not re.fullmatch(rb"\d+:\d+", keycloak.stdout.strip())
+            or int(keycloak.stdout.strip().split(b":", 1)[0]) < 1):
+        fail("restored Keycloak identity database did not pass the recovery check")
+    credential_ok, credential_count = recovery_credential_check(root, project)
+    if not credential_ok:
+        fail("restored AI Engine credential store failed its decryptability check")
+    workspace = subprocess.run(
+        ["docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0", "--mount",
+         f"type=volume,source={project}_core-workspaces,target=/workspace,readonly",
+         "--entrypoint", "find", env_values(root / ".env")["POSTGRES_IMAGE"], "/workspace",
+         "-mindepth", "1", "-print", "-quit"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if workspace.returncode or not workspace.stdout.strip():
+        fail("restored workspace volume is empty or unreadable")
+    return {
+        "postgres": "VERIFIED",
+        "postgresRoles": "VERIFIED",
+        "postgresVectorExtension": "VERIFIED",
+        "coreProjectRows": int(core.stdout.strip()),
+        "keycloakRealmAndUserCounts": keycloak.stdout.decode().strip(),
+        "aiEngineCredentialDecryptability": (
+            "VERIFIED" if credential_count else "NO_STORED_CREDENTIALS_TO_DECRYPT"),
+        "aiEngineStores": "VERIFIED",
+        "aiEngineCredentialCount": credential_count,
+        "workspace": "VERIFIED",
+        "applicationServices": "HEALTHY",
+        "externalNetwork": "BLOCKED",
+        "scheduledWork": "DISABLED",
+    }
+
+
+def restore(args):
+    age_binary()
+    backup_path = Path(args.backup)
+    identity_path = Path(args.identity)
+    destination = Path(args.destination).absolute()
+    if backup_path.is_symlink() or not backup_path.is_file():
+        fail("backup set is not a regular file")
+    if identity_path.is_symlink() or not identity_path.is_file():
+        fail("the operator-supplied age identity is missing or unsafe")
+    if destination.exists() or destination.is_symlink():
+        fail("restore destination must be a new, empty path; nothing was changed")
+    if not destination.parent.is_dir() or not os.access(destination.parent, os.W_OK):
+        fail("restore destination parent must exist and be writable")
+    assert_isolated_destination(destination)
+    compose_version = subprocess.run(["docker", "compose", "version", "--short"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     check=False)
+    if (compose_version.returncode or
+            not re.match(rb"v?2\.(?:2[4-9]|[3-9]\d|[1-9]\d{2,})\.", compose_version.stdout.strip() + b".")):
+        fail("Docker Compose v2.24 or later is required for isolated restore networking")
+    project = "dlrestore-" + uuid.uuid4().hex[:16]
+    original_backup = backup_path.resolve(strict=True)
+    original_identity = identity_path.resolve(strict=True)
+    if destination == original_backup or destination == original_identity:
+        fail("restore destination conflicts with a protected input")
+    with secure_identity(identity_path) as (identity_dir, identity, _):
+        manifest = verify_file(original_backup, identity)
+        assert_restore_inventory(manifest)
+        env_item = next(item for item in manifest["payloads"]
+                        if item["path"] == "installation/.env")
+        protected_env = read_authenticated_member(
+            original_backup, identity, "installation/.env", env_item["sha256"])
+        validate_release_configuration(manifest, protected_env)
+        installed_images = subprocess.run(
+            ["docker", "image", "inspect", *manifest["release"].values()],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        if installed_images.returncode:
+            fail("one or more exact backup image digests are unavailable locally; no download was attempted")
+        helper_image = manifest["release"].get("POSTGRES_IMAGE")
+        if not helper_image:
+            fail("backup has no exact PostgreSQL helper image identity")
+        run_checked(["docker", "image", "inspect", helper_image], stdout=subprocess.DEVNULL)
+        run_checked(["docker", "run", "--pull=never", "--rm", "--network", "none",
+                     "--user", "0:0", "--entrypoint", "tar", helper_image, "--version"],
+                    stdout=subprocess.DEVNULL)
+        destination.mkdir(mode=0o700)
+        progress_marker = destination / "RECOVERY-IN-PROGRESS"
+        progress_marker.write_text(
+            "Restore is incomplete. Do not start or reuse this destination.\n",
+            encoding="utf-8")
+        progress_marker.chmod(0o600)
+        volume_setup = False
+        process = None
+        stream = None
+        try:
+            process, stream = decrypt_stream(original_backup, identity)
+            observed = []
+            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                for member in archive:
+                    if member.name == "manifest.json":
+                        embedded = archive.extractfile(member)
+                        if embedded is None or embedded.read(4 * 1024 * 1024 + 1) != (
+                                json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n"
+                        ).encode():
+                            fail("embedded manifest changed after read-only preflight")
+                        if archive.next() is not None:
+                            fail("manifest must be the final archive member")
+                        break
+                    payload = archive.extractfile(member)
+                    if payload is None:
+                        fail("authenticated restore payload could not be read")
+                    digest = hashlib.sha256()
+                    size = 0
+                    if member.name.startswith("installation/"):
+                        relative = PurePosixPath(member.name).relative_to("installation")
+                        if relative.as_posix() == ".project":
+                            original = payload.read()
+                            if original.decode("utf-8").strip() != manifest["installationId"]:
+                                fail("installation identity does not match the embedded manifest")
+                            digest.update(original)
+                            size = len(original)
+                            target = destination / ".project"
+                            fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                            try:
+                                os.write(fd, original)
+                                os.fsync(fd)
+                            finally:
+                                os.close(fd)
+                            target.chmod(member.mode & 0o777)
+                        else:
+                            relative_target = destination.joinpath(*relative.parts)
+                            relative_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                            fd = os.open(relative_target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                            try:
+                                while block := payload.read(CHUNK):
+                                    size += len(block)
+                                    digest.update(block)
+                                    view = memoryview(block)
+                                    while view:
+                                        written = os.write(fd, view)
+                                        view = view[written:]
+                                os.fsync(fd)
+                            finally:
+                                os.close(fd)
+                            relative_target.chmod(member.mode & 0o777)
+                    elif member.name.startswith("volumes/"):
+                        if not volume_setup:
+                            if not (destination / "compose.yaml").is_file():
+                                fail("backup configuration must precede volume snapshots")
+                            (destination / ".project").write_text(manifest["installationId"] + "\n")
+                            (destination / ".project").chmod(0o600)
+                            prepare_restore_compose(destination, project, manifest)
+                            volume_setup = True
+                        reader = HashingReader(payload)
+                        extract_volume_member(reader, destination, project, member.name)
+                        size, digest = reader.size, reader.digest
+                    else:
+                        fail("backup contains an unsupported restore payload")
+                    observed.append({"path": member.name, "size": size,
+                                    "sha256": digest.hexdigest(), "mode": member.mode & 0o777})
+            while stream.read(CHUNK):
+                fail("unexpected plaintext followed the authenticated manifest")
+            stream.close()
+            if process.wait():
+                fail("authenticated restore stream failed")
+            expected = [{key: item[key] for key in ("path", "size", "sha256", "mode")}
+                        for item in manifest["payloads"]]
+            if observed != expected:
+                fail("restore payload changed after preflight verification")
+            if not volume_setup:
+                fail("backup did not contain persistent volumes")
+            safe_env = os.environ.copy()
+            safe_env["DEVLOG_COMPOSE_PROJECT"] = project
+            safe_env["DEVLOG_RECOVERY_SAFE_MODE"] = "true"
+            started = subprocess.run([str(destination / "compose.sh"), "up", "-d", "--no-build",
+                                      "--pull", "never",
+                                      "--wait", "--wait-timeout", "300"],
+                                     cwd=destination, env=safe_env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     check=False)
+            if started.returncode:
+                fail("isolated services failed to start; destination is quarantined")
+            checks = isolated_checks(destination, project, manifest)
+            report = {
+                "status": "VERIFIED_ISOLATED_RESTORE",
+                "backupSetId": manifest["backupSetId"],
+                "sourceInstallationId": manifest["installationId"],
+                "isolatedComposeProject": project,
+                "checks": checks,
+                "automaticActivation": False,
+            }
+            reports = destination / "recovery-reports"
+            reports.mkdir(mode=0o700, exist_ok=True)
+            (reports / "restore-verification.json").write_text(
+                json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+            (reports / "restore-verification.json").chmod(0o600)
+            stopped = subprocess.run([str(destination / "compose.sh"), "stop"],
+                                      cwd=destination, env=safe_env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                      check=False)
+            if stopped.returncode:
+                fail("verified isolated services could not be stopped; inspect the quarantined destination")
+            progress_marker.unlink(missing_ok=True)
+            print(json.dumps({"result": report["status"], "destination": str(destination),
+                              "backupSetId": manifest["backupSetId"], "checks": checks}))
+        except Exception:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait()
+            if stream is not None:
+                stream.close()
+            if volume_setup:
+                subprocess.run([str(destination / "compose.sh"), "stop"],
+                               cwd=destination,
+                               env={**os.environ, "DEVLOG_COMPOSE_PROJECT": project,
+                                    "DEVLOG_RECOVERY_SAFE_MODE": "true"},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               check=False)
+            (destination / "RECOVERY-QUARANTINED").write_text(
+                "Restore did not complete successfully. Do not start or reuse this destination.\n",
+                encoding="utf-8")
+            (destination / "RECOVERY-QUARANTINED").chmod(0o600)
+            raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    backup_parser = commands.add_parser("backup")
+    backup_parser.add_argument("--installation", required=True)
+    backup_parser.add_argument("--output", required=True)
+    backup_parser.add_argument("--identity", required=True)
+    backup_parser.set_defaults(func=backup)
+    preflight_parser = commands.add_parser("preflight")
+    preflight_parser.add_argument("--installation", required=True)
+    preflight_parser.add_argument("--output", required=True)
+    preflight_parser.add_argument("--identity", required=True)
+    preflight_parser.set_defaults(func=preflight)
+    verify_parser = commands.add_parser("verify")
+    verify_parser.add_argument("--backup", required=True)
+    verify_parser.add_argument("--identity", required=True)
+    verify_parser.set_defaults(func=verify)
+    restore_parser = commands.add_parser("restore")
+    restore_parser.add_argument("--backup", required=True)
+    restore_parser.add_argument("--identity", required=True)
+    restore_parser.add_argument("--destination", required=True)
+    restore_parser.set_defaults(func=restore)
+    args = parser.parse_args()
+    try:
+        args.func(args)
+    except RecoveryError as error:
+        print(f"Recovery blocked: {error}", file=sys.stderr)
+        return 2
+    except Exception:
+        # Do not expose subprocess arguments, filesystem paths, or exception
+        # details that might contain installation or credential metadata.
+        print(
+            "Recovery blocked: an unexpected operation failure occurred; "
+            "no success was reported. Check prerequisites and retry safely.",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

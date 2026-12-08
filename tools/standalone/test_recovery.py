@@ -1,0 +1,475 @@
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import contextlib
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+import recovery
+
+
+AGE = shutil.which("age")
+AGE_KEYGEN = shutil.which("age-keygen")
+
+
+@unittest.skipUnless(AGE and AGE_KEYGEN, "age CLI is required")
+class RecoveryArchiveTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="story0295-test-")
+        self.root = Path(self.temp.name)
+        self.identity = self.root / "identity"
+        subprocess.run([AGE_KEYGEN, "-o", str(self.identity)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.identity.chmod(0o600)
+        self.recipient = subprocess.check_output(
+            [AGE_KEYGEN, "-y", str(self.identity)], text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        self.payload = b"disposable recovery fixture; never a production credential"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make_archive(self, *, payload=True, unsafe_path=None, nested_volume=None,
+                     declare_missing=False, schema_version=1):
+        member_name = unsafe_path or "installation/.project"
+        members = []
+        archive_bytes = io.BytesIO()
+        with tarfile.open(fileobj=archive_bytes, mode="w") as archive:
+            if payload:
+                data = nested_volume if nested_volume is not None else self.payload
+                info = tarfile.TarInfo(member_name)
+                info.size = len(data)
+                info.mode = 0o600
+                archive.addfile(info, io.BytesIO(data))
+                members.append({
+                    "path": member_name, "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "mode": 0o600, "kind": "file",
+                })
+            elif declare_missing:
+                members.append({
+                    "path": member_name, "size": len(self.payload),
+                    "sha256": hashlib.sha256(self.payload).hexdigest(),
+                    "mode": 0o600, "kind": "file",
+                })
+            manifest = {
+                "schemaVersion": schema_version,
+                "backupSetId": "12345678-1234-1234-1234-123456789abc",
+                "createdAt": "2026-12-08T00:00:00+00:00",
+                "installationId": "devlog-0123456789abcdef",
+                "release": {
+                    "CORE_IMAGE": "fixture/core:test",
+                    "AI_ENGINE_IMAGE": "fixture/ai:test",
+                    "FRONTEND_IMAGE": "fixture/frontend:test",
+                    "POSTGRES_IMAGE": "fixture/postgres:test",
+                    "KEYCLOAK_IMAGE": "fixture/keycloak:test",
+                },
+                "platform": "linux/amd64",
+                "ageVersion": "v1.2.1",
+                "consistency": {
+                    "mode": "fixture",
+                    "startedAt": "2026-12-08T00:00:00+00:00",
+                    "writersVerifiedStopped": True,
+                },
+                "payloads": members,
+            }
+            raw = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            info = tarfile.TarInfo("manifest.json")
+            info.size = len(raw)
+            info.mode = 0o600
+            archive.addfile(info, io.BytesIO(raw))
+        return archive_bytes.getvalue()
+
+    def encrypt(self, raw, name="backup.age", recipient=None):
+        target = self.root / name
+        with target.open("wb") as output:
+            result = subprocess.run(
+                [AGE, "--encrypt", "--recipient", recipient or self.recipient],
+                input=raw, stdout=output, stderr=subprocess.DEVNULL, check=False,
+            )
+        self.assertEqual(result.returncode, 0)
+        return target
+
+    def test_complete_authenticated_stream_and_embedded_manifest_verify(self):
+        path = self.encrypt(self.make_archive())
+        manifest = recovery.verify_file(path, self.identity)
+        self.assertEqual(manifest["schemaVersion"], 1)
+        self.assertEqual(manifest["payloads"][0]["sha256"], hashlib.sha256(self.payload).hexdigest())
+
+    def test_wrong_recovery_identity_fails_closed(self):
+        path = self.encrypt(self.make_archive())
+        other = self.root / "wrong-identity"
+        subprocess.run([AGE_KEYGEN, "-o", str(other)], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.verify_file(path, other)
+
+    def test_truncation_and_ciphertext_tampering_fail(self):
+        original = self.encrypt(self.make_archive())
+        raw = original.read_bytes()
+        for label, damaged in (
+            ("truncated", raw[:-1]),
+            ("tampered", raw[:len(raw) // 2] + bytes([raw[len(raw) // 2] ^ 1]) + raw[len(raw) // 2 + 1:]),
+        ):
+            with self.subTest(label=label):
+                path = self.root / f"{label}.age"
+                path.write_bytes(damaged)
+                with self.assertRaises(recovery.RecoveryError):
+                    recovery.verify_file(path, self.identity)
+
+    def test_payload_missing_from_archive_but_claimed_by_manifest_fails(self):
+        raw = self.make_archive(payload=False, declare_missing=True)
+        path = self.encrypt(raw)
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.verify_file(path, self.identity)
+
+    def test_unsupported_format_version_fails_closed(self):
+        path = self.encrypt(self.make_archive(schema_version=999))
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.verify_file(path, self.identity)
+
+    def test_required_volume_missing_from_inventory_fails(self):
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.assert_restore_inventory({"payloads": []})
+
+    def test_release_identity_must_match_protected_install_configuration(self):
+        manifest = {"release": {
+            "CORE_IMAGE": "fixture/core@sha256:" + "a" * 64,
+            "AI_ENGINE_IMAGE": "fixture/ai@sha256:" + "b" * 64,
+            "FRONTEND_IMAGE": "fixture/frontend@sha256:" + "c" * 64,
+            "POSTGRES_IMAGE": "fixture/postgres@sha256:" + "d" * 64,
+            "KEYCLOAK_IMAGE": "fixture/keycloak@sha256:" + "e" * 64,
+        }}
+        env = "\n".join(f"{key}={value}" for key, value in manifest["release"].items())
+        recovery.validate_release_configuration(manifest, env.encode())
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.validate_release_configuration(
+                manifest, env.replace("CORE_IMAGE=fixture/core@", "CORE_IMAGE=changed/core@").encode())
+
+    def test_nonempty_restore_destination_is_refused_without_modification(self):
+        backup = self.root / "backup.age"
+        backup.write_bytes(b"not read because destination preflight must fail first")
+        destination = self.root / "existing"
+        destination.mkdir()
+        sentinel = destination / "keep.txt"
+        sentinel.write_text("unchanged")
+        args = type("Args", (), {
+            "backup": str(backup),
+            "identity": str(self.identity),
+            "destination": str(destination),
+        })()
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.restore(args)
+        self.assertEqual(sentinel.read_text(), "unchanged")
+
+    def test_unsafe_outer_archive_path_fails(self):
+        path = self.encrypt(self.make_archive(unsafe_path="installation/../../escape"))
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.verify_file(path, self.identity)
+
+    def test_volume_archive_rejects_path_traversal(self):
+        nested = io.BytesIO()
+        with tarfile.open(fileobj=nested, mode="w") as archive:
+            payload = b"fixture"
+            info = tarfile.TarInfo("../outside")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+        reader = io.BytesIO(nested.getvalue())
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.validate_volume_stream(recovery.HashingReader(reader))
+
+    def test_volume_archive_rejects_duplicate_and_unordered_paths(self):
+        for paths in (("same", "same"), ("z-last", "a-first")):
+            with self.subTest(paths=paths):
+                nested = io.BytesIO()
+                with tarfile.open(fileobj=nested, mode="w") as archive:
+                    for path in paths:
+                        info = tarfile.TarInfo(path)
+                        info.size = 0
+                        archive.addfile(info, io.BytesIO())
+                with self.assertRaises(recovery.RecoveryError):
+                    recovery.validate_volume_stream(
+                        recovery.HashingReader(io.BytesIO(nested.getvalue())))
+
+    def test_identity_temp_is_private_and_memory_locked(self):
+        with recovery.secure_identity(self.identity) as (directory, staged, recipient):
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(staged.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(recipient, self.recipient)
+
+    def test_interrupted_backup_pipeline_removes_candidate_and_identity_staging(self):
+        installation = self.root / "installation"
+        (installation / "secrets").mkdir(parents=True)
+        (installation / ".project").write_text("devlog-test0295\n")
+        images = {
+            "CORE_IMAGE": "fixture/core@sha256:" + "a" * 64,
+            "AI_ENGINE_IMAGE": "fixture/ai@sha256:" + "b" * 64,
+            "FRONTEND_IMAGE": "fixture/frontend@sha256:" + "c" * 64,
+            "POSTGRES_IMAGE": "fixture/postgres@sha256:" + "d" * 64,
+            "KEYCLOAK_IMAGE": "fixture/keycloak@sha256:" + "e" * 64,
+        }
+        env = {"BACKUP_AGE_RECIPIENT": self.recipient, **images}
+        (installation / ".env").write_text(
+            "\n".join(f"{key}={value}" for key, value in env.items()) + "\n")
+        (installation / "compose.yaml").write_text("services: {}\n")
+        for secret in (
+            "postgres-bootstrap", "devlog-db", "keycloak-db",
+            "keycloak-admin", "devlog-service-auth",
+            "devlog-credential-encryption",
+        ):
+            (installation / "secrets" / secret).write_text("synthetic disposable test value\n")
+        output = self.root / "failed-backup.age"
+        args = type("Args", (), {
+            "installation": str(installation),
+            "output": str(output),
+            "identity": str(self.identity),
+        })()
+        container_query = subprocess.CompletedProcess(
+            args=["docker", "ps"], returncode=0, stdout=b"", stderr=b"")
+        original_run = subprocess.run
+
+        def run_with_disposable_docker_result(command, *args, **kwargs):
+            if command and command[0] == "docker":
+                return container_query
+            return original_run(command, *args, **kwargs)
+
+        temp_keys_before = set(Path("/dev/shm").glob("devlog-recovery-*"))
+        with (
+            mock.patch.object(recovery, "run_checked"),
+            mock.patch.object(
+                recovery.subprocess, "run", side_effect=run_with_disposable_docker_result),
+            mock.patch.object(recovery, "validate_postgres_volume"),
+            mock.patch.object(recovery, "validate_ai_volume"),
+            mock.patch.object(
+                recovery, "stream_command",
+                return_value=(7, hashlib.sha256(b"fixture").hexdigest())),
+            mock.patch.object(
+                recovery, "stream_into_tar",
+                side_effect=recovery.RecoveryError("injected snapshot interruption")),
+        ):
+            with self.assertRaises(recovery.RecoveryError):
+                recovery.backup(args)
+
+        self.assertFalse(output.exists())
+        self.assertEqual(list(self.root.glob(".failed-backup.age.*.partial")), [])
+        self.assertEqual(set(Path("/dev/shm").glob("devlog-recovery-*")), temp_keys_before)
+
+    def test_backup_fails_closed_when_writer_remains_after_quiescence(self):
+        installation = self.root / "writer-installation"
+        installation.mkdir()
+        (installation / ".project").write_text("devlog-writer0295\n")
+        (installation / ".env").write_text("fixture=true\n")
+        (installation / "recovery.py").write_text("# disposable harness\n")
+        (installation / "backup.sh").write_bytes(
+            (Path(recovery.__file__).parent / "backup.sh").read_bytes())
+        (installation / "backup.sh").chmod(0o755)
+        compose_log = self.root / "compose.log"
+        python_bin = self.root / "bin"
+        python_bin.mkdir()
+        (installation / "secrets").mkdir()
+        secret_value = "SYNTHETIC_SECRET_SHOULD_NOT_APPEAR"
+        for secret in (
+            "postgres-bootstrap", "devlog-db", "keycloak-db",
+            "keycloak-admin", "devlog-service-auth",
+            "devlog-credential-encryption",
+        ):
+            (installation / "secrets" / secret).write_text(secret_value)
+        compose = installation / "compose.sh"
+        compose.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            "case \"$1\" in\n"
+            "  ps) printf '%s\\n' '{\"Service\":\"core\",\"State\":\"running\"}' ;;\n"
+            "  stop|start) printf '%s:%s\\n' \"$1\" \"$2\" >> \"$COMPOSE_LOG\" ;;\n"
+            "  *) exit 0 ;;\n"
+            "esac\n")
+        compose.chmod(0o755)
+        real_python = shutil.which("python3")
+        wrapper = python_bin / "python3"
+        wrapper.write_text(
+            f"#!{real_python}\n"
+            "import os, sys\n"
+            "args = sys.argv[1:]\n"
+            "real = os.environ['REAL_PYTHON']\n"
+            "if len(args) >= 2 and args[0] == '-I' and args[1] == '-':\n"
+            "    raise SystemExit(0)  # disposable preflight stub\n"
+            "if len(args) >= 3 and args[0] == '-I' and args[1].endswith('recovery.py') and args[2] == 'backup':\n"
+            "    open(os.environ['SNAPSHOT_MARKER'], 'w').write('snapshot started')\n"
+            "    raise SystemExit(0)\n"
+            "os.execv(real, [real, *args])\n")
+        wrapper.chmod(0o755)
+        output = self.root / "writer-backup.age"
+        result = subprocess.run(
+            [str(installation / "backup.sh"), str(output), str(self.identity)],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={
+                **os.environ,
+                "PATH": f"{python_bin}:{os.environ['PATH']}",
+                "REAL_PYTHON": real_python,
+                "COMPOSE_LOG": str(compose_log),
+                "SNAPSHOT_MARKER": str(self.root / "snapshot-started"),
+            },
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("one or more Compose writers remain running", result.stderr)
+        self.assertNotIn(secret_value, result.stderr)
+        self.assertNotIn("VERIFIED", result.stdout)
+        self.assertFalse(output.exists())
+        self.assertFalse((self.root / "snapshot-started").exists())
+        self.assertIn("stop:core", compose_log.read_text())
+        self.assertIn("start:core", compose_log.read_text())
+
+    def make_restore_failure_backup(self):
+        release = {
+            "CORE_IMAGE": "fixture/core@sha256:" + "a" * 64,
+            "AI_ENGINE_IMAGE": "fixture/ai@sha256:" + "b" * 64,
+            "FRONTEND_IMAGE": "fixture/frontend@sha256:" + "c" * 64,
+            "POSTGRES_IMAGE": "fixture/postgres@sha256:" + "d" * 64,
+            "KEYCLOAK_IMAGE": "fixture/keycloak@sha256:" + "e" * 64,
+        }
+        installation = {
+            ".project": b"devlog-test0295\n",
+            ".env": ("\n".join(f"{key}={value}" for key, value in release.items())
+                     + "\n").encode(),
+            "compose.yaml": b"services: {}\n",
+            "compose.sh": b"#!/bin/sh\nexit 0\n",
+            "secrets/postgres-bootstrap": b"synthetic fixture\n",
+            "secrets/devlog-db": b"synthetic fixture\n",
+            "secrets/keycloak-db": b"synthetic fixture\n",
+            "secrets/keycloak-admin": b"synthetic fixture\n",
+            "secrets/devlog-service-auth": b"synthetic fixture\n",
+            "secrets/devlog-credential-encryption": b"synthetic fixture\n",
+        }
+        payloads = []
+        archive_bytes = io.BytesIO()
+        with tarfile.open(fileobj=archive_bytes, mode="w") as archive:
+            for name, data in installation.items():
+                path = f"installation/{name}"
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                info.mode = 0o755 if name == "compose.sh" else 0o600
+                archive.addfile(info, io.BytesIO(data))
+                payloads.append({
+                    "path": path, "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "mode": info.mode, "kind": "file",
+                })
+            for volume_name in recovery.VOLUME_NAMES:
+                nested_bytes = io.BytesIO()
+                with tarfile.open(fileobj=nested_bytes, mode="w") as nested:
+                    marker = b"fixture"
+                    info = tarfile.TarInfo("sentinel")
+                    info.size = len(marker)
+                    nested.addfile(info, io.BytesIO(marker))
+                data = nested_bytes.getvalue()
+                path = f"volumes/{volume_name}.tar"
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                info.mode = 0o600
+                archive.addfile(info, io.BytesIO(data))
+                payloads.append({
+                    "path": path, "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "mode": 0o600, "kind": "docker-volume-tar",
+                })
+            manifest = {
+                "schemaVersion": 1,
+                "backupSetId": "12345678-1234-1234-1234-123456789abc",
+                "createdAt": "2026-12-08T00:00:00+00:00",
+                "installationId": "devlog-test0295",
+                "release": release,
+                "platform": "linux/amd64",
+                "ageVersion": "v1.2.1",
+                "consistency": {
+                    "mode": "fixture",
+                    "startedAt": "2026-12-08T00:00:00+00:00",
+                    "writersVerifiedStopped": True,
+                },
+                "payloads": payloads,
+            }
+            raw_manifest = (
+                json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n"
+            ).encode()
+            info = tarfile.TarInfo("manifest.json")
+            info.size = len(raw_manifest)
+            info.mode = 0o600
+            archive.addfile(info, io.BytesIO(raw_manifest))
+        return self.encrypt(archive_bytes.getvalue(), name="restore-failure.age"), manifest
+
+    def test_post_start_restore_failure_quarantines_and_stops_isolated_services(self):
+        backup, _manifest = self.make_restore_failure_backup()
+        destination = self.root / "isolated-failed-restore"
+        source_installation = self.root / "untouched-source"
+        source_installation.mkdir()
+        source_sentinel = source_installation / "sentinel.txt"
+        source_sentinel.write_text("unchanged source fixture\n")
+        source_before = source_sentinel.read_bytes()
+        started_projects = []
+        stopped_projects = []
+        compose_roots = []
+
+        def fake_run(command, *args, **kwargs):
+            if command[:4] == ["docker", "compose", "version", "--short"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"v2.24.0\n", stderr=b"")
+            if command[:3] == ["docker", "image", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            if command and command[0].endswith("/compose.sh"):
+                if command[1] == "up":
+                    started_projects.append(kwargs["env"]["DEVLOG_COMPOSE_PROJECT"])
+                elif command[1] == "stop":
+                    stopped_projects.append(kwargs["env"]["DEVLOG_COMPOSE_PROJECT"])
+                return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+        def consume_volume(payload, *_args):
+            while payload.read(recovery.CHUNK):
+                pass
+
+        def fake_compose_cli(root, *_args, **_kwargs):
+            compose_roots.append(Path(root).resolve())
+            return subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")
+
+        args = type("Args", (), {
+            "backup": str(backup),
+            "identity": str(self.identity),
+            "destination": str(destination),
+        })()
+        standard_output = io.StringIO()
+        with (
+            mock.patch.object(recovery, "age_binary", return_value=AGE),
+            mock.patch.object(recovery, "assert_isolated_destination"),
+            mock.patch.object(recovery, "run_checked"),
+            mock.patch.object(recovery, "compose_cli", side_effect=fake_compose_cli),
+            mock.patch.object(recovery, "extract_volume_member", side_effect=consume_volume),
+            mock.patch.object(recovery, "isolated_checks",
+                              side_effect=recovery.RecoveryError("injected post-start verification failure")),
+            mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
+            contextlib.redirect_stdout(standard_output),
+        ):
+            with self.assertRaisesRegex(recovery.RecoveryError, "injected post-start"):
+                recovery.restore(args)
+
+            self.assertTrue((destination / "RECOVERY-QUARANTINED").is_file())
+            self.assertEqual(len(started_projects), 1)
+            self.assertEqual(stopped_projects, started_projects)
+            self.assertTrue(compose_roots)
+            self.assertEqual(set(compose_roots), {destination.resolve()})
+            self.assertNotIn("VERIFIED_ISOLATED_RESTORE", standard_output.getvalue())
+            self.assertEqual(source_sentinel.read_bytes(), source_before)
+
+            with self.assertRaisesRegex(recovery.RecoveryError, "new, empty path"):
+                recovery.restore(args)
+            self.assertEqual(len(started_projects), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

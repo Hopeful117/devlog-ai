@@ -12,6 +12,8 @@ import tempfile
 FILES = (
     "README.md",
     "bootstrap.sh",
+    "backup.sh",
+    "recover.sh",
     "compose.yaml",
     "compose.sh",
     "config.example",
@@ -21,6 +23,7 @@ FILES = (
     "keycloak/devlog-realm.json",
     "postgres-init.sh",
     "verify_manifest.py",
+    "recovery.py",
 )
 
 
@@ -35,7 +38,8 @@ def build(resources, output, version, source_sha, source_epoch):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes((resources / name).read_bytes())
             target.chmod(0o755 if name in {
-                "bootstrap.sh", "compose.sh", "diagnose.sh", "postgres-init.sh",
+                "backup.sh", "bootstrap.sh", "compose.sh", "diagnose.sh", "recover.sh",
+                "postgres-init.sh",
             } else 0o644)
 
         # The serialized contract orders normalized relative POSIX path strings,

@@ -325,7 +325,10 @@ class ReleaseContractTest(unittest.TestCase):
                 set(members),
                 set(check_content.INSTALL_BUNDLE_FILES) | {"bundle-inventory.json"},
             )
-            executable = {"bootstrap.sh", "compose.sh", "diagnose.sh", "postgres-init.sh"}
+            executable = {
+                "backup.sh", "bootstrap.sh", "compose.sh", "diagnose.sh",
+                "postgres-init.sh", "recover.sh",
+            }
             current_umask = os.umask(0)
             os.umask(current_umask)
             for name, member in members.items():
@@ -343,10 +346,10 @@ class ReleaseContractTest(unittest.TestCase):
             self.assertEqual(gzip_header[4:8], b"\0\0\0\0")
             generated_inventory = json.loads(inventory_raw)
             expected_paths = [
-                "README.md", "bootstrap.sh", "compose.sh", "compose.yaml",
+                "README.md", "backup.sh", "bootstrap.sh", "compose.sh", "compose.yaml",
                 "config.example", "diagnose.sh", "infrastructure.json",
                 "keycloak-secrets.sh", "keycloak/devlog-realm.json",
-                "postgres-init.sh", "verify_manifest.py",
+                "postgres-init.sh", "recover.sh", "recovery.py", "verify_manifest.py",
             ]
             self.assertEqual(
                 [entry["path"] for entry in generated_inventory["files"]],
@@ -869,6 +872,7 @@ class BuildIsolationTest(unittest.TestCase):
             (standalone / "keycloak").mkdir(parents=True)
             for name, content in {
                 "README.md": "bundle documentation\n",
+                "backup.sh": "#!/bin/bash\n",
                 "bootstrap.sh": "#!/bin/bash\n",
                 "compose.yaml": "services: {}\n",
                 "compose.sh": "#!/bin/bash\n",
@@ -878,6 +882,8 @@ class BuildIsolationTest(unittest.TestCase):
                 "keycloak-secrets.sh": "#!/bin/bash\n",
                 "keycloak/devlog-realm.json": '{"realm":"devlog"}\n',
                 "postgres-init.sh": "#!/bin/bash\n",
+                "recover.sh": "#!/bin/bash\n",
+                "recovery.py": "print('recovery')\n",
                 "verify_manifest.py": "print('validator')\n",
             }.items():
                 (standalone / name).write_text(content)
