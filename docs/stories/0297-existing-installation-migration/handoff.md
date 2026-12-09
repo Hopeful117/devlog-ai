@@ -203,7 +203,7 @@ campaign is being repeated for this handoff.
 
 | Evidence | Provenance and exact available command/location | Limits |
 |---|---|---|
-| 83 standalone tests | `cd tools/standalone && python3 -m unittest discover -s tools/standalone -p 'test_*.py' -q` (equivalent successful invocation from repository root: `python3 -m unittest discover -s tools/standalone -p 'test_*.py' -q`). Result: 83 passed. Sources: `tools/standalone/test_*.py`. | Automated tests/fixtures; do not interpret as operational migration. |
+| 83 standalone tests | From the repository root: `python3 -m unittest discover -s tools/standalone -p 'test_*.py' -q`. Result: 83 passed. Sources: `tools/standalone/test_*.py`. | Automated tests/fixtures; do not interpret as operational migration. |
 | 29 release-contract tests | From `tools/release`: `python3 -m unittest -q test_release.py`. Result: 29 passed. | Release contract test suite only, not an official release publication. |
 | Python/shell/diff checks | `python3 -m py_compile tools/standalone/historical_migration.py tools/standalone/test_bootstrap_preparation.py`; `bash -n tools/standalone/bootstrap.sh`; `git diff --check`. | Syntax/whitespace checks, not behavioral acceptance. |
 | Historical authenticated backup/archive verification | Synthetic source/identity/archive cases in `tools/standalone/test_historical_migration.py`, reusing Story 0295 `recovery.py`; real `age` CLI was used in disposable tests after upstream v1.2.1 Linux/amd64 archive verification. | Synthetic/disposable, not a backup of the live installation. No operational backup was made. |
