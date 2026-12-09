@@ -209,10 +209,16 @@ def write_operation_record(root: Path, record: dict) -> None:
 def new_operation_record(root: Path, source_fingerprint: str, backup_set_id: str,
                          target_manifest_sha256: str) -> dict:
     existing = read_operation_record(root)
-    if existing is not None:
+    if existing is not None and existing["outcome"] != "FAILED_PRE_MUTATION":
         raise MigrationBlocked(
             f"unresolved historical operation {existing['operationId']} requires read-only reconciliation"
         )
+    if existing is not None:
+        archived = root / f".historical-migration.{existing['operationId']}.json"
+        if archived.exists() or archived.is_symlink():
+            raise MigrationBlocked("prior pre-mutation operation record is already archived")
+        os.link(root / OPERATION_RECORD_NAME, archived)
+        (root / OPERATION_RECORD_NAME).unlink()
     record = {
         "recordVersion": OPERATION_RECORD_VERSION,
         "operationId": uuid.uuid4().hex,
@@ -335,7 +341,129 @@ def _user_projection(user: dict) -> dict:
     return projection
 
 
-def keycloak_export_inventory(directory: Path) -> dict:
+# Exact-version Keycloak default materialization. Each rule restates a value
+# that Keycloak 26.0.8 itself resolves identically when the field is absent;
+# the source citations below are in that release's code. Everything else is
+# compared strictly. Do not extend this list without the same evidence.
+KEYCLOAK_SEMANTIC_PROFILE = "keycloak-26.0.8-default-materialization-v1"
+KEYCLOAK_SEMANTIC_VERSIONS = frozenset({"26.0.8"})
+# JPA RealmAdapter.getClient*Session*() -> getAttribute(name, 0);
+# OAuth2DeviceConfig defaults 600 / 5 for absent or blank attributes.
+_KEYCLOAK_REALM_ATTRIBUTE_DEFAULTS = {
+    "clientSessionIdleTimeout": "0",
+    "clientSessionMaxLifespan": "0",
+    "clientOfflineSessionIdleTimeout": "0",
+    "clientOfflineSessionMaxLifespan": "0",
+    "oauth2DeviceCodeLifespan": "600",
+    "oauth2DevicePollingInterval": "5",
+}
+# OIDCAttributeMapperHelper.includeInUserInfo(): absent + id.token.claim=true
+# is true. Only providers inheriting AbstractOIDCProtocolMapper's unmodified
+# transformUserInfoToken() are listed.
+_KEYCLOAK_USERINFO_DEFAULT_MAPPERS = frozenset({
+    "oidc-acr-mapper", "oidc-usersessionmodel-note-mapper",
+    "oidc-usermodel-realm-role-mapper", "oidc-organization-membership-mapper",
+})
+_KEYCLOAK_REGISTRATION_POLICY = "org.keycloak.services.clientregistration.policy.ClientRegistrationPolicy"
+
+
+def _materialize(container: dict, key: str, value, rule: str, applied: dict) -> None:
+    if key not in container:
+        container[key] = value
+        applied[rule] = applied.get(rule, 0) + 1
+
+
+def keycloak_effective_realm(realm: dict, profile: str | None) -> tuple[dict, dict]:
+    """Return a copy with only proven-equivalent Keycloak defaults made explicit."""
+    effective = json.loads(json.dumps(realm))
+    applied: dict[str, int] = {}
+    if profile is None:
+        return effective, applied
+    if profile != KEYCLOAK_SEMANTIC_PROFILE:
+        raise MigrationBlocked("Keycloak semantic comparison profile is unsupported")
+    attributes = effective.get("attributes")
+    if type(attributes) is dict:
+        for key, value in _KEYCLOAK_REALM_ATTRIBUTE_DEFAULTS.items():
+            _materialize(attributes, key, value, f"realm.attributes.{key}", applied)
+    clients = effective.get("clients")
+    for client in clients if type(clients) is list else []:
+        if type(client) is not dict:
+            continue
+        # JpaRealmProvider.getClientScopes(): null protocol "Defaults to
+        # openid-connect"; RepresentationToModel imports null as OIDC. Limited
+        # to bearer-only clients, which cannot start a protocol login.
+        if client.get("bearerOnly") is True:
+            _materialize(client, "protocol", "openid-connect",
+                         "client.protocol(bearerOnly)", applied)
+        # OIDCAdvancedConfigWrapper.getPostLogoutRedirectUris(): absent ->
+        # the client's redirectUris; exactly "+" -> the same redirectUris.
+        # DefaultExportImportManager.createClients() writes "+" when absent.
+        client_attributes = client.get("attributes")
+        if client.get("protocol") == "openid-connect" and type(client_attributes) is dict:
+            _materialize(client_attributes, "post.logout.redirect.uris", "+",
+                         "client.attributes.post.logout.redirect.uris", applied)
+    containers = []
+    for kind in ("clients", "clientScopes"):
+        values = effective.get(kind)
+        containers.extend(item for item in (values if type(values) is list else [])
+                          if type(item) is dict)
+    for container in containers:
+        mappers = container.get("protocolMappers")
+        for mapper in mappers if type(mappers) is list else []:
+            if (type(mapper) is dict and mapper.get("protocol") == "openid-connect"
+                    and mapper.get("protocolMapper") in _KEYCLOAK_USERINFO_DEFAULT_MAPPERS
+                    and type(mapper.get("config")) is dict
+                    and mapper["config"].get("id.token.claim") == "true"):
+                _materialize(mapper["config"], "userinfo.token.claim", "true",
+                             "protocolMapper.config.userinfo.token.claim", applied)
+    # ProtocolMappersClientRegistrationPolicy only tests membership
+    # (getList(...).contains), so order of this one list is immaterial.
+    components = effective.get("components")
+    policies = components.get(_KEYCLOAK_REGISTRATION_POLICY) if type(components) is dict else None
+    for policy in policies if type(policies) is list else []:
+        config = policy.get("config") if type(policy) is dict else None
+        values = config.get("allowed-protocol-mapper-types") if type(config) is dict else None
+        if (policy.get("providerId") == "allowed-protocol-mappers"
+                and type(values) is list and all(type(item) is str for item in values)
+                and len(values) == len(set(values)) and values != sorted(values)):
+            config["allowed-protocol-mapper-types"] = sorted(values)
+            key = "component.allowed-protocol-mappers.order"
+            applied[key] = applied.get(key, 0) + 1
+    return effective, applied
+
+
+def keycloak_image_version(image: str) -> str | None:
+    """Read the content-addressed image's declared Keycloak release label."""
+    inspected = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", image],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+    )
+    if inspected.returncode:
+        return None
+    try:
+        labels = json.loads(inspected.stdout)
+    except (UnicodeError, json.JSONDecodeError):
+        return None
+    if type(labels) is not dict:
+        return None
+    versions = {labels.get("version"), labels.get("org.opencontainers.image.version")}
+    versions.discard(None)
+    if len(versions) != 1:
+        return None
+    version = versions.pop()
+    return version if isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) else None
+
+
+def keycloak_semantic_profile(source_version: str | None,
+                              target_version: str | None) -> str | None:
+    """Select default materialization only for one exact, evidenced release."""
+    if (source_version is not None and source_version == target_version
+            and source_version in KEYCLOAK_SEMANTIC_VERSIONS):
+        return KEYCLOAK_SEMANTIC_PROFILE
+    return None
+
+
+def keycloak_export_inventory(directory: Path, profile: str | None = None) -> dict:
     """Create non-secret equality evidence from offline CLI realm exports."""
     if directory.is_symlink() or not directory.is_dir():
         raise MigrationBlocked("Keycloak export directory is missing or unsafe")
@@ -383,6 +511,7 @@ def keycloak_export_inventory(directory: Path) -> dict:
         if len(ids) != len(set(ids)):
             raise MigrationBlocked("Keycloak export contains duplicate user identities")
         users.sort(key=lambda user: user["id"])
+        realm, _ = keycloak_effective_realm(realm, profile)
         realms[realm_name] = {
             "realmSha256": hashlib.sha256(canonical_bytes(realm)).hexdigest(),
             "userSha256": hashlib.sha256(canonical_bytes({"users": users})).hexdigest(),
@@ -424,13 +553,15 @@ def _json_difference_paths(source, target, path=""):
     return [] if type(source) is type(target) and source == target else [path or "/"]
 
 
-def keycloak_export_difference_report(source: Path, target: Path) -> dict:
+def keycloak_export_difference_report(source: Path, target: Path,
+                                      profile: str | None = None) -> dict:
     """Produce field-path-only realm config diagnostics with no exported values."""
-    source_inventory = keycloak_export_inventory(source)
-    target_inventory = keycloak_export_inventory(target)
+    source_inventory = keycloak_export_inventory(source, profile)
+    target_inventory = keycloak_export_inventory(target, profile)
     source_files = _keycloak_realm_files(source)
     target_files = _keycloak_realm_files(target)
     differences = []
+    materialized = {"source": {}, "target": {}}
     for realm in sorted(set(source_files) | set(target_files)):
         if realm not in source_files or realm not in target_files:
             differences.append(f"/realms/{realm}")
@@ -439,6 +570,11 @@ def keycloak_export_difference_report(source: Path, target: Path) -> dict:
         target_realm = _read_json(target_files[realm])
         source_realm.pop("users", None)
         target_realm.pop("users", None)
+        source_realm, source_applied = keycloak_effective_realm(source_realm, profile)
+        target_realm, target_applied = keycloak_effective_realm(target_realm, profile)
+        for side, applied in (("source", source_applied), ("target", target_applied)):
+            for rule, count in applied.items():
+                materialized[side][rule] = materialized[side].get(rule, 0) + count
         differences.extend(
             f"/realms/{realm}{path}"
             for path in _json_difference_paths(source_realm, target_realm)
@@ -450,6 +586,8 @@ def keycloak_export_difference_report(source: Path, target: Path) -> dict:
     return {
         "result": "DIFFERENCES_FOUND" if differences or user_inventory_differences
         or source_inventory != target_inventory else "MATCHED",
+        "semanticProfile": profile,
+        "materializedDefaults": materialized,
         "realmConfigurationPaths": differences[:500],
         "realmConfigurationPathCount": len(differences),
         "userInventoryChangedRealms": user_inventory_differences,
@@ -458,11 +596,12 @@ def keycloak_export_difference_report(source: Path, target: Path) -> dict:
     }
 
 
-def compare_keycloak_exports(source: Path, target: Path) -> dict:
-    source_inventory = keycloak_export_inventory(source)
-    target_inventory = keycloak_export_inventory(target)
-    if source_inventory != target_inventory:
-        report = keycloak_export_difference_report(source, target)
+def compare_keycloak_exports(source: Path, target: Path,
+                             profile: str | None = None) -> dict:
+    source_inventory = keycloak_export_inventory(source, profile)
+    target_inventory = keycloak_export_inventory(target, profile)
+    report = keycloak_export_difference_report(source, target, profile)
+    if source_inventory != target_inventory or report["result"] != "MATCHED":
         paths = report["realmConfigurationPaths"]
         path_summary = json.dumps(paths[:40], separators=(",", ":"))
         remaining = max(0, len(paths) - 40)
@@ -475,6 +614,8 @@ def compare_keycloak_exports(source: Path, target: Path) -> dict:
         )
     return {
         "result": "IDENTITY_INVENTORY_MATCHED",
+        "semanticProfile": profile,
+        "materializedDefaults": report["materializedDefaults"],
         "realmCount": len(source_inventory),
         "userCount": sum(item["userCount"] for item in source_inventory.values()),
         "usersWithCredentials": sum(
@@ -495,14 +636,21 @@ def flyway_sql_checksum(path: Path) -> int:
     """Match Flyway's encoding/line-ending-independent SQL CRC32 checksum."""
     if path.is_symlink() or not path.is_file():
         raise MigrationBlocked("Flyway migration resource is missing or unsafe")
+    try:
+        return flyway_sql_bytes_checksum(path.read_bytes())
+    except OSError as error:
+        raise MigrationBlocked("Flyway SQL resource is unreadable or not UTF-8") from error
+
+
+def flyway_sql_bytes_checksum(data: bytes) -> int:
     checksum = 0
     try:
-        with path.open("r", encoding="utf-8-sig", newline=None) as stream:
+        with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig", newline=None) as stream:
             for line in stream:
                 if line.endswith("\n"):
                     line = line[:-1]
                 checksum = zlib.crc32(line.encode("utf-8"), checksum)
-    except (OSError, UnicodeError) as error:
+    except UnicodeError as error:
         raise MigrationBlocked("Flyway SQL resource is unreadable or not UTF-8") from error
     checksum &= 0xffffffff
     return checksum if checksum < 0x80000000 else checksum - 0x100000000
@@ -525,10 +673,11 @@ def flyway_migration_inventory(directory: Path) -> dict[str, int]:
     return migrations
 
 
-def validate_flyway_history(history: list[dict], migration_directory: Path,
+def validate_flyway_history(history: list[dict], migration_directory: Path | dict,
                             expected_latest: str = "105") -> dict:
     """Compare applied SQL migration checksums with the selected target resources."""
-    migrations = flyway_migration_inventory(migration_directory)
+    migrations = (dict(migration_directory) if isinstance(migration_directory, dict)
+                  else flyway_migration_inventory(migration_directory))
     if not isinstance(history, list) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", expected_latest):
         raise MigrationBlocked("Flyway history evidence is malformed")
 
@@ -694,7 +843,9 @@ def descriptor_from_inspect(containers: list[dict], project: str = PROJECT) -> d
             "composeFiles": [_file_identity(path) for path in config_files],
             "environmentFiles": [_file_identity(path) for path in env_files],
             "mounts": mounts,
-            "ports": _port_bindings(item.get("NetworkSettings", {}).get("Ports")),
+            # Declared bindings survive a stop; NetworkSettings.Ports is
+            # runtime state that Docker clears for stopped containers.
+            "ports": _port_bindings(item.get("HostConfig", {}).get("PortBindings")),
             "restartPolicy": item.get("HostConfig", {}).get(
                 "RestartPolicy", {},
             ).get("Name", ""),
@@ -1806,6 +1957,9 @@ def backup_historical(args) -> dict:
     """Create one authenticated source-bound archive from a fully stopped source."""
     recovery = _recovery_module()
     age = recovery.age_binary()
+    backup_set_id = getattr(args, "backup_set_id", None) or str(uuid.uuid4())
+    if not _is_uuid(backup_set_id):
+        raise MigrationBlocked("authorized backup-set identity is invalid")
     descriptor = read_descriptor(Path(args.descriptor))
     destination = Path(args.output).absolute()
     descriptor_path = Path(args.descriptor).resolve(strict=True)
@@ -1905,7 +2059,7 @@ def backup_historical(args) -> dict:
     }
     manifest = {
         "schemaVersion": HISTORICAL_BACKUP_VERSION,
-        "backupSetId": str(uuid.uuid4()),
+        "backupSetId": backup_set_id,
         "createdAt": dt.datetime.now(dt.timezone.utc).isoformat(),
         "sourceKind": "historical-compose",
         "sourceProject": PROJECT,
@@ -2165,7 +2319,8 @@ def _extract_historical_volume(payload, installation_id: str, logical: str,
 
 def restore_historical_volumes(backup: Path, identity_path: Path, target_root: Path,
                                target_manifest_sha256: str,
-                               expected_source_fingerprint: str) -> dict:
+                               expected_source_fingerprint: str, *,
+                               operation_id: str) -> dict:
     """Restore only the three historical persistent volumes into fresh target volumes."""
     recovery = _recovery_module()
     age = recovery.age_binary()
@@ -2187,12 +2342,26 @@ def restore_historical_volumes(backup: Path, identity_path: Path, target_root: P
     maintenance_spec.loader.exec_module(maintenance)
     lock_fd = maintenance.acquire(target_root.resolve(strict=True), timeout=0)
     try:
-        if read_operation_record(target_root.resolve(strict=True)) is not None:
-            raise MigrationBlocked("an existing migration journal requires read-only reconciliation")
-        _docker_target_volume_state(installation_id)
+        # The operation was authorized, the source stopped and the backup set
+        # verified before this point; restore never creates its own journal.
+        record = _require_stage(
+            target_root.resolve(strict=True), operation_id, "BACKUP_VERIFIED",
+        )
+        if (record["sourceFingerprint"] != expected_source_fingerprint
+                or record["targetManifestSha256"] != target_manifest_sha256):
+            raise MigrationBlocked("restore inputs do not match the authorized operation")
+        prepared = (target_root.resolve(strict=True) / ".target-preparation.json").exists()
+        if prepared:
+            verify_prepared_target_storage(
+                target_root.resolve(strict=True), installation_id,
+                target_manifest_sha256, target_values["POSTGRES_IMAGE"],
+            )
+        else:
+            _docker_target_volume_state(installation_id)
         with recovery.secure_identity(identity_path) as (_, identity, recipient):
             manifest = verify_historical_file(backup, identity)
             if (manifest["sourceFingerprint"] != expected_source_fingerprint
+                    or manifest["backupSetId"] != record["backupSetId"]
                     or manifest["recoveryRecipient"] != recipient):
                 raise MigrationBlocked("backup source or recovery identity does not match the authorized inputs")
             descriptor_bytes = recovery.read_authenticated_member(
@@ -2223,12 +2392,6 @@ def restore_historical_volumes(backup: Path, identity_path: Path, target_root: P
         helper_image = target_values["POSTGRES_IMAGE"]
         _verify_local_digest_images(target_values, ("POSTGRES_IMAGE", "AI_ENGINE_IMAGE"))
 
-        record = new_operation_record(
-            target_root.resolve(strict=True), manifest["sourceFingerprint"],
-            manifest["backupSetId"], target_manifest_sha256,
-        )
-        advance_operation_record(target_root.resolve(strict=True), record, "SOURCE_STOPPED")
-        advance_operation_record(target_root.resolve(strict=True), record, "BACKUP_VERIFIED")
         advance_operation_record(target_root.resolve(strict=True), record, "RESTORE_POSSIBLE")
         try:
             with recovery.secure_identity(identity_path) as (_, identity, _):
@@ -2240,7 +2403,7 @@ def restore_historical_volumes(backup: Path, identity_path: Path, target_root: P
                 inspected = json.loads(inspect_bytes, object_pairs_hook=_unique_pairs)
                 key_text, _ = _credential_key_from_inspect(inspected)
                 with _locked_secret_file(key_text.encode("ascii")) as staged_key:
-                    for logical in HISTORICAL_VOLUME_TARGETS.values():
+                    for logical in ([] if prepared else HISTORICAL_VOLUME_TARGETS.values()):
                         name = f"{installation_id}_{logical}"
                         created = subprocess.run(
                             ["docker", "volume", "create", "--label",
@@ -2481,6 +2644,7 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
             if (image_check.returncode
                     or image_check.stdout.decode("ascii", "ignore").strip() != image_id):
                 raise MigrationBlocked("exact historical Keycloak image is not locally available")
+            source_version = keycloak_image_version(image_id)
             required = payloads["source/keycloak-data.tar"]["size"] * 2 + 64 * 1024**2
             stats = os.statvfs("/dev/shm")
             if stats.f_bavail * stats.f_frsize < required:
@@ -2499,6 +2663,19 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
                 }, separators=(",", ":")).encode())
                 auth_stream.flush()
                 os.fsync(auth_stream.fileno())
+            source_meta_fd = os.open(
+                output / ".source-keycloak.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0), 0o600,
+            )
+            with os.fdopen(source_meta_fd, "wb") as meta_stream:
+                meta_stream.write(json.dumps({
+                    "operationId": operation_id,
+                    "backupSetId": manifest["backupSetId"],
+                    "imageId": image_id,
+                    "version": source_version,
+                }, sort_keys=True, separators=(",", ":")).encode())
+                meta_stream.flush()
+                os.fsync(meta_stream.fileno())
             source_data = output / ".source-data"
             export_dir = output / "export"
             source_data.mkdir(mode=0o700)
@@ -2580,6 +2757,7 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
                     "operationId": operation_id,
                     "backupSetId": manifest["backupSetId"],
                     "keycloakImageId": image_id,
+                    "keycloakVersion": source_version,
                     "realmCount": len(inventory),
                     "userCount": sum(item["userCount"] for item in inventory.values()),
                     "exportDirectory": str(export_dir),
@@ -2685,6 +2863,15 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         source_postgres_username, source_postgres_password = _read_staged_postgres_auth(
             source_export.parent,
         )
+        source_meta = _read_json(source_export.parent / ".source-keycloak.json")
+        if (set(source_meta) != {"operationId", "backupSetId", "imageId", "version"}
+                or source_meta["operationId"] != operation_id
+                or source_meta["backupSetId"] != record["backupSetId"]
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(source_meta["imageId"]))):
+            raise MigrationBlocked("Keycloak source export provenance does not match the operation")
+        profile = keycloak_semantic_profile(
+            source_meta["version"], keycloak_image_version(image_ref),
+        )
         advance_operation_record(root, record, "KEYCLOAK_IMPORT_POSSIBLE")
         postgres_ids, services = _target_postgres_containers(installation_id)
         if not postgres_ids:
@@ -2713,6 +2900,10 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             raise MigrationBlocked(
                 "only one running target PostgreSQL service is permitted for Keycloak import",
             )
+        pre_migration = capture_pre_migration_evidence(
+            root, operation_id, postgres_ids[0], source_postgres_username,
+            source_postgres_password, values["CORE_IMAGE"],
+        )
         _provision_target_keycloak_database(
             root, postgres_ids[0], source_postgres_username, source_postgres_password,
         )
@@ -2750,24 +2941,26 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             raise MigrationBlocked(
                 "target Keycloak verification export failed; target state requires reconciliation"
             )
-        target_inventory = keycloak_export_inventory(target_export)
+        source_inventory = keycloak_export_inventory(source_export, profile)
+        target_inventory = keycloak_export_inventory(target_export, profile)
         for path in target_export.iterdir():
             path.chmod(0o600)
         if target_inventory != source_inventory:
             try:
-                compare_keycloak_exports(source_export, target_export)
+                compare_keycloak_exports(source_export, target_export, profile)
             except MigrationBlocked as error:
                 raise MigrationBlocked(
                     "target Keycloak realm, identity, credential, or membership inventory differs; "
                     f"{error}",
                 ) from error
             raise MigrationBlocked("target Keycloak inventory differs")
-        comparison = compare_keycloak_exports(source_export, target_export)
+        comparison = compare_keycloak_exports(source_export, target_export, profile)
         advance_operation_record(root, record, "KEYCLOAK_IMPORTED")
         return {
             **comparison,
             "result": "KEYCLOAK_POSTGRES_IMPORT_VERIFIED",
             "operationId": operation_id,
+            "preMigration": pre_migration,
             "imageReference": image_ref,
             "credentialsProvidedInArguments": False,
             "postgresStartedByHelper": True,
@@ -2845,6 +3038,13 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
                     raise MigrationBlocked("only target PostgreSQL may be running before controlled startup")
         except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
             raise MigrationBlocked("target startup isolation cannot be verified") from error
+        descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
+        observed = collect_descriptor()
+        verify_stopped(descriptor, observed)
+        verify_no_external_mount_users(observed, running_container_inspect())
+        read_evidence(root, operation_id, "pre-migration-flyway.json")
+        if _memory_available_bytes() < MIN_TARGET_START_MEMORY_BYTES:
+            raise MigrationBlocked("insufficient host memory headroom for controlled target startup")
         advance_operation_record(
             root, record, "FLYWAY_POSSIBLE", migration="POSSIBLE",
         )
@@ -2891,42 +3091,1006 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         os.close(lock_fd)
 
 
-def verify_operation_flyway(target_root: Path, operation_id: str,
-                            history: list[dict], migrations: Path) -> dict:
-    if target_root.is_symlink():
-        raise MigrationBlocked("target installation path is unsafe")
-    root = target_root.resolve(strict=True)
-    maintenance_path = root / "maintenance.py"
-    spec = importlib.util.spec_from_file_location(
-        "devlog_story0297_flyway_maintenance", maintenance_path,
-    )
+# ---------------------------------------------------------------------------
+# Story 0297 bounded operator workflow: preflight -> authorization -> stop ->
+# backup/verify -> fresh restore -> Keycloak conversion -> controlled start ->
+# Flyway/data validation. Cutover is separately authorized and never opens
+# traffic itself.
+# ---------------------------------------------------------------------------
+
+EVIDENCE_DIRECTORY = ".historical-evidence"
+AUTHORIZATION_PREFIX = "MIGRATE-HISTORICAL"
+CUTOVER_PREFIX = "CUTOVER-HISTORICAL"
+RELEASE_PREFIX = "RELEASE-HISTORICAL-TARGET"
+MIN_TARGET_START_MEMORY_BYTES = 2 * 1024**3
+SOURCE_STOP_ORDER = ("frontend", "backend", "ai-engine", "keycloak", "postgres")
+PRE_TARGET_WRITE_STAGES = ("AUTHORIZED", "SOURCE_STOPPED", "BACKUP_VERIFIED")
+DISPOSITION_EXCLUDE = "EXCLUDE_TARGET_DEFAULT"
+# Historical setting -> how the selected standalone release represents it.
+#   secret:<name>    exact bytes into the target secret file
+#   setting:<name>   exact value into the target .env
+#   equal:<value>    identity/data-critical fixed value; source must match
+#   fixed:<value>    target release fixes this value; a difference needs a
+#                    human disposition accepting the target value
+#   topology         replaced by the target's isolated service topology
+HISTORICAL_CONFIGURATION_POLICY = {
+    "backend": {
+        "DB_PASSWORD": "secret:devlog-db",
+        "DEVLOG_SERVICE_AUTH_SECRET": "secret:devlog-service-auth",
+        "KEYCLOAK_ISSUER_URI": "setting:KEYCLOAK_ISSUER_URI",
+        "AI_ENGINE_PUBLIC_BASE_URL": "setting:AI_ENGINE_PUBLIC_BASE_URL",
+        "DB_USERNAME": "equal:devlog",
+        "KEYCLOAK_AUDIENCE": "equal:devlog-core",
+        "COLLECTION_WORKSPACE_ROOT": "equal:/var/lib/devlog-ai/workspaces",
+        "SERVER_PORT": "equal:8080",
+        "DB_URL": "equal:jdbc:postgresql://postgres:5432/devlog_ai",
+        "AI_ENGINE_BASE_URL": "equal:http://ai-engine:8000",
+        "SPRING_PROFILES_ACTIVE": "fixed:default",
+    },
+    "ai-engine": {
+        "DEVLOG_CREDENTIAL_ENCRYPTION_KEY": "secret:devlog-credential-encryption",
+        "DEVLOG_SERVICE_AUTH_SECRET": "secret:devlog-service-auth",
+        "DEVLOG_BINDING_STORE_PATH": "equal:/data/ai-bindings.sqlite3",
+        "DEVLOG_CREDENTIAL_STORE_PATH": "equal:/data/ai-credentials.sqlite3",
+        "CORE_BASE_URL": "topology",
+        "LLM_PROVIDER": "fixed:",
+        "EMBEDDING_PROVIDER": "fixed:",
+        "CHATGPT_OAUTH_ENABLED": "fixed:false",
+    },
+    "keycloak": {
+        # Bootstrap admin variables only act on an empty master realm; the
+        # imported master realm and its users are preserved instead.
+        "KC_BOOTSTRAP_ADMIN_USERNAME": "topology",
+        "KC_BOOTSTRAP_ADMIN_PASSWORD": "topology",
+        "KC_HOSTNAME": "issuer-origin",
+    },
+    "postgres": {
+        "POSTGRES_DB": "equal:devlog_ai",
+        "POSTGRES_USER": "equal:devlog",
+        # Used only as the restored cluster's superuser during Keycloak import.
+        "POSTGRES_PASSWORD": "topology",
+    },
+    "frontend": {},
+}
+
+
+def _private_directory(path: Path) -> Path:
+    if path.is_symlink():
+        raise MigrationBlocked("private evidence path is a symlink")
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.stat(follow_symlinks=False)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise MigrationBlocked("private evidence directory permissions are unsafe")
+    return path
+
+
+def _evidence_directory(root: Path, operation_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{32}", operation_id):
+        raise MigrationBlocked("historical operation identity is invalid")
+    return _private_directory(_private_directory(root / EVIDENCE_DIRECTORY) / operation_id)
+
+
+def write_evidence(root: Path, operation_id: str, name: str, value) -> str:
+    """Write redacted evidence once (0600) and return its SHA-256."""
+    if not re.fullmatch(r"[a-z0-9-]+\.json", name):
+        raise MigrationBlocked("evidence name is invalid")
+    path = _evidence_directory(root, operation_id) / name
+    payload = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(payload)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return hashlib.sha256(payload).hexdigest()
+
+
+def read_evidence(root: Path, operation_id: str, name: str):
+    path = _evidence_directory(root, operation_id) / name
+    info = path.stat(follow_symlinks=False) if path.exists() or path.is_symlink() else None
+    if (info is None or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
+        raise MigrationBlocked(f"operation evidence {name} is missing or unsafe")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise MigrationBlocked(f"operation evidence {name} is unreadable") from error
+
+
+def _maintenance_lock(root: Path, name: str) -> int:
+    path = root / "maintenance.py"
+    spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise MigrationBlocked("Story 0296 maintenance locking is unavailable")
-    maintenance = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(maintenance)
-    lock_fd = maintenance.acquire(root, timeout=0)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.acquire(root, timeout=0)
+
+
+def load_configuration_dispositions(path: Path | None, source_fingerprint_value: str) -> dict:
+    """Read human-approved key-name dispositions; values are never accepted."""
+    if path is None:
+        return {}
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024:
+        raise MigrationBlocked("configuration disposition file is missing or unsafe")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise MigrationBlocked("configuration disposition file is malformed") from error
+    if (type(value) is not dict
+            or set(value) != {"dispositionVersion", "sourceFingerprint", "dispositions"}
+            or value["dispositionVersion"] != 1
+            or value["sourceFingerprint"] != source_fingerprint_value
+            or type(value["dispositions"]) is not dict):
+        raise MigrationBlocked("configuration dispositions do not match this source")
+    result = {}
+    for service, keys in value["dispositions"].items():
+        if service not in REQUIRED_SERVICES or type(keys) is not dict:
+            raise MigrationBlocked("configuration disposition service is unknown")
+        for key, disposition in keys.items():
+            if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", key)
+                    or disposition != DISPOSITION_EXCLUDE):
+                raise MigrationBlocked("configuration disposition entry is unsupported")
+            result.setdefault(service, {})[key] = disposition
+    return result
+
+
+def classify_historical_configuration(inspected: list[dict], image_environment: dict,
+                                      dispositions: dict) -> dict:
+    """Classify every historical container setting; report key names only."""
+    issuer_origin = None
+    backend = _inspected_service_environment(inspected, "backend")
+    issuer = re.fullmatch(
+        r"(https?)://([A-Za-z0-9.-]+(?::[0-9]{1,5})?)(/realms/[A-Za-z0-9._~-]+)",
+        backend.get("KEYCLOAK_ISSUER_URI", ""),
+    )
+    if issuer is not None:
+        issuer_origin = f"{issuer.group(1)}://{issuer.group(2)}"
+    report = {}
+    blocking = []
+    used_dispositions = set()
+    for service in sorted(REQUIRED_SERVICES):
+        environment = _inspected_service_environment(inspected, service)
+        defaults = image_environment.get(service)
+        if not isinstance(defaults, set):
+            raise MigrationBlocked(f"historical {service} image configuration is unavailable")
+        policy = HISTORICAL_CONFIGURATION_POLICY[service]
+        rows = {}
+        for key, value in sorted(environment.items()):
+            rule = policy.get(key)
+            if f"{key}={value}" in defaults and rule is None:
+                rows[key] = "IMAGE_DEFAULT"
+            elif rule is None:
+                if dispositions.get(service, {}).get(key) == DISPOSITION_EXCLUDE:
+                    rows[key] = "EXCLUDED_BY_HUMAN_DISPOSITION"
+                    used_dispositions.add((service, key))
+                else:
+                    rows[key] = "UNSUPPORTED_REQUIRES_DISPOSITION"
+                    blocking.append(f"{service}:{key}")
+            elif rule.startswith("secret:"):
+                rows[key] = "MAPPED_SECRET_EXACT_BYTES"
+            elif rule.startswith("setting:"):
+                rows[key] = "MAPPED_SETTING_EXACT_VALUE"
+            elif rule == "topology":
+                rows[key] = "REPLACED_BY_TARGET_TOPOLOGY"
+            elif rule == "issuer-origin":
+                if issuer_origin is None or value != issuer_origin:
+                    rows[key] = "CONFLICTS_WITH_ISSUER"
+                    blocking.append(f"{service}:{key}")
+                else:
+                    rows[key] = "EQUALS_MAPPED_ISSUER_ORIGIN"
+            elif value == rule.split(":", 1)[1]:
+                rows[key] = "EQUALS_TARGET_CONTRACT"
+            elif (rule.startswith("fixed:")
+                  and dispositions.get(service, {}).get(key) == DISPOSITION_EXCLUDE):
+                rows[key] = "TARGET_VALUE_ACCEPTED_BY_HUMAN_DISPOSITION"
+                used_dispositions.add((service, key))
+            else:
+                rows[key] = "DIFFERS_FROM_TARGET_CONTRACT"
+                blocking.append(f"{service}:{key}")
+        report[service] = rows
+    stale = sorted(
+        f"{service}:{key}" for service, keys in dispositions.items() for key in keys
+        if (service, key) not in used_dispositions
+    )
+    if issuer is None:
+        blocking.append("backend:KEYCLOAK_ISSUER_URI")
+    return {
+        "result": "CONFIGURATION_RECONCILED" if not blocking and not stale else "BLOCKED",
+        "classification": report,
+        "blockingKeys": sorted(set(blocking)),
+        "staleDispositions": stale,
+        "valuesReported": False,
+    }
+
+
+def _image_environment(image_id: str) -> set[str]:
+    try:
+        result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{json .Config.Env}}", image_id],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        values = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("historical image configuration cannot be inspected") from error
+    if values is None:
+        values = []
+    if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+        raise MigrationBlocked("historical image configuration is malformed")
+    return set(values)
+
+
+def verify_prepared_target_storage(root: Path, installation_id: str,
+                                   manifest_sha256: str, helper_image: str) -> dict:
+    """Prove Story 0297 preparation-only storage exists, is labelled and empty."""
+    path = root / ".target-preparation.json"
+    if path.is_symlink() or not path.is_file():
+        raise MigrationBlocked("target was not prepared with install --prepare-only")
+    info = path.stat(follow_symlinks=False)
+    if (info.st_nlink != 1 or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise MigrationBlocked("target preparation record permissions are unsafe")
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise MigrationBlocked("target preparation record is unreadable") from error
+    if (type(record) is not dict or record.get("recordVersion") != 1
+            or record.get("installationId") != installation_id
+            or record.get("manifestSha256") != manifest_sha256
+            or record.get("state") != "EMPTY_STORAGE_PREPARED"
+            or record.get("applicationServicesStarted") is not False
+            or record.get("flywayExecuted") is not False
+            or set(record.get("volumes") or {}) != set(TARGET_PERSISTENT_VOLUMES)):
+        raise MigrationBlocked("target preparation record does not prove fresh empty storage")
+    network = record.get("network") or {}
+    try:
+        inspected = subprocess.run(
+            ["docker", "network", "inspect", "--format", "{{json .}}", network.get("name", "")],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        network_row = json.loads(inspected.stdout) if inspected.returncode == 0 else None
+    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("prepared target network cannot be verified") from error
+    if (type(network_row) is not dict or network_row.get("Id") != network.get("id")
+            or (network_row.get("Labels") or {}).get("com.docker.compose.project") != installation_id
+            or network_row.get("Containers")):
+        raise MigrationBlocked("prepared target network identity changed or is in use")
+    for logical in TARGET_PERSISTENT_VOLUMES:
+        volume = record["volumes"][logical]
+        name = f"{installation_id}_{logical}"
+        if volume.get("name") != name or volume.get("state") != "EMPTY_CREATED":
+            raise MigrationBlocked("prepared target volume record is inconsistent")
+        try:
+            listed = subprocess.run(
+                ["docker", "volume", "inspect", "--format", "{{json .Labels}}", name],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+            )
+            labels = json.loads(listed.stdout) if listed.returncode == 0 else None
+            content = subprocess.run(
+                ["docker", "run", "--pull=never", "--rm", "--network", "none",
+                 "--mount", f"type=volume,source={name},target=/v,readonly",
+                 "--entrypoint", "find", helper_image, "/v", "-mindepth", "1",
+                 "-maxdepth", "1", "-print", "-quit"],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
+            )
+        except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+            raise MigrationBlocked("prepared target volume cannot be verified") from error
+        if (type(labels) is not dict
+                or labels.get("com.docker.compose.project") != installation_id
+                or labels.get("com.docker.compose.volume") != logical):
+            raise MigrationBlocked("prepared target volume identity changed")
+        if content.returncode or content.stdout.strip():
+            raise MigrationBlocked("prepared target volume is not empty; refusing overwrite")
+    return {"networkId": network["id"], "emptyVolumes": sorted(TARGET_PERSISTENT_VOLUMES)}
+
+
+def _memory_available_bytes() -> int:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    raise MigrationBlocked("host memory headroom cannot be verified")
+
+
+def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha256: str,
+                         dispositions_path: Path | None) -> dict:
+    """Read-only preflight whose redacted digest the operator must authorize."""
+    recovery = _recovery_module()
+    recovery.age_binary()
+    descriptor = read_descriptor(descriptor_path)
+    inspected = docker_inspect()
+    observed = descriptor_from_inspect(inspected)
+    if observed["sourceFingerprint"] != descriptor["sourceFingerprint"]:
+        raise MigrationBlocked("historical source identity changed since inventory")
+    root = target_root.resolve(strict=True)
+    installation_id, values = _target_installation(root, manifest_sha256)
+    _require_maintenance_compose_profile(root, manifest_sha256)
+    _verify_local_digest_images(
+        values, ("POSTGRES_IMAGE", "KEYCLOAK_IMAGE", "AI_ENGINE_IMAGE", "CORE_IMAGE"),
+    )
+    existing = read_operation_record(root)
+    if existing is not None and existing["outcome"] != "FAILED_PRE_MUTATION":
+        raise MigrationBlocked("an unresolved migration journal requires read-only reconciliation")
+    storage = verify_prepared_target_storage(
+        root, installation_id, manifest_sha256, values["POSTGRES_IMAGE"],
+    )
+    image_environment = {
+        service: _image_environment(component["imageId"])
+        for service, component in descriptor["components"].items()
+    }
+    dispositions = load_configuration_dispositions(
+        dispositions_path, descriptor["sourceFingerprint"],
+    )
+    configuration = classify_historical_configuration(
+        inspected, image_environment, dispositions,
+    )
+    _credential_key_from_inspect(inspected)
+    keycloak_source = keycloak_image_version(descriptor["components"]["keycloak"]["imageId"])
+    keycloak_target = keycloak_image_version(values["KEYCLOAK_IMAGE"])
+    report = {
+        "sourceKind": "historical-compose",
+        "sourceFingerprint": descriptor["sourceFingerprint"],
+        "supportedUpdaterInput": False,
+        "targetInstallationId": installation_id,
+        "targetManifestSha256": manifest_sha256,
+        "targetStorage": storage,
+        "configuration": configuration,
+        "keycloak": {
+            "sourceVersion": keycloak_source, "targetVersion": keycloak_target,
+            "semanticProfile": keycloak_semantic_profile(keycloak_source, keycloak_target),
+        },
+        "secretValuesReported": False,
+    }
+    digest = hashlib.sha256(canonical_bytes(report)).hexdigest()
+    blocked = configuration["result"] != "CONFIGURATION_RECONCILED"
+    return {
+        **report,
+        "result": "PREFLIGHT_BLOCKED" if blocked else "PREFLIGHT_READY",
+        "preflightSha256": digest,
+        "authorizationStatement": None if blocked else (
+            f"{AUTHORIZATION_PREFIX} source={descriptor['sourceFingerprint']} "
+            f"target={installation_id} release={manifest_sha256} preflight={digest}"
+        ),
+        "hostMemoryAvailableBytes": _memory_available_bytes(),
+        "mutated": False,
+    }
+
+
+def authorize_historical_operation(descriptor_path: Path, target_root: Path,
+                                   manifest_sha256: str, dispositions_path: Path | None,
+                                   statement: str) -> dict:
+    """Bind source, target, release, reviewed preflight and backup set before mutation."""
+    preflight = historical_preflight(
+        descriptor_path, target_root, manifest_sha256, dispositions_path,
+    )
+    if preflight["result"] != "PREFLIGHT_READY":
+        raise MigrationBlocked(
+            "preflight is blocked; unresolved configuration keys="
+            + json.dumps(preflight["configuration"]["blockingKeys"][:60])
+        )
+    if statement != preflight["authorizationStatement"]:
+        raise MigrationBlocked(
+            "operation authorization does not match the current reviewed preflight; nothing was changed"
+        )
+    root = target_root.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_authorize_maintenance")
+    try:
+        record = new_operation_record(
+            root, preflight["sourceFingerprint"], str(uuid.uuid4()), manifest_sha256,
+        )
+        descriptor = read_descriptor(descriptor_path)
+        write_evidence(root, record["operationId"], "source-descriptor.json", descriptor)
+        write_evidence(root, record["operationId"], "preflight.json", preflight)
+        return {
+            "result": "OPERATION_AUTHORIZED",
+            "operationId": record["operationId"],
+            "backupSetId": record["backupSetId"],
+            "preflightSha256": preflight["preflightSha256"],
+        }
+    finally:
+        os.close(lock_fd)
+
+
+def _require_stage(root: Path, operation_id: str, stage: str) -> dict:
+    record = read_operation_record(root)
+    if (record is None or record["operationId"] != operation_id
+            or record["lastProvenStage"] != stage or record["outcome"] != "IN_PROGRESS"):
+        raise MigrationBlocked(f"operation is not at the proven {stage} stage")
+    return record
+
+
+def record_pre_mutation_failure(target_root: Path, operation_id: str,
+                                statement: str | None = None) -> dict:
+    """Close an operation that provably never wrote target storage; never retries."""
+    root = target_root.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_abandon_maintenance")
+    try:
+        record = read_operation_record(root)
+        if (record is None or record["operationId"] != operation_id
+                or record["lastProvenStage"] not in PRE_TARGET_WRITE_STAGES
+                or record["writeBoundary"] != "NONE"
+                or record["migration"] != "NOT_ATTEMPTED"
+                or record["outcome"] in {"SUCCEEDED", "FAILED_PRE_MUTATION"}):
+            raise MigrationBlocked("operation may have written target storage; read-only reconciliation is required")
+        if statement is not None and statement != f"ABANDON-PRE-MUTATION operation={operation_id}":
+            raise MigrationBlocked("pre-mutation closure was not explicitly confirmed")
+        installation_id, values = _target_installation(root, record["targetManifestSha256"])
+        verify_prepared_target_storage(
+            root, installation_id, record["targetManifestSha256"], values["POSTGRES_IMAGE"],
+        )
+        record["outcome"] = "FAILED_PRE_MUTATION"
+        write_operation_record(root, record)
+        return {
+            "result": "OPERATION_CLOSED_BEFORE_TARGET_WRITE",
+            "operationId": operation_id,
+            "lastProvenStage": record["lastProvenStage"],
+            "targetStorageVerifiedEmpty": True,
+            "historicalSourceRestartedByHelper": False,
+            "backupDeleted": False,
+        }
+    finally:
+        os.close(lock_fd)
+
+
+def stop_historical_source(target_root: Path, operation_id: str) -> dict:
+    """Stop (never remove) exactly the authorized historical containers."""
+    root = target_root.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_stop_maintenance")
+    try:
+        record = _require_stage(root, operation_id, "AUTHORIZED")
+        descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
+        if descriptor["sourceFingerprint"] != record["sourceFingerprint"]:
+            raise MigrationBlocked("authorized source descriptor does not match the journal")
+        observed = collect_descriptor()
+        if observed["sourceFingerprint"] != record["sourceFingerprint"]:
+            raise MigrationBlocked("historical source identity changed since authorization")
+        for service in SOURCE_STOP_ORDER:
+            container = descriptor["components"][service]["containerId"]
+            try:
+                stopped = subprocess.run(
+                    ["docker", "stop", "--time", "120", container],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, timeout=180, check=False,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise MigrationBlocked(f"historical {service} stop did not complete") from error
+            if stopped.returncode:
+                raise MigrationBlocked(f"historical {service} stop failed")
+        observed = collect_descriptor()
+        verify_stopped(descriptor, observed)
+        verify_no_external_mount_users(observed, running_container_inspect())
+        keycloak = inspect_stopped_keycloak_data(
+            observed["components"]["keycloak"]["containerId"],
+        )
+        advance_operation_record(root, record, "SOURCE_STOPPED")
+        return {
+            "result": "SOURCE_STOPPED_IDENTITY_MATCHED",
+            "operationId": operation_id,
+            "stoppedServices": list(SOURCE_STOP_ORDER),
+            "containersRemoved": False,
+            "keycloakData": keycloak,
+        }
+    finally:
+        os.close(lock_fd)
+
+
+def backup_for_operation(target_root: Path, operation_id: str, output: Path,
+                         identity: Path) -> dict:
+    """Capture the journal-bound backup set, then fully re-verify the published file."""
+    root = target_root.resolve(strict=True)
+    record = _require_stage(root, operation_id, "SOURCE_STOPPED")
+    evidence = _evidence_directory(root, operation_id) / "source-descriptor.json"
+    result = backup_historical(argparse.Namespace(
+        descriptor=evidence, output=output, identity=identity, docker="docker",
+        backup_set_id=record["backupSetId"],
+    ))
+    recovery = _recovery_module()
+    with recovery.secure_identity(identity) as (_, staged_identity, recipient):
+        manifest = verify_historical_file(output, staged_identity)
+    if (manifest["backupSetId"] != record["backupSetId"]
+            or manifest["sourceFingerprint"] != record["sourceFingerprint"]
+            or manifest["recoveryRecipient"] != recipient):
+        raise MigrationBlocked("published backup does not match the authorized operation")
+    lock_fd = _maintenance_lock(root, "devlog_story0297_backup_maintenance")
+    try:
+        record = _require_stage(root, operation_id, "SOURCE_STOPPED")
+        write_evidence(root, operation_id, "backup.json", {
+            "backupSetId": manifest["backupSetId"],
+            "sourceFingerprint": manifest["sourceFingerprint"],
+            "encryptedSha256": result["encryptedSha256"],
+            "payloads": [
+                {key: item[key] for key in ("path", "size", "sha256")}
+                for item in manifest["payloads"]
+            ],
+            "ageVersion": manifest["ageVersion"],
+            "recoveryRecipientBound": True,
+        })
+        advance_operation_record(root, record, "BACKUP_VERIFIED")
+    finally:
+        os.close(lock_fd)
+    return {**result, "operationId": operation_id, "independentlyReverified": True}
+
+
+_INVENTORY_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,62}")
+
+
+def _psql(container: str, username: str, password: str, database: str,
+          sql: str, timeout: int = 900) -> list[str]:
+    if (not _INVENTORY_IDENTIFIER.fullmatch(username)
+            or not _INVENTORY_IDENTIFIER.fullmatch(database)
+            or not password or any(char in password for char in "\x00\n\r")):
+        raise MigrationBlocked("target PostgreSQL inventory credentials are invalid")
+    command = [
+        "docker", "exec", "-i", container, "bash", "-ec",
+        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
+        'exec psql -X -h 127.0.0.1 -U "$1" -d "$2" -v ON_ERROR_STOP=1 -Atq -F "|"',
+        "devlog-inventory", username, database,
+    ]
+    script = "BEGIN TRANSACTION READ ONLY;\n" + sql + "COMMIT;\n"
+    try:
+        result = subprocess.run(
+            command, input=password.encode("utf-8") + b"\n" + script.encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=timeout, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("target PostgreSQL read-only inventory could not run") from error
+    if result.returncode:
+        raise MigrationBlocked("target PostgreSQL read-only inventory failed")
+    try:
+        return [line for line in result.stdout.decode("utf-8").splitlines() if line]
+    except UnicodeError as error:
+        raise MigrationBlocked("target PostgreSQL inventory output is malformed") from error
+
+
+def postgres_logical_inventory(container: str, username: str, password: str,
+                               database: str = "devlog_ai") -> dict:
+    """Row counts and order-independent content digests; no row values leave psql."""
+    tables = _psql(container, username, password, database, (
+        "SELECT n.nspname, c.relname FROM pg_class c "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "WHERE c.relkind IN ('r','p') AND n.nspname NOT IN ('pg_catalog','information_schema') "
+        "AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%' "
+        "ORDER BY 1, 2;\n"
+    ))
+    names = []
+    for line in tables:
+        parts = line.split("|")
+        if len(parts) != 2 or not all(parts) or any("\x00" in part for part in parts):
+            raise MigrationBlocked("target PostgreSQL table inventory is ambiguous")
+        names.append((parts[0], parts[1]))
+    if len(names) != len(set(names)):
+        raise MigrationBlocked("target PostgreSQL table inventory is ambiguous")
+
+    def quote(identifier: str) -> str:
+        return '"' + identifier.replace('"', '""') + '"'
+
+    statements = "".join(
+        f"SELECT {index}, count(*), coalesce(md5(string_agg(md5(t::text), '' "
+        f"ORDER BY md5(t::text))), '') FROM {quote(schema)}.{quote(table)} AS t;\n"
+        for index, (schema, table) in enumerate(names)
+    )
+    extensions = "SELECT 'ext', extname, extversion FROM pg_extension ORDER BY extname;\n"
+    rows = _psql(container, username, password, database, statements + extensions,
+                 timeout=3600) if names else []
+    inventory = {}
+    extension_rows = {}
+    for line in rows:
+        parts = line.split("|")
+        if parts[0] == "ext" and len(parts) == 3:
+            extension_rows[parts[1]] = parts[2]
+            continue
+        if (len(parts) != 3 or not parts[0].isdigit() or int(parts[0]) >= len(names)
+                or not parts[1].isdigit()
+                or not re.fullmatch(r"(?:[0-9a-f]{32})?", parts[2])):
+            raise MigrationBlocked("target PostgreSQL logical inventory output is malformed")
+        schema, table = names[int(parts[0])]
+        inventory[f"{schema}.{table}"] = {"rows": int(parts[1]), "contentMd5": parts[2]}
+    if set(inventory) != {f"{schema}.{table}" for schema, table in names}:
+        raise MigrationBlocked("target PostgreSQL logical inventory is incomplete")
+    return {"database": database, "tables": inventory, "extensions": extension_rows,
+            "rowValuesReported": False}
+
+
+def flyway_history_from_target(container: str, username: str, password: str,
+                               database: str = "devlog_ai") -> list[dict]:
+    rows = _psql(container, username, password, database, (
+        "SELECT coalesce(version, ''), type, coalesce(checksum::text, ''), success::text "
+        "FROM flyway_schema_history ORDER BY installed_rank;\n"
+    ))
+    history = []
+    for line in rows:
+        parts = line.split("|")
+        if len(parts) != 4 or parts[3] not in {"true", "false"}:
+            raise MigrationBlocked("target Flyway history output is malformed")
+        history.append({
+            "version": parts[0] or None,
+            "type": parts[1],
+            "checksum": int(parts[2]) if re.fullmatch(r"-?[0-9]+", parts[2]) else None,
+            "success": parts[3] == "true",
+        })
+    return history
+
+
+def target_image_flyway_migrations(core_image: str) -> dict[str, int]:
+    """Read V*.sql checksums from the digest-verified target Core JAR itself."""
+    import zipfile
+    created = subprocess.run(
+        ["docker", "create", "--pull=never", "--network", "none", core_image],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
+    )
+    container = created.stdout.decode("ascii", "ignore").strip()
+    if created.returncode or not re.fullmatch(r"[0-9a-f]{64}", container):
+        raise MigrationBlocked("target Core image could not be opened for migration inspection")
+    try:
+        copied = subprocess.run(
+            ["docker", "cp", f"{container}:/app/app.jar", "-"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=300, check=False,
+        )
+        if copied.returncode or len(copied.stdout) > 1024**3:
+            raise MigrationBlocked("target Core application archive is unavailable")
+        with tarfile.open(fileobj=io.BytesIO(copied.stdout), mode="r:") as archive:
+            member = archive.next()
+            if member is None or not member.isfile() or member.name != "app.jar":
+                raise MigrationBlocked("target Core application archive is unexpected")
+            jar = archive.extractfile(member).read()
+        migrations = {}
+        with zipfile.ZipFile(io.BytesIO(jar)) as application:
+            for name in application.namelist():
+                match = re.fullmatch(
+                    r"BOOT-INF/classes/db/migration/V([0-9]+(?:\.[0-9]+)*)__[^/]+\.sql", name,
+                )
+                if match is None:
+                    continue
+                if match.group(1) in migrations:
+                    raise MigrationBlocked("target Core migrations are ambiguous")
+                migrations[match.group(1)] = flyway_sql_bytes_checksum(application.read(name))
+    except (tarfile.TarError, OSError, KeyError, ValueError) as error:
+        raise MigrationBlocked("target Core migration resources are unreadable") from error
+    finally:
+        subprocess.run(
+            ["docker", "rm", container], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
+        )
+    if not migrations:
+        raise MigrationBlocked("target Core image contains no versioned SQL migrations")
+    return migrations
+
+
+def capture_pre_migration_evidence(root: Path, operation_id: str, postgres_container: str,
+                                   username: str, password: str, core_image: str) -> dict:
+    """Before any Flyway: prove source history and inventory the restored data."""
+    migrations = target_image_flyway_migrations(core_image)
+    history = flyway_history_from_target(postgres_container, username, password)
+    versions = [row["version"] for row in history if row["version"] is not None]
+    if not versions:
+        raise MigrationBlocked("restored source has no Flyway history")
+    latest = max(versions, key=lambda value: tuple(int(part) for part in value.split(".")))
+    source_flyway = validate_flyway_history(history, migrations, expected_latest=latest)
+    forward = sorted(
+        (version for version in migrations
+         if tuple(int(p) for p in version.split(".")) > tuple(int(p) for p in latest.split("."))),
+        key=lambda value: tuple(int(part) for part in value.split(".")),
+    )
+    inventory = postgres_logical_inventory(postgres_container, username, password)
+    write_evidence(root, operation_id, "pre-migration-postgres.json", inventory)
+    evidence = {
+        "sourceLatestVersion": latest,
+        "sourceHistory": source_flyway,
+        "forwardVersions": forward,
+        "targetLatestVersion": forward[-1] if forward else latest,
+        "migrationChecksumSource": "target-core-image",
+        "tableCount": len(inventory["tables"]),
+    }
+    write_evidence(root, operation_id, "pre-migration-flyway.json", evidence)
+    return evidence
+
+
+def compare_logical_inventories(before: dict, after: dict, forward_versions: list[str]) -> dict:
+    """Allow only the evidenced V106 additions; every pre-existing table must be equal."""
+    changed = []
+    for table, value in sorted(before["tables"].items()):
+        observed = after["tables"].get(table)
+        if table.endswith(".flyway_schema_history"):
+            if observed is None or observed["rows"] != value["rows"] + len(forward_versions):
+                changed.append(table)
+            continue
+        if observed != value:
+            changed.append(table)
+    added = sorted(set(after["tables"]) - set(before["tables"]))
+    allowed_new = {"public.standalone_first_project"} if "106" in forward_versions else set()
+    unexpected = [table for table in added if table not in allowed_new]
+    nonempty_new = [table for table in added if after["tables"][table]["rows"] != 0]
+    if after.get("extensions") != before.get("extensions"):
+        changed.append("<extensions>")
+    if changed or unexpected or nonempty_new:
+        raise MigrationBlocked(
+            "target logical data differs from the restored source; tables="
+            + json.dumps((changed + unexpected + nonempty_new)[:60])
+        )
+    return {
+        "result": "LOGICAL_DATA_PRESERVED",
+        "comparedTables": len(before["tables"]),
+        "addedEmptyTables": added,
+        "rowValuesReported": False,
+    }
+
+
+def _target_service_rows(installation_id: str) -> list[dict]:
+    try:
+        listed = subprocess.run(
+            ["docker", "container", "ls", "--all", "--quiet", "--filter",
+             f"label=com.docker.compose.project={installation_id}"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        ids = listed.stdout.decode("ascii", "strict").split() if listed.returncode == 0 else None
+        if ids is None:
+            raise MigrationBlocked("target services cannot be inspected")
+        if not ids:
+            return []
+        inspected = subprocess.run(
+            ["docker", "container", "inspect", *ids],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        rows = json.loads(inspected.stdout) if inspected.returncode == 0 else None
+    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("target services cannot be inspected") from error
+    if not isinstance(rows, list):
+        raise MigrationBlocked("target services cannot be inspected")
+    return rows
+
+
+def wait_for_target_health(installation_id: str, timeout_seconds: int = 900,
+                           sleep=None) -> dict:
+    import time
+    sleep = sleep or time.sleep
+    expected = {"postgres", "keycloak", "ai-engine", "core"}
+    deadline = time.monotonic() + timeout_seconds
+    while True:
+        rows = _target_service_rows(installation_id)
+        services = {}
+        for row in rows:
+            name = (row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service")
+            if name in services:
+                raise MigrationBlocked("target service identity is ambiguous")
+            services[name] = row
+        if set(services) - expected:
+            raise MigrationBlocked("an unexpected target service (such as frontend) is present")
+        states = {}
+        for name, row in services.items():
+            state = row.get("State", {})
+            health = (state.get("Health") or {}).get("Status")
+            if state.get("Running") is not True:
+                raise MigrationBlocked(f"target {name} is not running")
+            states[name] = health or "running-no-healthcheck"
+        if set(services) == expected and all(
+                value in {"healthy", "running-no-healthcheck"} for value in states.values()):
+            core_env = services["core"].get("Config", {}).get("Env") or []
+            if "DEVLOG_RECOVERY_SAFE_MODE=true" not in core_env:
+                raise MigrationBlocked("target Core is not running in recovery-safe mode")
+            return {"services": states, "frontendRunning": False, "recoverySafeMode": True}
+        if any(value == "unhealthy" for value in states.values()) or time.monotonic() > deadline:
+            raise MigrationBlocked("target services did not become healthy; reconcile before retry")
+        sleep(5)
+
+
+def verify_target_flyway_from_database(target_root: Path, operation_id: str) -> dict:
+    """Operation-bound V1..target verification using target data and image checksums."""
+    root = target_root.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_flyway_db_maintenance")
     try:
         record = read_operation_record(root)
         if (record is None or record["operationId"] != operation_id
                 or record["lastProvenStage"] != "TARGET_STARTED"
-                or record["migration"] != "POSSIBLE"
-                or record["outcome"] != "IN_PROGRESS"):
+                or record["migration"] != "POSSIBLE" or record["outcome"] != "IN_PROGRESS"):
             raise MigrationBlocked("Flyway verification is not the next proven migration stage")
-        evidence = validate_flyway_history(history, migrations, expected_latest="106")
-        if not evidence["v106Applied"]:
-            raise MigrationBlocked("target Flyway V106 success was not established")
-        advance_operation_record(
-            root, record, "FLYWAY_VERIFIED", migration="SUCCEEDED",
+        installation_id, values = _target_installation(root, record["targetManifestSha256"])
+        wait_for_target_health(installation_id)
+        pre = read_evidence(root, operation_id, "pre-migration-flyway.json")
+        postgres = [
+            row["Id"] for row in _target_service_rows(installation_id)
+            if (row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service") == "postgres"
+        ]
+        if len(postgres) != 1:
+            raise MigrationBlocked("target PostgreSQL identity is ambiguous")
+        password = _read_installation_secret(root, "postgres-bootstrap")
+        history = flyway_history_from_target(postgres[0], "devlog_bootstrap", password)
+        migrations = target_image_flyway_migrations(values["CORE_IMAGE"])
+        evidence = validate_flyway_history(
+            history, migrations, expected_latest=pre["targetLatestVersion"],
         )
+        applied = {row["version"] for row in history if row["version"]}
+        if not set(pre["forwardVersions"]).issubset(applied):
+            raise MigrationBlocked("not every expected forward migration was applied")
+        write_evidence(root, operation_id, "post-migration-flyway.json", evidence)
+        advance_operation_record(root, record, "FLYWAY_VERIFIED", migration="SUCCEEDED")
+        return {**evidence, "operationId": operation_id, "result": "TARGET_FLYWAY_VERIFIED",
+                "forwardVersionsApplied": pre["forwardVersions"]}
+    except Exception:
+        current = read_operation_record(root)
+        if (current is not None and current["operationId"] == operation_id
+                and current["outcome"] == "IN_PROGRESS"
+                and current["lastProvenStage"] == "TARGET_STARTED"):
+            mark_operation_uncertain(root, current, "UNKNOWN")
+        raise
+    finally:
+        os.close(lock_fd)
+
+
+def validate_historical_target(target_root: Path, operation_id: str) -> dict:
+    """Validate actual target data, keys, isolation and health before any cutover."""
+    root = target_root.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_validate_maintenance")
+    try:
+        record = read_operation_record(root)
+        if (record is None or record["operationId"] != operation_id
+                or record["lastProvenStage"] != "FLYWAY_VERIFIED"
+                or record["migration"] != "SUCCEEDED" or record["outcome"] != "IN_PROGRESS"):
+            raise MigrationBlocked("target validation is not the next proven migration stage")
+        installation_id, values = _target_installation(root, record["targetManifestSha256"])
+        health = wait_for_target_health(installation_id)
+        descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
+        observed = collect_descriptor()
+        verify_stopped(descriptor, observed)
+        verify_no_external_mount_users(observed, running_container_inspect())
+        postgres = [
+            row["Id"] for row in _target_service_rows(installation_id)
+            if (row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service") == "postgres"
+        ]
+        if len(postgres) != 1:
+            raise MigrationBlocked("target PostgreSQL identity is ambiguous")
+        password = _read_installation_secret(root, "postgres-bootstrap")
+        before = read_evidence(root, operation_id, "pre-migration-postgres.json")
+        pre_flyway = read_evidence(root, operation_id, "pre-migration-flyway.json")
+        after = postgres_logical_inventory(postgres[0], "devlog_bootstrap", password)
+        data = compare_logical_inventories(before, after, pre_flyway["forwardVersions"])
+        recovery = _recovery_module()
+        key = _read_installation_secret(root, "devlog-credential-encryption")
+        with _locked_secret_file(key.encode("ascii")) as staged_key:
+            recovery.validate_ai_volume(
+                f"{installation_id}_ai-data", values["AI_ENGINE_IMAGE"], staged_key,
+            )
+        evidence = {
+            "health": health,
+            "historicalSourceStopped": True,
+            "postgres": data,
+            "aiStoresDecryptWithExactKey": True,
+            "keycloakComparedAtImport": True,
+            "operatorChecksStillRequired": [
+                "authorization-code login of an existing user on the target issuer",
+                "that user's existing project is reachable and an unowned project is denied",
+            ],
+        }
+        write_evidence(root, operation_id, "target-validation.json", evidence)
+        write_evidence(root, operation_id, "post-migration-postgres.json", after)
+        advance_operation_record(root, record, "TARGET_VALIDATED")
+        return {**evidence, "result": "TARGET_VALIDATED_CLOSED_TO_NORMAL_USE",
+                "operationId": operation_id, "cutoverAuthorized": False}
+    except Exception:
+        current = read_operation_record(root)
+        if (current is not None and current["operationId"] == operation_id
+                and current["outcome"] == "IN_PROGRESS"
+                and current["lastProvenStage"] == "FLYWAY_VERIFIED"):
+            mark_operation_uncertain(root, current, "UNKNOWN")
+        raise
+    finally:
+        os.close(lock_fd)
+
+
+def authorize_historical_cutover(target_root: Path, operation_id: str, statement: str) -> dict:
+    """Record separate cutover authorization; starts or switches nothing."""
+    root = target_root.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_cutover_maintenance")
+    try:
+        record = _require_stage(root, operation_id, "TARGET_VALIDATED")
+        expected = f"{CUTOVER_PREFIX} operation={operation_id} target={record['targetInstallationId']}"
+        if statement != expected:
+            raise MigrationBlocked("cutover was not explicitly authorized; target remains closed")
+        read_evidence(root, operation_id, "target-validation.json")
+        advance_operation_record(root, record, "CUTOVER_AUTHORIZED")
+        return {"result": "CUTOVER_AUTHORIZED", "operationId": operation_id,
+                "entryPointsChanged": False, "frontendStarted": False}
+    finally:
+        os.close(lock_fd)
+
+
+def release_historical_target(target_root: Path, operation_id: str, statement: str) -> dict:
+    """Record the new-write boundary before the operator reopens normal use."""
+    root = target_root.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_release_maintenance")
+    try:
+        record = _require_stage(root, operation_id, "CUTOVER_AUTHORIZED")
+        if statement != f"{RELEASE_PREFIX} operation={operation_id}":
+            raise MigrationBlocked("target release was not explicitly confirmed")
+        descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
+        observed = collect_descriptor()
+        verify_stopped(descriptor, observed)
+        record["writeBoundary"] = "NEW_AUTHORITATIVE_TARGET_WRITE"
+        write_operation_record(root, record)
+        advance_operation_record(root, record, "CUTOVER_COMPLETE")
+        complete_operation_record(root, record)
         return {
-            **evidence,
+            "result": "TARGET_RELEASED_FOR_OPERATOR_CUTOVER",
             "operationId": operation_id,
-            "result": "TARGET_FLYWAY_VERIFIED",
-            "historyWasProvidedByOperator": True,
-            "migrationDirectoryWasProvidedByOperator": True,
+            "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
+            "historicalSourceStopped": True,
+            "historicalSourceRetained": True,
+            "entryPointsChangedByHelper": False,
+            "mcpReconnectedByHelper": False,
         }
     finally:
         os.close(lock_fd)
+
+
+def migrate_destination(args) -> dict:
+    """One operator invocation from authorization through closed target validation."""
+    target = args.target.resolve(strict=True)
+    authorized = authorize_historical_operation(
+        args.descriptor, target, args.target_manifest_sha256,
+        args.dispositions, args.authorize,
+    )
+    operation_id = authorized["operationId"]
+    steps = [authorized]
+    stage = "authorize"
+    source_work = Path("/dev/shm") / f"devlog-historical-{operation_id}-source"
+    target_work = Path("/dev/shm") / f"devlog-historical-{operation_id}-target"
+    try:
+        stage = "stop-source"
+        steps.append(stop_historical_source(target, operation_id))
+        stage = "backup"
+        steps.append(backup_for_operation(target, operation_id, args.backup_output, args.identity))
+        stage = "restore"
+        steps.append(restore_historical_volumes(
+            args.backup_output, args.identity, target, args.target_manifest_sha256,
+            read_operation_record(target)["sourceFingerprint"], operation_id=operation_id,
+        ))
+        stage = "export-keycloak"
+        steps.append(export_historical_keycloak(
+            args.backup_output, args.identity, target, operation_id, source_work,
+        ))
+        stage = "import-keycloak"
+        steps.append(import_historical_keycloak(
+            source_work / "export", target, operation_id, target_work,
+        ))
+        shutil.rmtree(source_work, ignore_errors=True)
+        shutil.rmtree(target_work, ignore_errors=True)
+        stage = "start-target"
+        steps.append(start_historical_target(target, operation_id))
+        stage = "verify-flyway"
+        steps.append(verify_target_flyway_from_database(target, operation_id))
+        stage = "validate-target"
+        steps.append(validate_historical_target(target, operation_id))
+    except Exception as error:
+        record = read_operation_record(target)
+        if (record is not None and record["operationId"] == operation_id
+                and stage in {"stop-source", "backup"}
+                and record["outcome"] == "IN_PROGRESS"):
+            try:
+                record_pre_mutation_failure(target, operation_id)
+            except MigrationBlocked:
+                pass
+        state = inspect_operation(target)
+        detail = str(error) if isinstance(error, MigrationBlocked) else "unexpected failure"
+        raise MigrationBlocked(
+            f"migration stopped at {stage}: {detail}; journal={json.dumps(state, sort_keys=True)}"
+        ) from error
+    return {
+        "result": "TARGET_MIGRATED_AND_VALIDATED_CLOSED",
+        "operationId": operation_id,
+        "steps": [step.get("result") for step in steps],
+        "nextOperatorActions": [
+            "perform the documented authorization-code and project-access checks",
+            f"authorize-cutover with: {CUTOVER_PREFIX} operation={operation_id} "
+            f"target={read_operation_record(target)['targetInstallationId']}",
+        ],
+        "historicalSourceStopped": True,
+        "historicalSourceRetained": True,
+        "backupRetained": True,
+        "cutoverPerformed": False,
+    }
 
 
 def running_container_inspect(docker: str = "docker") -> list[dict]:
@@ -2988,12 +4152,14 @@ def main() -> None:
     )
     keycloak.add_argument("--source-export", required=True, type=Path)
     keycloak.add_argument("--target-export", required=True, type=Path)
+    keycloak.add_argument("--semantic-profile", choices=[KEYCLOAK_SEMANTIC_PROFILE])
     keycloak_analysis = commands.add_parser(
         "analyze-keycloak",
         help="report field paths of offline export differences without values",
     )
     keycloak_analysis.add_argument("--source-export", required=True, type=Path)
     keycloak_analysis.add_argument("--target-export", required=True, type=Path)
+    keycloak_analysis.add_argument("--semantic-profile", choices=[KEYCLOAK_SEMANTIC_PROFILE])
     backup = commands.add_parser(
         "backup-historical",
         help="capture a fully stopped historical source into one authenticated archive",
@@ -3016,6 +4182,7 @@ def main() -> None:
     restore_volumes.add_argument("--target", required=True, type=Path)
     restore_volumes.add_argument("--target-manifest-sha256", required=True)
     restore_volumes.add_argument("--source-fingerprint", required=True)
+    restore_volumes.add_argument("--operation-id", required=True)
     export_keycloak = commands.add_parser(
         "export-keycloak",
         help="export realms/users from a verified backup using its exact stopped-source image",
@@ -3042,6 +4209,50 @@ def main() -> None:
     flyway.add_argument("--expected-latest", default="105")
     flyway.add_argument("--target", type=Path)
     flyway.add_argument("--operation-id")
+    target_flyway = commands.add_parser(
+        "verify-target-flyway",
+        help="verify target Flyway history from its database against the Core image checksums",
+    )
+    target_flyway.add_argument("--target", required=True, type=Path)
+    target_flyway.add_argument("--operation-id", required=True)
+    for name, text in (
+        ("preflight", "read-only source/target/configuration preflight; prints the authorization statement"),
+        ("authorize", "record explicit operation authorization and bind the backup set before mutation"),
+        ("migrate-destination", "authorize, then stop, back up, verify, restore, convert, start and validate"),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--descriptor", required=True, type=Path)
+        command.add_argument("--target", required=True, type=Path)
+        command.add_argument("--target-manifest-sha256", required=True)
+        command.add_argument("--dispositions", type=Path)
+        if name != "preflight":
+            command.add_argument("--authorize", required=True)
+        if name == "migrate-destination":
+            command.add_argument("--identity", required=True, type=Path)
+            command.add_argument("--backup-output", required=True, type=Path)
+    stop_source = commands.add_parser(
+        "stop-source", help="stop (never remove) the authorized historical containers",
+    )
+    stop_source.add_argument("--target", required=True, type=Path)
+    stop_source.add_argument("--operation-id", required=True)
+    operation_backup = commands.add_parser(
+        "backup-operation", help="capture and re-verify the journal-bound historical backup",
+    )
+    operation_backup.add_argument("--target", required=True, type=Path)
+    operation_backup.add_argument("--operation-id", required=True)
+    operation_backup.add_argument("--output", required=True, type=Path)
+    operation_backup.add_argument("--identity", required=True, type=Path)
+    for name, text, statement in (
+        ("validate-target", "validate the closed target's data, keys, health and isolation", False),
+        ("authorize-cutover", "record separate cutover authorization (switches nothing)", True),
+        ("release-target", "record the new-write boundary before the operator reopens use", True),
+        ("close-pre-mutation", "close an operation that provably never wrote target storage", True),
+    ):
+        command = commands.add_parser(name, help=text)
+        command.add_argument("--target", required=True, type=Path)
+        command.add_argument("--operation-id", required=True)
+        if statement:
+            command.add_argument("--confirm", required=True)
     start_target = commands.add_parser(
         "start-target",
         help="start only recovery-safe destination services before V106 history review",
@@ -3084,11 +4295,11 @@ def main() -> None:
         }, sort_keys=True))
     elif args.command == "compare-keycloak":
         print(json.dumps(compare_keycloak_exports(
-            args.source_export, args.target_export,
+            args.source_export, args.target_export, args.semantic_profile,
         ), sort_keys=True))
     elif args.command == "analyze-keycloak":
         print(json.dumps(keycloak_export_difference_report(
-            args.source_export, args.target_export,
+            args.source_export, args.target_export, args.semantic_profile,
         ), sort_keys=True))
     elif args.command == "backup-historical":
         print(json.dumps(backup_historical(args), sort_keys=True))
@@ -3096,6 +4307,7 @@ def main() -> None:
         result = restore_historical_volumes(
             args.backup, args.identity, args.target,
             args.target_manifest_sha256, args.source_fingerprint,
+            operation_id=args.operation_id,
         )
         print(json.dumps(result, sort_keys=True))
     elif args.command == "export-keycloak":
@@ -3112,19 +4324,49 @@ def main() -> None:
         history = _read_json_value(args.history)
         if not isinstance(history, list):
             raise MigrationBlocked("Flyway history evidence must be a JSON array")
-        if (args.target is None) != (args.operation_id is None):
-            raise MigrationBlocked("operation-bound Flyway verification needs both target and operation ID")
-        if args.target is not None:
-            if args.expected_latest != "106":
-                raise MigrationBlocked("operation-bound target verification requires expected latest V106")
-            result = verify_operation_flyway(
-                args.target, args.operation_id, history, args.migrations,
+        if args.target is not None or args.operation_id is not None:
+            raise MigrationBlocked(
+                "operation-bound Flyway verification reads the target database; use verify-target-flyway",
             )
-        else:
-            result = validate_flyway_history(
-                history, args.migrations, args.expected_latest,
-            )
+        result = validate_flyway_history(
+            history, args.migrations, args.expected_latest,
+        )
         print(json.dumps(result, sort_keys=True))
+    elif args.command == "verify-target-flyway":
+        print(json.dumps(verify_target_flyway_from_database(
+            args.target, args.operation_id,
+        ), sort_keys=True))
+    elif args.command == "preflight":
+        print(json.dumps(historical_preflight(
+            args.descriptor, args.target, args.target_manifest_sha256, args.dispositions,
+        ), sort_keys=True))
+    elif args.command == "authorize":
+        print(json.dumps(authorize_historical_operation(
+            args.descriptor, args.target, args.target_manifest_sha256,
+            args.dispositions, args.authorize,
+        ), sort_keys=True))
+    elif args.command == "migrate-destination":
+        print(json.dumps(migrate_destination(args), sort_keys=True))
+    elif args.command == "stop-source":
+        print(json.dumps(stop_historical_source(args.target, args.operation_id), sort_keys=True))
+    elif args.command == "backup-operation":
+        print(json.dumps(backup_for_operation(
+            args.target, args.operation_id, args.output, args.identity,
+        ), sort_keys=True))
+    elif args.command == "validate-target":
+        print(json.dumps(validate_historical_target(args.target, args.operation_id), sort_keys=True))
+    elif args.command == "authorize-cutover":
+        print(json.dumps(authorize_historical_cutover(
+            args.target, args.operation_id, args.confirm,
+        ), sort_keys=True))
+    elif args.command == "release-target":
+        print(json.dumps(release_historical_target(
+            args.target, args.operation_id, args.confirm,
+        ), sort_keys=True))
+    elif args.command == "close-pre-mutation":
+        print(json.dumps(record_pre_mutation_failure(
+            args.target, args.operation_id, args.confirm,
+        ), sort_keys=True))
     elif args.command == "inspect-operation":
         print(json.dumps(inspect_operation(args.target.resolve(strict=True)), sort_keys=True))
     elif args.command == "start-target":

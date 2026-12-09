@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import stat
 from types import SimpleNamespace
 import subprocess
 import tempfile
@@ -173,7 +174,15 @@ class HistoricalInventoryTest(unittest.TestCase):
             "KEYCLOAK_IMPORT_POSSIBLE", "KEYCLOAK_IMPORTED",
         ):
             migration.advance_operation_record(target, record, stage)
+        migration.write_evidence(target, record["operationId"], "source-descriptor.json", {})
+        migration.write_evidence(target, record["operationId"], "pre-migration-flyway.json",
+                                 {"forwardVersions": ["106"]})
         commands = []
+        source_guards = mock.patch.multiple(
+            migration, validate_descriptor=mock.DEFAULT, collect_descriptor=mock.DEFAULT,
+            verify_stopped=mock.DEFAULT, verify_no_external_mount_users=mock.DEFAULT,
+            running_container_inspect=mock.DEFAULT,
+        )
 
         def fake_run(command, **kwargs):
             commands.append((command, kwargs))
@@ -192,7 +201,23 @@ class HistoricalInventoryTest(unittest.TestCase):
                 return SimpleNamespace(returncode=0, stdout=b"")
             return SimpleNamespace(returncode=1, stdout=b"")
 
-        with mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
+        with (mock.patch.object(migration.subprocess, "run", side_effect=fake_run),
+              source_guards as guards,
+              mock.patch.object(migration, "_memory_available_bytes", return_value=1024**3)):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "memory headroom"):
+                migration.start_historical_target(target, record["operationId"])
+            self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                             "KEYCLOAK_IMPORTED")
+            guards["verify_stopped"].side_effect = migration.MigrationBlocked(
+                "all historical source services must be stopped before capture")
+            with self.assertRaisesRegex(migration.MigrationBlocked, "must be stopped"):
+                migration.start_historical_target(target, record["operationId"])
+            self.assertEqual(migration.read_operation_record(target)["migration"],
+                             "NOT_ATTEMPTED")
+        self.assertFalse(any(call[0][0] == str(compose_script) for call in commands))
+        with (mock.patch.object(migration.subprocess, "run", side_effect=fake_run),
+              source_guards,
+              mock.patch.object(migration, "_memory_available_bytes", return_value=8 * 1024**3)):
             report = migration.start_historical_target(target, record["operationId"])
         self.assertEqual(report["result"], "RECOVERY_SAFE_TARGET_STARTED")
         self.assertFalse(report["frontendStarted"])
@@ -207,53 +232,6 @@ class HistoricalInventoryTest(unittest.TestCase):
             compose_call[1]["env"]["DEVLOG_MAINTENANCE_FD"],
             str(compose_call[1]["pass_fds"][0]),
         )
-
-    def test_operation_flyway_verification_advances_only_after_v106_checksum_match(self):
-        target = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, target, True)
-        target.chmod(0o700)
-        (target / ".project").write_text("devlog-0123456789abcdef\n")
-        shutil.copyfile(
-            Path(migration.__file__).with_name("maintenance.py"),
-            target / "maintenance.py",
-        )
-        migrations = target / "migrations"
-        migrations.mkdir()
-        for version in (1, 106):
-            (migrations / f"V{version}__fixture.sql").write_text(
-                f"SELECT {version};\n",
-            )
-        record = migration.new_operation_record(
-            target, "a" * 64, str(uuid.uuid4()), "b" * 64,
-        )
-        for stage in (
-            "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
-            "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED",
-            "KEYCLOAK_IMPORT_POSSIBLE", "KEYCLOAK_IMPORTED",
-        ):
-            migration.advance_operation_record(target, record, stage)
-        migration.advance_operation_record(
-            target, record, "FLYWAY_POSSIBLE", migration="POSSIBLE",
-            write_boundary="RESTORED_SOURCE_DATA",
-        )
-        migration.advance_operation_record(target, record, "TARGET_START_POSSIBLE")
-        migration.advance_operation_record(target, record, "TARGET_STARTED")
-        history = [
-            {"version": str(version),
-             "checksum": migration.flyway_sql_checksum(
-                 migrations / f"V{version}__fixture.sql",
-             ),
-             "type": "SQL", "success": True}
-            for version in (1, 106)
-        ]
-        result = migration.verify_operation_flyway(
-            target, record["operationId"], history, migrations,
-        )
-        self.assertEqual(result["result"], "TARGET_FLYWAY_VERIFIED")
-        self.assertTrue(result["v106Applied"])
-        self.assertEqual(migration.read_operation_record(target)["migration"], "SUCCEEDED")
-        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
-                         "FLYWAY_VERIFIED")
 
     def test_flyway_checksums_match_line_normalized_crc_and_validate_v1_to_v106(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -328,7 +306,10 @@ class HistoricalInventoryTest(unittest.TestCase):
                     },
                 },
                 "State": {"Status": "running"},
-                "HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}},
+                "HostConfig": {
+                    "RestartPolicy": {"Name": "unless-stopped"},
+                    "PortBindings": {"8080/tcp": [{"HostIp": "", "HostPort": "18080"}]},
+                },
                 "Mounts": ([{
                     "Type": "volume", "Name": "devlog-ai_devlog-keycloak",
                     "Source": "/var/lib/docker/volumes/keycloak/_data",
@@ -348,6 +329,22 @@ class HistoricalInventoryTest(unittest.TestCase):
                 }},
             })
         return result
+
+    def test_fingerprint_uses_declared_ports_so_stopping_keeps_identity(self):
+        running = migration.descriptor_from_inspect(self.containers())
+        stopped_rows = self.containers()
+        for row in stopped_rows:
+            row["State"] = {"Status": "exited"}
+            row["NetworkSettings"] = {"Ports": {}}
+        stopped = migration.descriptor_from_inspect(stopped_rows)
+        self.assertEqual(running["sourceFingerprint"], stopped["sourceFingerprint"])
+        migration.verify_stopped(running, stopped)
+        changed = self.containers()
+        changed[0]["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostPort"] = "18099"
+        self.assertNotEqual(
+            migration.descriptor_from_inspect(changed)["sourceFingerprint"],
+            running["sourceFingerprint"],
+        )
 
     def test_inventory_preserves_historical_identity_without_claiming_release(self):
         containers = self.containers()
@@ -614,6 +611,123 @@ class HistoricalInventoryTest(unittest.TestCase):
             (root / "unexpected.json").write_text("{}")
             with self.assertRaisesRegex(migration.MigrationBlocked, "unclassified"):
                 migration.keycloak_export_inventory(root)
+
+    def keycloak_semantic_pair(self, root):
+        """Source/target realm shapes reduced from the 2026-12-09 26.0.8 round trip."""
+        source = {
+            "id": "realm-id", "realm": "devlog", "enabled": True,
+            "attributes": {"frontendUrl": ""},
+            "clients": [
+                {"id": "c1", "clientId": "admin-cli", "protocol": "openid-connect",
+                 "bearerOnly": False, "redirectUris": [], "attributes": {}},
+                {"id": "c2", "clientId": "devlog-realm", "bearerOnly": True,
+                 "redirectUris": [], "attributes": {}},
+                {"id": "c3", "clientId": "devlog-core", "protocol": "openid-connect",
+                 "bearerOnly": False, "redirectUris": ["http://localhost/*"],
+                 "attributes": {"post.logout.redirect.uris": "+"},
+                 "protocolMappers": [{
+                     "name": "Client ID", "protocol": "openid-connect",
+                     "protocolMapper": "oidc-usersessionmodel-note-mapper",
+                     "config": {"id.token.claim": "true", "access.token.claim": "true"},
+                 }]},
+            ],
+            "clientScopes": [{"name": "acr", "protocol": "openid-connect", "protocolMappers": [{
+                "name": "acr loa level", "protocol": "openid-connect",
+                "protocolMapper": "oidc-acr-mapper",
+                "config": {"id.token.claim": "true"},
+            }]}],
+            "components": {migration._KEYCLOAK_REGISTRATION_POLICY: [{
+                "id": "p1", "name": "Allowed Protocol Mapper Types",
+                "providerId": "allowed-protocol-mappers", "subType": "anonymous",
+                "config": {"allowed-protocol-mapper-types": ["b-mapper", "a-mapper"]},
+            }]},
+        }
+        target = json.loads(json.dumps(source))
+        self.materialize_keycloak_import_defaults_value(target)
+        target["components"][migration._KEYCLOAK_REGISTRATION_POLICY][0]["config"][
+            "allowed-protocol-mapper-types"] = ["a-mapper", "b-mapper"]
+        exports = {}
+        for side, realm in (("source", source), ("target", target)):
+            self.keycloak_export(root / side)
+            (root / side / "devlog-realm.json").write_text(json.dumps(realm))
+            exports[side] = root / side
+        return exports["source"], exports["target"]
+
+    @staticmethod
+    def materialize_keycloak_import_defaults_value(realm):
+        attributes = realm.get("attributes", {})
+        for key, value in (("clientSessionIdleTimeout", "0"), ("clientSessionMaxLifespan", "0"),
+                           ("clientOfflineSessionIdleTimeout", "0"),
+                           ("clientOfflineSessionMaxLifespan", "0")):
+            attributes.setdefault(key, value)
+        for client in realm.get("clients", []):
+            if client.get("bearerOnly") is True:
+                client.setdefault("protocol", "openid-connect")
+            if "attributes" in client:
+                client["attributes"].setdefault("post.logout.redirect.uris", "+")
+            for mapper in client.get("protocolMappers", []):
+                mapper["config"].setdefault("userinfo.token.claim", "true")
+        for scope in realm.get("clientScopes", []):
+            for mapper in scope.get("protocolMappers", []):
+                mapper["config"].setdefault("userinfo.token.claim", "true")
+
+    def materialize_keycloak_import_defaults(self, root):
+        path = root / "devlog-realm.json"
+        realm = json.loads(path.read_text())
+        self.materialize_keycloak_import_defaults_value(realm)
+        path.write_text(json.dumps(realm))
+
+    def test_keycloak_semantic_profile_accepts_only_proven_26_0_8_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, target = self.keycloak_semantic_pair(Path(temporary))
+            with self.assertRaisesRegex(migration.MigrationBlocked, "post.logout.redirect.uris"):
+                migration.compare_keycloak_exports(source, target)
+            report = migration.compare_keycloak_exports(
+                source, target, migration.KEYCLOAK_SEMANTIC_PROFILE,
+            )
+            self.assertEqual(report["result"], "IDENTITY_INVENTORY_MATCHED")
+            applied = report["materializedDefaults"]["source"]
+            self.assertEqual(applied["client.attributes.post.logout.redirect.uris"], 2)
+            self.assertEqual(applied["client.protocol(bearerOnly)"], 1)
+            self.assertEqual(applied["protocolMapper.config.userinfo.token.claim"], 2)
+            self.assertEqual(applied["component.allowed-protocol-mappers.order"], 1)
+            self.assertNotIn("protected-hash", json.dumps(report))
+
+    def test_keycloak_semantic_profile_keeps_non_default_values_fail_closed(self):
+        cases = {
+            "explicit post-logout allow-list": lambda realm: realm["clients"][0][
+                "attributes"].__setitem__("post.logout.redirect.uris", "https://evil.invalid/*"),
+            "plus with extra post-logout URI": lambda realm: realm["clients"][0][
+                "attributes"].__setitem__("post.logout.redirect.uris", "+##https://evil.invalid/*"),
+            "non-default session timeout": lambda realm: realm["attributes"].__setitem__(
+                "clientSessionIdleTimeout", "60"),
+            "userinfo disabled": lambda realm: realm["clientScopes"][0]["protocolMappers"][0][
+                "config"].__setitem__("userinfo.token.claim", "false"),
+            "protocol changed on login client": lambda realm: realm["clients"][1].__setitem__(
+                "protocol", "saml"),
+            "mapper type removed": lambda realm: realm["components"][
+                migration._KEYCLOAK_REGISTRATION_POLICY][0]["config"].__setitem__(
+                "allowed-protocol-mapper-types", ["a-mapper"]),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
+                source, target = self.keycloak_semantic_pair(Path(temporary))
+                realm = json.loads((target / "devlog-realm.json").read_text())
+                mutate(realm)
+                (target / "devlog-realm.json").write_text(json.dumps(realm))
+                with self.assertRaisesRegex(migration.MigrationBlocked, "inventory differs"):
+                    migration.compare_keycloak_exports(
+                        source, target, migration.KEYCLOAK_SEMANTIC_PROFILE,
+                    )
+
+    def test_keycloak_semantic_profile_requires_same_supported_version(self):
+        profile = migration.KEYCLOAK_SEMANTIC_PROFILE
+        self.assertEqual(migration.keycloak_semantic_profile("26.0.8", "26.0.8"), profile)
+        self.assertIsNone(migration.keycloak_semantic_profile("26.0.8", "26.0.9"))
+        self.assertIsNone(migration.keycloak_semantic_profile("26.1.0", "26.1.0"))
+        self.assertIsNone(migration.keycloak_semantic_profile(None, "26.0.8"))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "unsupported"):
+            migration.keycloak_effective_realm({}, "other-profile")
 
     def test_keycloak_data_snapshot_inventory_hashes_h2_stream_without_staging(self):
         stream = io.BytesIO()
@@ -1083,9 +1197,20 @@ class HistoricalInventoryTest(unittest.TestCase):
                 mock.patch.object(recovery, "validate_postgres_volume"),
                 mock.patch.object(recovery, "validate_ai_volume"),
             ):
+                with self.assertRaisesRegex(migration.MigrationBlocked, "BACKUP_VERIFIED"):
+                    migration.restore_historical_volumes(
+                        ciphertext, identity, target, target_manifest_sha,
+                        backup_manifest["sourceFingerprint"], operation_id="0" * 32,
+                    )
+                record = migration.new_operation_record(
+                    target, backup_manifest["sourceFingerprint"],
+                    backup_manifest["backupSetId"], target_manifest_sha,
+                )
+                for stage in ("SOURCE_STOPPED", "BACKUP_VERIFIED"):
+                    migration.advance_operation_record(target, record, stage)
                 result = migration.restore_historical_volumes(
                     ciphertext, identity, target, target_manifest_sha,
-                    backup_manifest["sourceFingerprint"],
+                    backup_manifest["sourceFingerprint"], operation_id=record["operationId"],
                 )
             self.assertEqual(result["result"], "HISTORICAL_VOLUMES_RESTORED")
             self.assertFalse(result["servicesStarted"])
@@ -1157,6 +1282,10 @@ class HistoricalInventoryTest(unittest.TestCase):
             seen_export_command = []
 
             def fake_run(command, **kwargs):
+                if command[:3] == ["docker", "image", "inspect"] and "{{json .Config.Labels}}" in command:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps({
+                        "version": "26.0.8", "org.opencontainers.image.version": "26.0.8",
+                    }).encode())
                 if command[:3] == ["docker", "image", "inspect"]:
                     return SimpleNamespace(
                         returncode=0, stdout=(keycloak_image + "\n").encode(),
@@ -1192,6 +1321,11 @@ class HistoricalInventoryTest(unittest.TestCase):
             self.assertFalse((output / ".source-data").exists())
             self.assertIn("export", seen_export_command)
             self.assertIn("different_files", seen_export_command)
+            self.assertEqual(report["keycloakVersion"], "26.0.8")
+            provenance = json.loads((output / ".source-keycloak.json").read_text())
+            self.assertEqual(provenance["imageId"], keycloak_image)
+            self.assertEqual(provenance["backupSetId"], record["backupSetId"])
+            self.assertEqual(stat.S_IMODE((output / ".source-keycloak.json").stat().st_mode), 0o600)
 
     def test_keycloak_postgres_import_is_digest_bound_and_compares_target_export(self):
         target = Path(tempfile.mkdtemp())
@@ -1257,6 +1391,11 @@ class HistoricalInventoryTest(unittest.TestCase):
             "username": "devlog", "password": "p" * 64,
         }))
         (source_base / ".postgres-auth.json").chmod(0o600)
+        (source_base / ".source-keycloak.json").write_text(json.dumps({
+            "operationId": record["operationId"], "backupSetId": backup_set_id,
+            "imageId": "sha256:" + "e" * 64, "version": "26.0.8",
+        }))
+        (source_base / ".source-keycloak.json").chmod(0o600)
         target_export = Path("/dev/shm") / f"target-keycloak-{target.name}"
         self.addCleanup(shutil.rmtree, target_export, True)
         self.keycloak_export(source_export)
@@ -1264,6 +1403,10 @@ class HistoricalInventoryTest(unittest.TestCase):
         seen = []
 
         def fake_run(command, **kwargs):
+            if command[:3] == ["docker", "image", "inspect"] and "{{json .Config.Labels}}" in command:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({
+                    "version": "26.0.8", "org.opencontainers.image.version": "26.0.8",
+                }).encode())
             if command[:3] == ["docker", "image", "inspect"]:
                 return SimpleNamespace(
                     returncode=0, stdout=json.dumps([keycloak_ref]).encode(),
@@ -1288,22 +1431,32 @@ class HistoricalInventoryTest(unittest.TestCase):
                 if "export" in command:
                     generated = target_export / "generated"
                     self.keycloak_export(generated)
+                    self.materialize_keycloak_import_defaults(generated)
                     for child in generated.iterdir():
                         child.rename(target_export / child.name)
                     generated.rmdir()
                 return SimpleNamespace(returncode=0, stdout=b"")
             return SimpleNamespace(returncode=1, stdout=b"")
 
+        captured = []
         with (
             mock.patch.object(migration, "subprocess", SimpleNamespace(
                 run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
                 Popen=subprocess.Popen, check_output=subprocess.check_output,
             )),
+            mock.patch.object(
+                migration, "capture_pre_migration_evidence",
+                side_effect=lambda *args: captured.append(args) or {"forwardVersions": ["106"]},
+            ),
         ):
             result = migration.import_historical_keycloak(
                 source_export, target, record["operationId"], target_export,
             )
         self.assertEqual(result["result"], "KEYCLOAK_POSTGRES_IMPORT_VERIFIED")
+        self.assertEqual(result["semanticProfile"], migration.KEYCLOAK_SEMANTIC_PROFILE)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][2:4], ("postgres-id", "devlog"))
+        self.assertEqual(result["preMigration"], {"forwardVersions": ["106"]})
         self.assertEqual(result["userCount"], 1)
         self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
                          "KEYCLOAK_IMPORTED")

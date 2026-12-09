@@ -424,3 +424,36 @@ authorization-before-backup boundary. For Keycloak, begin at
 > service restart, MCP reconnection, cutover, release publication, push, merge
 > or Story completion. Keep operational authorization, source/backup retention,
 > fail-closed recovery and separate cutover authorization intact.
+
+## Continuation 2026-12-09 (Claude) — implementation ready for operational review
+
+Base: checkpoint `586cfe54`; changes are uncommitted in the worktree of
+branch `claude/resume-devlog-story-0297-0392a0` (fast-forwarded from the
+checkpoint). The canonical Story's "Implementation evidence status" and
+"Release requirement" sections were updated; the AC wording was not.
+
+- **Keycloak resolved.** Fresh disposable 26.0.8 round trip (repository realm +
+  synthetic user, `--network none`/internal network, memory-limited): 57 strict
+  differences in six categories, each traced to 26.0.8 source and handled by
+  the version-bound `keycloak-26.0.8-default-materialization-v1` profile in
+  `keycloak_effective_realm`. Strict mode and all other differences still
+  block. Synthetic exports retained at the `/dev/shm/kc0297.*` path recorded in
+  `/tmp/kc0297-scratch-path`; containers, network and generated passwords
+  were removed. Keycloak 26.0.8 source files used are under `/tmp/kc2608src`.
+- **Workflow.** `preflight` → `migrate-destination --authorize STATEMENT`
+  (authorize → stop-source → backup-operation → restore → export/import
+  Keycloak with pre-Flyway inventory → start-target → verify-target-flyway →
+  validate-target) → `authorize-cutover` → `release-target`;
+  `close-pre-mutation` for failures before any target write.
+- **Defects fixed.** Fingerprint used runtime `NetworkSettings.Ports`
+  (cleared on stop); restore refused the volumes created by
+  `--prepare-only`; restore created the journal after backup; operation-bound
+  Flyway relied on operator-supplied history/SQL (removed, now read from the
+  target database and Core image).
+- **Human decisions pending.** (1) Dispositions for the 90 live settings that
+  the target cannot express, or a release that supports them. (2) Release
+  publication authorization (`rc.3` lacks the bundle files). (3) Later
+  maintenance/migration and cutover/MCP authorizations.
+- **Validation.** 107 standalone + 29 release-contract tests; py_compile,
+  `bash -n`, `git diff --check`. Not re-run: the Flyway Testcontainers replay
+  (no backend change).

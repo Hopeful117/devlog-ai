@@ -319,126 +319,173 @@ outside this workflow.
 
 ## Historical Compose migration
 
-The historical-migration helper in this repository is not included in
-`v0.4.0-rc.3` and is not an independently verified migration-manager release.
-Its presence in source does not establish operational readiness or authorize its
-use against an installation.
-Do not treat these commands as an authorization to operate on an installation.
-The approved Story 0297 procedure is sequential on the same host and requires
-separate later authorization for maintenance/backup/migration and cutover.
+`historical_migration.py` performs Story 0297's single bounded migration of
+the identified historical Compose installation into a fresh, separately
+identified standalone installation on the same host. It is shipped in the
+deployment-manager package next to `recovery.py`; it is **not** contained in
+`v0.4.0-rc.3`, whose bundle also lacks `maintenance.py`, `recovery.py` and
+`install --prepare-only`. A release that contains them, verified under the
+release contract, is a prerequisite. The presence of this code does not
+authorize its use: maintenance/backup/migration and cutover are separate
+operator authorizations, and nothing here starts the frontend, switches entry
+points, reconnects MCP clients, restarts the historical source or deletes the
+source or backup.
 
-The helper's read-only identity inventory records container/image identities,
-Compose inputs, declared environment-file digests, ports and mounts without
-reading container environments or emitting secret values. Store its descriptor
-in a private location: it contains local configuration paths and fingerprints.
-During the authorized maintenance window, after all historical services have
-been stopped, `verify-stopped` rechecks the source identity and ensures no
-running container still references its data. It streams the Keycloak
-`/opt/keycloak/data` tree from the stopped source container to an in-memory
-hashing reader; it does not write or modify the container.
+### Sequential same-host procedure
 
-The current source helper also has `backup-historical`, `verify-backup`,
-`restore-volumes`, `export-keycloak`, and `import-keycloak` commands. They are
-implementation/test interfaces only, not a released operator workflow. The
-capture requires a private descriptor, a stopped and identity-matched source,
-no running source-data mount users, the exact source credential-encryption
-key, a verified persistent Story 0295 `age` pair, an operator-supplied recovery
-identity, and a trusted separate destination with capacity. The resulting
-archive is authenticated-encrypted and bound to the source fingerprint and
-recovery recipient; verification fully decrypts, validates every member and
-source identity before publication.
+1. **Prepare the target without starting it.** `bootstrap.sh install
+   MANIFEST BUNDLE DIR --prepare-only` verifies the release, creates a fresh
+   installation identity and only an isolated network plus four empty labelled
+   volumes (`.target-preparation.json`). No service starts and Flyway does not
+   run. The historical source may still be running.
+2. **Inventory and preflight (read-only).** `inventory --output PRIVATE.json`
+   records the source identity (container/image IDs, Compose inputs, declared
+   port bindings, mounts). `preflight --descriptor … --target DIR
+   --target-manifest-sha256 SHA [--dispositions FILE]` re-checks the source
+   identity, the selected release package and local digest-pinned images, the
+   verified-empty prepared storage, the persistent `age` pair, the exact AI
+   credential key and the Keycloak versions, and classifies **every**
+   historical container setting by key name. Values are never printed.
+3. **Resolve configuration.** Settings are mapped exactly (secrets into
+   target secret files, issuer and public AI URL into `.env`), must equal the
+   target contract, are replaced by the target topology, or are image
+   defaults. Anything else, or a difference from a value the target release
+   fixes, blocks until a human lists it in a source-bound disposition file:
 
-The synthetic fresh-volume restore verifies release/installation binding,
-rejects pre-existing target volumes, and restores only PostgreSQL, AI Engine,
-and workspace data without starting services. The Keycloak export command
-uses the stopped source's exact image against a memory-backed copy of H2.
-`import-keycloak` requires the target PostgreSQL service to be the only running
-target service. It provisions the target Keycloak database and role using the
-authenticated historical PostgreSQL superuser credentials staged in private
-memory-backed storage, executes the selected release's digest-pinned Keycloak
-CLI import, and requires a post-import export comparison before it can advance
-the operation journal. A disposable Keycloak 26.0.8 H2-export to PostgreSQL
-import/export exercise was performed on an internal-only Docker network. The
-offline import/export commands ran, but the strict realm configuration
-comparison detected Keycloak-normalized values (including default timeout
-attributes, client/protocol-mapper settings, and registration-policy lists);
-the comparator correctly failed closed. A password-grant probe also returned
-HTTP 400 and did not pass. The probe used a grant disabled on the bundled
-`devlog-core` client (`directAccessGrantsEnabled: false`), so it was not a valid
-credential-usability test and does not establish why authentication failed. The
-supported client flow is interactive authorization code; the synthetic user
-completed that flow against both the H2 source and PostgreSQL-backed target
-with the same OIDC subject. A target-issued token also reached Core: the
-synthetic `PROJECT_OWNER` received HTTP 200 for its project and HTTP 404 for an
-existing unowned project. This is positive synthetic credential/authorization
-evidence, not proof of all historical identities, credentials, or authorization
-relationships. Do not relax the configuration comparison without defining and
-testing an explicit, semantically safe normalization contract.
-Neither helper establishes full application data/authorization preservation,
-Flyway V106 behavior on the restored database, controlled Core startup, health,
-or cutover. No live capture, restore, or migration has been performed. Do not
-execute the helpers until the separate operational authorization and all Story
-0297 preconditions are satisfied.
+   ```json
+   {"dispositionVersion": 1, "sourceFingerprint": "<from preflight>",
+    "dispositions": {"ai-engine": {"LLM_PROVIDER": "EXCLUDE_TARGET_DEFAULT"}}}
+   ```
 
-`start-target` durably records the Flyway-possible boundary, then invokes the
-selected installation's Compose entry point with image pulls disabled and
-recovery-safe mode enabled for PostgreSQL, Keycloak, AI Engine, and Core only;
-it does not start the frontend or assert service health. A nonzero result leaves
-the operation unresolved. After extracting a redacted target history and
-independently establishing that the supplied SQL directory belongs to the
-verified target, operation-bound `verify-flyway --expected-latest 106` compares
-checksums and records success only when V106 is present. This evidence still
-does not validate the data transformation or authorization behavior.
-`inspect-operation` reports the journal without clearing or resolving it.
+   `EXCLUDE_TARGET_DEFAULT` means "the target release's behaviour applies";
+   the historical value stays in the encrypted backup. Identity- and
+   data-critical settings (database URL/user, Keycloak audience, store paths,
+   issuer) cannot be waived. Stale dispositions also block.
+4. **Authorize and run.** When preflight reports `PREFLIGHT_READY`, it prints
+   an `authorizationStatement` that binds source fingerprint, target identity,
+   release manifest and the digest of the reviewed preflight. The operator
+   passes it verbatim:
 
-An interrupted operation can be inspected without changing its journal:
+   ```sh
+   python3 -I historical_migration.py migrate-destination \
+     --descriptor PRIVATE.json --target DIR --target-manifest-sha256 SHA \
+     [--dispositions FILE] --identity RECOVERY_IDENTITY \
+     --backup-output /trusted/separate/historical.age \
+     --authorize "MIGRATE-HISTORICAL source=… target=… release=… preflight=…"
+   ```
+
+   A missing or different statement, or any preflight drift, changes nothing.
+   Otherwise the journal is created (stage `AUTHORIZED`, backup-set identity
+   pre-allocated) **before** any mutation, and the helper then:
+   stops — never removes — the five authorized source containers by ID
+   (frontend, backend, AI Engine, Keycloak, PostgreSQL) and re-verifies them
+   stopped with no other container using their data → captures one
+   source-bound authenticated backup bound to the journal's backup set and
+   re-verifies the published file by full decryption → restores PostgreSQL,
+   AI Engine and workspace volumes into the verified-empty prepared volumes and
+   re-hashes each restored volume against its authenticated snapshot →
+   converts Keycloak (exact source image offline H2 export; exact target image
+   PostgreSQL import; post-import export comparison) → with only target
+   PostgreSQL running and before any Flyway, verifies the restored Flyway
+   history against checksums read from the digest-verified target Core image
+   and records a read-only logical inventory (per-table row count and
+   order-independent content digest) → re-checks that the source is stopped and
+   that at least 2 GiB of memory is available, records the Flyway-possible
+   boundary and starts PostgreSQL, Keycloak, AI Engine and Core in
+   recovery-safe mode (no frontend) → waits for health, verifies the target
+   Flyway history from its database (all forward versions applied) → validates
+   that every pre-existing table is unchanged, that only the evidenced V106
+   table was added and is empty, that the AI stores decrypt with the exact
+   key, and that the source is still stopped. It ends at `TARGET_VALIDATED`,
+   closed to normal use.
+
+   Each step is also available separately (`authorize`, `stop-source`,
+   `backup-operation`, `restore-volumes`, `export-keycloak`,
+   `import-keycloak`, `start-target`, `verify-target-flyway`,
+   `validate-target`) and refuses to run unless the journal is at its
+   predecessor stage. Redacted evidence is written once, mode 0600, under
+   `DIR/.historical-evidence/OPERATION_ID/`.
+5. **Operator validation.** Before cutover, sign in to the target issuer with
+   an existing user through the normal authorization-code flow and confirm
+   that the user reaches an existing project and is denied an unowned one.
+   These checks need real user credentials and are not automated.
+6. **Cutover — separate authorization.** `authorize-cutover --confirm
+   "CUTOVER-HISTORICAL operation=ID target=INSTALLATION"` only records the
+   decision. `release-target --confirm "RELEASE-HISTORICAL-TARGET
+   operation=ID"` re-checks that the source is stopped, records the
+   new-authoritative-write boundary and closes the journal; only then do the
+   standalone maintenance guards allow normal `compose.sh up -d` (which
+   restarts Core outside recovery-safe mode and starts the frontend). MCP
+   client entries are switched only after their own Story 0294 checks.
+   Declining cutover leaves the target closed.
+
+### Failure and recovery boundaries
+
+- Failures while stopping the source or creating the backup (before any target
+  write) close the operation as `FAILED_PRE_MUTATION` after re-proving the
+  target volumes are still empty; the source is left stopped for the operator
+  to restart, and a later operation archives the old journal. If the helper
+  itself was killed in those stages, `close-pre-mutation --confirm
+  "ABANDON-PRE-MUTATION operation=ID"` performs the same proof.
+- From `RESTORE_POSSIBLE` onwards, any failure or uncertainty leaves the
+  journal `INTERRUPTED`/`UNKNOWN`. The standalone maintenance guards then
+  refuse ordinary Compose changes and backups. Nothing retries, rolls back,
+  restores in place or cleans up automatically. `inspect-operation` reports
+  the last proven stage without changing it.
+- Historical restart is considered only before a new authoritative target
+  write, after fencing the target and confirming source integrity. After
+  `release-target`, recovery means restoring into a fresh destination with the
+  target's newer state accounted for. The source containers, their H2 writable
+  layer and the verified backup are never removed by the helper.
+
+### Keycloak conversion evidence
+
+Both the assessed historical Keycloak and the release's Keycloak are
+26.0.8 (image `sha256:e447933b…`). Only the CLI path is supported: offline
+`kc.sh export --dir … --users different_files` on a memory-backed H2 copy, and
+`kc.sh import --dir … --override false` into the fresh PostgreSQL database.
+Export files contain personal data, client credentials and password hashes;
+they stay in private `/dev/shm` directories that the workflow removes after a
+verified import. Admin Console partial exports, bootstrap realm JSON and H2
+file copies are not transfer mechanisms. Upstream documents that events,
+persisted sessions, workflow state and revoked tokens are not exported; the
+full H2 state stays in the backup and users may need to sign in again.
+
+An export → import → export round trip on the same 26.0.8 binary makes some
+defaults explicit. When both images declare exactly 26.0.8, the comparison
+applies the `keycloak-26.0.8-default-materialization-v1` profile, which
+materializes only these defaults, each traced to 26.0.8 source:
+
+| Field | Absent means | Source |
+|---|---|---|
+| realm `clientSessionIdleTimeout`, `clientSessionMaxLifespan`, `clientOfflineSessionIdleTimeout`, `clientOfflineSessionMaxLifespan` | `0` | JPA `RealmAdapter.getAttribute(name, 0)` |
+| realm `oauth2DeviceCodeLifespan` / `oauth2DevicePollingInterval` | `600` / `5` | `OAuth2DeviceConfig` defaults |
+| OIDC client `post.logout.redirect.uris` | `+` — both resolve to exactly the client's `redirectUris` | `OIDCAdvancedConfigWrapper.getPostLogoutRedirectUris`; import writes `+` in `DefaultExportImportManager.createClients` |
+| bearer-only client `protocol` | `openid-connect` | `JpaRealmProvider.getClientScopes` ("Defaults to openid-connect"); `RepresentationToModel` import default |
+| `userinfo.token.claim` on `oidc-acr-mapper`, `oidc-usersessionmodel-note-mapper`, `oidc-usermodel-realm-role-mapper`, `oidc-organization-membership-mapper` when `id.token.claim` is `true` | `true` | `OIDCAttributeMapperHelper.includeInUserInfo` backwards-compatibility branch; providers inherit `AbstractOIDCProtocolMapper.transformUserInfoToken` |
+| order of `allowed-protocol-mapper-types` in the `allowed-protocol-mappers` registration policy (no duplicates) | order is immaterial | `ProtocolMappersClientRegistrationPolicy` uses `contains` only |
+
+Any other difference — including an explicit post-logout allow-list, `+` with
+extra URIs, a non-default timeout, a disabled userinfo claim, a protocol change
+on a login-capable client, or a changed list membership — still fails closed.
+A different or unknown Keycloak version gets the strict comparison. User
+identities, credentials and memberships are always compared strictly.
+
+The profile was validated on 2026-12-09 with a disposable, network-isolated
+26.0.8 round trip using the repository realm plus one synthetic user: strict
+comparison found 57 configuration paths in exactly the categories above; the
+profiled comparison matched; user inventories matched. Earlier synthetic
+evidence (authorization-code login with the same subject on both instances,
+target token accepted by Core for an owned project and refused for an unowned
+one) is unchanged. The bundled `devlog-core` client disables the password
+grant, so password-grant probes are not credential tests. None of this proves
+the historical installation's own identities; that is checked during the
+authorized migration and by the operator sign-in step.
 
 ```sh
-python3 -I historical_migration.py inspect-operation --target /path/to/installation
+python3 -I historical_migration.py analyze-keycloak \
+  --source-export /dev/shm/…/export --target-export /dev/shm/…-target \
+  --semantic-profile keycloak-26.0.8-default-materialization-v1
 ```
 
-This is evidence reporting only. An unresolved stage is never cleared or
-authorized for retry by this command; reconcile source and target state under
-the operation owner before any further mutation.
-
-The official target evaluated first is `v0.4.0-rc.3` (manifest SHA-256
-`ff8a194015ca0122c2b1d6c1abc7f2ff5624d7f7535457cd52eab754b3891b9a`).
-Its source and the observed application image tag both contain the same
-V1–V105 Flyway migration files, byte-for-byte; the historical database's
-installed checksums still require read-only verification against the protected
-capture. `rc.3` provides no historical-migration declaration or migration
-helper. Its Keycloak and PostgreSQL artifacts identify Keycloak 26.0.8 and
-PostgreSQL 17.12/pgvector 0.8.7. The assessed historical Keycloak image is
-also 26.0.8, and the historical Postgres image's available registry digests
-match the release. These identities do not by themselves prove data migration
-or successful target startup.
-
-For Keycloak, preserve the complete historical container writable layer in the
-authenticated Story 0295-derived backup. On a protected copy of the stopped
-source data, use the exact Keycloak 26.0.8 image's offline `kc.sh export
---dir ... --users different_files` command. Import the resulting full CLI export
-into the fresh standalone PostgreSQL-backed Keycloak database with the same
-Keycloak version and `kc.sh import --dir ... --override false`. Keep export
-files in a private memory-backed location; they contain personal data, client
-credentials and password hashes. Do not use the Admin Console partial export,
-startup bootstrap realm JSON, a live database copy, or an H2-to-PostgreSQL file
-copy as the transfer mechanism.
-
-The CLI export/import is a realm and user transfer, not a complete Keycloak
-backup: upstream documents that user/admin events, persisted sessions,
-workflow state and revoked tokens are not exported. The full H2 state remains
-preserved in the verified backup; users may need to authenticate again. After
-import and target export, compare offline inventories without printing their
-contents:
-
-```sh
-python3 -I historical_migration.py compare-keycloak \
-  --source-export /dev/shm/devlog-keycloak-source-export \
-  --target-export /dev/shm/devlog-keycloak-target-export
-```
-
-The comparison binds realm configuration, stable user IDs, credentials,
-attributes, role/group membership and client configuration by digests. It is
-focused evidence only; it does not replace the required authenticated login and
-Core project-authorization checks. The upstream procedure is documented in
-[Keycloak 26.0.8 realm import/export](https://www.keycloak.org/docs/26.0.8/server_admin/#_export_import).
+Reference: [Keycloak 26.0.8 realm import/export](https://www.keycloak.org/docs/26.0.8/server_admin/#_export_import).

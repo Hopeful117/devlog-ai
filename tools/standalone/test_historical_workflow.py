@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""Story 0297 operator-workflow boundaries: authorization, journal, data, cutover."""
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import tarfile
+import tempfile
+import unittest
+import uuid
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import historical_migration as migration
+
+
+INSTALLATION = "devlog-0123456789abcdef"
+FINGERPRINT = "f" * 64
+
+
+def make_target(test: unittest.TestCase) -> tuple[Path, str]:
+    target = Path(tempfile.mkdtemp())
+    test.addCleanup(shutil.rmtree, target, True)
+    target.chmod(0o700)
+    (target / ".project").write_text(INSTALLATION + "\n")
+    (target / ".env").write_text("")
+    (target / "compose.sh").write_text("#!/bin/sh\n")
+    (target / "compose.sh").chmod(0o700)
+    shutil.copyfile(Path(migration.__file__).with_name("maintenance.py"),
+                    target / "maintenance.py")
+    manifest = {"infrastructure": {"images": {
+        "postgres": {"image": "example/postgres@sha256:" + "4" * 64},
+        "keycloak": {"image": "example/keycloak@sha256:" + "5" * 64},
+    }}}
+    encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(encoded).hexdigest()
+    release = target / "releases" / digest
+    release.mkdir(parents=True)
+    (release / "release-manifest.json").write_bytes(encoded)
+    (release / "compose.yaml").write_text("services:\n  postgres:\n    restart: unless-stopped\n")
+    (release / "compose-maintenance.yaml").write_text("services:\n  postgres:\n    restart: \"no\"\n")
+    (release / "compose.yaml").chmod(0o600)
+    (release / "compose-maintenance.yaml").chmod(0o600)
+    (target / ".active-release").write_text(digest + "\n")
+    secrets = target / "secrets"
+    secrets.mkdir(mode=0o700)
+    for name in ("postgres-bootstrap", "devlog-credential-encryption"):
+        (secrets / name).write_text("b" * 64)
+        (secrets / name).chmod(0o600)
+    return target, digest
+
+
+def write_preparation(target: Path, digest: str) -> None:
+    record = {
+        "recordVersion": 1, "installationId": INSTALLATION, "manifestSha256": digest,
+        "state": "EMPTY_STORAGE_PREPARED",
+        "network": {"name": f"{INSTALLATION}_default", "id": "n" * 64},
+        "volumes": {name: {"name": f"{INSTALLATION}_{name}", "state": "EMPTY_CREATED"}
+                    for name in migration.TARGET_PERSISTENT_VOLUMES},
+        "applicationServicesStarted": False, "flywayExecuted": False,
+    }
+    path = target / ".target-preparation.json"
+    path.write_text(json.dumps(record))
+    path.chmod(0o600)
+
+
+def storage_docker(nonempty: str | None = None, label_project: str = INSTALLATION):
+    def run(command, **kwargs):
+        if command[:3] == ["docker", "network", "inspect"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({
+                "Id": "n" * 64, "Labels": {"com.docker.compose.project": INSTALLATION},
+                "Containers": {},
+            }).encode())
+        if command[:3] == ["docker", "volume", "inspect"]:
+            logical = command[-1].split("_", 1)[1]
+            return SimpleNamespace(returncode=0, stdout=json.dumps({
+                "com.docker.compose.project": label_project,
+                "com.docker.compose.volume": logical,
+            }).encode())
+        if command[:3] == ["docker", "run", "--pull=never"]:
+            volume = next(part for part in command if part.startswith("type=volume"))
+            full = nonempty is not None and f"_{nonempty}," in volume
+            return SimpleNamespace(returncode=0, stdout=b"/v/PG_VERSION\n" if full else b"")
+        return SimpleNamespace(returncode=1, stdout=b"")
+    return run
+
+
+def env_row(service: str, env: list[str]) -> dict:
+    return {"Config": {"Labels": {"com.docker.compose.service": service}, "Env": env}}
+
+
+class ConfigurationClassificationTest(unittest.TestCase):
+    def inspected(self, **extra):
+        base = {
+            "backend": ["DB_USERNAME=devlog", "DB_PASSWORD=x", "PATH=/bin",
+                        "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog",
+                        "DB_URL=jdbc:postgresql://postgres:5432/devlog_ai"],
+            "ai-engine": ["DEVLOG_CREDENTIAL_ENCRYPTION_KEY=k", "CORE_BASE_URL=http://backend:8080"],
+            "keycloak": ["KC_HOSTNAME=http://devlog.localhost:18084"],
+            "postgres": ["POSTGRES_DB=devlog_ai", "POSTGRES_USER=devlog", "POSTGRES_PASSWORD=p"],
+            "frontend": ["NGINX_VERSION=1"],
+        }
+        for service, values in extra.items():
+            base[service.replace("_", "-")] = base[service.replace("_", "-")] + values
+        return [env_row(service, values) for service, values in base.items()]
+
+    images = {"backend": {"PATH=/bin"}, "ai-engine": set(), "keycloak": set(),
+              "postgres": set(), "frontend": {"NGINX_VERSION=1"}}
+
+    def test_known_settings_reconcile_without_values(self):
+        report = migration.classify_historical_configuration(self.inspected(), self.images, {})
+        self.assertEqual(report["result"], "CONFIGURATION_RECONCILED")
+        self.assertEqual(report["classification"]["backend"]["PATH"], "IMAGE_DEFAULT")
+        self.assertEqual(report["classification"]["backend"]["DB_PASSWORD"],
+                         "MAPPED_SECRET_EXACT_BYTES")
+        self.assertEqual(report["classification"]["keycloak"]["KC_HOSTNAME"],
+                         "EQUALS_MAPPED_ISSUER_ORIGIN")
+        self.assertNotIn("devlog.localhost", json.dumps(report))
+
+    def test_unsupported_or_conflicting_settings_block_until_dispositioned(self):
+        inspected = self.inspected(ai_engine=["LLM_PROVIDER=openai", "LLM_API_KEY=secret"],
+                                   backend=["KEYCLOAK_AUDIENCE=other"])
+        report = migration.classify_historical_configuration(inspected, self.images, {})
+        self.assertEqual(report["result"], "BLOCKED")
+        self.assertEqual(report["blockingKeys"], [
+            "ai-engine:LLM_API_KEY", "ai-engine:LLM_PROVIDER", "backend:KEYCLOAK_AUDIENCE",
+        ])
+        self.assertNotIn("openai", json.dumps(report))
+        self.assertNotIn("secret", json.dumps(report).replace("SECRET", ""))
+        dispositions = {"ai-engine": {"LLM_PROVIDER": migration.DISPOSITION_EXCLUDE,
+                                      "LLM_API_KEY": migration.DISPOSITION_EXCLUDE}}
+        report = migration.classify_historical_configuration(inspected, self.images, dispositions)
+        self.assertEqual(report["blockingKeys"], ["backend:KEYCLOAK_AUDIENCE"])
+        self.assertEqual(report["classification"]["ai-engine"]["LLM_API_KEY"],
+                         "EXCLUDED_BY_HUMAN_DISPOSITION")
+
+    def test_fixed_target_value_needs_disposition_but_critical_value_cannot_be_waived(self):
+        inspected = self.inspected(ai_engine=["LLM_PROVIDER=openai"],
+                                   backend=["KEYCLOAK_AUDIENCE=other"])
+        dispositions = {"ai-engine": {"LLM_PROVIDER": migration.DISPOSITION_EXCLUDE},
+                        "backend": {"KEYCLOAK_AUDIENCE": migration.DISPOSITION_EXCLUDE}}
+        report = migration.classify_historical_configuration(inspected, self.images, dispositions)
+        self.assertEqual(report["classification"]["ai-engine"]["LLM_PROVIDER"],
+                         "TARGET_VALUE_ACCEPTED_BY_HUMAN_DISPOSITION")
+        self.assertIn("backend:KEYCLOAK_AUDIENCE", report["blockingKeys"])
+        self.assertIn("backend:KEYCLOAK_AUDIENCE", report["staleDispositions"])
+
+    def test_stale_disposition_and_issuer_conflict_block(self):
+        report = migration.classify_historical_configuration(
+            self.inspected(), self.images,
+            {"backend": {"NO_SUCH_KEY": migration.DISPOSITION_EXCLUDE}},
+        )
+        self.assertEqual(report["staleDispositions"], ["backend:NO_SUCH_KEY"])
+        self.assertEqual(report["result"], "BLOCKED")
+        inspected = self.inspected()
+        inspected[2]["Config"]["Env"] = ["KC_HOSTNAME=http://elsewhere:1"]
+        report = migration.classify_historical_configuration(inspected, self.images, {})
+        self.assertIn("keycloak:KC_HOSTNAME", report["blockingKeys"])
+
+    def test_disposition_file_is_source_bound_and_names_only(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "dispositions.json"
+            path.write_text(json.dumps({
+                "dispositionVersion": 1, "sourceFingerprint": FINGERPRINT,
+                "dispositions": {"backend": {"LOG_LEVEL_APP": migration.DISPOSITION_EXCLUDE}},
+            }))
+            self.assertEqual(migration.load_configuration_dispositions(path, FINGERPRINT),
+                             {"backend": {"LOG_LEVEL_APP": migration.DISPOSITION_EXCLUDE}})
+            with self.assertRaisesRegex(migration.MigrationBlocked, "do not match"):
+                migration.load_configuration_dispositions(path, "e" * 64)
+            path.write_text(json.dumps({
+                "dispositionVersion": 1, "sourceFingerprint": FINGERPRINT,
+                "dispositions": {"backend": {"LOG_LEVEL_APP": "MAP_TO=debug"}},
+            }))
+            with self.assertRaisesRegex(migration.MigrationBlocked, "unsupported"):
+                migration.load_configuration_dispositions(path, FINGERPRINT)
+
+
+class PreparedStorageTest(unittest.TestCase):
+    def test_prepared_empty_storage_is_accepted_and_nonempty_refused(self):
+        target, digest = make_target(self)
+        write_preparation(target, digest)
+        with mock.patch.object(migration.subprocess, "run", side_effect=storage_docker()):
+            result = migration.verify_prepared_target_storage(target, INSTALLATION, digest, "img")
+        self.assertEqual(result["emptyVolumes"], sorted(migration.TARGET_PERSISTENT_VOLUMES))
+        with mock.patch.object(migration.subprocess, "run",
+                               side_effect=storage_docker(nonempty="postgres-data")):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "not empty"):
+                migration.verify_prepared_target_storage(target, INSTALLATION, digest, "img")
+        with mock.patch.object(migration.subprocess, "run",
+                               side_effect=storage_docker(label_project="devlog-ai")):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "identity changed"):
+                migration.verify_prepared_target_storage(target, INSTALLATION, digest, "img")
+
+    def test_unprepared_or_mismatched_target_is_refused(self):
+        target, digest = make_target(self)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "prepare-only"):
+            migration.verify_prepared_target_storage(target, INSTALLATION, digest, "img")
+        write_preparation(target, "0" * 64)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "does not prove"):
+            migration.verify_prepared_target_storage(target, INSTALLATION, digest, "img")
+
+
+class AuthorizationTest(unittest.TestCase):
+    def preflight(self, digest, result="PREFLIGHT_READY"):
+        statement = (f"{migration.AUTHORIZATION_PREFIX} source={FINGERPRINT} "
+                     f"target={INSTALLATION} release={digest} preflight={'9' * 64}")
+        return {
+            "result": result, "sourceFingerprint": FINGERPRINT, "preflightSha256": "9" * 64,
+            "authorizationStatement": statement if result == "PREFLIGHT_READY" else None,
+            "configuration": {"blockingKeys": ["ai-engine:LLM_PROVIDER"]},
+        }
+
+    def test_declined_or_mismatched_authorization_changes_nothing(self):
+        target, digest = make_target(self)
+        with mock.patch.object(migration, "historical_preflight",
+                               return_value=self.preflight(digest)):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "does not match"):
+                migration.authorize_historical_operation(
+                    Path("d"), target, digest, None, "yes please")
+        self.assertIsNone(migration.read_operation_record(target))
+        with mock.patch.object(migration, "historical_preflight",
+                               return_value=self.preflight(digest, "PREFLIGHT_BLOCKED")):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "LLM_PROVIDER"):
+                migration.authorize_historical_operation(Path("d"), target, digest, None, "")
+        self.assertIsNone(migration.read_operation_record(target))
+
+    def test_authorization_journal_and_backup_set_precede_any_mutation(self):
+        target, digest = make_target(self)
+        preflight = self.preflight(digest)
+        with (mock.patch.object(migration, "historical_preflight", return_value=preflight),
+              mock.patch.object(migration, "read_descriptor", return_value={"x": 1}),
+              mock.patch.object(migration.subprocess, "run") as run):
+            result = migration.authorize_historical_operation(
+                Path("d"), target, digest, None, preflight["authorizationStatement"])
+        run.assert_not_called()
+        record = migration.read_operation_record(target)
+        self.assertEqual(record["lastProvenStage"], "AUTHORIZED")
+        self.assertEqual(record["backupSetId"], result["backupSetId"])
+        self.assertEqual(record["sourceFingerprint"], FINGERPRINT)
+        self.assertEqual(migration.read_evidence(target, record["operationId"], "preflight.json"),
+                         preflight)
+        evidence = target / migration.EVIDENCE_DIRECTORY / record["operationId"]
+        self.assertEqual(evidence.stat().st_mode & 0o777, 0o700)
+        with (mock.patch.object(migration, "historical_preflight", return_value=preflight),
+              mock.patch.object(migration, "read_descriptor", return_value={"x": 1})):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "unresolved"):
+                migration.authorize_historical_operation(
+                    Path("d"), target, digest, None, preflight["authorizationStatement"])
+
+    def test_pre_mutation_closure_only_before_target_write_and_archives_record(self):
+        target, digest = make_target(self)
+        write_preparation(target, digest)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        migration.advance_operation_record(target, record, "SOURCE_STOPPED")
+        with (mock.patch.object(migration, "_target_installation",
+                                return_value=(INSTALLATION, {"POSTGRES_IMAGE": "img"})),
+              mock.patch.object(migration.subprocess, "run", side_effect=storage_docker())):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "explicitly confirmed"):
+                migration.record_pre_mutation_failure(target, record["operationId"], "no")
+            closed = migration.record_pre_mutation_failure(
+                target, record["operationId"],
+                f"ABANDON-PRE-MUTATION operation={record['operationId']}")
+        self.assertEqual(closed["result"], "OPERATION_CLOSED_BEFORE_TARGET_WRITE")
+        self.assertFalse(closed["historicalSourceRestartedByHelper"])
+        replacement = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        self.assertNotEqual(replacement["operationId"], record["operationId"])
+        self.assertTrue((target / f".historical-migration.{record['operationId']}.json").is_file())
+        for stage in ("SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE"):
+            migration.advance_operation_record(target, replacement, stage)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "may have written"):
+            migration.record_pre_mutation_failure(target, replacement["operationId"])
+
+
+class SourceStopAndBackupTest(unittest.TestCase):
+    def authorized(self):
+        target, digest = make_target(self)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        descriptor = {"sourceFingerprint": FINGERPRINT, "components": {
+            service: {"containerId": f"{index:02d}" * 32}
+            for index, service in enumerate(migration.SOURCE_STOP_ORDER)
+        }}
+        migration.write_evidence(target, record["operationId"], "source-descriptor.json", descriptor)
+        return target, digest, record, descriptor
+
+    def test_stop_uses_authorized_container_ids_in_order_and_never_removes(self):
+        target, _, record, descriptor = self.authorized()
+        commands = []
+        observed = {"sourceFingerprint": FINGERPRINT,
+                    "components": {"keycloak": {"containerId": "kc"}}}
+        with (mock.patch.object(migration, "validate_descriptor", side_effect=lambda d: d),
+              mock.patch.object(migration, "collect_descriptor", return_value=observed),
+              mock.patch.object(migration, "verify_stopped"),
+              mock.patch.object(migration, "verify_no_external_mount_users"),
+              mock.patch.object(migration, "running_container_inspect", return_value=[]),
+              mock.patch.object(migration, "inspect_stopped_keycloak_data", return_value={}),
+              mock.patch.object(migration.subprocess, "run",
+                                side_effect=lambda c, **k: commands.append(c)
+                                or SimpleNamespace(returncode=0))):
+            result = migration.stop_historical_source(target, record["operationId"])
+        self.assertEqual([c[-1] for c in commands], [
+            descriptor["components"][s]["containerId"] for s in migration.SOURCE_STOP_ORDER])
+        self.assertTrue(all(c[:2] == ["docker", "stop"] for c in commands))
+        self.assertFalse(result["containersRemoved"])
+        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                         "SOURCE_STOPPED")
+
+    def test_changed_source_identity_blocks_before_any_stop(self):
+        target, _, record, _ = self.authorized()
+        with (mock.patch.object(migration, "validate_descriptor", side_effect=lambda d: d),
+              mock.patch.object(migration, "collect_descriptor",
+                                return_value={"sourceFingerprint": "e" * 64}),
+              mock.patch.object(migration.subprocess, "run") as run):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "changed since authorization"):
+                migration.stop_historical_source(target, record["operationId"])
+        run.assert_not_called()
+        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"], "AUTHORIZED")
+
+    def test_backup_uses_journal_backup_set_and_reverifies_before_advancing(self):
+        target, _, record, _ = self.authorized()
+        migration.advance_operation_record(target, record, "SOURCE_STOPPED")
+        seen = {}
+
+        def fake_backup(args):
+            seen["backup_set_id"] = args.backup_set_id
+            return {"result": "VERIFIED", "encryptedSha256": "c" * 64}
+
+        recovery = SimpleNamespace(secure_identity=mock.MagicMock())
+        recovery.secure_identity.return_value.__enter__.return_value = (None, "id", "age1x")
+        manifest = {"backupSetId": record["backupSetId"], "sourceFingerprint": FINGERPRINT,
+                    "recoveryRecipient": "age1x", "payloads": [], "ageVersion": "v1.2.1"}
+        with (mock.patch.object(migration, "backup_historical", side_effect=fake_backup),
+              mock.patch.object(migration, "_recovery_module", return_value=recovery),
+              mock.patch.object(migration, "verify_historical_file", return_value=manifest)):
+            result = migration.backup_for_operation(target, record["operationId"],
+                                                    Path("/x/backup.age"), Path("/x/id"))
+        self.assertEqual(seen["backup_set_id"], record["backupSetId"])
+        self.assertTrue(result["independentlyReverified"])
+        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                         "BACKUP_VERIFIED")
+
+    def test_backup_with_foreign_identity_does_not_advance(self):
+        target, _, record, _ = self.authorized()
+        migration.advance_operation_record(target, record, "SOURCE_STOPPED")
+        recovery = SimpleNamespace(secure_identity=mock.MagicMock())
+        recovery.secure_identity.return_value.__enter__.return_value = (None, "id", "age1x")
+        manifest = {"backupSetId": str(uuid.uuid4()), "sourceFingerprint": FINGERPRINT,
+                    "recoveryRecipient": "age1x", "payloads": [], "ageVersion": "v"}
+        with (mock.patch.object(migration, "backup_historical",
+                                return_value={"encryptedSha256": "c" * 64}),
+              mock.patch.object(migration, "_recovery_module", return_value=recovery),
+              mock.patch.object(migration, "verify_historical_file", return_value=manifest)):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "does not match"):
+                migration.backup_for_operation(target, record["operationId"],
+                                               Path("/x/b"), Path("/x/id"))
+        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                         "SOURCE_STOPPED")
+
+
+class LogicalPreservationTest(unittest.TestCase):
+    def test_inventory_reports_counts_and_digests_without_row_values(self):
+        outputs = [
+            ["public|projects", "public|flyway_schema_history"],
+            ["0|2|" + "a" * 32, "1|105|" + "b" * 32, "ext|vector|0.8.0"],
+        ]
+        scripts = []
+
+        def fake_run(command, **kwargs):
+            scripts.append(kwargs["input"].split(b"\n", 1)[1])
+            return SimpleNamespace(returncode=0, stdout="\n".join(outputs.pop(0)).encode())
+
+        with mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
+            inventory = migration.postgres_logical_inventory("pg", "devlog", "p" * 8)
+        self.assertEqual(inventory["tables"]["public.projects"], {"rows": 2, "contentMd5": "a" * 32})
+        self.assertEqual(inventory["extensions"], {"vector": "0.8.0"})
+        self.assertTrue(all(s.startswith(b"BEGIN TRANSACTION READ ONLY;") for s in scripts))
+        self.assertIn(b'FROM "public"."projects" AS t', scripts[1])
+
+    def test_comparison_allows_only_evidenced_v106_additions(self):
+        before = {"tables": {"public.projects": {"rows": 2, "contentMd5": "a" * 32},
+                             "public.flyway_schema_history": {"rows": 105, "contentMd5": "b" * 32}},
+                  "extensions": {"vector": "0.8.0"}}
+        after = json.loads(json.dumps(before))
+        after["tables"]["public.flyway_schema_history"] = {"rows": 106, "contentMd5": "c" * 32}
+        after["tables"]["public.standalone_first_project"] = {"rows": 0, "contentMd5": ""}
+        result = migration.compare_logical_inventories(before, after, ["106"])
+        self.assertEqual(result["addedEmptyTables"], ["public.standalone_first_project"])
+        cases = {
+            "changed row": ("public.projects", {"rows": 2, "contentMd5": "d" * 32}),
+            "unexpected table": ("public.other", {"rows": 0, "contentMd5": ""}),
+            "non-empty reservation": ("public.standalone_first_project",
+                                      {"rows": 1, "contentMd5": "e" * 32}),
+        }
+        for name, (table, value) in cases.items():
+            with self.subTest(name):
+                changed = json.loads(json.dumps(after))
+                changed["tables"][table] = value
+                with self.assertRaisesRegex(migration.MigrationBlocked, table):
+                    migration.compare_logical_inventories(before, changed, ["106"])
+        missing = json.loads(json.dumps(after))
+        del missing["tables"]["public.projects"]
+        with self.assertRaisesRegex(migration.MigrationBlocked, "public.projects"):
+            migration.compare_logical_inventories(before, missing, ["106"])
+
+    def test_target_migrations_are_read_from_the_core_image_jar(self):
+        sql = b"CREATE TABLE a (id int);\r\nSELECT 1;\r\n"
+        jar = io.BytesIO()
+        with zipfile.ZipFile(jar, "w") as archive:
+            archive.writestr("BOOT-INF/classes/db/migration/V106__first.sql", sql)
+            archive.writestr("BOOT-INF/classes/application.yml", b"x")
+        tar_stream = io.BytesIO()
+        with tarfile.open(fileobj=tar_stream, mode="w") as archive:
+            info = tarfile.TarInfo("app.jar")
+            info.size = len(jar.getvalue())
+            archive.addfile(info, io.BytesIO(jar.getvalue()))
+        commands = []
+
+        def fake_run(command, **kwargs):
+            commands.append(command)
+            if command[:2] == ["docker", "create"]:
+                return SimpleNamespace(returncode=0, stdout=("a" * 64 + "\n").encode())
+            if command[:2] == ["docker", "cp"]:
+                return SimpleNamespace(returncode=0, stdout=tar_stream.getvalue())
+            return SimpleNamespace(returncode=0, stdout=b"")
+
+        with mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
+            migrations = migration.target_image_flyway_migrations("core@sha256:" + "1" * 64)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "V106__first.sql"
+            path.write_bytes(sql)
+            self.assertEqual(migrations, {"106": migration.flyway_sql_checksum(path)})
+        self.assertIn("--network", commands[0])
+        self.assertEqual(commands[-1][:2], ["docker", "rm"])
+
+
+class HealthAndCutoverTest(unittest.TestCase):
+    def rows(self, services, safe=True, health="healthy"):
+        return [{"Config": {"Labels": {"com.docker.compose.service": name},
+                            "Env": ["DEVLOG_RECOVERY_SAFE_MODE=true" if safe else "X=1"]},
+                 "State": {"Running": True, "Health": {"Status": health}}} for name in services]
+
+    def test_health_requires_exact_closed_service_set_in_recovery_safe_mode(self):
+        services = ["postgres", "keycloak", "ai-engine", "core"]
+        with mock.patch.object(migration, "_target_service_rows", return_value=self.rows(services)):
+            self.assertTrue(migration.wait_for_target_health(INSTALLATION)["recoverySafeMode"])
+        with mock.patch.object(migration, "_target_service_rows",
+                               return_value=self.rows(services + ["frontend"])):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "frontend"):
+                migration.wait_for_target_health(INSTALLATION)
+        with mock.patch.object(migration, "_target_service_rows",
+                               return_value=self.rows(services, safe=False)):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "recovery-safe"):
+                migration.wait_for_target_health(INSTALLATION)
+        with mock.patch.object(migration, "_target_service_rows",
+                               return_value=self.rows(services, health="unhealthy")):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "healthy"):
+                migration.wait_for_target_health(INSTALLATION, sleep=lambda _: None)
+
+    def test_cutover_needs_its_own_authorization_and_release_records_write_boundary(self):
+        target, digest = make_target(self)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        for stage in migration.OPERATION_STAGES[1:migration.OPERATION_STAGES.index("TARGET_VALIDATED") + 1]:
+            kwargs = {}
+            if stage == "FLYWAY_POSSIBLE":
+                kwargs["migration"] = "POSSIBLE"
+            if stage == "FLYWAY_VERIFIED":
+                kwargs["migration"] = "SUCCEEDED"
+            migration.advance_operation_record(target, record, stage, **kwargs)
+        operation = record["operationId"]
+        migration.write_evidence(target, operation, "target-validation.json", {})
+        migration.write_evidence(target, operation, "source-descriptor.json", {})
+        with self.assertRaisesRegex(migration.MigrationBlocked, "target remains closed"):
+            migration.authorize_historical_cutover(target, operation, "go")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "CUTOVER_AUTHORIZED"):
+            migration.release_historical_target(
+                target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        result = migration.authorize_historical_cutover(
+            target, operation, f"{migration.CUTOVER_PREFIX} operation={operation} target={INSTALLATION}")
+        self.assertFalse(result["entryPointsChanged"])
+        with (mock.patch.object(migration, "validate_descriptor", side_effect=lambda d: d),
+              mock.patch.object(migration, "collect_descriptor", return_value={}),
+              mock.patch.object(migration, "verify_stopped")):
+            released = migration.release_historical_target(
+                target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        final = migration.read_operation_record(target)
+        self.assertEqual(released["writeBoundary"], "NEW_AUTHORITATIVE_TARGET_WRITE")
+        self.assertEqual((final["lastProvenStage"], final["outcome"]),
+                         ("CUTOVER_COMPLETE", "SUCCEEDED"))
+        self.assertFalse(released["entryPointsChangedByHelper"])
+        self.assertFalse(released["mcpReconnectedByHelper"])
+
+
+class MigrateDestinationTest(unittest.TestCase):
+    def args(self, target, digest):
+        return SimpleNamespace(
+            target=target, target_manifest_sha256=digest, descriptor=Path("/d"),
+            dispositions=None, authorize="statement", identity=Path("/id"),
+            backup_output=Path("/b/backup.age"),
+        )
+
+    def test_sequence_runs_in_proven_order_and_stops_before_cutover(self):
+        target, digest = make_target(self)
+        order = []
+        record = {"sourceFingerprint": FINGERPRINT, "targetInstallationId": INSTALLATION}
+
+        def step(name):
+            return lambda *a, **k: order.append(name) or {"result": name}
+
+        with mock.patch.multiple(
+            migration,
+            authorize_historical_operation=lambda *a: order.append("authorize")
+            or {"result": "authorize", "operationId": "a" * 32},
+            stop_historical_source=step("stop"), backup_for_operation=step("backup"),
+            restore_historical_volumes=step("restore"),
+            export_historical_keycloak=step("export"),
+            import_historical_keycloak=step("import"),
+            start_historical_target=step("start"),
+            verify_target_flyway_from_database=step("flyway"),
+            validate_historical_target=step("validate"),
+            read_operation_record=lambda root: record,
+        ):
+            result = migration.migrate_destination(self.args(target, digest))
+        self.assertEqual(order, ["authorize", "stop", "backup", "restore", "export",
+                                 "import", "start", "flyway", "validate"])
+        self.assertFalse(result["cutoverPerformed"])
+        self.assertTrue(result["backupRetained"])
+
+    def test_backup_failure_closes_pre_mutation_and_later_failure_needs_reconciliation(self):
+        target, digest = make_target(self)
+        closed = []
+        base = dict(
+            authorize_historical_operation=lambda *a: {"operationId": "a" * 32},
+            stop_historical_source=lambda *a: {},
+            read_operation_record=lambda root: {"operationId": "a" * 32,
+                                                "outcome": "IN_PROGRESS",
+                                                "sourceFingerprint": FINGERPRINT},
+            record_pre_mutation_failure=lambda *a: closed.append(a),
+            inspect_operation=lambda root: {"result": "OPERATOR_RECONCILIATION_REQUIRED"},
+        )
+        with mock.patch.multiple(migration, **base, backup_for_operation=mock.Mock(
+                side_effect=migration.MigrationBlocked("insufficient backup destination capacity"))):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "stopped at backup"):
+                migration.migrate_destination(self.args(target, digest))
+        self.assertEqual(len(closed), 1)
+        closed.clear()
+        with mock.patch.multiple(
+                migration, **base, backup_for_operation=lambda *a: {},
+                restore_historical_volumes=lambda *a, **k: {},
+                export_historical_keycloak=lambda *a: {},
+                import_historical_keycloak=mock.Mock(
+                    side_effect=migration.MigrationBlocked("Keycloak inventory differs"))):
+            with self.assertRaisesRegex(migration.MigrationBlocked,
+                                        "stopped at import-keycloak.*RECONCILIATION"):
+                migration.migrate_destination(self.args(target, digest))
+        self.assertEqual(closed, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
