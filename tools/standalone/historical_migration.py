@@ -1015,6 +1015,7 @@ def _apply_retained_evidence(by_service: dict, retained: dict) -> dict:
     if not isinstance(captured_components, dict) or set(captured_components) != set(by_service):
         raise MigrationBlocked("retained source evidence does not match the live services")
     unknown = []
+    retained_unverifiable = []
     for service, component in by_service.items():
         captured = captured_components[service]
         component["composeWorkingDirectory"] = captured["composeWorkingDirectory"]
@@ -1031,17 +1032,82 @@ def _apply_retained_evidence(by_service: dict, retained: dict) -> dict:
                     if any(live[field] != kept[field] for field in ("sha256", "size", "mode")):
                         raise MigrationBlocked("a retained Compose or environment input content changed")
                 if not kept["available"]:
+                    # UNKNOWN_AT_CAPTURE: never present in the capture.
                     unknown.append({
                         "service": service, "role": role,
                         "index": index, "path": kept["path"],
                     })
+                elif not live["available"]:
+                    # RETAINED_UNVERIFIABLE: digest captured, now absent. Its
+                    # original content is not reconstructed or reverified.
+                    retained_unverifiable.append({
+                        "service": service, "role": role, "index": index,
+                        "path": kept["path"], "capturedSha256": kept["sha256"],
+                        "capturedSize": kept["size"], "capturedMode": kept["mode"],
+                    })
             component[key] = [dict(item) for item in captured_items]
-    unknown.sort(key=lambda item: (item["service"], item["role"], item["index"]))
+    order = (lambda item: (item["service"], item["role"], item["index"]))
+    unknown.sort(key=order)
+    retained_unverifiable.sort(key=order)
     return {
         "mode": RETAINED_PROVENANCE_MODE,
         "retainedSourceFingerprint": retained["sourceFingerprint"],
         "reverifiable": False,
         "unknownInputs": unknown,
+        "retainedUnverifiableInputs": retained_unverifiable,
+    }
+
+
+def _validate_retained_inputs(components: dict, listed: list) -> None:
+    """Each RETAINED_UNVERIFIABLE entry must match its captured digest binding."""
+    if not isinstance(listed, list):
+        raise MigrationBlocked("retained input classification is invalid")
+    keys = []
+    for entry in listed:
+        if (not isinstance(entry, dict)
+                or set(entry) != {
+                    "service", "role", "index", "path",
+                    "capturedSha256", "capturedSize", "capturedMode",
+                }
+                or entry["service"] not in components
+                or entry["role"] not in {"compose", "environment"}
+                or not isinstance(entry["index"], int)):
+            raise MigrationBlocked("retained input classification is invalid")
+        key = "composeFiles" if entry["role"] == "compose" else "environmentFiles"
+        items = components[entry["service"]][key]
+        if not 0 <= entry["index"] < len(items):
+            raise MigrationBlocked("retained input classification is invalid")
+        item = items[entry["index"]]
+        if (item["available"] is not True
+                or item["path"] != entry["path"]
+                or item["sha256"] != entry["capturedSha256"]
+                or item["size"] != entry["capturedSize"]
+                or item["mode"] != entry["capturedMode"]):
+            raise MigrationBlocked("retained input classification is invalid")
+        keys.append((entry["service"], entry["role"], entry["index"]))
+    if keys != sorted(keys) or len(set(keys)) != len(keys):
+        raise MigrationBlocked("retained input classification is invalid")
+
+
+def _input_evidence_summary(descriptor: dict) -> dict:
+    """Operator-visible account of each Compose and environment input's state."""
+    provenance = descriptor.get("contentProvenance")
+    total = sum(
+        len(component[key])
+        for component in descriptor["components"].values()
+        for key in ("composeFiles", "environmentFiles")
+    )
+    if provenance is None:
+        return {"PRESENT_VERIFIED": total, "RETAINED_UNVERIFIABLE": [], "UNKNOWN_AT_CAPTURE": []}
+    unknown = provenance["unknownInputs"]
+    retained = provenance["retainedUnverifiableInputs"]
+    return {
+        "PRESENT_VERIFIED": total - len(unknown) - len(retained),
+        "RETAINED_UNVERIFIABLE": [
+            {key: item[key] for key in ("service", "role", "index", "path", "capturedSha256")}
+            for item in retained
+        ],
+        "UNKNOWN_AT_CAPTURE": unknown,
     }
 
 
@@ -1313,12 +1379,17 @@ def validate_descriptor(descriptor: dict, *, legacy_capture: bool = False) -> di
         if expected_unknown and not legacy_capture:
             raise MigrationBlocked("source descriptor has UNKNOWN inputs without provenance")
     elif (not isinstance(provenance, dict)
-          or set(provenance) != {"mode", "retainedSourceFingerprint", "reverifiable", "unknownInputs"}
+          or set(provenance) != {
+              "mode", "retainedSourceFingerprint", "reverifiable",
+              "unknownInputs", "retainedUnverifiableInputs",
+          }
           or provenance["mode"] != RETAINED_PROVENANCE_MODE
           or provenance["reverifiable"] is not False
           or not re.fullmatch(r"[0-9a-f]{64}", str(provenance["retainedSourceFingerprint"]))
           or provenance["unknownInputs"] != expected_unknown):
         raise MigrationBlocked("source descriptor content provenance is invalid")
+    if provenance is not None:
+        _validate_retained_inputs(descriptor["components"], provenance["retainedUnverifiableInputs"])
     if descriptor.get("sourceFingerprint") != source_fingerprint(descriptor["components"], version):
         raise MigrationBlocked("source descriptor identity or fingerprint is invalid")
     return descriptor
@@ -5006,6 +5077,7 @@ def main() -> None:
             "components": sorted(descriptor["components"]),
             "sourceReleaseIdentity": None,
             "secretsRead": False,
+            "inputEvidence": _input_evidence_summary(descriptor),
         }, sort_keys=True))
     elif args.command == "verify-stopped":
         descriptor = read_descriptor(args.descriptor)

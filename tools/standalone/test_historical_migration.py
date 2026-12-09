@@ -1817,5 +1817,95 @@ class ComposeInputIdentityTest(unittest.TestCase):
         })
 
 
+
+class RetainedEvidenceStatesTest(unittest.TestCase):
+    """Three explicit evidence states for legacy Compose/environment inputs."""
+
+    setUp = ComposeInputIdentityTest.setUp
+    containers = ComposeInputIdentityTest.containers
+    legacy_descriptor = ComposeInputIdentityTest.legacy_descriptor
+
+    def adopt(self):
+        legacy, rows = self.legacy_descriptor("/gone/compose.yaml")
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        return legacy, rows
+
+    def test_present_verified_input_is_not_listed_as_retained(self):
+        legacy, rows = self.adopt()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        self.assertEqual(adopted["contentProvenance"]["retainedUnverifiableInputs"], [])
+        summary = migration._input_evidence_summary(adopted)
+        self.assertEqual(summary["PRESENT_VERIFIED"], 9)
+        self.assertEqual(len(summary["UNKNOWN_AT_CAPTURE"]), 1)
+
+    def test_captured_file_disappearing_after_inventory_is_retained_unverifiable(self):
+        legacy, rows = self.adopt()
+        captured = legacy["components"]["backend"]["composeFiles"][0]
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        # The identity is preserved exactly; the loss of re-verifiability is explicit.
+        self.assertEqual(adopted["sourceFingerprint"], legacy["sourceFingerprint"])
+        listed = adopted["contentProvenance"]["retainedUnverifiableInputs"]
+        self.assertIn({
+            "service": "backend", "role": "compose", "index": 0,
+            "path": str(self.compose), "capturedSha256": captured["sha256"],
+            "capturedSize": captured["size"], "capturedMode": captured["mode"],
+        }, listed)
+        self.assertEqual(len(listed), 4)
+        summary = migration._input_evidence_summary(adopted)
+        # Five environment files stay present and verified; four Compose inputs are retained.
+        self.assertEqual(summary["PRESENT_VERIFIED"], 5)
+        self.assertEqual(len(summary["RETAINED_UNVERIFIABLE"]), 4)
+        self.assertEqual(migration.validate_descriptor(adopted), adopted)
+        # Strict version 2 inventory is unchanged: a missing input still blocks.
+        with self.assertRaisesRegex(migration.MigrationBlocked, "retained legacy evidence"):
+            migration.descriptor_from_inspect(rows)
+
+    def test_retained_input_reappearing_with_other_content_fails_closed(self):
+        legacy, rows = self.adopt()
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        self.compose.write_text("services: {different: {}}\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "content changed"):
+            migration.descriptor_from_inspect(rows, retained=adopted)
+
+    def test_retained_input_reappearing_with_identical_content_is_accepted(self):
+        legacy, rows = self.adopt()
+        original = self.compose.read_text()
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        self.compose.write_text(original)
+        again = migration.descriptor_from_inspect(rows, retained=adopted)
+        self.assertEqual(again["sourceFingerprint"], legacy["sourceFingerprint"])
+
+    def test_unknown_at_capture_input_reappearing_fails_closed(self):
+        reappeared = self.config_root / "late.yaml"
+        legacy, rows = self.legacy_descriptor(str(reappeared))
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        reappeared.write_text("services: {postgres: {}}\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "UNKNOWN"):
+            migration.descriptor_from_inspect(rows, retained=legacy)
+
+    def test_retained_classification_cannot_be_forged_or_used_in_strict_v2(self):
+        legacy, rows = self.adopt()
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        forged_digest = json.loads(json.dumps(adopted))
+        forged_digest["contentProvenance"]["retainedUnverifiableInputs"][0]["capturedSha256"] = "0" * 64
+        with self.assertRaisesRegex(migration.MigrationBlocked, "classification is invalid"):
+            migration.validate_descriptor(forged_digest)
+        invented = json.loads(json.dumps(adopted))
+        invented["contentProvenance"]["retainedUnverifiableInputs"].append(
+            dict(invented["contentProvenance"]["retainedUnverifiableInputs"][0],
+                 service="postgres", role="environment", index=0),
+        )
+        with self.assertRaisesRegex(migration.MigrationBlocked, "classification is invalid"):
+            migration.validate_descriptor(invented)
+        version_two = json.loads(json.dumps(adopted))
+        version_two["schemaVersion"] = migration.DESCRIPTOR_VERSION
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.validate_descriptor(version_two)
+
+
 if __name__ == "__main__":
     unittest.main()

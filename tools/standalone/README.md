@@ -363,11 +363,17 @@ source or backup.
    A legacy version 1 capture is adopted only with
    `inventory --retain-from LEGACY.json --output PRIVATE.json`: the live
    container, image, mount and port evidence must reproduce the legacy
-   fingerprint exactly, retained inputs are carried as digests only and are not
-   reverifiable, and any input that was absent at capture is recorded as
-   explicit `UNKNOWN` provenance (never regenerated). A retained input that
-   reappears with different content, or an `UNKNOWN` input that reappears at
-   all, blocks the run. `preflight --descriptor … --target DIR
+   fingerprint exactly. Each Compose and environment input is then in one of
+   three explicit states, and the command prints them as `inputEvidence`:
+   - `PRESENT_VERIFIED`: present now and matching its captured digest.
+   - `RETAINED_UNVERIFIABLE`: captured with a digest but absent now. Its
+     content is not reconstructed or reverified; only the captured digest,
+     size and mode are kept, and the input is listed by name.
+   - `UNKNOWN_AT_CAPTURE`: already absent when the legacy capture was made.
+     It is never regenerated.
+   A retained input that reappears with different content, or an
+   `UNKNOWN_AT_CAPTURE` input that reappears at all, blocks the run. Version 2
+   inventories never accept retained or unknown inputs. `preflight --descriptor … --target DIR
    --target-manifest-sha256 SHA [--dispositions FILE]` re-checks the source
    identity, the selected release package and local digest-pinned images, the
    verified-empty prepared storage, the persistent `age` pair, the exact AI
