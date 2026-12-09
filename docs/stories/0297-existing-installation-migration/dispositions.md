@@ -11,8 +11,8 @@ run.
 
 | Binding | Value |
 |---|---|
-| Source configuration fingerprint | `de24dfd16d142e2c4b2aab1477955ecdd51d4e55d4e6ede7311d73de14b1de9a` (rebound 2026-12-09; previously `827e4571437b3149230447ff63746881a34eeaf767e8d4515d0b516707a98522`) |
-| Disposition file (private, outside Git) | `~/.config/devlog-ai/historical-migration/dispositions-de24dfd16d142e2c.json`, SHA-256 `49d09f1fc3f097913f5b5e09f6d97c32beba63971cc637b4eb0135b37bda4e68`, 53 keys (backend 32, ai-engine 21), all `EXCLUDE_TARGET_DEFAULT`. Same key set and dispositions as the earlier file (SHA-256 `23cb496f…`, fingerprint `827e4571…`). |
+| Source configuration fingerprint | `827e4571437b3149230447ff63746881a34eeaf767e8d4515d0b516707a98522` (restored by retained adoption of the legacy capture, Phase 10 fix; reproduced exactly from live Docker evidence. The rebinding to `de24dfd1…` of PR #322 is superseded and must not be used.) |
+| Disposition file (private, outside Git) | `~/.config/devlog-ai/historical-migration/dispositions-827e4571437b3149.json`, SHA-256 `23cb496f…` (the original file; binds `827e4571…`). The file bound to `de24dfd1…` is superseded and must not be used. 53 keys (backend 32, ai-engine 21), all `EXCLUDE_TARGET_DEFAULT`. Same key set and dispositions as the earlier file (SHA-256 `23cb496f…`, fingerprint `827e4571…`). |
 | Effective target contract (Git blobs at `main` `53606799`) | `tools/standalone/compose.yaml` `0f15e6fe`; `backend/src/main/resources/application.properties` `d389582c`; `ai-engine/app/core/config.py` `a4ba586c`; `ai-engine/app/core/logging.py` `f2f9b3dd`; `ai-engine/app/services/interaction_trace.py` `0ad7cf15` |
 | Evidence | Read-only live classification, 2026-12-09: `CONFIGURATION_RECONCILED`, no blocking key, no stale disposition. 36 further settings are mapped exactly. Values were compared in memory only. |
 

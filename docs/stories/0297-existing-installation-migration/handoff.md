@@ -548,6 +548,16 @@ rebound (PR #322) after confirming that service settings, environment key
 names, mounts, ports and identities did not change. Nothing was restored
 from temporary paths.
 
+**Correction (branch `fix/0297-transient-compose-identity`).** The defect was
+the identity model, not the restart itself: the source fingerprint bound Compose
+file locations, working directory and file modes that the host restart
+removed from `/tmp`. Version 2 inventories bind Compose and environment-file
+content digests only, and block when an input is absent. The legacy capture
+`827e4571…` is adopted with `inventory --retain-from`, which reproduces it
+exactly and records the one absent input (the Postgres Compose file under
+`/tmp`) as explicit `UNKNOWN` provenance. This is development evidence only:
+no operational migration, acceptance or release is implied.
+
 **Requirement before closing the Installation & Lifecycle initiative.** The
 final standalone installation must:
 - depend on no temporary directory for persistent resources;
