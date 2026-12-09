@@ -13,9 +13,10 @@ accept the Story or authorize any operational action.
 - Approved/base revision: `9171c4efcd608fe98f0bfe073f54ee874d080593`.
 - Implementation branch: `docs/phase-09-existing-installation-migration`.
 - Initial worktree HEAD equals the approved base and `origin/main`:
-  `9171c4efcd608fe98f0bfe073f54ee874d080593`. The checkpoint commit containing
-  this handoff is the branch tip; resolve its exact object ID with
-  `git log -1 --format=%H` / `git rev-parse HEAD`.
+  `9171c4efcd608fe98f0bfe073f54ee874d080593`.
+- Local implementation checkpoint (contains the implementation and handoff):
+  `991c2bfb9f63211c2723bde13918f2b6bf68a8fd`. A later handoff-only metadata
+  commit, if present, does not replace this checkpoint.
 - Story lifecycle: **IN_PROGRESS**. Human approval and implementation
   authorization were recorded for 2026-12-08. Operational maintenance,
   backup/migration, release publication, MCP reconnection and cutover each
