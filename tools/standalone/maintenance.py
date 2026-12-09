@@ -67,8 +67,14 @@ def read_historical_record(root: Path) -> dict | None:
         "sourceFingerprint", "backupSetId", "targetManifestSha256",
         "lastProvenStage", "migration", "writeBoundary", "outcome",
     }
+    optional_fields = {"sourceStoppedAt", "tokenSafetyDeadline", "tokenSafetyEvidenceSha256"}
     if (type(record) is not dict
-            or set(record) != expected_fields
+            or not expected_fields <= set(record)
+            or not set(record) <= expected_fields | optional_fields
+            or any(name in record and (type(record[name]) is not int or record[name] <= 0)
+                   for name in ("sourceStoppedAt", "tokenSafetyDeadline"))
+            or ("tokenSafetyEvidenceSha256" in record and not re.fullmatch(
+                r"[0-9a-f]{64}", str(record["tokenSafetyEvidenceSha256"])))
             or record.get("recordVersion") != 1
             or not re.fullmatch(r"[0-9a-f]{32}", str(record.get("operationId", "")))
             or record.get("targetInstallationId") != installation_identity(root)
@@ -501,6 +507,10 @@ def main() -> None:
                     or (
                         historical["lastProvenStage"] == "TARGET_START_POSSIBLE"
                         and historical["migration"] == "POSSIBLE"
+                        # Story 0297: no token-serving start before the
+                        # journaled Keycloak revocation-safety deadline.
+                        and type(historical.get("tokenSafetyDeadline")) is int
+                        and time.time() >= historical["tokenSafetyDeadline"]
                     )
                 )
             )

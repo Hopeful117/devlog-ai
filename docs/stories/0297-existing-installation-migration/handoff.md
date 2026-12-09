@@ -477,3 +477,33 @@ secret files. The private disposition file was regenerated outside Git:
 classification is `CONFIGURATION_RECONCILED`.
 Validation: 116 standalone + 54 release tests, `docker compose config` render
 with synthetic values, `bash -n`, py_compile.
+
+### Post-integration review 2026-12-09 (main `53606799`)
+
+PR #318 integrated the implementation, so older entries mentioning
+uncommitted changes or 90 unsupported settings are superseded (90 → 89 after
+`SPRING_PROFILES_ACTIVE`; now 36 mapped + 53 dispositions). Re-verified
+read-only: the 53 are all equal in effect to the target. Six of the seven
+previously labelled "not read by the target Core" are in fact consumed: Spring
+4.1 legacy relaxed binding was verified with the real jar, the AI Engine and
+the JVM read the others, and their values equal the target defaults.
+`DEVLOG_MCP_HUMAN_CONFIRMATION_SECRET` is inert in Core.
+
+The Keycloak revoked-token exclusion needs a start-time safeguard (see the
+Story risks). Release proposal: `v0.4.0-rc.4` from authorized `main`. DevLog
+preflight failed (`PROVIDER_INCOMPLETE_RESPONSE`, projection stale at
+`9171c4ef`).
+
+### Pre-rc.4 security correction 2026-12-09
+
+Keycloak revocation safety is implemented. The source stop journals
+`sourceStoppedAt`. The offline conversion reads `MAX(REVOKED_TOKEN.EXPIRE)`
+from the isolated H2 copy, using the exact image with `--network none`
+(verified against a disposable 26.0.8 H2). It journals `tokenSafetyDeadline`
+with evidence `keycloak-token-safety.json`. `start-target` and the Compose
+guard refuse before the deadline, and the journal stays at `KEYCLOAK_IMPORTED`.
+The conversion fails closed on SMTP-configured realms, because consumed action
+tokens could be reused. Disposition records D-CONFIG and D-KEYCLOAK are in
+`dispositions.md`, pending acceptance. Validation: 125 standalone tests; no
+earlier campaign was repeated, because the correction only adds a read and a
+time gate.

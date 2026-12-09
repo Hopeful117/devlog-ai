@@ -234,6 +234,9 @@ signal.pause()
             "migration": "POSSIBLE",
             "writeBoundary": "RESTORED_SOURCE_DATA",
             "outcome": "IN_PROGRESS",
+            "sourceStoppedAt": 900,
+            "tokenSafetyDeadline": 1000,
+            "tokenSafetyEvidenceSha256": "c" * 64,
         }
         path = self.root / maintenance.HISTORICAL_RECORD_NAME
         path.write_text(json.dumps(record))
