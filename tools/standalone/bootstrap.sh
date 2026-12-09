@@ -3,25 +3,119 @@ set -euo pipefail
 
 fail() { printf 'Installation blocked: %s\n' "$1" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "required tool '$1' is missing"; }
-usage() { printf 'Usage: %s fetch VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR | status INSTALL_DIR\n' "$0"; }
+usage() { printf 'Usage: %s fetch VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | status INSTALL_DIR\n' "$0"; }
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 prepare_destination() {
-  local root=$1 frontend_port=$2 issuer_port=$3
-  python3 -I - "$frontend_port" "$issuer_port" <<'PY' || fail "selected frontend or fixed OIDC port is invalid or unavailable; free the port or choose another frontend port"
+  local root=$1 frontend_port=$2 issuer_port=$3 prepare_only=${4:-false}
+  python3 -I - "$frontend_port" "$issuer_port" "$prepare_only" <<'PY' || fail "selected frontend or fixed OIDC port is invalid or unavailable; free the port or choose another frontend port"
 import socket,sys
-raw_ports=sys.argv[1:]
+raw_ports=sys.argv[1:3]
+prepare_only=sys.argv[3] == "true"
 if any(not port.isascii() or not port.isdecimal() or len(port) > 5 for port in raw_ports):
     raise SystemExit(1)
 ports=[int(raw) for raw in raw_ports]
 if len(set(ports)) != len(ports): raise SystemExit(1)
 for port in ports:
     if not 1024 <= port <= 65535: raise SystemExit(1)
+    if prepare_only: continue
     with socket.socket() as sock:
         try: sock.bind(("127.0.0.1",port))
         except OSError: raise SystemExit(1) from None
 PY
   (umask 077; mkdir -- "$root") || fail "could not create installation directory; check its parent and choose an unused path"
+}
+
+prepare_empty_storage() {
+  local root=$1 installation_id=$2 manifest_digest=$3
+  local network_name="${installation_id}_default" network_id
+  local volume volume_name
+  local existing_networks existing_volumes
+
+  existing_networks=$(docker network ls --format '{{.Name}}') \
+    || fail "Docker network inventory is unavailable; target storage was not prepared"
+  existing_volumes=$(docker volume ls --format '{{.Name}}') \
+    || fail "Docker volume inventory is unavailable; target storage was not prepared"
+  if grep -Fqx -- "$network_name" <<<"$existing_networks"; then
+    fail "target network identity already exists; choose a fresh target installation path"
+  fi
+  for volume in postgres-data keycloak-data ai-data core-workspaces; do
+    volume_name="${installation_id}_${volume}"
+    if grep -Fqx -- "$volume_name" <<<"$existing_volumes"; then
+      fail "target volume identity already exists; choose a fresh target installation path"
+    fi
+  done
+
+  python3 -I - "$root" "$installation_id" "$manifest_digest" "$network_name" PREPARING <<'PY' \
+    || fail "could not durably record target storage preparation boundary"
+import json,os,sys,uuid
+from pathlib import Path
+root=Path(sys.argv[1])
+path=root/".target-preparation.json"
+if path.exists() or path.is_symlink(): raise SystemExit(1)
+record={
+    "recordVersion":1,
+    "installationId":sys.argv[2],
+    "manifestSha256":sys.argv[3],
+    "state":sys.argv[5],
+    "network":{"name":sys.argv[4],"id":None},
+    "volumes":{
+        name:{"name":f"{sys.argv[2]}_{name}","state":"NOT_CREATED"}
+        for name in ("postgres-data","keycloak-data","ai-data","core-workspaces")
+    },
+    "applicationServicesStarted":False,
+    "flywayExecuted":False,
+}
+fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
+with os.fdopen(fd,"w",encoding="utf-8") as stream:
+    json.dump(record,stream,sort_keys=True,separators=(",",":"))
+    stream.write("\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+directory=os.open(root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
+try: os.fsync(directory)
+finally: os.close(directory)
+PY
+
+  network_id=$(docker network create \
+    --label "com.docker.compose.project=$installation_id" \
+    --label "com.docker.compose.network=default" "$network_name") \
+    || fail "could not provision the isolated target network; inspect the target before retrying"
+  for volume in postgres-data keycloak-data ai-data core-workspaces; do
+    volume_name="${installation_id}_${volume}"
+    docker volume create \
+      --label "com.docker.compose.project=$installation_id" \
+      --label "com.docker.compose.volume=$volume" "$volume_name" >/dev/null \
+      || fail "could not provision target storage; inspect the target before retrying"
+  done
+
+  python3 -I - "$root" "$network_id" <<'PY' \
+    || fail "could not durably record prepared target storage"
+import json,os,sys,uuid
+from pathlib import Path
+root=Path(sys.argv[1])
+path=root/".target-preparation.json"
+if path.is_symlink() or not path.is_file(): raise SystemExit(1)
+record=json.loads(path.read_text(encoding="utf-8"))
+if record.get("state") != "PREPARING": raise SystemExit(1)
+record["state"]="EMPTY_STORAGE_PREPARED"
+record["network"]["id"]=sys.argv[2]
+for volume in record["volumes"].values(): volume["state"]="EMPTY_CREATED"
+temp=root/f".target-preparation.{uuid.uuid4().hex}.tmp"
+fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
+try:
+    with os.fdopen(fd,"w",encoding="utf-8") as stream:
+        json.dump(record,stream,sort_keys=True,separators=(",",":"))
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temp,path)
+    directory=os.open(root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
+    try: os.fsync(directory)
+    finally: os.close(directory)
+finally:
+    temp.unlink(missing_ok=True)
+PY
 }
 
 verify_subject() {
@@ -149,7 +243,9 @@ PY
     printf 'Verified release inputs fetched: %s\n' "$version"
     ;;
   install)
-    [[ $# == 4 ]] || { usage >&2; exit 2; }
+    [[ $# == 4 || ( $# == 5 && "$5" == "--prepare-only" ) ]] || { usage >&2; exit 2; }
+    prepare_only=false
+    [[ $# == 5 ]] && prepare_only=true
     need docker; need python3; need openssl; need tar; need sha256sum; need curl; need gh; need jq
     [[ -f "$2" && -r "$2" ]] || fail "manifest is missing or unreadable"
     [[ -f "$3" && -r "$3" ]] || fail "bundle is missing or unreadable"
@@ -222,7 +318,7 @@ PY
     frontend_port=${frontend_port:-18083}
     read -r -p "Initial authorized human identity (name/email; create it in Keycloak after startup): " initial_identity
     [[ -n "$initial_identity" ]] || fail "an intended initial human identity must be specified"
-    prepare_destination "$root" "$frontend_port" 18084
+    prepare_destination "$root" "$frontend_port" 18084 "$prepare_only"
     (umask 077; mkdir -- "$root/secrets")
     cp -R "$extracted/." "$root/"
     printf 'devlog-%s\n' "$(openssl rand -hex 8)" > "$root/.project"
@@ -307,6 +403,13 @@ PY
     fi
     printf 'Prepared installation files in %s\n' "$root"
     printf 'Review local port choices in %s/.env before starting.\n' "$root"
+    if [[ "$prepare_only" == true ]]; then
+      prepare_empty_storage "$root" "$(cat "$root/.project")" "$manifest_digest"
+      printf 'Prepared isolated empty destination storage for %s.\n' "$(cat "$root/.project")"
+      printf 'No application service was started; no migration was executed.\n'
+      printf 'Preparation evidence: %s/.target-preparation.json\n' "$root"
+      exit 0
+    fi
     printf 'Starting pinned services; this may take several minutes.\n'
     "$root/compose.sh" pull \
       || fail "one or more pinned images could not be pulled"

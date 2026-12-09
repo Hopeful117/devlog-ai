@@ -638,6 +638,7 @@ class ReleaseContractTest(unittest.TestCase):
                 "tools/release/release.py", "tools/standalone/backup.sh",
                 "tools/standalone/compose.sh", "tools/standalone/compose.yaml",
                 "tools/standalone/deploy.py", "tools/standalone/deploy.sh",
+                "tools/standalone/historical_migration.py",
                 "tools/standalone/maintenance.py", "tools/standalone/recover.sh", "tools/standalone/recovery.py",
                 "tools/standalone/verify_manifest.py",
             }
@@ -1118,6 +1119,7 @@ class BuildIsolationTest(unittest.TestCase):
                 "verify_manifest.py": "print('validator')\n",
                 "maintenance.py": "print('maintenance')\n",
                 "deploy.py": "print('deployment')\n",
+                "historical_migration.py": "print('historical migration')\n",
                 "deploy.sh": "#!/bin/bash\n",
             }.items():
                 (standalone / name).write_text(content)

@@ -25,6 +25,14 @@ SERVICES = ("postgres", "keycloak", "ai-engine", "core", "frontend")
 STARTUP_COMMANDS = {"up", "start", "restart", "create", "run", "unpause", "watch", "scale"}
 MUTATING_COMMANDS = STARTUP_COMMANDS | {"stop", "down", "kill", "pause", "rm"}
 RELEASE_VERSION = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+")
+HISTORICAL_RECORD_NAME = ".historical-migration.json"
+HISTORICAL_STAGES = {
+    "AUTHORIZED", "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
+    "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED",
+    "KEYCLOAK_IMPORT_POSSIBLE", "KEYCLOAK_IMPORTED", "FLYWAY_POSSIBLE",
+    "FLYWAY_VERIFIED", "TARGET_START_POSSIBLE", "TARGET_STARTED",
+    "TARGET_VALIDATED", "CUTOVER_AUTHORIZED", "CUTOVER_COMPLETE",
+}
 STAGES = {
     "AUTHORIZED", "CONFIRMED", "QUIESCING", "WRITERS_STOPPED", "BACKUP_VERIFIED",
     "STAGING_TARGET", "TARGET_STAGED", "TARGET_IMAGES_READY", "MIGRATION_POSSIBLE",
@@ -35,6 +43,99 @@ STAGES = {
 
 class MaintenanceError(Exception):
     pass
+
+
+def read_historical_record(root: Path) -> dict | None:
+    path = root / HISTORICAL_RECORD_NAME
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024:
+        raise MaintenanceError("historical migration record is unsafe")
+    info = path.stat(follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
+        raise MaintenanceError("historical migration record permissions are unsafe")
+    try:
+        record = json.loads(
+            path.read_text(encoding="utf-8"),
+            object_pairs_hook=lambda pairs: _closed_json_object(pairs),
+        )
+    except (OSError, UnicodeError, ValueError) as error:
+        raise MaintenanceError("historical migration record is unreadable") from error
+    expected_fields = {
+        "recordVersion", "operationId", "targetInstallationId",
+        "sourceFingerprint", "backupSetId", "targetManifestSha256",
+        "lastProvenStage", "migration", "writeBoundary", "outcome",
+    }
+    if (type(record) is not dict
+            or set(record) != expected_fields
+            or record.get("recordVersion") != 1
+            or not re.fullmatch(r"[0-9a-f]{32}", str(record.get("operationId", "")))
+            or record.get("targetInstallationId") != installation_identity(root)
+            or not re.fullmatch(r"devlog-[0-9a-f]{16}", str(record.get("targetInstallationId", "")))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("sourceFingerprint", "")))
+            or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+                                str(record.get("backupSetId", "")))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(record.get("targetManifestSha256", "")))
+            or record.get("lastProvenStage") not in HISTORICAL_STAGES
+            or record.get("migration") not in {
+                "NOT_ATTEMPTED", "POSSIBLE", "SUCCEEDED", "UNKNOWN",
+            }
+            or record.get("writeBoundary") not in {
+                "NONE", "RESTORED_SOURCE_DATA", "NEW_AUTHORITATIVE_TARGET_WRITE",
+            }
+            or record.get("outcome") not in {
+                "IN_PROGRESS", "INTERRUPTED", "UNKNOWN", "SUCCEEDED",
+                "FAILED_PRE_MUTATION",
+            }):
+        raise MaintenanceError("historical migration record identity or state is invalid")
+    return record
+
+
+def _closed_json_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("duplicate JSON field")
+        value[key] = item
+    return value
+
+
+def historical_operation_pending(root: Path) -> bool:
+    record = read_historical_record(root)
+    return record is not None and record["outcome"] not in {
+        "SUCCEEDED", "FAILED_PRE_MUTATION",
+    }
+
+
+def is_historical_manager(pid: int) -> bool:
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return (
+        any(item.endswith(b"/historical_migration.py") for item in command)
+        and any(item in {
+            b"restore-volumes", b"export-keycloak", b"import-keycloak",
+            b"migrate-destination", b"start-target",
+        } for item in command)
+    )
+
+
+def has_historical_manager_ancestor(pid: int) -> bool:
+    current = pid
+    for _ in range(64):
+        if is_historical_manager(current):
+            return True
+        try:
+            raw = Path(f"/proc/{current}/stat").read_text()
+            parent = int(raw[raw.rfind(")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+        if parent <= 1 or parent == current:
+            return False
+        current = parent
+    return False
 
 
 def canonical_root(value: str | Path) -> Path:
@@ -99,6 +200,12 @@ def acquire(root: Path, timeout: float = 3.0) -> int:
 
 
 def assert_available(root: Path, inherited_fd: int | None = None) -> None:
+    if historical_operation_pending(root):
+        record = read_historical_record(root)
+        raise MaintenanceError(
+            f"unresolved historical migration {record.get('operationId', 'UNKNOWN')} "
+            "requires read-only reconciliation"
+        )
     record = read_record(root)
     if record and record["lastProvenStage"] == "DEPLOYMENT_VERIFIED":
         raise MaintenanceError("verified deployment requires restore-restart-policy before further maintenance")
@@ -377,6 +484,31 @@ def main() -> None:
         fd = None
         if command in MUTATING_COMMANDS or args.fd:
             fd = validate_inherited(root, args.fd or "")
+        historical = read_historical_record(root)
+        if historical and historical["outcome"] not in {"SUCCEEDED", "FAILED_PRE_MUTATION"}:
+            owner = lock_owner_pid(fd, installation_identity(root)) if fd is not None else -1
+            historical_start_allowed = (
+                command in {"create", "up"}
+                and historical["outcome"] == "IN_PROGRESS"
+                and os.environ.get("DEVLOG_RECOVERY_SAFE_MODE") == "true"
+                and is_historical_manager(owner)
+                and is_ancestor(owner, os.getppid())
+                and (
+                    (
+                        historical["lastProvenStage"] == "KEYCLOAK_IMPORT_POSSIBLE"
+                        and historical["migration"] == "NOT_ATTEMPTED"
+                    )
+                    or (
+                        historical["lastProvenStage"] == "TARGET_START_POSSIBLE"
+                        and historical["migration"] == "POSSIBLE"
+                    )
+                )
+            )
+            if not historical_start_allowed:
+                raise MaintenanceError(
+                    f"unresolved historical migration {historical.get('operationId', 'UNKNOWN')} "
+                    "blocks Compose changes"
+                )
         if (record and record["lastProvenStage"] == "DEPLOYMENT_VERIFIED"
                 and command in STARTUP_COMMANDS | {"down", "rm"}):
             raise MaintenanceError("verified deployment requires restore-restart-policy")
@@ -396,6 +528,8 @@ def main() -> None:
                     raise MaintenanceError("an unresolved deployment blocks service startup")
     elif args.operation == "backup-guard":
         fd = validate_inherited(root, args.fd or "")
+        if historical_operation_pending(root):
+            raise MaintenanceError("an unresolved historical migration blocks standalone backup")
         record = read_record(root)
         if record and record["lastProvenStage"] == "DEPLOYMENT_VERIFIED":
             raise MaintenanceError("verified deployment requires restore-restart-policy before backup")
@@ -424,6 +558,15 @@ def main() -> None:
             raise MaintenanceError("staged release manifest identity is invalid")
     elif args.operation == "compose-profile":
         record = read_record(root)
+        historical = read_historical_record(root)
+        if historical and historical["outcome"] not in {"SUCCEEDED", "FAILED_PRE_MUTATION"}:
+            if (historical["lastProvenStage"] == "TARGET_START_POSSIBLE"
+                    and historical["migration"] == "SUCCEEDED"
+                    and has_historical_manager_ancestor(os.getppid())):
+                print("steady")
+            else:
+                print("maintenance")
+            return
         if (record and record.get("outcome") not in {"SUCCEEDED", "FAILED_PRE_MIGRATION"}
                 and (not args.compose_command or record["target"]["manifestSha256"] == args.compose_command)
                 and record.get("migration") in {"POSSIBLE", "UNKNOWN"}):

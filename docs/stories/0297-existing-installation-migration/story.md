@@ -1,0 +1,440 @@
+# Story 0297 — Existing Installation Migration
+
+## Status and authority
+
+**IN_PROGRESS — implementation authorized by the human owner.**
+This is the Phase 09 increment in the ADR-089 Installation & Lifecycle
+progression. It concerns migration of the currently observed historical DevLog
+installation to a positively identified Story 0293 standalone target. It does
+not accept ADR-089 or authorize release publication, backup, migration,
+installation changes, client activation, or cutover.
+
+```text
+STORY_NUMBER: 0297
+PHASE: 09 — Existing Installation Migration
+REFERENCE_REVISION: 9171c4efcd608fe98f0bfe073f54ee874d080593
+ASSESSMENT_DATE: 2026-12-08
+REPOSITORY_ANALYSIS: ACCEPTED_AT_REPORTED_EVIDENCE_LEVELS
+STORY_APPROVAL: APPROVED_BY_HUMAN
+IMPLEMENTATION_AUTHORIZATION: GRANTED_BY_HUMAN
+DEVLOG_BASE_COMMIT: 9171c4efcd608fe98f0bfe073f54ee874d080593
+DEVLOG_STORY_UUID: cb1e6e7e-b5a7-410e-9d53-ecb498c7926c
+DEVLOG_CONTEXT: FAILED — PROVIDER_INCOMPLETE_RESPONSE; projection STALE and
+  truncated; indexed source revision f8b3c3b6d29c567c02d5df19042bbd0bc9bd91cc
+DEVLOG_CONTEXT_TASK: d4409cd2-032c-4cdc-9fe5-18ec61b9398c
+DEVLOG_STATUS: IN_PROGRESS
+DEVLOG_REGISTRATION: COMPLETED
+```
+
+The read-only assessment was authorized by the human owner. It did not stop,
+restart, reconfigure, or modify any service or installation; did not run
+migrations, repository synchronization, provider calls, backup, or recovery;
+and checked secret presence and applicable formats without disclosing values.
+Any unverified identity, provenance, compatibility, or recovery property
+below remains **UNKNOWN**.
+The canonical Phase 09 obligations in Story 0294 and the roadmap are preserved;
+this Story does not reopen or rewrite completed Story acceptance criteria.
+
+## Objective and scope
+
+Migrate the identified historical DevLog installation to a new, separately
+identified Story 0293 standalone installation using one bounded,
+operator-invoked migration during an authorized same-host maintenance window.
+Preserve authoritative data, human and provider identities, credentials,
+configuration choices, workspaces and MCP client choices. Prove the exact
+source-to-target compatibility and recovery boundary before cutover.
+Preserve the historical containers, data, configuration and recovery inputs
+throughout the operation.
+
+This is a one-installation migration, not an update to a supported Story 0293
+installation, a general deployment manager, a new orchestration platform, or a
+generic migration framework.
+
+## Read-only live installation assessment
+
+The following is observed evidence, not an inference from checked-in development
+Compose files:
+
+| Area | Observed state and evidence level |
+|---|---|
+| Deployment/layout | Docker context `default`; Docker Engine 29.1.3. All five DevLog services were running and Compose-labelled with project name `devlog-ai`, but do **not** share one reproducible Compose root. Backend and AI Engine use `/tmp/opencode/devlog-story-0286-deploy/docker-compose.yml` plus `/home/ludo/.config/devlog-ai/compose/devlog-ai-story0264-deploy-disabled.yml`, `story265-backend-deploy.yml`, `story265-backend-auth-agent-id.yml`, `phase-b-activation.yml`, `deployment-images.yml`, and `/tmp/opencode/devlog-story-0286-target-images.yml`. Frontend uses `/home/ludo/.local/share/opencode/worktree/25d67b/deploy-hotfix-aef835b6/docker-compose.yml`, the shared config overrides, and `/tmp/opencode/devlog-main-4904a20b-images.yml`. PostgreSQL refers to `/tmp/opencode/devlog-ai-story-0227/docker-compose.yml`; Keycloak refers to `/home/ludo/workspace/devlog-ai/docker-compose.yml`. These paths and per-container Compose hashes identify a hybrid, worktree-dependent deployment. No `.project` identity was present at these Compose roots and no single active release manifest was established. **Classification: historical Compose installation; not supported Story 0293 updater input.** |
+| Running application artifacts | Backend container `24ffb757aebab9cc172a9cb59aa37f3bd32940a8fcd599c9c826e758387dcfba` and AI Engine container `c61958dd626960f561f36215ab324a1981c3846b388ee2811fe0f0987f9e5f04` use locally tagged `main-38fd8aba1dff5913994e8ac14b04738fbe3097ca` images with local image IDs `sha256:1e36887f305ee8368c103d776c40869e572f8c499c6459f7d4473cb1cc5d98f2` and `sha256:af1f160d985364079060d910cd524f6f402b5466652b97c5dc65ab40f7cfb83e`. Frontend container `f49da9bd28841097e756cbe0da2c7c008fa3f8ec7addea282add0bd50e034abb` uses `main-4904a20b`, local image ID `sha256:7a1d63243941c5ae7ec7c0aa9c988766ddc63e9136cb366be889851a9755c2a4`. These are observed local content identities; release provenance and exact source revisions are **UNKNOWN**. |
+| PostgreSQL | Container `b50a62f501c4227508eb2bccf6e6956132a63f847ae2f0ff8e66073a217348c5` (`devlog-postgres`), image reference `pgvector/pgvector:pg17`, local image ID `sha256:8bce63b3aa8181e9c040468016e7df9c82fb9400c40df9e731752bed2965d8ef`, named volume `devlog-ai_devlog-postgres-data` mounted at `/var/lib/postgresql/data`. Read-only SQL observed PostgreSQL 17.12, database `devlog_ai` (about 865 MiB), and Flyway version 105 as the latest successful migration. No separate Keycloak database was present in the database listing. Cluster roles, extension metadata and the complete row-level data inventory remain to be captured by an authorized migration snapshot. |
+| AI Engine stores and key | Container `devlog-ai-engine` mounts named volume `devlog-ai_devlog-ai-bindings` at `/data`. Read-only file inventory found `ai-bindings.sqlite3`, `ai-credentials.sqlite3`, and `ai-oauth.sqlite3`; these hold binding/revocation, encrypted provider credentials, and OAuth/session/revocation state respectively. `DEVLOG_CREDENTIAL_ENCRYPTION_KEY` is present and decodes to the expected 32-byte key format; its value was not read or disclosed. The database files were mode 0644 inside the container volume. The host `.env` is mode 0600. No credential rows were read. |
+| Workspaces | Backend mounts named volume `devlog-ai_devlog-workspaces` at `/var/lib/devlog-ai/workspaces`. Full contents, local modifications, repository remotes, and ownership have not been enumerated; all are user data until positively classified otherwise. |
+| Keycloak | Container `51a8363fee1020e5f540e47be2e172b3d15b24acaac7e15b1dd7fdf0c8a724ab` uses `quay.io/keycloak/keycloak:26.0`, local image ID `sha256:e447933b6a5015646c24a1b927a40202ce07adbadac839e7a1f99c463d68a224`, command `start-dev --import-realm`. It has no persistent data mount. Read-only inspection found `keycloakdb.mv.db` and its trace file under `/opt/keycloak/data` in the container writable layer. The only bind mount is the repository realm import directory at `/opt/keycloak/data/import`, read-only; that JSON is provisioning input, not a backup of live users, credentials, clients, or realm state. Exact supported export/conversion mechanics and current identity contents are **UNKNOWN**. |
+| Secrets/configuration | The source `.env` exists with mode 0600. Application secrets are injected into container environments; no values were displayed. The host OpenCode config is mode 0644 and the DevLog MCP launcher is mode 0700; configured secret/token files observed under the OpenCode config directory are mode 0600. Required formats were checked only where necessary and without printing values. Effective precedence, all overrides, and a complete redacted configuration inventory remain to be captured before migration. |
+| MCP client and runtime | OpenCode config declares an enabled local `devlog` server through `/home/ludo/.config/opencode/devlog-mcp-start.sh`, with working directory `/home/ludo/workspace/devlog-ai`. Two supervisor instances are currently `RUNNING` under the same OpenCode CLI service parent; each has a live Java child using a JAR whose SHA-256 is `588fc47d5d51e7b6b6a190078ef6ac1ca94bd5f4036ccc5761dbdb989f85ce07`. Their separate instance IDs are `9f5972f40562533456d15882` and `53333bab035b2ce3ed144be3`. Current session DevLog tool calls succeeded, but the individual client/session-to-supervisor association, effective native MCP entry, official JAR release identity, terminal reload event for that artifact, and safe reconnection behavior are **UNKNOWN**. No client or supervisor was changed or reconnected. |
+| Resources and backups | Host reports 12 CPUs, about 16 GiB RAM, 61 GiB free disk, about 1.1 GiB currently available memory, and about 3.3 GiB free swap. The Docker daemon is shared with unrelated active containers. Host ports observed were 18080 (Backend), 18081 (AI Engine), 18082 (PostgreSQL), 18083 (Frontend), and 18084 (Keycloak), each bound on IPv4 and IPv6 wildcard addresses. `/home/ludo/backups/devlog-ai` exists, but accessible files were `.dump`, logs and metadata; three files were unreadable to this assessment. Completeness, encryption, installation binding, freshness, and restorability are **UNKNOWN**. `age` was not on the assessed host path. No verified Story 0295 backup set or recovery identity was established. |
+
+This is enough to reject use of the Story 0296 supported-installation updater
+against the current source. It is not enough to assert that every historical
+data item or configuration override has been found. The implementation must
+repeat and complete a redacted read-only inventory immediately before taking
+any authorized migration action; new or unclassified source state is included,
+not silently discarded.
+
+## Repository evidence and release dependencies
+
+- [ADR-089](../../decisions/ADR-089.md) supplies the lifecycle invariants and
+  remains `DRAFT`. Its representative isolated restore requirement can be
+  met on the same host, using separate storage and access controls while the
+  historical stack is stopped.
+- [Stories 0292](../0292-release-engineering-foundation/release-contract.md) and
+  [0293](../0293-standalone-distribution-foundation/acceptance-report.md)
+  provide official release verification and the standalone distribution.
+  At assessment, the published candidates were `v0.4.0-rc.2` (manifest v1)
+  and `v0.4.0-rc.3` (manifest v2); `rc.1` was an unpublished draft. Evaluate
+  verified `rc.3` first. Its source revision (`5bc916cfbad108a430540127ef903cb89d43ad4b`)
+  includes `V106__record_standalone_first_project.sql`. That identifies a
+  forward step to check from observed V105; it does not establish that the
+  full Flyway history matches, that the step is safe on the existing data, or
+  that Keycloak and configuration can be migrated.
+- Reuse an existing official release if its verified standalone artifacts
+  and focused historical migration evidence cover the actual source. Bind
+  that evidence to observed source images, schema/storage and configuration
+  fingerprints and the independently verified immutable target identities.
+  Keep installation-specific evidence protected; do not fabricate an
+  official source release or encode this result as a standalone upgrade pair.
+  If the minimum safe path requires changed distributed artifacts or release
+  resources, use a separately authorized official campaign for that target:
+  reviewed source, required quality checks, immutable artifacts, genuine
+  attestations and independent verification under Story 0292 policy. A
+  publication decision depends on the migration needs, not Story completion.
+- [Story 0295](../0295-data-protection-and-recovery/story.md) supplies the
+  authenticated backup and fresh-destination recovery contract. The existing
+  standalone backup command does not cover this historical layout. Reuse its
+  format, encryption, verification and recovery controls, extending capture
+  only for the observed source. [Story 0296](../0296-standalone-deployment-management/acceptance-report.md)
+  supplies applicable maintenance locking, interruption recording and runtime
+  safeguards. The updater does not accept this source.
+- Preserve the Story 0296 obligation to verify genuine v3 target manifest,
+  complete deployment-manager package, exact compatibility report and
+  corresponding immutable artifacts in the next legitimate applicable release
+  campaign. The integration exception does not authorize a trust bypass.
+  Collect applicable deferred evidence without manufacturing a standalone pair
+  or publishing solely for that obligation. The prior same-schema evidence and
+  untested shared Docker daemon restart retain their original limits.
+
+## Work packages and sequential same-host migration
+
+1. **WP1 — Preflight source, release and host.** Revalidate source container
+   and image IDs, Compose inputs, configuration precedence, persistent mounts,
+   roles/extensions and full Flyway history, SQLite stores, Keycloak storage,
+   workspace inventory and required secret metadata. Record drift and resolve
+   ambiguity before proceeding. Select the verified official target and
+   establish the historical compatibility method, including focused checks
+   for unproven transformations. Identify who controls ingress, writers,
+   startup and recovery on the shared host. Budget an authorized outage;
+   confirm space for the retained source, encrypted backup, restore/target
+   data and bounded scratch space, plus memory, swap, ports and network
+   isolation after the source stops. Recheck capacity before target startup. Reuse existing host
+   resources; a second host, VM or jointly running stacks are unnecessary.
+2. **WP2 — Quiesce and verify recovery.** Close user and MCP write entry
+   points, drain or safely pause in-flight work, and prevent scheduled, queued
+   and out-of-band writers from restarting. Stop source services as needed for
+   a consistent capture, with Keycloak stopped cleanly before capturing H2.
+   Keep the historical Keycloak container and its writable layer intact:
+   stopping is allowed within the maintenance scope; removal or recreation is
+   not a migration step. Capture and fully verify one authenticated-encrypted,
+   source-bound backup covering PostgreSQL data and migration history,
+   required roles/extensions, all three SQLite stores and their exact key,
+   workspaces, live H2 state, effective configuration and necessary secrets.
+   Preserve the source containers, images, mounts and restart inputs; finish
+   stopping remaining source services before starting the target.
+3. **WP3 — Restore and migrate to separate storage.** Verify representative
+   restore from the backup into fresh, isolated storage on the same host while
+   the source is stopped. Use the actual destination for applicable restore
+   checks before transforming its data; use narrowly scoped scratch storage
+   only when a specific recovery check needs it. Proceed only after the
+   verified backup and applicable restore checks pass. Use a fresh Story 0293
+   installation identity with separate project, network, volumes and
+   configuration. Never mount historical volumes as writable target storage
+   or transform H2 or PostgreSQL in place. Validate the full Flyway baseline
+   and apply only the supported forward path on the destination. Preserve
+   Core records and relationships, engineering history and retrieval data;
+   preserve SQLite/bindings, encrypted credentials and their exact key, and
+   workspace contents including local changes and unavailable remotes.
+   Apply only documented configuration mappings; never regenerate, rotate or
+   silently substitute existing credentials.
+4. **WP4 — Migrate identity and validate the actual target.** Use a
+   documented, version-supported H2-to-PostgreSQL Keycloak path proven on a
+   protected copy. Preserve realms, user IDs and credential usability, roles,
+   memberships, required clients and client credentials. Verify the migrated
+   issuer/subject relationships used by Core and demonstrate that existing
+   users can authenticate and reach their authorized projects and resources
+   without privilege changes. Bootstrap realm import or copying H2 files into
+   PostgreSQL does not meet this requirement. Start only the destination under
+   controlled access; use applicable recovery-safe controls to keep providers,
+   repository sync, indexing, retrieval backfills and scheduled/retained work
+   inert. Validate actual migration results, preserved data and service health
+   before reopening normal use.
+5. **WP5 — Verify MCP and cut over.** Apply the MCP safeguards below. Under
+   explicit cutover authorization, switch only verified entry points to the
+   validated target and reopen normal use with the source still stopped.
+   Leave an unverified MCP entry disabled or outside the switch; do not
+   report it as adopted or treat the outstanding evidence as satisfied.
+
+### Recovery and cutover boundaries
+
+| Boundary | Required evidence and consequence |
+|---|---|
+| Source quiescence | All authoritative writers are fenced and in-flight work is resolved or safely held. Keep this fence through capture and cutover, including after process interruption. |
+| Verified backup | Before target migration or activation, verify the authenticated archive, embedded manifest, member checks, full decryptability, source binding and required restore inputs. Use Story 0295 separate key custody, restrictive permissions and redacted diagnostics. Historic dumps do not qualify without verification. Confirm supported `age` and `age-keygen` executables installed together in a root-managed persistent system path, plus the matching operator-supplied recovery identity, before taking the outage; `age` was not on the assessed host path. Prepare and independently verify the recovery script kit outside the active installation. No persistent plaintext staging. |
+| Target migration | Record the migration boundary before the first destination transformation or startup that can migrate data. Record the last proven stage; ambiguous or failed operations block blind retry, automatic rollback and destructive cleanup. Historical storage stays untouched. |
+| Controlled validation | Keep public/user writer entry points closed and allow only bounded operator checks against the actual target. The restore and planned migration of source data are distinct from new operational writes. Account for validation side effects; if a check creates authoritative state that must be retained, it crosses the new-write boundary. |
+| Operational cutover and first new authoritative write | Reopen writes only on the verified target, under operator authorization, with the historical source still fenced. Before any new authoritative target write, returning to the source may be considered only after confirming the target is fenced and the source’s data, configuration and runtime integrity remain established. After such a write, historical restart is not a safe default: reconcile or recover into a fresh destination with the target’s newer state accounted for. Never reverse Flyway by changing an image, automatically restore in place, or delete historical data as part of completion. |
+
+### MCP adoption and reconnection
+
+Reuse [Story 0294’s runbook](../0294-mcp-distribution-and-lifecycle/operational-runbook.md):
+verify and prepare the official JAR without activation. Use an isolated
+OpenCode test client on the same host before touching an existing client
+entry. Correlate client/session, native effective configuration, installation-owned
+artifact and watched paths, actual started process and JAR checksum, successful
+`initialize` and `tools/list`, and the intended supervisor’s terminal
+loaded-checksum observation. These are separate observations. Do not infer
+adoption from a declaration, staging or reload.
+
+Retain the multiple-active-instance refusal unless the intended client can
+be safely isolated through normal client controls. With operational
+authorization, the operator may reconnect only the positively associated
+client after it is stopped or disconnected, and verify the new instance and
+checksum. Preserve existing explicit overrides and unrelated clients; never
+terminate or forcibly reconnect an active or unassociated session. Any
+unavailable identity or observation remains `UNKNOWN`. Application cutover
+does not establish MCP adoption or discharge the deferred obligation.
+
+## Acceptance criteria
+
+**AC01 — Source classification and identity.** A redacted, repeatable,
+read-only preflight identifies this exact historical Compose source and all
+running component/container identities, image content identities, Compose
+inputs, ports, mounts, configuration sources and persistent stores. It reports
+that this source is not a Story 0293-supported updater input. Missing, changed,
+ambiguous or unclassified observations block before mutation.
+
+**AC02 — Official target and historical migration compatibility.** The target
+is an official release whose manifest, immutable artifacts and attestations
+are verified under Story 0292 policy. Separate historical migration evidence
+establishes migration support. The migration record links observed source
+identity, configuration and schema/storage versions to the verified target. Identify any
+forward changes from V105 and their prerequisites before execution; confirm
+the expected Flyway and Keycloak outcomes on the migrated target. No
+compatibility is inferred from version order, matching tags, prior same-schema
+evidence, image availability or publication. A standalone upgrade declaration
+is required only where that contract actually applies.
+
+**AC03 — Complete, verified recovery set.** Before migration, the operator
+receives a redacted inventory proving that one installation-bound backup
+contains and verifies PostgreSQL cluster metadata/data, AI Engine stores and
+their exact encryption key, workspace contents, Keycloak live identity data,
+required source configuration, secret material and recovery inputs. Backup
+encryption, integrity, decryptability and structure checks reuse Story 0295.
+Prove representative recovery in fresh isolated storage before transforming
+target data; this can use the actual destination on the same host with the
+source stopped. Missing `age`, recovery identity, capacity, permissions,
+backup member, identity binding or restore evidence blocks migration and
+activation. Record target configuration and its relationship to the backup
+without exposing secret values.
+
+**AC04 — Authoritative data and identity preservation.** Tests compare complete
+source/target logical inventories and representative record identities for
+DevLog Core data and authorization relationships, engineering history and
+retrieval data/projections, Flyway state, credential bindings and successful
+decryption with the exact key, OAuth/session/revocation state, workspace
+paths/content, and Keycloak realms, clients, users, roles and credential
+usability. The target uses persistent PostgreSQL-backed Keycloak storage.
+Existing user identifiers still map to the right Core principals and permit
+access to their existing projects and resources. Historical storage remains
+intact and separate. Every intentionally transformed, expirable or excluded
+item is listed with evidence and human-approved disposition; otherwise it is
+preserved.
+
+**AC05 — Configuration and secret preservation.** A redacted before/after
+comparison shows user-owned settings, explicit overrides, provider credential
+bytes and key, authorization settings and unrelated client entries preserved.
+The target’s required settings are valid under its exact release contract.
+Only documented, necessary field mappings are applied; secret values never
+appear in output, diagnostics, logs, manifests or test reports. Unresolved or
+ambiguous configuration blocks migration.
+
+**AC06 — Sequential same-host execution and no external side effects.** The
+historical installation is quiesced and stopped before the controlled target
+starts. The target uses separate project/network/volumes and non-colliding
+ports; released ports may be reused under the cutover controls. No
+simultaneous authoritative writers, AI provider calls, repository
+sync/indexing, retrieval backfills, scheduled or retained work, or unrelated
+integration activation occurs during validation. Resource and shared-daemon
+checks confirm headroom and isolation. No second stack, machine, VM, paid
+infrastructure or shared daemon restart is required.
+
+**AC07 — Operator-controlled failure behavior.** One explicit operation
+authorization precedes backup/migration execution; a separate operational
+cutover authorization is required before switching traffic or user entry
+points. Declining execution or failing initial preflight blocks the operation
+before mutation. Declining cutover leaves the target closed to normal use.
+Interruption or uncertainty after a write records the last proven stage and
+blocks blind retry, automatic rollback, in-place restore, or cleanup. The
+verified backup and historical state remain available. Historical restart is
+considered only before new authoritative target writes and after source
+integrity and target fencing are verified. Data restoration uses a fresh
+isolated destination under Story 0295 safeguards.
+
+**AC08 — MCP effective configuration and artifact identity.** Using a dedicated
+isolated OpenCode test client, record the client version/invocation and effective
+server entry, including session association, command, argument/path identity,
+installation-owned artifact and watched paths, and overrides without printing
+secrets. Observe the actual client-started process and hash its JAR; tie that
+hash to the independently verified selected release. Associate the intended
+operational client separately before changing it. A declared configuration
+path or staged file alone is insufficient.
+
+**AC09 — Successful MCP exchange and supervisor observation.** The isolated
+client completes MCP `initialize` and `tools/list` against the intended server.
+The intended supervisor instance is independently identified and emits its
+terminal successful loaded-artifact observation for the same JAR checksum.
+Client adoption, protocol success and supervisor observation are separately
+reported. Missing identity, event, checksum match or terminal result remains
+`UNKNOWN` and blocks adoption claims.
+
+**AC10 — Safe operator-controlled reconnection.** Reconnect only the positively
+identified client after it is confirmed stopped/disconnected and the operator
+has authorization for that action. Record new process/instance identity,
+successful MCP exchange and actual loaded checksum. Do not terminate, rewrite,
+reconnect or affect active/unassociated instances, unrelated clients, or
+existing user overrides. Preserve the current multiple-active-instance refusal
+unless the operator has safely isolated the intended client through normal
+client controls.
+
+**AC11 — Cutover and truthful final state.** After the release, backup,
+migration, preservation and health checks pass on the actual target, the
+authorized operator may open normal use only on validated entry points. An
+MCP entry switches only if its own checks pass; unresolved MCP evidence stays
+open and must not be reported as adoption, reconnection or full Story success.
+The report distinguishes source, selected release, configured and observed
+active components, migration outcome and MCP outcome. Record the write
+boundary and retain the source and verified backup.
+
+**AC12 — Minimal failure, compatibility and operator documentation.** Focused
+automated and isolated integration checks cover mismatched source fingerprint,
+unknown schema/configuration, absent/invalid release proof, forward migration
+failure, missing/wrong credential key, Keycloak export/restore failure,
+incomplete/corrupt backup, resource shortage, partial transfer, multiple MCP
+instances, failed protocol exchange, absent supervisor observation, reconnect
+refusal and interrupted cutover. Documentation identifies evidence, unknowns,
+operator actions, source/target preservation and recovery boundaries without
+claiming a generic compatibility guarantee.
+
+## Validation strategy and reuse
+
+- Add focused tests for the historical-source inventory/descriptor, migration
+  adapter, configuration mapping, fail-closed recovery preflight and operation
+  record. Reuse existing Story 0292 release-verifier tests, Story 0293 install
+  controls, Story 0294 MCP lifecycle checks, Story 0295 authenticated backup and
+  isolated restore checks, and Story 0296 maintenance/update controls where
+  contracts overlap.
+- Validate the actual migrated installation before reopening normal use.
+  Reuse applicable prior evidence; use focused disposable tests only for
+  unproven mechanisms or material risks, such as the Keycloak storage
+  conversion and any unsupported Flyway assumptions. Validate Keycloak against
+  the exact source/target versions and primary documentation, including
+  representative credential and Core authorization checks. No full parallel
+  migration or standalone acceptance campaign is required.
+- Use the isolated OpenCode client for the deferred Story 0294 checks, and
+  confirm the actual intended entry’s associations and observations before
+  operational adoption. Do not retroactively pass Story 0294 AC03/AC04/AC11
+  or alter other completed Stories’ evidence levels.
+- Report each criterion as verified, partial, failed or `UNKNOWN`, with
+  provenance and redacted evidence. Keep focused disposable-test evidence
+  separate from authorized operational migration evidence.
+
+## Later authorization scopes
+
+The following are distinct authorizations for operations, not additional
+mandatory workflow gates:
+
+1. **Story approval and implementation authorization:** the owner approved the
+   Story and authorized implementation on 2026-12-08. This does not authorize
+   operational release publication, live backup/migration, MCP reconnection or
+   cutover.
+2. **Official release publication:** if needed, authorize the smallest
+   legitimate campaign for the chosen target and applicable deferred release
+   evidence. Story completion is not a prerequisite.
+3. **Maintenance, backup and migration execution:** authorize the maintenance
+   window and source quiescence, protected data and credential handling,
+   backup and restore checks, and migration and controlled validation of the
+   separate destination.
+4. **Operational cutover and MCP reconnection:** authorize switching verified
+   user/client entry points, reopening normal use and any positively identified
+   reconnection. This scope excludes unrelated client changes, destructive
+   recovery and source deletion.
+
+The Story itself authorizes none of these operations. No authorization is
+inferred from Story registration, approval, release availability, successful
+tests, or completion of another scope.
+
+## Implementation evidence status
+
+This implementation has not completed the Story and is **not ready for
+operational review or execution**. The following status is limited to repository
+and disposable-test evidence; no live installation operation was performed.
+
+| Criterion | Status | Evidence / remaining blocker |
+|---|---|---|
+| AC01 | **PARTIAL** | `historical_migration.py` provides a fail-closed redacted Docker inventory, identity fingerprint, private descriptor, stopped-source check, and shared-mount-user check. It does not yet reconcile the complete effective configuration or independently prove all stores and external writers. |
+| AC02 | **PARTIAL** | `v0.4.0-rc.3` was evaluated first; its manifest digest and accepted Story 0293 provenance are recorded in the operator notes. The new PostgreSQL 17 Testcontainers check replayed the actual V1–V105 Flyway migrations, validated their applied history/checksums, inserted representative project and membership data, applied and validated V106, and verified both records remained intact. It also checked the V106 first-project reservation behavior. This is a genuine migration-history test, but not a representative restored production database; installed source checksums and the official release/helper compatibility remain unverified. |
+| AC03 | **PARTIAL** | `historical_migration.py` captures the stopped historical Compose source, persistent PostgreSQL/AI/workspace volumes, Keycloak writable-layer data, declared Compose/env/bind inputs, container inspect inventory and exact AI credential key into one source-bound `age` archive. It validates nested archive structure and hashes, binds the recovery recipient, decrypts and verifies before atomic publication, and has synthetic tamper/identity/pipeline tests. A new helper restores the three persistent historical volumes only into a fresh, release-bound target with absent Docker volumes, validates the PostgreSQL/SQLite data and credential decryption, re-snapshots each result, and leaves all services stopped. The preparation-only storage function was exercised with a unique synthetic installation identity against Docker: it created only the labeled isolated network and four empty labeled volumes, recorded their identities, and recorded that no application service or Flyway ran. A new end-to-end CLI test uses a valid generated v2 manifest/bundle and exercises the real manifest, bundle, extraction and preparation path, with deterministic GitHub-attestation and Docker test doubles; it confirms that no application service starts and Flyway does not run. External attestation verification and Docker behavior in that full CLI path remain unverified. No operational capture or restore, complete source inventory, or persistent-host `age` prerequisite was established. |
+| AC04 | **PARTIAL — BLOCKED** | The helper provisions the target Keycloak database/role and imports through the selected digest-pinned CLI against PostgreSQL. A disposable Keycloak 26.0.8 H2-export → PostgreSQL import/export exercise ran on an internal-only Docker network. The synthetic user ID, exported user inventory and credential representation matched; authorization-code login succeeded on both source and PostgreSQL-backed target with the same subject. A target-issued access token reached Core: a synthetic `PROJECT_OWNER` received HTTP 200 on its project and the same principal received HTTP 404 on an existing unowned project. However, strict realm configuration equality still fails closed: the redacted field-path report identifies default-valued attributes, added mapper claim defaults, `+` post-logout redirect attributes, and reordered policy/composite lists. Keycloak upstream [describes `+` as inheriting valid login redirect URIs for post-logout redirects](https://github.com/keycloak/keycloak/issues/10135); because this can change the accepted logout destinations, it is not normalized. Thus full realm/config equivalence and safe normalization are not established. The earlier password-grant HTTP 400 was not a valid credential test because `devlog-core` disables direct access grants. Event/session/workflow/revocation exclusions, PostgreSQL/SQLite logical inventories, workspaces, and full preservation remain unproven. |
+| AC05 | **UNKNOWN** | No complete redacted effective-configuration mapping or before/after comparison exists. |
+| AC06 | **PARTIAL** | Preflight checks require stopped source services and reject other running containers using inventoried mounts. Resource headroom, ingress/writer fencing, network/port isolation, disabled background work, and actual sequential operation are not established. |
+| AC07 | **PARTIAL** | A private, source/target-bound operation journal enforces monotonic stages, explicit possible/succeeded Flyway boundaries, uncertain interruption state and no new operation while unresolved. Fresh-volume restore, Keycloak conversion, recovery-safe startup without frontend, and operation-bound V106 history verification are journal-bound; standalone maintenance guards reject ordinary startup/backup while a historical record is unresolved. `inspect-operation` provides read-only stage inspection but intentionally cannot resolve/retry it. Target health/data/authorization validation and cutover remain incomplete; no live operation was performed. |
+| AC08–AC10 | **UNKNOWN** | No isolated OpenCode client, effective client/session association, official JAR observation, supervisor event, or operational reconnection evidence was collected. |
+| AC11 | **UNKNOWN** | No actual target migration, target validation, or cutover occurred. |
+| AC12 | **PARTIAL** | Focused historical source-inventory, archive structure/hash and tampering, authenticated age encryption/identity binding, synthetic backup publication, fresh-volume restore, exact-image Keycloak export/import inventory comparison and redacted difference diagnostics, Flyway checksum comparison and operation-stage transitions, read-only operation inspection, operation-journal interruption, generic recovery and maintenance guard tests exist. The new actual V1–V105-to-V106 Flyway replay passed, and the target Keycloak authorization-code/Core owner-versus-unowned checks passed. The preparation-only storage primitive was exercised against Docker without starting a service; the complete install CLI preparation path now has a generated valid v2 release fixture with a test-double attestation result and Docker test doubles. All 83 standalone tests and all 29 release-contract tests pass; Python compilation, shell syntax validation, and `git diff --check` pass. Complete logical preservation, operational capacity/isolation, MCP and cutover scenarios remain unimplemented or unverified. |
+
+## Material risks and unresolved constraints
+
+- The disposable Keycloak conversion exercised real offline export/import and
+  the synthetic account completed authorization-code login with a stable
+  subject on the PostgreSQL-backed target; a real Core request confirmed owner
+  access and denial for an existing unowned project. The conversion comparison
+  still fails closed on redacted realm-configuration paths, including a
+  security-sensitive `+` post-logout redirect attribute. Do not normalize that
+  or other configuration differences without a demonstrated semantic contract.
+  Broader identity, event/session/workflow/revocation preservation remains
+  unverified. Preserve the historical Keycloak container and H2 state
+  throughout.
+- Full source Flyway history compatibility with `rc.3` or another selected
+  target, representative V106 execution, required configuration mappings,
+  credential recoverability and the complete historical backup remain
+  unverified. These are execution
+  prerequisites, not waived acceptance criteria.
+- `age` was not available in a trusted persistent system path during this
+  implementation and no system installation was attempted. The official
+  upstream v1.2.1 Linux/amd64 archive was verified against its Sigsum proof and
+  policy for disposable tests. Before maintenance, the operator must install
+  and verify the supported root-managed `age` and `age-keygen` pair and prepare
+  the independently verified recovery kit as documented in
+  `tools/standalone/README.md`.
+- Capacity is a point-in-time observation on a shared daemon. If the sequential
+  plan cannot meet capacity or isolation after the source stops, identify the
+  exact constraint and propose the smallest safe alternative before
+  proceeding. No parallel infrastructure is presumed.
+- Effective MCP session associations and safe reconnection remain `UNKNOWN`.
+  A shared watched path or unresolved supervisor association blocks the
+  affected client change.
+
+## Non-blocking improvements for future consolidation
+
+- Improve reusable diagnostics for Compose configuration ownership and
+  OpenCode client/session-to-supervisor association beyond this installation.
+- Add durable, externally managed recovery-key and backup-custody checks to
+  routine operational diagnostics.
+
+The migrated installation must already be independent of development worktrees
+and temporary paths, with only the required endpoints exposed. Fix material
+architecture, security and data-protection defects that prevent safe migration
+or normal use in this scope. Installation & Lifecycle is an enabling
+initiative; Agent Response Quality remains the next primary product priority.
+Broader architectural, technical and governance audits follow both initiatives.

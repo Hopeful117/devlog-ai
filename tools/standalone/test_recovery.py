@@ -18,9 +18,97 @@ AGE = shutil.which("age")
 AGE_KEYGEN = shutil.which("age-keygen")
 
 
+class PersistentAgeDependencyTest(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="age-dependency-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.system_bin = self.root / "system-bin"
+        self.system_bin.mkdir(mode=0o700)
+
+    def install_fixture_tool(self, name):
+        path = self.system_bin / name
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o700)
+        return path
+
+    def test_resolver_accepts_only_root_managed_persistent_directory_executable(self):
+        executable = self.install_fixture_tool("age")
+        resolved = recovery.persistent_executable(
+            "age", search_dirs=(self.root / "absent-bin", self.system_bin),
+            expected_uid=os.geteuid(),
+        )
+        self.assertEqual(Path(resolved), executable.resolve())
+
+    def test_resolver_rejects_writable_or_non_executable_dependency(self):
+        executable = self.install_fixture_tool("age")
+        executable.chmod(0o777)
+        with self.assertRaisesRegex(recovery.RecoveryError, "root-owned, non-writable"):
+            recovery.persistent_executable(
+                "age", search_dirs=(self.system_bin,), expected_uid=os.geteuid(),
+            )
+        executable.chmod(0o600)
+        with self.assertRaisesRegex(recovery.RecoveryError, "root-owned, non-writable"):
+            recovery.persistent_executable(
+                "age", search_dirs=(self.system_bin,), expected_uid=os.geteuid(),
+            )
+
+    def test_ambient_path_temporary_binary_is_not_an_operational_dependency(self):
+        temp_age = self.install_fixture_tool("age")
+        temp_keygen = self.install_fixture_tool("age-keygen")
+        empty_system_bin = self.root / "missing-system-bin"
+        empty_system_bin.mkdir(mode=0o700)
+        with (
+            mock.patch.object(recovery, "AGE_SYSTEM_DIRS", (empty_system_bin,)),
+            mock.patch.object(recovery.shutil, "which", side_effect=lambda name: {
+                "age": str(temp_age), "age-keygen": str(temp_keygen),
+            }.get(name)),
+        ):
+            with self.assertRaisesRegex(
+                    recovery.RecoveryError, "persistent age is required; install it"):
+                recovery.age_binary()
+
+    def test_age_and_age_keygen_must_share_a_persistent_installation(self):
+        other_bin = self.root / "other-system-bin"
+        other_bin.mkdir(mode=0o700)
+        age = self.install_fixture_tool("age")
+        keygen = other_bin / "age-keygen"
+        keygen.write_text("#!/bin/sh\nexit 0\n")
+        keygen.chmod(0o700)
+        with (
+            mock.patch.object(
+                recovery, "persistent_executable", return_value=str(keygen),
+            ),
+            self.assertRaisesRegex(
+                recovery.RecoveryError, "same persistent installation",
+            ),
+        ):
+            recovery.age_keygen_binary(str(age))
+
+    def test_age_version_requirement_is_enforced_without_installing_or_downloading(self):
+        with (
+            mock.patch.object(recovery, "persistent_executable", side_effect=[
+                "/usr/local/bin/age", "/usr/local/bin/age-keygen",
+            ]),
+            mock.patch.object(recovery.subprocess, "check_output", return_value=b"v1.2.0"),
+        ):
+            with self.assertRaisesRegex(recovery.RecoveryError, "age v1.2.1 or later"):
+                recovery.age_binary()
+
+
 @unittest.skipUnless(AGE and AGE_KEYGEN, "age CLI is required")
 class RecoveryArchiveTest(unittest.TestCase):
     def setUp(self):
+        # These tests exercise actual age encryption/recovery streams. Resolver
+        # policy is covered separately above; keep the disposable tools scoped
+        # to this test process instead of installing them on the host.
+        tools = {"age": AGE, "age-keygen": AGE_KEYGEN}
+        self.tools_patch = mock.patch.object(
+            recovery, "persistent_executable",
+            side_effect=lambda name, *args, **kwargs: tools[name],
+        )
+        self.tools_patch.start()
+        self.addCleanup(self.tools_patch.stop)
         self.temp = tempfile.TemporaryDirectory(prefix="story0295-test-")
         self.root = Path(self.temp.name)
         self.identity = self.root / "identity"
