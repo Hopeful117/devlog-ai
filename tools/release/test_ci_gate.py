@@ -1,10 +1,12 @@
 import os
 from pathlib import Path
+import re
 import subprocess
 import unittest
 
 
 GATE = Path(__file__).with_name("quality-gate.sh")
+RELEASE_WORKFLOW = Path(__file__).parents[2] / ".github/workflows/release.yml"
 APPLICATION_SUCCESS = {
     "MAVEN_STATUS": "success",
     "FRONTEND_STATUS": "success",
@@ -57,6 +59,22 @@ class QualityGateTest(unittest.TestCase):
                 with self.subTest(job=key, status=status):
                     result = self.run_gate(**{key: status})
                     self.assertNotEqual(result.returncode, 0)
+
+
+class ReleaseWorkflowPermissionTest(unittest.TestCase):
+    def jobs(self):
+        text = RELEASE_WORKFLOW.read_text()
+        body = text.split("\njobs:\n", 1)[1]
+        return dict(re.findall(r"(?ms)^  ([a-z][a-z-]*):\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", body))
+
+    def test_jobs_reading_the_staged_draft_can_see_draft_releases(self):
+        readers = {name: job for name, job in self.jobs().items() if "github-release.sh" in job}
+        self.assertTrue({"attest", "publish"} <= set(readers))
+        for name, job in readers.items():
+            if "github-release.sh check" in job and "github-release.sh fetch" not in job:
+                continue
+            with self.subTest(job=name):
+                self.assertRegex(job, r"(?m)^      contents: write$")
 
 
 if __name__ == "__main__":

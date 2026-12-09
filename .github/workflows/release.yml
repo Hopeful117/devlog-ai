@@ -185,7 +185,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: read
+      # GitHub lists and reads draft releases only for tokens with push access;
+      # the job re-reads the staged draft before signing and never mutates it.
+      contents: write
       attestations: write
       id-token: write
     steps:
