@@ -400,19 +400,23 @@ source or backup.
    Otherwise the journal is created (stage `AUTHORIZED`, backup-set identity
    pre-allocated) **before** any mutation, and the helper then:
    stops — never removes — the five authorized source containers by ID
-   (frontend, backend, AI Engine, Keycloak, PostgreSQL) and re-verifies them
-   stopped with no other container using their data → captures one
+   (frontend, backend, AI Engine, Keycloak, PostgreSQL), re-verifies them
+   stopped with no other container using their data, and journals that
+   verified end of source token issuance (`sourceStoppedAt`) → captures one
    source-bound authenticated backup bound to the journal's backup set and
    re-verifies the published file by full decryption → restores PostgreSQL,
    AI Engine and workspace volumes into the verified-empty prepared volumes and
    re-hashes each restored volume against its authenticated snapshot →
-   converts Keycloak (exact source image offline H2 export; exact target image
-   PostgreSQL import; post-import export comparison) → with only target
+   converts Keycloak (exact source image offline H2 export, plus an offline
+   read of the persisted revoked-token table and the Keycloak token-safety
+   deadline below; exact target image PostgreSQL import; post-import export
+   comparison) → with only target
    PostgreSQL running and before any Flyway, verifies the restored Flyway
    history against checksums read from the digest-verified target Core image
    and records a read-only logical inventory (per-table row count and
    order-independent content digest) → re-checks that the source is stopped and
-   that at least 2 GiB of memory is available, records the Flyway-possible
+   that at least 2 GiB of memory is available and that the token-safety
+   deadline has passed, records the Flyway-possible
    boundary and starts PostgreSQL, Keycloak, AI Engine and Core in
    recovery-safe mode (no frontend) → waits for health, verifies the target
    Flyway history from its database (all forward versions applied) → validates
@@ -425,7 +429,39 @@ source or backup.
    `backup-operation`, `restore-volumes`, `export-keycloak`,
    `import-keycloak`, `start-target`, `verify-target-flyway`,
    `validate-target`) and refuses to run unless the journal is at its
-   predecessor stage. Redacted evidence is written once, mode 0600, under
+   predecessor stage.
+
+   **Keycloak token safety.** The CLI export keeps realm signing keys but
+   not Keycloak 26.0.8's persisted revoked-token IDs (`REVOKED_TOKEN`) or its
+   in-memory single-use action-token markers. If the target served tokens too
+   early, a token revoked at the source but not yet expired would pass
+   Keycloak's checks again. Keycloak writes each revocation's expiry as at
+   least the token's own `exp + 1`, so the conversion reads
+   `MAX(REVOKED_TOKEN.EXPIRE)` offline (`--network none`, exact source image,
+   isolated H2 copy) and journals the deadline
+   `max(revoked expiry, sourceStoppedAt) + 60 s`, with redacted evidence in
+   `keycloak-token-safety.json`. This bound does not depend on past realm
+   settings. Elapsed backup, restore and conversion time counts toward it.
+   The deadline is an absolute time in the journal, so it survives
+   interruption and restart. The 60 s margin covers host clock steps; it
+   equals the Core JWT validator's default skew, and Keycloak itself checks
+   `exp` with no skew. The access-token lifespans allowed by current
+   settings are recorded only as a cross-check: they cover realm, implicit
+   flow and client overrides, where `-1` means up to the SSO session
+   maximum. `start-target` and the Compose guard refuse any token-serving
+   start before the deadline. A refusal leaves the journal unchanged at
+   `KEYCLOAK_IMPORTED`; resume with `start-target`, then
+   `verify-target-flyway` and `validate-target`. Offline `kc.sh export` and
+   `import` never serve tokens.
+
+   The conversion fails closed if the revocation table cannot be read, if
+   lifespans are missing or ambiguous, if the single-use-object SPI is
+   reconfigured, or if any realm has an SMTP server. Action tokens (password
+   reset, e-mail verification, admin-sent actions) are delivered by e-mail.
+   Their consumed markers are lost, and admins can choose any per-request
+   lifespan, so no setting bounds their reuse. The smallest safe alternative
+   is a separately authorized rotation of the realm key that signs action
+   tokens; the helper never rotates keys itself. Redacted evidence is written once, mode 0600, under
    `DIR/.historical-evidence/OPERATION_ID/`.
 5. **Operator validation.** Before cutover, sign in to the target issuer with
    an existing user through the normal authorization-code flow and confirm

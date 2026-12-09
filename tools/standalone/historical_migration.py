@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import mmap
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import zlib
 import uuid
 from contextlib import contextmanager
@@ -40,6 +42,18 @@ OPERATION_STAGES = (
     "TARGET_START_POSSIBLE", "TARGET_STARTED", "FLYWAY_VERIFIED", "TARGET_VALIDATED",
     "CUTOVER_AUTHORIZED", "CUTOVER_COMPLETE",
 )
+# Optional journal fields (Story 0297 Keycloak revocation safety). Each is
+# written once, at the stage that proves it, and never changed afterwards.
+OPTIONAL_RECORD_FIELDS = {
+    "sourceStoppedAt": int,               # epoch s, after verified source stop
+    "tokenSafetyDeadline": int,           # epoch s, earliest token-serving start
+    "tokenSafetyEvidenceSha256": r"[0-9a-f]{64}",
+}
+RECORD_FIELD_STAGES = {
+    "sourceStoppedAt": "SOURCE_STOPPED",
+    "tokenSafetyDeadline": "KEYCLOAK_EXPORTED",
+    "tokenSafetyEvidenceSha256": "KEYCLOAK_EXPORTED",
+}
 MAX_KEYCLOAK_DATA_BYTES = 16 * 1024**3
 MAX_KEYCLOAK_DATA_FILES = 100_000
 MAX_SOURCE_FILES = 100_000
@@ -115,8 +129,16 @@ def _validate_operation_record(root: Path, record: dict) -> None:
         "sourceFingerprint", "backupSetId", "targetManifestSha256",
         "lastProvenStage", "migration", "writeBoundary", "outcome",
     }
-    if type(record) is not dict or set(record) != fields:
+    if (type(record) is not dict or not fields <= set(record)
+            or not set(record) <= fields | set(OPTIONAL_RECORD_FIELDS)):
         raise MigrationBlocked("historical operation record has an unsupported shape")
+    for name, pattern in OPTIONAL_RECORD_FIELDS.items():
+        if name in record and (
+                (pattern is int and (type(record[name]) is not int or record[name] <= 0))
+                or (pattern is not int and not re.fullmatch(pattern, str(record[name])))):
+            raise MigrationBlocked("historical operation record token-safety evidence is invalid")
+    if ("tokenSafetyDeadline" in record) != ("tokenSafetyEvidenceSha256" in record):
+        raise MigrationBlocked("historical operation record token-safety evidence is incomplete")
     try:
         target_id = (root / ".project").read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError) as error:
@@ -237,7 +259,8 @@ def new_operation_record(root: Path, source_fingerprint: str, backup_set_id: str
 
 def advance_operation_record(root: Path, record: dict, stage: str, *,
                              migration: str | None = None,
-                             write_boundary: str | None = None) -> dict:
+                             write_boundary: str | None = None,
+                             evidence: dict | None = None) -> dict:
     current = read_operation_record(root)
     if current is None or current["operationId"] != record.get("operationId"):
         raise MigrationBlocked("historical operation journal changed or disappeared")
@@ -255,6 +278,10 @@ def advance_operation_record(root: Path, record: dict, stage: str, *,
         raise MigrationBlocked("target startup stage has no possible-Flyway boundary")
     if stage == "CUTOVER_COMPLETE" and current["writeBoundary"] != "NEW_AUTHORITATIVE_TARGET_WRITE":
         raise MigrationBlocked("cutover completion requires an explicit new-write boundary")
+    for name, value in (evidence or {}).items():
+        if RECORD_FIELD_STAGES.get(name) != stage or name in current:
+            raise MigrationBlocked("historical operation evidence field cannot be written at this stage")
+        current[name] = value
     current["lastProvenStage"] = stage
     if migration is not None:
         current["migration"] = migration
@@ -2639,6 +2666,171 @@ def _extract_keycloak_data(payload, destination: Path) -> tuple[int, str]:
         raise MigrationBlocked("Keycloak source snapshot extraction failed") from error
 
 
+# ---------------------------------------------------------------------------
+# Keycloak revocation and action-token safety (Keycloak 26.0.8 evidence).
+# The CLI export carries realm signing keys but not REVOKED_TOKEN rows or the
+# in-memory single-use markers. A token revoked at the source but not yet
+# expired would again pass Keycloak's own checks if the target served tokens
+# too early. REVOKED_TOKEN.EXPIRE is written at revocation as
+# now + max(exp - now + 1, 10) >= exp + 1 (TokenRevocationEndpoint), so its
+# maximum bounds every revoked token independently of past realm settings.
+# ---------------------------------------------------------------------------
+
+# Keycloak checks exp with zero skew; the margin absorbs host clock steps and
+# equals the 60 s default skew of the Core's Spring JwtTimestampValidator.
+TOKEN_SAFETY_CLOCK_MARGIN_SECONDS = 60
+REVOKED_TOKEN_QUERY = (
+    "SELECT CONCAT('DEVLOG_REVOKED=', COUNT(*), ':', COALESCE(MAX(EXPIRE), 0)) "
+    "FROM REVOKED_TOKEN"
+)
+
+
+class TokenSafetyHold(MigrationBlocked):
+    """Token-serving startup must wait; the journal is unchanged and resumable."""
+
+
+def read_source_revoked_tokens(source_data: Path, image_id: str) -> tuple[int, int]:
+    """Read persisted revocations from the isolated H2 copy, offline, with the exact image."""
+    command = [
+        "docker", "run", "--pull=never", "--rm", "--network", "none",
+        "--user", f"{os.getuid()}:{os.getgid()}",
+        "--mount", f"type=bind,source={source_data},target=/opt/keycloak/data",
+        "--entrypoint", "java", image_id,
+        "-cp", "/opt/keycloak/lib/lib/main/*", "org.h2.tools.Shell",
+        # Keycloak 26.0.8 dev-file defaults; the copy is offline and private.
+        "-url", "jdbc:h2:file:/opt/keycloak/data/h2/keycloakdb;NON_KEYWORDS=VALUE",
+        "-user", "sa", "-password", "password", "-sql", REVOKED_TOKEN_QUERY,
+    ]
+    try:
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, timeout=300, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("historical Keycloak revocation state cannot be read") from error
+    matches = re.findall(rb"^DEVLOG_REVOKED=([0-9]{1,12}):([0-9]{1,12})\s*$",
+                         result.stdout, re.MULTILINE)
+    if result.returncode or len(matches) != 1:
+        raise MigrationBlocked("historical Keycloak revocation state cannot be read")
+    return int(matches[0][0]), int(matches[0][1])
+
+
+def _positive_int(value, label: str, *, allow_zero: bool = False) -> int:
+    if type(value) is not int or value < 0 or (value == 0 and not allow_zero):
+        raise MigrationBlocked(f"exported Keycloak {label} is missing or ambiguous")
+    return value
+
+
+def keycloak_access_token_bound(realm: dict) -> int:
+    """Longest access-token lifespan the current realm settings allow (TokenManager)."""
+    name = "realm access-token lifespan"
+    bound = _positive_int(realm.get("accessTokenLifespan"), name)
+    clients = realm.get("clients")
+    if type(clients) is not list:
+        raise MigrationBlocked("exported Keycloak clients are missing or ambiguous")
+    for client in clients:
+        if type(client) is not dict:
+            raise MigrationBlocked("exported Keycloak clients are missing or ambiguous")
+        if client.get("implicitFlowEnabled") is True:
+            bound = max(bound, _positive_int(
+                realm.get("accessTokenLifespanForImplicitFlow"), "implicit-flow lifespan"))
+        attributes = client.get("attributes") or {}
+        if type(attributes) is not dict:
+            raise MigrationBlocked("exported Keycloak client attributes are ambiguous")
+        override = attributes.get("access.token.lifespan")
+        if override is None or (type(override) is str and not override.strip()):
+            continue
+        if type(override) is not str or not re.fullmatch(r"-?[0-9]{1,9}", override.strip()):
+            raise MigrationBlocked("exported Keycloak client access-token lifespan is ambiguous")
+        value = int(override)
+        if value == -1:
+            # Token lives until the SSO session maximum (remember-me aware).
+            session = max(
+                _positive_int(realm.get("ssoSessionMaxLifespan"), "SSO session maximum",
+                              allow_zero=True),
+                _positive_int(realm.get("ssoSessionMaxLifespanRememberMe", 0),
+                              "remember-me session maximum", allow_zero=True),
+            )
+            if session == 0:
+                raise MigrationBlocked("exported Keycloak access-token lifespan is unbounded")
+            bound = max(bound, session)
+        elif value >= 0:
+            bound = max(bound, value)
+        else:
+            raise MigrationBlocked("exported Keycloak client access-token lifespan is ambiguous")
+    return bound
+
+
+def keycloak_token_safety(export_dir: Path, source_stopped_at: int,
+                          revoked_count: int, revoked_expiry: int) -> dict:
+    """Derive the earliest safe token-serving start; values are counts and times only."""
+    if type(source_stopped_at) is not int or source_stopped_at <= 0:
+        raise MigrationBlocked("journal lacks the verified end of historical token issuance")
+    if revoked_count < 0 or revoked_expiry < 0 or (revoked_count == 0) != (revoked_expiry == 0):
+        raise MigrationBlocked("historical Keycloak revocation state is inconsistent")
+    realms = {}
+    for realm_name, path in sorted(_keycloak_realm_files(export_dir).items()):
+        try:
+            realm = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
+        except (OSError, UnicodeError, json.JSONDecodeError) as error:
+            raise MigrationBlocked("exported Keycloak realm is unreadable") from error
+        smtp = realm.get("smtpServer") or {}
+        if type(smtp) is not dict:
+            raise MigrationBlocked("exported Keycloak SMTP configuration is ambiguous")
+        if str(smtp.get("host", "")).strip():
+            # Action tokens are delivered by e-mail. Their single-use markers
+            # are not exported, and admins may choose any per-request
+            # lifespan, so no setting bounds a consumed token's reuse.
+            raise MigrationBlocked(
+                "historical Keycloak can deliver action tokens by e-mail; consumed action "
+                "tokens could be reused after conversion. Required alternative: separately "
+                "authorized rotation of the realm key that signs action tokens"
+            )
+        realms[realm_name] = {
+            "accessTokenBoundSeconds": keycloak_access_token_bound(realm),
+            "actionTokenDelivery": "NO_SMTP_CONFIGURED",
+        }
+    if not realms:
+        raise MigrationBlocked("exported Keycloak realms are missing")
+    configured = max(item["accessTokenBoundSeconds"] for item in realms.values())
+    deadline = max(revoked_expiry, source_stopped_at) + TOKEN_SAFETY_CLOCK_MARGIN_SECONDS
+    return {
+        "evidenceVersion": 1,
+        "keycloakSemantics": "26.0.8",
+        "sourceStoppedAt": source_stopped_at,
+        "revokedTokenCount": revoked_count,
+        "revokedTokenMaxExpiry": revoked_expiry,
+        "revokedTokenPersistence": "DEFAULT_PERSISTED",
+        "configuredAccessTokenBoundSeconds": configured,
+        "configuredAccessTokenBoundAt": source_stopped_at + configured,
+        "clockMarginSeconds": TOKEN_SAFETY_CLOCK_MARGIN_SECONDS,
+        "realms": realms,
+        "deadline": deadline,
+        "deadlineBasis": "max(revokedTokenMaxExpiry, sourceStoppedAt) + clockMarginSeconds",
+        "valuesReported": False,
+    }
+
+
+def require_token_safety(root: Path, record: dict, now: float | None = None) -> dict:
+    """Refuse target token-serving startup until the journaled deadline has passed."""
+    deadline = record.get("tokenSafetyDeadline")
+    digest = record.get("tokenSafetyEvidenceSha256")
+    if type(deadline) is not int or not isinstance(digest, str):
+        raise MigrationBlocked("journal lacks the Keycloak token-safety deadline")
+    evidence = read_evidence(root, record["operationId"], "keycloak-token-safety.json")
+    payload = (json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    if hashlib.sha256(payload).hexdigest() != digest or evidence.get("deadline") != deadline:
+        raise MigrationBlocked("Keycloak token-safety evidence does not match the journal")
+    current = time.time() if now is None else now
+    if current < deadline:
+        moment = dt.datetime.fromtimestamp(deadline, dt.timezone.utc).isoformat()
+        raise TokenSafetyHold(
+            f"target token-serving startup is held until {moment} (Keycloak revocation "
+            f"safety, {math.ceil(deadline - current)} s remaining); the journal is unchanged, "
+            "resume with start-target"
+        )
+    return evidence
+
+
 def export_historical_keycloak(backup: Path, identity_path: Path, target_root: Path,
                                operation_id: str, output: Path) -> dict:
     """Run the exact source Keycloak image's offline export against an isolated H2 copy."""
@@ -2700,6 +2892,12 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
                 raise MigrationBlocked("historical Keycloak database mode is not the supported H2 file source")
             if source_config.get("Cmd") != ["start-dev", "--import-realm"]:
                 raise MigrationBlocked("historical Keycloak startup configuration is unsupported")
+            if any(name.startswith("KC_SPI_SINGLE_USE_OBJECT") for name in env):
+                # Revoked-token persistence (default on in 26.0.8) must not be
+                # reconfigured, or REVOKED_TOKEN is not a complete record.
+                raise MigrationBlocked("historical Keycloak single-use-object configuration is unsupported")
+            if type(record.get("sourceStoppedAt")) is not int:
+                raise MigrationBlocked("journal lacks the verified end of historical token issuance")
             source_postgres = _inspected_service_environment(inspected, "postgres")
             postgres_username = source_postgres.get("POSTGRES_USER", "")
             postgres_password = source_postgres.get("POSTGRES_PASSWORD", "")
@@ -2822,10 +3020,19 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
                 if exported.returncode:
                     raise MigrationBlocked("offline Keycloak H2 export failed; operation requires reconciliation")
                 inventory = keycloak_export_inventory(export_dir)
+                revoked_count, revoked_expiry = read_source_revoked_tokens(source_data, image_id)
+                safety = keycloak_token_safety(
+                    export_dir, record["sourceStoppedAt"], revoked_count, revoked_expiry,
+                )
                 for path in export_dir.iterdir():
                     path.chmod(0o600)
                 shutil.rmtree(source_data)
-                advance_operation_record(root, record, "KEYCLOAK_EXPORTED")
+                safety_sha = write_evidence(root, operation_id, "keycloak-token-safety.json", safety)
+                advance_operation_record(
+                    root, record, "KEYCLOAK_EXPORTED",
+                    evidence={"tokenSafetyDeadline": safety["deadline"],
+                              "tokenSafetyEvidenceSha256": safety_sha},
+                )
                 return {
                     "result": "KEYCLOAK_OFFLINE_EXPORT_VERIFIED",
                     "operationId": operation_id,
@@ -2835,6 +3042,7 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
                     "realmCount": len(inventory),
                     "userCount": sum(item["userCount"] for item in inventory.values()),
                     "exportDirectory": str(export_dir),
+                    "tokenSafetyDeadline": safety["deadline"],
                     "credentialValuesExposed": False,
                 }
             except Exception:
@@ -3117,6 +3325,7 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         verify_stopped(descriptor, observed)
         verify_no_external_mount_users(observed, running_container_inspect())
         read_evidence(root, operation_id, "pre-migration-flyway.json")
+        require_token_safety(root, record)
         if _memory_available_bytes() < MIN_TARGET_START_MEMORY_BYTES:
             raise MigrationBlocked("insufficient host memory headroom for controlled target startup")
         advance_operation_record(
@@ -3740,7 +3949,12 @@ def stop_historical_source(target_root: Path, operation_id: str) -> dict:
         keycloak = inspect_stopped_keycloak_data(
             observed["components"]["keycloak"]["containerId"],
         )
-        advance_operation_record(root, record, "SOURCE_STOPPED")
+        # Anchor for Keycloak token safety: taken only after the stop is
+        # verified, so it is never earlier than the end of token issuance.
+        advance_operation_record(
+            root, record, "SOURCE_STOPPED",
+            evidence={"sourceStoppedAt": math.ceil(time.time())},
+        )
         return {
             "result": "SOURCE_STOPPED_IDENTITY_MATCHED",
             "operationId": operation_id,

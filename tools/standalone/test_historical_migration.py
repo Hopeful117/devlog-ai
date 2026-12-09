@@ -169,12 +169,21 @@ class HistoricalInventoryTest(unittest.TestCase):
         record = migration.new_operation_record(
             target, "a" * 64, str(uuid.uuid4()), digest,
         )
+        safety_sha = migration.write_evidence(
+            target, record["operationId"], "keycloak-token-safety.json", {"deadline": 1000},
+        )
+        stage_evidence = {
+            "SOURCE_STOPPED": {"sourceStoppedAt": 900},
+            "KEYCLOAK_EXPORTED": {"tokenSafetyDeadline": 1000,
+                                  "tokenSafetyEvidenceSha256": safety_sha},
+        }
         for stage in (
             "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
             "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED",
             "KEYCLOAK_IMPORT_POSSIBLE", "KEYCLOAK_IMPORTED",
         ):
-            migration.advance_operation_record(target, record, stage)
+            migration.advance_operation_record(target, record, stage,
+                                               evidence=stage_evidence.get(stage))
         migration.write_evidence(target, record["operationId"], "source-descriptor.json", {})
         migration.write_evidence(target, record["operationId"], "pre-migration-flyway.json",
                                  {"forwardVersions": ["106"]})
@@ -205,6 +214,15 @@ class HistoricalInventoryTest(unittest.TestCase):
         with (mock.patch.object(migration.subprocess, "run", side_effect=fake_run),
               source_guards as guards,
               mock.patch.object(migration, "_memory_available_bytes", return_value=1024**3)):
+            # Before the journaled Keycloak token-safety deadline: refused,
+            # nothing started, journal unchanged and resumable.
+            with mock.patch.object(migration.time, "time", return_value=999):
+                with self.assertRaisesRegex(migration.TokenSafetyHold, "held until"):
+                    migration.start_historical_target(target, record["operationId"])
+            held = migration.read_operation_record(target)
+            self.assertEqual((held["lastProvenStage"], held["outcome"]),
+                             ("KEYCLOAK_IMPORTED", "IN_PROGRESS"))
+            self.assertFalse(any(c[0] == str(compose_script) for c, _ in commands))
             with self.assertRaisesRegex(migration.MigrationBlocked, "memory headroom"):
                 migration.start_historical_target(target, record["operationId"])
             self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
@@ -655,6 +673,7 @@ class HistoricalInventoryTest(unittest.TestCase):
             "id": "realm-id",
             "realm": "devlog",
             "enabled": True,
+            "accessTokenLifespan": 300,
             "roles": {"realm": [{"id": "role-id", "name": "PROJECT_OWNER"}]},
             "clients": [{"id": "client-id", "clientId": "devlog-core"}],
         }))
@@ -1386,6 +1405,8 @@ class HistoricalInventoryTest(unittest.TestCase):
                 migration.advance_operation_record(
                     target, record, stage,
                     write_boundary=("RESTORED_SOURCE_DATA" if stage == "SOURCE_RESTORED" else None),
+                    evidence=({"sourceStoppedAt": 1_900_000_000}
+                              if stage == "SOURCE_STOPPED" else None),
                 )
             output = Path("/dev/shm") / f"keycloak-export-{root.name}"
             self.addCleanup(shutil.rmtree, output, True)
@@ -1401,6 +1422,9 @@ class HistoricalInventoryTest(unittest.TestCase):
                     return SimpleNamespace(
                         returncode=0, stdout=(keycloak_image + "\n").encode(),
                     )
+                if command[:3] == ["docker", "run", "--pull=never"] and "java" in command:
+                    self.assertIn("none", command)
+                    return SimpleNamespace(returncode=0, stdout=b"DEVLOG_REVOKED=1:1900000500\n")
                 if command[:3] == ["docker", "run", "--pull=never"]:
                     seen_export_command.extend(command)
                     transfer = next(
@@ -1427,8 +1451,10 @@ class HistoricalInventoryTest(unittest.TestCase):
                 )
             self.assertEqual(report["result"], "KEYCLOAK_OFFLINE_EXPORT_VERIFIED")
             self.assertEqual(report["userCount"], 1)
-            self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
-                             "KEYCLOAK_EXPORTED")
+            exported_record = migration.read_operation_record(target)
+            self.assertEqual(exported_record["lastProvenStage"], "KEYCLOAK_EXPORTED")
+            self.assertEqual(exported_record["tokenSafetyDeadline"], 1_900_000_560)
+            self.assertEqual(report["tokenSafetyDeadline"], 1_900_000_560)
             self.assertFalse((output / ".source-data").exists())
             self.assertIn("export", seen_export_command)
             self.assertIn("different_files", seen_export_command)

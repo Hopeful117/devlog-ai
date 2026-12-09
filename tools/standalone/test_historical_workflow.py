@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -350,8 +351,10 @@ class SourceStopAndBackupTest(unittest.TestCase):
             descriptor["components"][s]["containerId"] for s in migration.SOURCE_STOP_ORDER])
         self.assertTrue(all(c[:2] == ["docker", "stop"] for c in commands))
         self.assertFalse(result["containersRemoved"])
-        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
-                         "SOURCE_STOPPED")
+        stopped = migration.read_operation_record(target)
+        self.assertEqual(stopped["lastProvenStage"], "SOURCE_STOPPED")
+        # Token-safety anchor: recorded only after the verified stop.
+        self.assertIsInstance(stopped["sourceStoppedAt"], int)
 
     def test_changed_source_identity_blocks_before_any_stop(self):
         target, _, record, _ = self.authorized()
@@ -669,3 +672,183 @@ class TargetComposeWrapperTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"secrets/embedding-api-key has an invalid format", result.stderr)
         self.assertNotIn(b"has space", result.stderr)
+
+
+def write_realm(directory: Path, name: str = "devlog", **fields) -> Path:
+    directory.mkdir(exist_ok=True)
+    realm = {"realm": name, "accessTokenLifespan": 300, "ssoSessionMaxLifespan": 36000,
+             "ssoSessionMaxLifespanRememberMe": 0, "smtpServer": {},
+             "clients": [{"clientId": "devlog-core", "attributes": {}}]}
+    realm.update(fields)
+    (directory / f"{name}-realm.json").write_text(json.dumps(realm))
+    return directory
+
+
+class KeycloakTokenSafetyTest(unittest.TestCase):
+    """Story 0297 revoked-token and action-token safety boundary."""
+
+    T0 = 1_900_000_000
+
+    def export_dir(self, **fields) -> Path:
+        directory = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, directory, True)
+        return write_realm(directory / "export", **fields)
+
+    def test_deadline_is_bound_by_persisted_revocations_not_current_settings(self):
+        export = self.export_dir()
+        safety = migration.keycloak_token_safety(export, self.T0, 2, self.T0 + 4000)
+        # A revocation recorded under an older, longer lifespan dominates the
+        # current 300 s setting.
+        self.assertEqual(safety["deadline"], self.T0 + 4000 + 60)
+        self.assertEqual(safety["configuredAccessTokenBoundSeconds"], 300)
+        self.assertEqual(safety["revokedTokenCount"], 2)
+        none = migration.keycloak_token_safety(export, self.T0, 0, 0)
+        self.assertEqual(none["deadline"], self.T0 + 60)
+        expired = migration.keycloak_token_safety(export, self.T0, 1, self.T0 - 5)
+        self.assertEqual(expired["deadline"], self.T0 + 60)
+        self.assertFalse(safety["valuesReported"])
+
+    def test_lifespan_overrides_and_issuance_modes(self):
+        bound = migration.keycloak_access_token_bound
+        base = {"accessTokenLifespan": 300, "accessTokenLifespanForImplicitFlow": 900,
+                "ssoSessionMaxLifespan": 36000, "ssoSessionMaxLifespanRememberMe": 72000}
+        self.assertEqual(bound({**base, "clients": [{"implicitFlowEnabled": True}]}), 900)
+        self.assertEqual(bound({**base, "clients": [
+            {"attributes": {"access.token.lifespan": "1800"}}]}), 1800)
+        self.assertEqual(bound({**base, "clients": [
+            {"attributes": {"access.token.lifespan": " "}}]}), 300)
+        # -1 means "until the SSO session maximum", remember-me aware.
+        self.assertEqual(bound({**base, "clients": [
+            {"attributes": {"access.token.lifespan": "-1"}}]}), 72000)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "unbounded"):
+            bound({**base, "ssoSessionMaxLifespan": 0, "ssoSessionMaxLifespanRememberMe": 0,
+                   "clients": [{"attributes": {"access.token.lifespan": "-1"}}]})
+        for override in ("-5", "1e3", 60):
+            with self.subTest(override=override), \
+                    self.assertRaisesRegex(migration.MigrationBlocked, "ambiguous"):
+                bound({**base, "clients": [{"attributes": {"access.token.lifespan": override}}]})
+
+    def test_missing_or_ambiguous_validity_evidence_fails_closed(self):
+        with self.assertRaisesRegex(migration.MigrationBlocked, "missing or ambiguous"):
+            migration.keycloak_token_safety(
+                self.export_dir(accessTokenLifespan=None), self.T0, 0, 0)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "implicit-flow"):
+            migration.keycloak_token_safety(
+                self.export_dir(clients=[{"implicitFlowEnabled": True}]), self.T0, 0, 0)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "inconsistent"):
+            migration.keycloak_token_safety(self.export_dir(), self.T0, 0, self.T0)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "verified end"):
+            migration.keycloak_token_safety(self.export_dir(), 0, 0, 0)
+        empty = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, empty, True)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "realms are missing"):
+            migration.keycloak_token_safety(empty, self.T0, 0, 0)
+
+    def test_revocation_state_is_read_offline_with_the_exact_image(self):
+        seen = []
+
+        def run(command, **kwargs):
+            seen.append(command)
+            return SimpleNamespace(returncode=0, stdout=b"N\nDEVLOG_REVOKED=3:1900000300\n")
+
+        with mock.patch.object(migration.subprocess, "run", side_effect=run):
+            self.assertEqual(
+                migration.read_source_revoked_tokens(Path("/dev/shm/x"), "sha256:" + "a" * 64),
+                (3, 1_900_000_300))
+        command = seen[0]
+        self.assertEqual(command[command.index("--network") + 1], "none")
+        self.assertIn("sha256:" + "a" * 64, command)
+        for stdout, code in ((b"DEVLOG_REVOKED=x\n", 0), (b"", 0),
+                             (b"DEVLOG_REVOKED=1:2\n", 1),
+                             (b"DEVLOG_REVOKED=1:2\nDEVLOG_REVOKED=1:3\n", 0)):
+            with self.subTest(stdout=stdout, code=code), mock.patch.object(
+                    migration.subprocess, "run",
+                    return_value=SimpleNamespace(returncode=code, stdout=stdout)):
+                with self.assertRaisesRegex(migration.MigrationBlocked, "cannot be read"):
+                    migration.read_source_revoked_tokens(Path("/dev/shm/x"), "img")
+
+    def test_deliverable_action_tokens_fail_closed(self):
+        export = self.export_dir(smtpServer={"host": "smtp.example.test", "from": "a@b.test"})
+        with self.assertRaisesRegex(migration.MigrationBlocked, "action tokens.*rotation"):
+            migration.keycloak_token_safety(export, self.T0, 0, 0)
+
+    def journaled(self, deadline: int) -> tuple[Path, dict]:
+        target, digest = make_target(self)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        sha = migration.write_evidence(target, record["operationId"],
+                                       "keycloak-token-safety.json", {"deadline": deadline})
+        for stage in ("SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
+                      "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED"):
+            evidence = {"SOURCE_STOPPED": {"sourceStoppedAt": self.T0},
+                        "KEYCLOAK_EXPORTED": {"tokenSafetyDeadline": deadline,
+                                              "tokenSafetyEvidenceSha256": sha}}.get(stage)
+            migration.advance_operation_record(target, record, stage, evidence=evidence)
+        return target, record
+
+    def test_startup_refused_before_deadline_and_allowed_after(self):
+        target, record = self.journaled(self.T0 + 600)
+        before = (target / migration.OPERATION_RECORD_NAME).read_bytes()
+        with self.assertRaisesRegex(migration.TokenSafetyHold, "held until .*resume with start-target"):
+            migration.require_token_safety(target, record, now=self.T0 + 599)
+        self.assertEqual((target / migration.OPERATION_RECORD_NAME).read_bytes(), before)
+        evidence = migration.require_token_safety(target, record, now=self.T0 + 600)
+        self.assertEqual(evidence["deadline"], self.T0 + 600)
+
+    def test_missing_or_tampered_deadline_evidence_blocks(self):
+        target, digest = make_target(self)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "lacks the Keycloak token-safety"):
+            migration.require_token_safety(target, record, now=self.T0 * 2)
+        target, record = self.journaled(self.T0 + 10)
+        path = target / migration.EVIDENCE_DIRECTORY / record["operationId"] / "keycloak-token-safety.json"
+        path.write_text(json.dumps({"deadline": self.T0}) + "\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "does not match the journal"):
+            migration.require_token_safety(target, record, now=self.T0 * 2)
+
+    def test_deadline_survives_restart_and_interruption_and_is_write_once(self):
+        target, record = self.journaled(self.T0 + 600)
+        reread = migration.read_operation_record(target)          # fresh process view
+        self.assertEqual(reread["tokenSafetyDeadline"], self.T0 + 600)
+        migration.mark_operation_uncertain(target, reread, "INTERRUPTED")
+        self.assertEqual(migration.read_operation_record(target)["tokenSafetyDeadline"],
+                         self.T0 + 600)
+        target2, record2 = self.journaled(self.T0 + 5)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "cannot be written at this stage"):
+            migration.advance_operation_record(
+                target2, record2, "KEYCLOAK_IMPORT_POSSIBLE",
+                evidence={"tokenSafetyDeadline": self.T0})
+        target3, digest3 = make_target(self)
+        record3 = migration.new_operation_record(target3, FINGERPRINT, str(uuid.uuid4()), digest3)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "cannot be written at this stage"):
+            migration.advance_operation_record(
+                target3, record3, "SOURCE_STOPPED", evidence={"tokenSafetyDeadline": 1})
+
+    def test_compose_guard_refuses_target_start_before_deadline(self):
+        import importlib.util
+        target, record = self.journaled(self.T0 + 600)
+        for stage, kwargs in (("KEYCLOAK_IMPORT_POSSIBLE", {}), ("KEYCLOAK_IMPORTED", {}),
+                              ("FLYWAY_POSSIBLE", {"migration": "POSSIBLE"}),
+                              ("TARGET_START_POSSIBLE", {})):
+            migration.advance_operation_record(target, record, stage, **kwargs)
+        spec = importlib.util.spec_from_file_location("maintenance_guard_test", target / "maintenance.py")
+        maintenance = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(maintenance)
+        self.assertEqual(maintenance.read_historical_record(target)["tokenSafetyDeadline"],
+                         self.T0 + 600)
+        fd = maintenance.acquire(target)
+        self.addCleanup(os.close, fd)
+        argv = ["maintenance.py", "compose-guard", str(target), "--fd", str(fd),
+                "--compose-command", "up"]
+        guards = (
+            mock.patch.object(sys, "argv", argv),
+            mock.patch.object(maintenance, "lock_owner_pid", return_value=os.getpid()),
+            mock.patch.object(maintenance, "is_historical_manager", return_value=True),
+            mock.patch.object(maintenance, "is_ancestor", return_value=True),
+            mock.patch.dict(os.environ, {"DEVLOG_RECOVERY_SAFE_MODE": "true"}),
+        )
+        with guards[0], guards[1], guards[2], guards[3], guards[4]:
+            with mock.patch.object(maintenance.time, "time", return_value=self.T0 + 599):
+                with self.assertRaisesRegex(maintenance.MaintenanceError, "blocks Compose changes"):
+                    maintenance.main()
+            with mock.patch.object(maintenance.time, "time", return_value=self.T0 + 600):
+                maintenance.main()
