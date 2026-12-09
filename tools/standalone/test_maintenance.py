@@ -237,6 +237,7 @@ signal.pause()
             "sourceStoppedAt": 900,
             "tokenSafetyDeadline": 1000,
             "tokenSafetyEvidenceSha256": "c" * 64,
+            "keycloakKeyReplacementSha256": "d" * 64,
         }
         path = self.root / maintenance.HISTORICAL_RECORD_NAME
         path.write_text(json.dumps(record))
