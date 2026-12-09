@@ -17,6 +17,7 @@ FILES = (
     "tools/standalone/compose.yaml",
     "tools/standalone/deploy.py",
     "tools/standalone/deploy.sh",
+    "tools/standalone/historical_migration.py",
     "tools/standalone/maintenance.py",
     "tools/standalone/recover.sh",
     "tools/standalone/recovery.py",

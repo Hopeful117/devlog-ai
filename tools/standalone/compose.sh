@@ -13,7 +13,18 @@ fi
 # selected Compose input and this installation's .env, not ambient overrides.
 unset COMPOSE_FILE COMPOSE_ENV_FILES CORE_IMAGE AI_ENGINE_IMAGE FRONTEND_IMAGE \
   POSTGRES_IMAGE KEYCLOAK_IMAGE FRONTEND_PORT KEYCLOAK_ISSUER_URI \
-  KEYCLOAK_ISSUER_ORIGIN AI_ENGINE_PUBLIC_BASE_URL
+  KEYCLOAK_ISSUER_ORIGIN AI_ENGINE_PUBLIC_BASE_URL \
+  LLM_PROVIDER LLM_MODEL LLM_MAX_RETRIES EMBEDDING_PROVIDER ANTHROPIC_WORKSPACE_ID \
+  CHATGPT_OAUTH_ENABLED CHATGPT_REDIRECT_URI CHATGPT_EXT_AGENT_HOST_ID \
+  REPOSITORY_OBSERVATION_ENABLED RETRIEVAL_BACKFILL_ENABLED RETRIEVAL_ADR_INDEXING_ENABLED \
+  RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED RETRIEVAL_ADR_SEMANTIC_ENABLED \
+  RETRIEVAL_LEXICAL_FULLTEXT_ENABLED RETRIEVAL_EMBEDDING_MODEL \
+  RETRIEVAL_EMBEDDING_SPACE_PROVIDER RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL \
+  RETRIEVAL_EMBEDDING_SPACE_PROFILE RETRIEVAL_EMBEDDING_QUOTA_PROVIDER \
+  RETRIEVAL_EMBEDDING_QUOTA_SCOPE RETRIEVAL_EMBEDDING_QUOTA_AGENT_RESUME_ENABLED \
+  REPOSITORY_CONTEXT_MAX_TOKENS REPOSITORY_CONTEXT_DOCUMENT_MAX_CHARS \
+  REPOSITORY_CONTEXT_DOCUMENT_MAX_TOTAL_CHARS AI_ENGINE_READ_TIMEOUT DEVICE_BASE_URL \
+  KEYCLOAK_MCP_ACTOR_CLIENT_ID KEYCLOAK_MCP_AGENT_PRINCIPAL_ID KEYCLOAK_MCP_AGENT_PROJECTS
 export INSTALL_ROOT="$root"
 selected_release_digest=${DEVLOG_COMPOSE_RELEASE_DIGEST:-}
 if [[ -n "$selected_release_digest" ]]; then
@@ -57,6 +68,25 @@ read_secret() {
   printf '%s' "$value"
 }
 
+# Provider credentials are optional local secret files; an absent file means
+# no credential, never an ambient environment value.
+read_optional_secret() {
+  local name=$1 value
+  if [[ ! -e "secrets/$name" && ! -L "secrets/$name" ]]; then
+    return 0
+  fi
+  if [[ -L "secrets/$name" || ! -f "secrets/$name" || ! -r "secrets/$name" ]]; then
+    printf 'Installation blocked: optional local secret file secrets/%s is unsafe or unreadable.\n' "$name" >&2
+    return 1
+  fi
+  value=$(<"secrets/$name")
+  if [[ ! "$value" =~ ^[[:graph:]]+$ || ${#value} -gt 4096 ]]; then
+    printf 'Installation blocked: optional local secret file secrets/%s has an invalid format.\n' "$name" >&2
+    return 1
+  fi
+  printf '%s' "$value"
+}
+
 hex_secret='^[0-9a-f]{64}$'
 read_secret postgres-bootstrap "$hex_secret" >/dev/null
 DEVLOG_DB_PASSWORD=$(read_secret devlog-db "$hex_secret")
@@ -67,6 +97,13 @@ DEVLOG_SERVICE_AUTH_SECRET=$(read_secret devlog-service-auth "$hex_secret")
 DEVLOG_CREDENTIAL_ENCRYPTION_KEY=$(read_secret devlog-credential-encryption '^[A-Za-z0-9+/]{43}=$')
 export DEVLOG_DB_PASSWORD KEYCLOAK_DB_PASSWORD KC_DB_PASSWORD KC_BOOTSTRAP_ADMIN_PASSWORD
 export DEVLOG_SERVICE_AUTH_SECRET DEVLOG_CREDENTIAL_ENCRYPTION_KEY
+LLM_API_KEY=$(read_optional_secret llm-api-key)
+EMBEDDING_API_KEY=$(read_optional_secret embedding-api-key)
+ANTHROPIC_API_KEY=$(read_optional_secret anthropic-api-key)
+GEMINI_API_KEY=$(read_optional_secret gemini-api-key)
+GOOGLE_API_KEY=$(read_optional_secret google-api-key)
+OPENROUTER_API_KEY=$(read_optional_secret openrouter-api-key)
+export LLM_API_KEY EMBEDDING_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY GOOGLE_API_KEY OPENROUTER_API_KEY
 
 installation_id="devlog-$(basename "$root" | tr -cd 'a-zA-Z0-9' | cut -c1-30)"
 if [[ -f "$root/.project" ]]; then
@@ -126,6 +163,12 @@ if [[ "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" ]]; then
   export REPOSITORY_OBSERVATION_ENABLED=false
   export RETRIEVAL_BACKFILL_ENABLED=false
   export RETRIEVAL_ADR_INDEXING_ENABLED=false
+  # Isolated recovery keeps AI provider selection and credentials disabled.
+  export LLM_PROVIDER= EMBEDDING_PROVIDER= CHATGPT_OAUTH_ENABLED=false
+  for credential in LLM_API_KEY EMBEDDING_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY \
+    GOOGLE_API_KEY OPENROUTER_API_KEY; do
+    export "$credential="
+  done
   compose+=(-f "$root/recovery.override.yaml")
 fi
 if [[ "${1:-}" == provision-first-project ]]; then

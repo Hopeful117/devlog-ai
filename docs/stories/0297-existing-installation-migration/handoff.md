@@ -1,0 +1,479 @@
+# Story 0297 — Engineering Handoff
+
+**Purpose:** durable handoff for continuation by Claude. This records the
+implementation and evidence available in the Story 0297 worktree; it does not
+accept the Story or authorize any operational action.
+
+## Project and Story Identity
+
+- Project: DevLog AI, repository `Hopeful117/devlog-ai`.
+- Canonical Story: [story.md](story.md), Story 0297 — Existing Installation
+  Migration.
+- Canonical DevLog Story UUID: `cb1e6e7e-b5a7-410e-9d53-ecb498c7926c`.
+- Approved/base revision: `9171c4efcd608fe98f0bfe073f54ee874d080593`.
+- Implementation branch: `docs/phase-09-existing-installation-migration`.
+- Initial worktree HEAD equals the approved base and `origin/main`:
+  `9171c4efcd608fe98f0bfe073f54ee874d080593`.
+- Local implementation checkpoint (contains the implementation and handoff):
+  `991c2bfb9f63211c2723bde13918f2b6bf68a8fd`. A later handoff-only metadata
+  commit, if present, does not replace this checkpoint.
+- Story lifecycle: **IN_PROGRESS**. Human approval and implementation
+  authorization were recorded for 2026-12-08. Operational maintenance,
+  backup/migration, release publication, MCP reconnection and cutover each
+  remain separately authorized scopes.
+- Relevant governing context:
+  - ADR-089, Installation & Lifecycle, remains **DRAFT**; Story 0297 does not
+    accept or change it.
+  - Story 0292: release identity, provenance and verification contract.
+  - Story 0293: official standalone distribution and the accepted
+    `v0.4.0-rc.3` evidence/waiver.
+  - Story 0294: MCP lifecycle safeguards and operational runbook.
+  - Story 0295: authenticated backup, independent key custody and fresh
+    destination recovery.
+  - Story 0296: maintenance lock, operation recording and deployment guards.
+  - Roadmap position: Phase 09, Existing Installation Migration.
+
+The Story’s local status block records DevLog context as
+`PROVIDER_INCOMPLETE_RESPONSE`, stale and truncated, task
+`d4409cd2-032c-4cdc-9fe5-18ec61b9398c`. A later OpenCode checkpoint reported a
+same-key resume failure for task/snapshot
+`682caa47-8b9c-4556-a6f5-eeee6b3f2f67`, operation
+`da1b3d66-21b4-44ef-9ca2-09d625ad235d`, resolved revision
+`9171c4efcd608fe98f0bfe073f54ee874d080593`. These records differ; both report
+unusable/incomplete context. Do not silently reconcile their task identifiers.
+The canonical Story and current repository are the usable sources.
+
+## Product and Engineering Objectives
+
+Installation & Lifecycle is an **enabling initiative**. Agent Response Quality
+is the next primary product priority. The goal is one bounded, operator-invoked
+migration of the observed historical installation to a positively identified
+Story 0293 standalone destination—not a general migration framework or a
+supported-updater claim.
+
+Continue at a pace that protects authoritative user data and credentials,
+preserves engineering quality, and uses proportionate validation. Reuse
+accepted evidence rather than repeating successful campaigns. Keep synthetic
+and disposable evidence distinct from operational evidence. No implementation
+result by itself authorizes touching the active installation.
+
+## Current Implementation
+
+The worktree changes at the approved base are all traceable to Story 0297. They
+were already present as uncommitted Story work before this handoff. No staged
+changes or separate unrelated edits were found. Existing Story 0295 recovery
+and Story 0296 maintenance/release files are modified only for the Story 0297
+reuse and safety requirements.
+
+Pre-checkpoint Git inventory:
+
+- Modified tracked: `docs/roadmap.md`,
+  `tools/release/build_deployment_manager.py`,
+  `tools/release/test_release.py`, `tools/standalone/README.md`,
+  `tools/standalone/bootstrap.sh`, `tools/standalone/maintenance.py`,
+  `tools/standalone/recovery.py`, `tools/standalone/test_maintenance.py`,
+  `tools/standalone/test_recovery.py`.
+- Untracked Story files: `backend/src/test/java/com/hopeful117/devlogai/historicalmigration/HistoricalV105ToV106FlywayIntegrationTest.java`,
+  `docs/stories/0297-existing-installation-migration/story.md`,
+  `docs/stories/0297-existing-installation-migration/handoff.md`,
+  `tools/standalone/historical_migration.py`,
+  `tools/standalone/test_bootstrap_preparation.py`,
+  `tools/standalone/test_historical_migration.py`.
+- No generated test artifacts are in the repository status. The temporary
+  evidence directories are listed under “Existing Validation Evidence” and
+  must remain outside Git.
+
+### Implemented mechanisms
+
+- `tools/standalone/historical_migration.py`
+  - `collect_descriptor`, `descriptor_from_inspect`, `write_descriptor`:
+    read-only, redacted Docker/Compose source identity and private descriptor.
+  - `verify_stopped`, `verify_no_external_mount_users`: source identity,
+    stopped-service and shared-mount-user preconditions.
+  - `backup_historical`, `verify_historical_file`: source-bound authenticated
+    archive capture and verification using Story 0295 recovery primitives.
+  - `restore_historical_volumes`: fresh target-volume checks and restoration of
+    PostgreSQL, AI Engine and workspace volumes, with volume snapshots and
+    journal stages.
+  - `export_historical_keycloak`, `import_historical_keycloak`,
+    `keycloak_export_inventory`, `keycloak_export_difference_report`,
+    `compare_keycloak_exports`: exact-image offline Keycloak conversion and
+    redacted fail-closed inventory comparison.
+  - `new_operation_record`, `advance_operation_record`,
+    `mark_operation_uncertain`, `inspect_operation`: private monotonic
+    source/target-bound journal and read-only interruption inspection.
+  - `start_historical_target`, `verify_operation_flyway`: recovery-safe
+    PostgreSQL/Keycloak/AI/Core start without frontend and journal-bound V106
+    Flyway history/checksum check.
+  - CLI subcommands include `inventory`, `verify-stopped`, `backup-historical`,
+    `verify-backup`, `restore-volumes`, `export-keycloak`, `import-keycloak`,
+    `start-target`, `verify-flyway`, and `inspect-operation`.
+- `tools/standalone/bootstrap.sh`: `install … --prepare-only` verifies its
+  normal release inputs, extracts the bundle, creates a fresh installation
+  identity/configuration and records preparation; it creates only a uniquely
+  named labeled Docker network and four empty labeled volumes. It does not
+  start services or execute Flyway. The path is not contained in published
+  `v0.4.0-rc.3`.
+- `tools/standalone/maintenance.py`: validates the historical journal and
+  blocks ordinary Compose changes and standalone backups while an operation is
+  unresolved. Only narrowly identified recovery-safe starts are allowed.
+- `tools/standalone/recovery.py`: uses root-managed persistent `age` and
+  `age-keygen` from supported system paths; enforces same-directory
+  installation/version policy. Existing authenticated backup behavior remains
+  the recovery foundation.
+- `tools/standalone/README.md`: preparation, age/recovery-kit requirements,
+  historical helper limits and Keycloak procedure. Its password-grant and
+  successful authorization-code/Core evidence wording was reconciled during
+  handoff.
+- `tools/release/build_deployment_manager.py` and
+  `tools/release/test_release.py`: include and contract-test the helper as a
+  manager resource.
+- `backend/src/test/java/com/hopeful117/devlogai/historicalmigration/HistoricalV105ToV106FlywayIntegrationTest.java`:
+  actual Flyway migration-history replay and representative preservation test.
+- `docs/roadmap.md` and `docs/stories/0297-existing-installation-migration/story.md`:
+  Phase 09 registration and current canonical AC evidence matrix.
+- `tools/standalone/test_historical_migration.py`,
+  `test_bootstrap_preparation.py`, `test_maintenance.py`, and `test_recovery.py`:
+  focused fixture, fail-closed, recovery, journal and preparation coverage.
+
+### Incomplete integration
+
+These are component/helper interfaces, not yet one coherent authorized
+operator workflow. In particular:
+
+1. There is no single command that validates authorization and then sequences
+   source quiescence, backup, full backup verification, fresh restore, Keycloak
+   conversion, controlled target start, validation and terminal reporting.
+2. The current restore path creates its migration journal after backup
+   verification. The explicit operation authorization/journal boundary must
+   precede backup execution, as required by AC07.
+3. There is no complete effective configuration reconciliation or full
+   logical-preservation inventory for Core, AI stores/keys, workspaces,
+   authorization and Keycloak.
+4. Journal support includes target validation and cutover stages, but a
+   complete target validation/cutover workflow and separate cutover
+   authorization are not implemented. Do not add a cutover action that could
+   open traffic implicitly.
+5. `maintenance.py` recognizes a `migrate-destination` manager process name,
+   but `historical_migration.py` does not currently register that CLI command.
+   Reconcile this seam when designing the bounded workflow; do not assume the
+   absent command exists.
+6. The preparation-only verified-release path has local test-double evidence,
+   not a real external-attestation/real-Docker end-to-end CLI campaign.
+
+## Architecture and Approved Decisions
+
+Preserve the decisions already recorded in the canonical Story; do not reopen
+or broaden them:
+
+- Sequential same-host execution. No mandatory parallel installation
+  campaign, second host, VM or paid infrastructure.
+- Historical source and destination have separate identities, projects,
+  networks, volumes and configuration. Never transform historical storage
+  in-place or mount it writable as target storage.
+- Capture one source-bound authenticated encrypted backup, preserving source
+  containers, images, H2 state, data, configuration and recovery inputs.
+- Fully verify backup/decryption/member integrity and representative fresh
+  destination recovery before data migration or activation.
+- Operational `age` and `age-keygen` must be the supported persistent,
+  root-managed pair in a trusted system path. The private recovery identity is
+  operator-supplied and held under separate custody; the independently verified
+  recovery kit must work without the worktree or active installation.
+- Convert Keycloak from a protected copy using the exact supported offline
+  H2 export / PostgreSQL import path; do not copy H2 files into PostgreSQL or
+  substitute bootstrap realm JSON. Preserve identities, credentials, clients
+  and Core authorization.
+- Keep a durable, monotonic migration journal. Ambiguity after a write means
+  inspect/reconcile; never blindly retry, auto-rollback, restore in place or
+  clean up.
+- Fail closed on unknown identity, configuration, migration, recovery,
+  credential, release or runtime state.
+- Require explicit maintenance/backup/migration authorization and separate
+  cutover authorization. Story implementation approval is not either.
+- Do not delete the source or verified backup. No dependency on development
+  worktrees, `/tmp`, agent sessions or temporary operational resources.
+- Do not introduce new architecture, generic framework or ADR status change.
+
+## Existing Validation Evidence
+
+The latest recorded test run was on the uncommitted Story 0297 worktree based
+on `9171c4efcd608fe98f0bfe073f54ee874d080593`; the local checkpoint includes
+the new preparation CLI test and reconciled evidence text. No successful
+campaign is being repeated for this handoff.
+
+| Evidence | Provenance and exact available command/location | Limits |
+|---|---|---|
+| 83 standalone tests | From the repository root: `python3 -m unittest discover -s tools/standalone -p 'test_*.py' -q`. Result: 83 passed. Sources: `tools/standalone/test_*.py`. | Automated tests/fixtures; do not interpret as operational migration. |
+| 29 release-contract tests | From `tools/release`: `python3 -m unittest -q test_release.py`. Result: 29 passed. | Release contract test suite only, not an official release publication. |
+| Python/shell/diff checks | `python3 -m py_compile tools/standalone/historical_migration.py tools/standalone/test_bootstrap_preparation.py`; `bash -n tools/standalone/bootstrap.sh`; `git diff --check`. | Syntax/whitespace checks, not behavioral acceptance. |
+| Historical authenticated backup/archive verification | Synthetic source/identity/archive cases in `tools/standalone/test_historical_migration.py`, reusing Story 0295 `recovery.py`; real `age` CLI was used in disposable tests after upstream v1.2.1 Linux/amd64 archive verification. | Synthetic/disposable, not a backup of the live installation. No operational backup was made. |
+| Fresh-volume restore | `restore_historical_volumes` tests and authenticated synthetic archive fixtures in `tools/standalone/test_historical_migration.py`; validates fresh target volumes and leaves services stopped. | Test-harness Docker/subprocess evidence, not an actual live recovery. |
+| Actual empty Docker preparation | Prior disposable Docker exercise invoked the preparation primitive with a synthetic installation identity; created only labeled network/four empty volumes, recorded IDs and no service/Flyway start. | Resources were cleaned. No durable raw Docker log or full real attestation-backed install output remains. |
+| Preparation-only CLI | `test_install_cli_prepare_only_with_verified_fixture_and_mocked_services` in `tools/standalone/test_bootstrap_preparation.py`; uses valid generated v2 manifest/bundle and the real local manifest/bundle/extraction path. | GitHub attestation and Docker are deterministic test doubles. Not genuine external attestation verification or a real-Docker full CLI run. |
+| Flyway V1–V105 → V106 | `backend/src/test/java/com/hopeful117/devlogai/historicalmigration/HistoricalV105ToV106FlywayIntegrationTest.java`; actual PostgreSQL 17 Testcontainers/Flyway replay, checksums/history, representative project and membership preservation and V106 behavior. | Integration fixture, not a restored production database. The prior execution’s exact shell command was not retained in the available evidence. The project-standard focused command is `./backend/mvnw -pl backend test -Dtest=HistoricalV105ToV106FlywayIntegrationTest`; do not claim that exact invocation was recorded. |
+| Keycloak H2 → PostgreSQL | Disposable Keycloak 26.0.8 source/target conversion on an internal-only Docker network; authorization-code login succeeded for a synthetic user on both with the same OIDC subject. A target-issued token returned Core HTTP 200 for a synthetic owned project and 404 for an existing unowned project. | Synthetic identity and authorization cases only. Does not prove all historical identities, credentials, memberships, revocations or data preservation. Raw exports, tokens and probe outputs were cleaned; only redacted conclusions in the Story/README remain. |
+| Persistent dependency policy | `test_recovery.py` tests the persistent executable resolver, same-directory `age`/`age-keygen`, version floor and rejection of ambient PATH/temp tools. | Host did **not** receive a persistent system install. `age` was absent from the trusted system path at assessment; verified binaries remained under the temporary evidence directory below. |
+
+Temporary evidence still present at handoff (not repository files): the
+worktree itself `/tmp/opencode/story-0296-analysis`; disposable prior
+Story 0296 validation directories `/tmp/opencode/story0296-validation.txSd3C`
+(about 274 MiB), `/tmp/opencode/story0296-validation.restart-proof`
+(about 274 MiB), `/tmp/opencode/story0296-validation.changed-ai`
+(about 236 MiB); `/tmp/opencode/story0297-age-verified` (about 8.3 MiB,
+verified tool material); and `/tmp/opencode/story0297-release-check` (about
+8 KiB). The validation directories contain fixture installs, `.env`/secret
+files and large encrypted `.age` artifacts; treat them as sensitive. Do not
+copy them into Git or delete them during continuation without the owner’s
+direction. Disposable Keycloak exports, probe files and Docker test resources
+from Story 0297 were cleaned; their raw field-level evidence is no longer
+available.
+
+The original DevLog services remained running throughout the Story 0297
+implementation; no service restart, live migration, backup, cutover or MCP
+reconnection was performed.
+
+## Keycloak Unresolved Differences
+
+The comparison is intentionally strict. The retained redacted evidence records
+the complete **available categories** below, but the original JSON-pointer
+report and source/target export values were not preserved. Therefore exact
+per-client paths, scalar values and list members are **not available** and must
+not be fabricated.
+
+| Difference category | Source → destination as retained | Version and known semantics | Why still blocking / next investigation |
+|---|---|---|---|
+| Default-valued attributes | Source omitted/default representation → destination emitted an explicit default-valued attribute (exact paths and values not retained). | Both sides were Keycloak 26.0.8 in the disposable conversion. An explicit default may be behaviorally equivalent only if that exact attribute’s version-specific default and context are established. | No blanket ignore. On a protected repeatable export, retain only redacted JSON paths plus scalar source/destination values; trace each exact attribute to Keycloak 26.0.8 source and test effective behavior. |
+| Protocol-mapper claim defaults | Source mapper omitted some fields → target export added claim/default fields; exact mapper IDs, paths and values not retained. | Mapper defaults can affect tokens/claims; syntactic omission is not proof of same emitted claims. | Identify mapper/provider and exact field/value on both exports. Verify exact-version provider default and compare representative issued ID/access tokens and Core claim interpretation before narrowly normalizing. |
+| Post-logout redirect attribute | Target difference includes `post.logout.redirect.uris` value `+`; source-side exact representation and client/path identity were not retained. | Keycloak upstream describes `+` as inheriting the client’s valid login redirect URIs for post-logout redirects ([upstream issue #10135](https://github.com/keycloak/keycloak/issues/10135)). Keycloak 26.0.8 `RedirectUtils` validates redirects against the provided allow-list; exact source and target effective allow-lists were not retained. | This may change the set of accepted logout destinations and is security-sensitive. Keep blocking. On protected copies, identify exact client, source/target `redirectUris`, post-logout config and run positive/negative logout redirect probes against both exact-version instances. Do not equate absence with `+`. |
+| Policy/composite list ordering | Same reported policy/composite list category, reordered between exports; exact paths, members and order not retained. | Some Keycloak collections may be set-like; that is field-specific and cannot be generalized to all JSON arrays. Composite membership affects authorization semantics. | Recover exact list paths and entries, inspect Keycloak 26.0.8 model/import/export handling, and prove ordering is immaterial for those fields only. Keep ordered comparison elsewhere. |
+
+The upstream primary source already consulted includes Keycloak 26.0.8
+`services/src/main/java/org/keycloak/protocol/oidc/utils/RedirectUtils.java`,
+Keycloak 26.0.8 Server Administration Guide, and upstream issue #10135. The
+exact source/target export report is gone; a fresh evidence capture is needed
+before any normalization. Do not weaken `compare_keycloak_exports` or change
+the fail-closed comparator based on these categories alone.
+
+The earlier HTTP 400 password-grant probe is **not** evidence of unusable
+preserved credentials: the bundled `devlog-core` client has
+`directAccessGrantsEnabled: false`. The correct synthetic authentication
+evidence is the successful authorization-code flow on both instances with the
+same subject. Do not retry the prohibited/disabled grant and do not overstate
+the synthetic result.
+
+## Remaining Implementation
+
+These are unfinished authorized Story tasks, separate from deferred
+operational evidence:
+
+1. **Resolve Keycloak semantics first.** Start with
+   `tools/standalone/historical_migration.py`:
+   `keycloak_export_difference_report` and `compare_keycloak_exports`, then
+   the Keycloak import/export tests in
+   `tools/standalone/test_historical_migration.py`. Obtain a protected copy of
+   the prior redacted report if available; otherwise make a narrowly scoped
+   disposable export only if needed. Record exact paths/values without secrets.
+   Do not repeat the successful whole conversion/login campaign unless a
+   specific proposed normalization invalidates that evidence.
+2. **Build one bounded operator-invoked migration workflow.** First inspect
+   `historical_migration.py:main`, `backup_historical`,
+   `restore_historical_volumes`, `export_historical_keycloak`,
+   `import_historical_keycloak`, `start_historical_target`,
+   `verify_operation_flyway`, and `tools/standalone/maintenance.py`. Reuse these
+   functions, Story 0295 `recovery.py`, Story 0296 locking and compose guards,
+   and the existing journal. Add no second archive or recovery mechanism.
+   Implement explicit operation authorization before backup; bind source,
+   selected verified target, backup-set identity and journal before first
+   mutation; sequence stop/check → backup → full verify → fresh restore →
+   Keycloak conversion/comparison → controlled start → Flyway/data checks.
+   Failures/uncertainty must retain the journal and block automatic retry,
+   rollback, in-place restore and cleanup. Keep cutover a separate explicit
+   authorization. Ensure no path starts normal frontend/public traffic.
+3. **Finish configuration and preservation reconciliation.** Reuse
+   `descriptor_from_inspect` and `reconcile_historical_secrets`; map effective
+   source/target settings and prove provider credential bytes/key, required
+   identity/authorization configuration, PostgreSQL/SQLite logical inventories,
+   workspace paths/content and declared exclusions. Keep values redacted.
+   Unknown or ambiguous settings block.
+4. **Complete journal-bound validation and focused failure coverage.**
+   Reconcile the `migrate-destination` process-name/CLI mismatch. Add tests only
+   for new workflow boundaries and relevant failures: authorization refusal,
+   invalid source/release/backup, Keycloak mismatch, partial restore/start,
+   Flyway uncertainty and interrupted stage. Do not run a new campaign of
+   already successful tests.
+5. **Establish release readiness.** Bind the exact selected official immutable
+   release to the historical source/schema/configuration evidence. Do not
+   assert compatibility from matching tags or migration version. Determine if
+   the migration helper must be in a new official artifact; if so, use a
+   separately authorized legitimate release campaign, real attestations and
+   independent verification. Never manufacture an upgrade pair.
+6. **Prepare for operational review only after evidence supports it.**
+   Resolve AC01–AC07/AC12 implementation evidence first. AC08–AC11 require
+   later operational authorization and must remain UNKNOWN until actually
+   evidenced. No Story completion or cutover by Claude.
+
+## Acceptance Criteria
+
+The full canonical wording remains in [story.md](story.md), under “Acceptance
+criteria.” Do not edit or weaken it. Current status in the canonical Story’s
+“Implementation evidence status” table:
+
+| AC | Current status |
+|---|---|
+| AC01 | **PARTIAL** — source identity/stopped checks exist; full effective configuration, stores and external writers remain. |
+| AC02 | **PARTIAL** — real V1–V105 → V106 fixture replay; installed source checksums and official release/helper compatibility remain unverified. |
+| AC03 | **PARTIAL** — encrypted archive and fresh restore mechanisms/tests plus actual empty-storage Docker evidence; external attestation/real-Docker full CLI path, live backup, complete inventory and persistent host prerequisites remain. |
+| AC04 | **PARTIAL — BLOCKED** — synthetic Keycloak auth/subject/Core checks passed, but realm configuration comparison still finds unresolved differences; complete preservation is unproven. |
+| AC05 | **UNKNOWN** — no complete redacted effective configuration before/after comparison. |
+| AC06 | **PARTIAL** — stop/shared-mount checks exist; writers, capacity, isolation and actual sequential operation remain. |
+| AC07 | **PARTIAL** — journal/guards exist; coherent operator workflow, target validation and cutover authorization path remain. |
+| AC08–AC10 | **UNKNOWN** — no isolated OpenCode client, official JAR observation, supervisor event or operational reconnect evidence. |
+| AC11 | **UNKNOWN** — no actual migration, target validation or cutover. |
+| AC12 | **PARTIAL** — 83 standalone and 29 release-contract tests pass; complete preservation, operational and MCP/cutover failures are not covered. |
+
+No separate Story 0297 `acceptance-report.md` currently exists. The canonical
+Story matrix is the acceptance evidence record; avoid duplicating it. Story
+0293 and 0296 acceptance reports remain linked inputs, not replacements.
+
+## Release and Operational Requirements
+
+- `v0.4.0-rc.3` was the first evaluated target. Its manifest SHA-256 is
+  `ff8a194015ca0122c2b1d6c1abc7f2ff5624d7f7535457cd52eab754b3891b9a`.
+  It is an official v2 release with Keycloak 26.0.8/PostgreSQL 17.12 and
+  V1–V105 application migrations; it contains no Story 0297 migration helper.
+- Story 0292 policy requires manifest, immutable artifacts and genuine
+  attestations independently verified. The test-double attestation used for
+  the new local CLI test is not a release proof.
+- Story 0296’s deferred genuine v3 target manifest, full manager package,
+  compatibility report and artifacts remain a separate applicable release
+  requirement. Do not publish solely for Story closure and do not create an
+  unsupported historical compatibility pair.
+- Publication, maintenance/backup/migration and cutover/MCP reconnection are
+  distinct later authorizations. Story implementation authorization grants
+  none of them.
+- Proposed operation remains sequential on the existing host: complete
+  source/config/resource preflight and writer fencing; stop the historical
+  source; create and fully verify authenticated backup; restore to fresh
+  separate destination storage; perform Keycloak conversion and preservation
+  checks; run only controlled recovery-safe target startup and validation;
+  obtain separate cutover authorization before changing entry points.
+- Keep source and backup. Before any new authoritative target write, source
+  return is only considered after fencing target and confirming source
+  integrity. After a new target write, no automatic source restart or in-place
+  restore; reconcile/recover into fresh storage. Never infer rollback from an
+  image change. No automatic destructive recovery, source deletion, frontend
+  activation or MCP reconnection.
+
+## Environment and Tooling
+
+- Current working tree is under `/tmp/opencode/story-0296-analysis`. This is a
+  temporary worktree path; the local checkpoint commit is required to make the
+  implementation independent of that path. Current branch is
+  `docs/phase-09-existing-installation-migration`.
+- Story assessment recorded Docker Engine 29.1.3, a shared active daemon,
+  limited available memory, overlapping host ports, a historical hybrid
+  worktree-backed deployment, and `age` absent from a trusted persistent
+  system path. Recheck operational conditions only under later authorization.
+- Age tools verified for disposable tests were under
+  `/tmp/opencode/story0297-age-verified`; they were not installed into the
+  persistent host system paths. Do not mistake them for an operational
+  dependency install.
+- Required operational tools include supported `age` and `age-keygen` in the
+  same root-managed persistent system directory, Docker/Compose, Python, the
+  selected verified release and operator-held recovery identity. Never put
+  credentials/recovery identity in source, handoff, test output, temp release
+  artifacts or Git.
+- DevLog context and Context7 limitations are recorded above. Context7 returned
+  “Monthly quota exceeded”; exact-version Keycloak upstream source/docs and
+  repository evidence were used instead. No external documentation lookup
+  overrides the canonical Story or current code.
+
+## Recommended Resume Point
+
+1. Read this handoff and canonical `story.md`; confirm branch tip and clean
+   committed checkpoint before editing.
+2. Resolve the Keycloak diff inventory without weakening the comparator.
+3. In parallel where safe, inspect `historical_migration.py:main` and the
+   backup/restore entry points to design the single operator workflow and
+   pre-backup authorization journal boundary.
+4. Reconcile configuration/preservation and journal stages, then add only
+   focused tests for newly integrated behavior.
+5. Re-run only affected validation, update the Story’s AC table and prepare an
+   evidence-based operational-review report. Do not claim Story completion.
+
+**First code location:** `tools/standalone/historical_migration.py`, starting at
+`main()` and its CLI parser; trace the existing journal creation in
+`restore_historical_volumes()` back to `backup_historical()` to fix the
+authorization-before-backup boundary. For Keycloak, begin at
+`keycloak_export_difference_report()` / `compare_keycloak_exports()`.
+
+### Ready-to-use Claude resume prompt
+
+> Resume authorized Story 0297 implementation from the local checkpoint on
+> branch `docs/phase-09-existing-installation-migration`. Read
+> `docs/stories/0297-existing-installation-migration/story.md` and
+> `docs/stories/0297-existing-installation-migration/handoff.md` first; use the
+> Story’s implementation evidence table as canonical acceptance status.
+> Continue only the already approved implementation scope; no new
+> architectural approval is required for those existing decisions. Prioritize
+> the unresolved Keycloak semantic differences, then complete the bounded
+> operator workflow, configuration/preservation checks, journal transitions
+> and focused failure coverage as described in the handoff. Reuse successful
+> evidence and do not repeat campaigns without a change that invalidates them.
+> Preserve all work. No live installation changes, live backup/migration,
+> service restart, MCP reconnection, cutover, release publication, push, merge
+> or Story completion. Keep operational authorization, source/backup retention,
+> fail-closed recovery and separate cutover authorization intact.
+
+## Continuation 2026-12-09 (Claude) — implementation ready for operational review
+
+Base: checkpoint `586cfe54`; changes are uncommitted in the worktree of
+branch `claude/resume-devlog-story-0297-0392a0` (fast-forwarded from the
+checkpoint). The canonical Story's "Implementation evidence status" and
+"Release requirement" sections were updated; the AC wording was not.
+
+- **Keycloak resolved.** Fresh disposable 26.0.8 round trip (repository realm +
+  synthetic user, `--network none`/internal network, memory-limited): 57 strict
+  differences in six categories, each traced to 26.0.8 source and handled by
+  the version-bound `keycloak-26.0.8-default-materialization-v1` profile in
+  `keycloak_effective_realm`. Strict mode and all other differences still
+  block. Synthetic exports retained at the `/dev/shm/kc0297.*` path recorded in
+  `/tmp/kc0297-scratch-path`; containers, network and generated passwords
+  were removed. Keycloak 26.0.8 source files used are under `/tmp/kc2608src`.
+- **Workflow.** `preflight` → `migrate-destination --authorize STATEMENT`
+  (authorize → stop-source → backup-operation → restore → export/import
+  Keycloak with pre-Flyway inventory → start-target → verify-target-flyway →
+  validate-target) → `authorize-cutover` → `release-target`;
+  `close-pre-mutation` for failures before any target write.
+- **Defects fixed.** Fingerprint used runtime `NetworkSettings.Ports`
+  (cleared on stop); restore refused the volumes created by
+  `--prepare-only`; restore created the journal after backup; operation-bound
+  Flyway relied on operator-supplied history/SQL (removed, now read from the
+  target database and Core image).
+- **Human decisions pending.** (1) Dispositions for the 90 live settings that
+  the target cannot express, or a release that supports them. (2) Release
+  publication authorization (`rc.3` lacks the bundle files). (3) Later
+  maintenance/migration and cutover/MCP authorizations.
+- **Validation.** 107 standalone + 29 release-contract tests; py_compile,
+  `bash -n`, `git diff --check`. Not re-run: the Flyway Testcontainers replay
+  (no backend change).
+
+### Continuation 2026-12-09 (b) — release expresses historical settings
+
+Uncommitted on top of `bee37ec5`. `compose.yaml` passes 29 optional settings
+as `${KEY:-default}` (defaults equal `application.properties` /
+`ai-engine/app/core/config.py`, guarded by a contract test) and six provider
+API keys from optional `secrets/` files read by `compose.sh`. Ambient values
+are unset, and recovery-safe mode forces providers and credentials off.
+`config.example` and `SECRET_CONTRACT` are unchanged: their digests gate the
+supported upgrade path (`candidate_upgrade.py`, `deploy.py`).
+`CHATGPT_OAUTH_STORE_PATH` is fixed to `/data/ai-oauth.sqlite3`; the
+target's relative default would have ignored the restored OAuth store.
+
+Migration maps these keys exactly (`setting:` / `optional-secret:`), appends
+absent `.env` keys, blocks unrepresentable values and pre-existing provider
+secret files. The private disposition file was regenerated outside Git:
+53 keys, previous version kept as `*.v1-89.json`. The live read-only
+classification is `CONFIGURATION_RECONCILED`.
+Validation: 116 standalone + 54 release tests, `docker compose config` render
+with synthetic values, `bash -n`, py_compile.

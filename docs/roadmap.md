@@ -161,9 +161,19 @@ Phase 09 completion first.
 
 ### Phase 09 — Existing Installation Migration
 
-Before any existing-installation activation or replacement, use an isolated
-test client and establish the intended client identity, effective configuration
-and artifact path, release/JAR identity, supervisor instance and terminal
+[Proposed Story 0297 — Existing Installation Migration](stories/0297-existing-installation-migration/story.md)
+is registered and **IN_PROGRESS** under human implementation authorization from
+the authorized read-only assessment at
+reference revision `9171c4efcd608fe98f0bfe073f54ee874d080593`. It classifies
+the active installation as a historical, worktree-composed deployment rather
+than a Story 0293-supported standalone installation. Operational authorizations
+remain separate and are not granted by implementation authorization.
+
+The migration is planned sequentially on the existing host, with a verified
+backup and separate destination storage. Before activating or replacing an
+existing MCP entry, use an isolated test client and establish the intended
+client identity, effective configuration and artifact path, release/JAR
+identity, supervisor instance and terminal
 loaded-artifact observation, and active-session safety. Verify an operator-led
 reconnection only after the intended client is stopped or disconnected. Preserve
 explicit overrides and unrelated clients; do not terminate, rewrite, or force

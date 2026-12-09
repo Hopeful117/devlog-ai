@@ -56,6 +56,43 @@ or migrate an existing database. A port conflict found before creation leaves
 the requested path unused. If Docker detects a late conflict, free the port
 and resume the prepared installation as directed by the bootstrap diagnostic.
 
+Optional application settings. The release reads provider selection
+(`LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, …), ChatGPT OAuth,
+retrieval/ADR tuning, MCP actor settings, repository-context limits and the AI
+read timeout from the installation `.env` as `${KEY:-default}` (see
+`compose.yaml` for the exact keys and application defaults). An absent or
+empty entry keeps the default, so a fresh installation stays provider-free.
+These keys are deliberately not in `config.example`, whose digest is part of
+the supported upgrade contract. Provider credentials are never read from
+`.env` or the shell: `compose.sh` reads them only from optional 0600 files
+`secrets/llm-api-key`, `embedding-api-key`, `anthropic-api-key`,
+`gemini-api-key`, `google-api-key` and `openrouter-api-key`; an absent file
+means no credential. Ambient shell values for these settings are ignored. In
+isolated recovery mode the provider, ChatGPT OAuth and credentials are forced
+off. The ChatGPT OAuth store is fixed at `/data/ai-oauth.sqlite3` in the
+persistent AI Engine volume.
+
+To establish a fresh destination before its controlled migration/startup,
+prepare the verified bundle without starting services:
+
+```sh
+./bootstrap.sh install ./release-manifest.json ./devlog-install-vX.Y.Z-rc.N-linux-amd64.tar.gz \
+  "$HOME/devlog-migration-target" --prepare-only
+```
+
+This mode performs the same manifest, bundle and attestation checks, lays out
+the release-bound installation files and fresh local secrets, and creates a
+uniquely identified Compose network plus the four empty persistent volumes. It
+does not check/bind host service ports, pull images, create application
+containers, start services or execute Flyway. The private
+`.target-preparation.json` records the installation ID, release-manifest digest,
+resource names/identity, and the explicit `applicationServicesStarted: false`
+and `flywayExecuted: false` state. A failed/interrupted provisioning leaves the
+directory and a `PREPARING` record for inspection; do not retry against those
+resources blindly. Inspect and reconcile them before proceeding. This
+preparation path must itself come from an independently verified release
+bundle; `v0.4.0-rc.3` does not contain this Story 0297 change.
+
 ### Set up the first authorized human
 
 “Services and fresh database are healthy” means identity setup is pending.
@@ -160,14 +197,45 @@ required for backup creation, full authenticated backup verification, and
 restoration; those commands fail before quiescing or writing if the supported
 CLI is unavailable.
 
-The minimum supported CLI is upstream FiloSottile `age` v1.2.1 on Linux/amd64.
-The operator obtains the matching official release archive and its Sigsum proof
-from the upstream age release endpoint, verifies the proof using the
-upstream-published verification keys and `sigsum-generic-2025-1` policy, then
-extracts and installs the binary using the operator's approved host package or
-administrator-managed tool path. Keep `age` outside the active installation's
-release bundle. DevLog does not install, download, or upgrade it. Backup and
-recovery preflight requires `age --version` to report v1.2.1 or later.
+The supported CLI is upstream FiloSottile `age` v1.2.1 or later on Linux/amd64.
+Both `age` and `age-keygen` must be installed together in `/usr/local/bin` or
+`/usr/bin`, as root-owned executable files in root-owned directories that are
+not group/world-writable. Operational recovery resolves these fixed persistent
+system paths; it does not trust `PATH`, `/tmp`, a worktree, an agent session, or
+an installation-local executable. Both tools must resolve from the same
+directory, and `age --version` must report a supported version. Backup and
+recovery check this before quiescing services, reading or staging the private
+identity, or creating a destination. Missing, unsafe, split-install, or older
+tools fail closed with an install/repair diagnostic; the scripts never download
+or install dependencies.
+
+### Persistent age installation and independent recovery kit
+
+Before any maintenance window, the host operator installs the verified tools
+persistently. Obtain the official Linux/amd64 release archive and matching
+Sigsum proof from the upstream age release endpoint. Verify the archive using
+the upstream-published verification keys and `sigsum-generic-2025-1` policy,
+then inspect the verified archive and install its `age` and `age-keygen`
+executables together into `/usr/local/bin` using the host's approved
+administrator procedure (root ownership, mode 0755). If the host policy uses
+`/usr/bin`, use its trusted package-management process instead. Record the age
+release version, verification result, installed paths and executable digests in
+the protected maintenance record. Reinstallation repeats this trusted
+verification and installation procedure; do not rely on cached temporary
+binaries or perform implicit downloads during backup or recovery.
+
+Before maintenance, also prepare an independent recovery kit outside the active
+installation and backup destination. Extract `recover.sh` and `recovery.py`
+from the independently verified official standalone bundle, and verify both
+files against that release's signed manifest/inventory before use. Preserve
+their release identity and checksums with the protected recovery records. The
+kit uses the host's persistent Python, Docker/Compose and `age` installations
+and the operator-held recovery identity; it does not need the original DevLog
+installation, worktree or agent session to remain available. Keep the private
+recovery identity under separate custody, never in the installation, recovery
+kit or backup directory. `/dev/shm` is used only for the short-lived, locked
+identity staging required by the existing recovery implementation; it is not
+an executable or recovery-kit location.
 
 For official release verification details, see
 [age's Sigsum instructions](https://github.com/FiloSottile/age/blob/main/SIGSUM.md).
@@ -224,10 +292,12 @@ secrets are inside the encrypted payload and never in the manifest or report.
 Verification consumes the full ciphertext, requires a successful `age` exit,
 checks the embedded manifest and every digest, validates the PostgreSQL data
 volume and other volume archive paths, and refuses a wrong key, truncation,
-corruption, missing payload, or unsupported format:
+corruption, missing payload, or unsupported format. Run it from the separately
+verified recovery kit, not from an active installation or worktree:
 
 ```sh
-python3 -I ./recovery.py verify \
+RECOVERY_KIT="/srv/devlog-recovery-kit/<verified-release>"
+python3 -I "$RECOVERY_KIT/recovery.py" verify \
   --backup /protected-backup-location/devlog-backup-2026-12-08.age \
   --identity "$HOME/devlog-recovery.agekey"
 ```
@@ -236,7 +306,7 @@ Restore only to a new destination outside source checkouts and active
 installation mounts:
 
 ```sh
-./recover.sh /protected-backup-location/devlog-backup-2026-12-08.age \
+"$RECOVERY_KIT/recover.sh" /protected-backup-location/devlog-backup-2026-12-08.age \
   "$HOME/devlog-recovery.agekey" /srv/devlog-recovery-2026-12-08
 ```
 
@@ -262,3 +332,182 @@ application image is not a data rollback, and data restoration may discard
 later writes. Existing-installation migration, destructive restore, automatic
 activation, application rollback, secret rotation, and cloud backup remain
 outside this workflow.
+
+## Historical Compose migration
+
+`historical_migration.py` performs Story 0297's single bounded migration of
+the identified historical Compose installation into a fresh, separately
+identified standalone installation on the same host. It is shipped in the
+deployment-manager package next to `recovery.py`; it is **not** contained in
+`v0.4.0-rc.3`, whose bundle also lacks `maintenance.py`, `recovery.py` and
+`install --prepare-only`. A release that contains them, verified under the
+release contract, is a prerequisite. The presence of this code does not
+authorize its use: maintenance/backup/migration and cutover are separate
+operator authorizations, and nothing here starts the frontend, switches entry
+points, reconnects MCP clients, restarts the historical source or deletes the
+source or backup.
+
+### Sequential same-host procedure
+
+1. **Prepare the target without starting it.** `bootstrap.sh install
+   MANIFEST BUNDLE DIR --prepare-only` verifies the release, creates a fresh
+   installation identity and only an isolated network plus four empty labelled
+   volumes (`.target-preparation.json`). No service starts and Flyway does not
+   run. The historical source may still be running.
+2. **Inventory and preflight (read-only).** `inventory --output PRIVATE.json`
+   records the source identity (container/image IDs, Compose inputs, declared
+   port bindings, mounts). `preflight --descriptor … --target DIR
+   --target-manifest-sha256 SHA [--dispositions FILE]` re-checks the source
+   identity, the selected release package and local digest-pinned images, the
+   verified-empty prepared storage, the persistent `age` pair, the exact AI
+   credential key and the Keycloak versions, and classifies **every**
+   historical container setting by key name. Values are never printed.
+3. **Resolve configuration.** Settings are mapped exactly (secrets into
+   target secret files; provider API keys into the optional secret files;
+   issuer, public AI URL and the optional provider/retrieval/MCP settings above
+   into `.env`, appending absent keys), must equal the target contract, are
+   replaced by the target topology, or are image defaults. A value that an
+   unquoted `.env` line or a secret file cannot carry unchanged (whitespace,
+   `$`, quotes, `#`, backslash, backtick, non-ASCII) blocks, as does an empty
+   source value where the target default is not empty. A pre-existing
+   provider secret file in the target also blocks. Anything else, or a
+   difference from a value the target release fixes, blocks until a human
+   lists it in a source-bound disposition file:
+
+   ```json
+   {"dispositionVersion": 1, "sourceFingerprint": "<from preflight>",
+    "dispositions": {"ai-engine": {"LOG_LEVEL": "EXCLUDE_TARGET_DEFAULT"}}}
+   ```
+
+   `EXCLUDE_TARGET_DEFAULT` means "the target release's behaviour applies";
+   the historical value stays in the encrypted backup. Identity- and
+   data-critical settings (database URL/user, Keycloak audience, store paths,
+   issuer) cannot be waived. Stale dispositions also block.
+4. **Authorize and run.** When preflight reports `PREFLIGHT_READY`, it prints
+   an `authorizationStatement` that binds source fingerprint, target identity,
+   release manifest and the digest of the reviewed preflight. The operator
+   passes it verbatim:
+
+   ```sh
+   python3 -I historical_migration.py migrate-destination \
+     --descriptor PRIVATE.json --target DIR --target-manifest-sha256 SHA \
+     [--dispositions FILE] --identity RECOVERY_IDENTITY \
+     --backup-output /trusted/separate/historical.age \
+     --authorize "MIGRATE-HISTORICAL source=… target=… release=… preflight=…"
+   ```
+
+   A missing or different statement, or any preflight drift, changes nothing.
+   Otherwise the journal is created (stage `AUTHORIZED`, backup-set identity
+   pre-allocated) **before** any mutation, and the helper then:
+   stops — never removes — the five authorized source containers by ID
+   (frontend, backend, AI Engine, Keycloak, PostgreSQL) and re-verifies them
+   stopped with no other container using their data → captures one
+   source-bound authenticated backup bound to the journal's backup set and
+   re-verifies the published file by full decryption → restores PostgreSQL,
+   AI Engine and workspace volumes into the verified-empty prepared volumes and
+   re-hashes each restored volume against its authenticated snapshot →
+   converts Keycloak (exact source image offline H2 export; exact target image
+   PostgreSQL import; post-import export comparison) → with only target
+   PostgreSQL running and before any Flyway, verifies the restored Flyway
+   history against checksums read from the digest-verified target Core image
+   and records a read-only logical inventory (per-table row count and
+   order-independent content digest) → re-checks that the source is stopped and
+   that at least 2 GiB of memory is available, records the Flyway-possible
+   boundary and starts PostgreSQL, Keycloak, AI Engine and Core in
+   recovery-safe mode (no frontend) → waits for health, verifies the target
+   Flyway history from its database (all forward versions applied) → validates
+   that every pre-existing table is unchanged, that only the evidenced V106
+   table was added and is empty, that the AI stores decrypt with the exact
+   key, and that the source is still stopped. It ends at `TARGET_VALIDATED`,
+   closed to normal use.
+
+   Each step is also available separately (`authorize`, `stop-source`,
+   `backup-operation`, `restore-volumes`, `export-keycloak`,
+   `import-keycloak`, `start-target`, `verify-target-flyway`,
+   `validate-target`) and refuses to run unless the journal is at its
+   predecessor stage. Redacted evidence is written once, mode 0600, under
+   `DIR/.historical-evidence/OPERATION_ID/`.
+5. **Operator validation.** Before cutover, sign in to the target issuer with
+   an existing user through the normal authorization-code flow and confirm
+   that the user reaches an existing project and is denied an unowned one.
+   These checks need real user credentials and are not automated.
+6. **Cutover — separate authorization.** `authorize-cutover --confirm
+   "CUTOVER-HISTORICAL operation=ID target=INSTALLATION"` only records the
+   decision. `release-target --confirm "RELEASE-HISTORICAL-TARGET
+   operation=ID"` re-checks that the source is stopped, records the
+   new-authoritative-write boundary and closes the journal; only then do the
+   standalone maintenance guards allow normal `compose.sh up -d` (which
+   restarts Core outside recovery-safe mode and starts the frontend). MCP
+   client entries are switched only after their own Story 0294 checks.
+   Declining cutover leaves the target closed.
+
+### Failure and recovery boundaries
+
+- Failures while stopping the source or creating the backup (before any target
+  write) close the operation as `FAILED_PRE_MUTATION` after re-proving the
+  target volumes are still empty; the source is left stopped for the operator
+  to restart, and a later operation archives the old journal. If the helper
+  itself was killed in those stages, `close-pre-mutation --confirm
+  "ABANDON-PRE-MUTATION operation=ID"` performs the same proof.
+- From `RESTORE_POSSIBLE` onwards, any failure or uncertainty leaves the
+  journal `INTERRUPTED`/`UNKNOWN`. The standalone maintenance guards then
+  refuse ordinary Compose changes and backups. Nothing retries, rolls back,
+  restores in place or cleans up automatically. `inspect-operation` reports
+  the last proven stage without changing it.
+- Historical restart is considered only before a new authoritative target
+  write, after fencing the target and confirming source integrity. After
+  `release-target`, recovery means restoring into a fresh destination with the
+  target's newer state accounted for. The source containers, their H2 writable
+  layer and the verified backup are never removed by the helper.
+
+### Keycloak conversion evidence
+
+Both the assessed historical Keycloak and the release's Keycloak are
+26.0.8 (image `sha256:e447933b…`). Only the CLI path is supported: offline
+`kc.sh export --dir … --users different_files` on a memory-backed H2 copy, and
+`kc.sh import --dir … --override false` into the fresh PostgreSQL database.
+Export files contain personal data, client credentials and password hashes;
+they stay in private `/dev/shm` directories that the workflow removes after a
+verified import. Admin Console partial exports, bootstrap realm JSON and H2
+file copies are not transfer mechanisms. Upstream documents that events,
+persisted sessions, workflow state and revoked tokens are not exported; the
+full H2 state stays in the backup and users may need to sign in again.
+
+An export → import → export round trip on the same 26.0.8 binary makes some
+defaults explicit. When both images declare exactly 26.0.8, the comparison
+applies the `keycloak-26.0.8-default-materialization-v1` profile, which
+materializes only these defaults, each traced to 26.0.8 source:
+
+| Field | Absent means | Source |
+|---|---|---|
+| realm `clientSessionIdleTimeout`, `clientSessionMaxLifespan`, `clientOfflineSessionIdleTimeout`, `clientOfflineSessionMaxLifespan` | `0` | JPA `RealmAdapter.getAttribute(name, 0)` |
+| realm `oauth2DeviceCodeLifespan` / `oauth2DevicePollingInterval` | `600` / `5` | `OAuth2DeviceConfig` defaults |
+| OIDC client `post.logout.redirect.uris` | `+` — both resolve to exactly the client's `redirectUris` | `OIDCAdvancedConfigWrapper.getPostLogoutRedirectUris`; import writes `+` in `DefaultExportImportManager.createClients` |
+| bearer-only client `protocol` | `openid-connect` | `JpaRealmProvider.getClientScopes` ("Defaults to openid-connect"); `RepresentationToModel` import default |
+| `userinfo.token.claim` on `oidc-acr-mapper`, `oidc-usersessionmodel-note-mapper`, `oidc-usermodel-realm-role-mapper`, `oidc-organization-membership-mapper` when `id.token.claim` is `true` | `true` | `OIDCAttributeMapperHelper.includeInUserInfo` backwards-compatibility branch; providers inherit `AbstractOIDCProtocolMapper.transformUserInfoToken` |
+| order of `allowed-protocol-mapper-types` in the `allowed-protocol-mappers` registration policy (no duplicates) | order is immaterial | `ProtocolMappersClientRegistrationPolicy` uses `contains` only |
+
+Any other difference — including an explicit post-logout allow-list, `+` with
+extra URIs, a non-default timeout, a disabled userinfo claim, a protocol change
+on a login-capable client, or a changed list membership — still fails closed.
+A different or unknown Keycloak version gets the strict comparison. User
+identities, credentials and memberships are always compared strictly.
+
+The profile was validated on 2026-12-09 with a disposable, network-isolated
+26.0.8 round trip using the repository realm plus one synthetic user: strict
+comparison found 57 configuration paths in exactly the categories above; the
+profiled comparison matched; user inventories matched. Earlier synthetic
+evidence (authorization-code login with the same subject on both instances,
+target token accepted by Core for an owned project and refused for an unowned
+one) is unchanged. The bundled `devlog-core` client disables the password
+grant, so password-grant probes are not credential tests. None of this proves
+the historical installation's own identities; that is checked during the
+authorized migration and by the operator sign-in step.
+
+```sh
+python3 -I historical_migration.py analyze-keycloak \
+  --source-export /dev/shm/…/export --target-export /dev/shm/…-target \
+  --semantic-profile keycloak-26.0.8-default-materialization-v1
+```
+
+Reference: [Keycloak 26.0.8 realm import/export](https://www.keycloak.org/docs/26.0.8/server_admin/#_export_import).

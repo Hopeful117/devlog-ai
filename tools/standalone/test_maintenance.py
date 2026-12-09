@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import maintenance
 
@@ -189,6 +190,95 @@ signal.pause()
             capture_output=True, text=True,
         )
         self.assertEqual(result.stdout.strip(), "steady")
+
+    def test_historical_migration_record_blocks_standalone_start_and_backup(self):
+        (self.root / ".project").write_text("devlog-0123456789abcdef\n")
+        record = {
+            "recordVersion": 1,
+            "operationId": "1" * 32,
+            "targetInstallationId": "devlog-0123456789abcdef",
+            "sourceFingerprint": "a" * 64,
+            "backupSetId": "12345678-1234-4234-8234-123456789abc",
+            "targetManifestSha256": "b" * 64,
+            "lastProvenStage": "FLYWAY_POSSIBLE",
+            "migration": "POSSIBLE",
+            "writeBoundary": "RESTORED_SOURCE_DATA",
+            "outcome": "INTERRUPTED",
+        }
+        path = self.root / maintenance.HISTORICAL_RECORD_NAME
+        path.write_text(json.dumps(record))
+        path.chmod(0o600)
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "requires read-only reconciliation"):
+            maintenance.assert_available(self.root)
+        helper = Path(__file__).with_name("maintenance.py")
+        result = subprocess.run(
+            [sys.executable, str(helper), "compose-profile", str(self.root)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "maintenance")
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "unreadable"):
+            path.write_text(json.dumps(record)[:-1] + ',"outcome":"SUCCEEDED"}')
+            maintenance.read_historical_record(self.root)
+
+    def test_historical_start_guard_allows_only_locked_recovery_start_at_flyway_boundary(self):
+        (self.root / ".project").write_text("devlog-0123456789abcdef\n")
+        record = {
+            "recordVersion": 1,
+            "operationId": "1" * 32,
+            "targetInstallationId": "devlog-0123456789abcdef",
+            "sourceFingerprint": "a" * 64,
+            "backupSetId": "12345678-1234-4234-8234-123456789abc",
+            "targetManifestSha256": "b" * 64,
+            "lastProvenStage": "TARGET_START_POSSIBLE",
+            "migration": "POSSIBLE",
+            "writeBoundary": "RESTORED_SOURCE_DATA",
+            "outcome": "IN_PROGRESS",
+        }
+        path = self.root / maintenance.HISTORICAL_RECORD_NAME
+        path.write_text(json.dumps(record))
+        path.chmod(0o600)
+        fd = maintenance.acquire(self.root)
+        try:
+            argv = [
+                "maintenance.py", "compose-guard", str(self.root),
+                "--fd", str(fd), "--compose-command", "up",
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(maintenance, "lock_owner_pid", return_value=os.getpid()),
+                mock.patch.object(maintenance, "is_historical_manager", return_value=True),
+                mock.patch.object(maintenance, "is_ancestor", return_value=True),
+                mock.patch.dict(os.environ, {"DEVLOG_RECOVERY_SAFE_MODE": "true"}),
+            ):
+                maintenance.main()
+            record["lastProvenStage"] = "KEYCLOAK_IMPORT_POSSIBLE"
+            record["migration"] = "NOT_ATTEMPTED"
+            path.write_text(json.dumps(record))
+            path.chmod(0o600)
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(maintenance, "lock_owner_pid", return_value=os.getpid()),
+                mock.patch.object(maintenance, "is_historical_manager", return_value=True),
+                mock.patch.object(maintenance, "is_ancestor", return_value=True),
+                mock.patch.dict(os.environ, {"DEVLOG_RECOVERY_SAFE_MODE": "true"}),
+            ):
+                maintenance.main()
+            record["migration"] = "SUCCEEDED"
+            record["lastProvenStage"] = "TARGET_START_POSSIBLE"
+            path.write_text(json.dumps(record))
+            path.chmod(0o600)
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(maintenance, "lock_owner_pid", return_value=os.getpid()),
+                mock.patch.object(maintenance, "is_historical_manager", return_value=True),
+                mock.patch.object(maintenance, "is_ancestor", return_value=True),
+                mock.patch.dict(os.environ, {"DEVLOG_RECOVERY_SAFE_MODE": "true"}),
+                self.assertRaisesRegex(maintenance.MaintenanceError, "blocks Compose changes"),
+            ):
+                maintenance.main()
+        finally:
+            os.close(fd)
 
 
 if __name__ == "__main__":

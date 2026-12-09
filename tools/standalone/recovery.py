@@ -25,6 +25,7 @@ import uuid
 
 FORMAT_VERSION = 1
 MIN_AGE = (1, 2, 1)
+AGE_SYSTEM_DIRS = (Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin"))
 VOLUME_NAMES = ("postgres-data", "ai-data", "core-workspaces", "keycloak-data")
 CHUNK = 1024 * 1024
 
@@ -48,13 +49,57 @@ def run_checked(argv: list[str], *, stdin=None, stdout=None, stderr=subprocess.P
     return result
 
 
+def persistent_executable(name: str, search_dirs=None, expected_uid=0) -> str:
+    """Resolve a root-managed executable only from durable system directories."""
+    if search_dirs is None:
+        search_dirs = AGE_SYSTEM_DIRS
+    for directory in search_dirs:
+        root = Path(directory)
+        try:
+            try:
+                root = root.resolve(strict=True)
+            except FileNotFoundError:
+                continue
+            candidate = Path(directory) / name
+            if not candidate.exists() and not candidate.is_symlink():
+                continue
+            executable = candidate.resolve(strict=True)
+            executable.relative_to(root)
+            info = executable.stat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
+                    or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
+                fail(f"persistent {name} must be a root-owned, non-writable executable")
+            parent = executable.parent
+            while True:
+                parent_info = parent.stat()
+                if parent_info.st_uid != expected_uid or parent_info.st_mode & 0o022:
+                    fail(f"persistent {name} is inside an untrusted system directory")
+                if parent == root:
+                    break
+                parent = parent.parent
+                parent.relative_to(root)
+            return str(executable)
+        except (OSError, ValueError):
+            fail(f"persistent {name} is missing, unsafe, or outside supported system paths")
+    locations = ", ".join(str(Path(path)) for path in search_dirs)
+    fail(f"persistent {name} is required; install it in a trusted system path ({locations})")
+
+
+def age_keygen_binary(age: str | None = None) -> str:
+    keygen = persistent_executable("age-keygen")
+    if age is not None and Path(keygen).parent != Path(age).parent:
+        fail("age and age-keygen must come from the same persistent installation")
+    return keygen
+
+
 def age_binary() -> str:
-    executable = shutil.which("age")
-    if not executable:
-        fail("age v1.2.1 or later is required; install it explicitly, then retry")
+    executable = persistent_executable("age")
+    age_keygen_binary(executable)
     try:
-        output = subprocess.check_output([executable, "--version"], stderr=subprocess.DEVNULL).decode().strip()
-    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError):
+        output = subprocess.check_output(
+            [executable, "--version"], stderr=subprocess.DEVNULL, timeout=10,
+        ).decode().strip()
+    except (OSError, subprocess.CalledProcessError, UnicodeDecodeError, subprocess.TimeoutExpired):
         fail("could not determine the age CLI version")
     match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", output)
     if not match or tuple(map(int, match.groups())) < MIN_AGE:
@@ -94,9 +139,7 @@ def secure_identity(identity: Path):
         if ctypes.CDLL(None, use_errno=True).mlock(
                 ctypes.c_void_p(lock_address), ctypes.c_size_t(len(key_map))) != 0:
             fail("could not lock the recovery identity in memory; refusing swap-exposed key access")
-        keygen = shutil.which("age-keygen")
-        if not keygen:
-            fail("age-keygen is required to verify the recovery identity")
+        keygen = age_keygen_binary(age_binary())
         public = subprocess.check_output([keygen, "-y", str(target)],
                                          stderr=subprocess.DEVNULL, timeout=15).decode().strip()
         yield directory, target, public
@@ -454,9 +497,18 @@ def backup(args):
                         archive.addfile(info, io.BytesIO(manifest_bytes))
                     encrypt.stdin.close()
                 except Exception:
-                    encrypt.kill()
+                    if encrypt.stdin is not None and not encrypt.stdin.closed:
+                        try:
+                            encrypt.stdin.close()
+                        except OSError:
+                            pass
+                    if encrypt.poll() is None:
+                        encrypt.kill()
                     encrypt.wait()
                     raise
+                finally:
+                    if encrypt.stdin is not None and not encrypt.stdin.closed:
+                        encrypt.stdin.close()
                 if encrypt.wait():
                     fail("age encryption failed; no backup was published")
                 output.flush()

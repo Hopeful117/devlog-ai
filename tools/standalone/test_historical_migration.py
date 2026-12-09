@@ -1,0 +1,1583 @@
+import base64
+import hashlib
+import io
+import json
+import re
+from pathlib import Path
+import shutil
+import stat
+from types import SimpleNamespace
+import subprocess
+import tempfile
+import tarfile
+import unittest
+from unittest import mock
+import uuid
+import zlib
+
+import historical_migration as migration
+
+
+class HistoricalInventoryTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.config_root = Path(temporary.name)
+        self.compose = self.config_root / "compose.yaml"
+        self.env = self.config_root / ".env"
+        self.compose.write_text("services: {}\n")
+        self.env.write_text("TOKEN=must-not-be-read-or-returned\n")
+
+    def test_operation_journal_is_private_monotonic_and_blocks_unresolved_work(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / ".project").write_text("devlog-0123456789abcdef\n")
+            (root / ".project").chmod(0o600)
+            record = migration.new_operation_record(
+                root, "a" * 64, "12345678-1234-4234-8234-123456789abc",
+                "b" * 64,
+            )
+            path = root / migration.OPERATION_RECORD_NAME
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(migration.read_operation_record(root), record)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "unresolved historical operation"):
+                migration.new_operation_record(
+                    root, "a" * 64, record["backupSetId"], "b" * 64,
+                )
+            with self.assertRaisesRegex(migration.MigrationBlocked, "cannot be skipped"):
+                migration.advance_operation_record(root, record, "BACKUP_VERIFIED")
+            for stage in (
+                "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
+                "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED",
+                "KEYCLOAK_IMPORT_POSSIBLE", "KEYCLOAK_IMPORTED",
+            ):
+                migration.advance_operation_record(root, record, stage)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "before execution"):
+                migration.advance_operation_record(root, record, "FLYWAY_POSSIBLE")
+            migration.advance_operation_record(
+                root, record, "FLYWAY_POSSIBLE", migration="POSSIBLE",
+                write_boundary="RESTORED_SOURCE_DATA",
+            )
+            migration.mark_operation_uncertain(root, record, "INTERRUPTED")
+            self.assertEqual(record["outcome"], "INTERRUPTED")
+            self.assertEqual(record["migration"], "UNKNOWN")
+            with self.assertRaisesRegex(migration.MigrationBlocked, "requires read-only reconciliation"):
+                migration.new_operation_record(
+                    root, "a" * 64, record["backupSetId"], "b" * 64,
+                )
+
+    def test_operation_journal_rejects_bad_backup_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / ".project").write_text("devlog-0123456789abcdef\n")
+            record = {
+                "recordVersion": 1,
+                "operationId": "1" * 32,
+                "targetInstallationId": "devlog-0123456789abcdef",
+                "sourceFingerprint": "a" * 64,
+                "backupSetId": "not-a-uuid" + "0" * 26,
+                "targetManifestSha256": "b" * 64,
+                "lastProvenStage": "AUTHORIZED",
+                "migration": "NOT_ATTEMPTED",
+                "writeBoundary": "NONE",
+                "outcome": "IN_PROGRESS",
+            }
+            with self.assertRaises(migration.MigrationBlocked):
+                migration.write_operation_record(root, record)
+
+    def test_read_only_operation_inspection_preserves_unresolved_journal(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / ".project").write_text("devlog-0123456789abcdef\n")
+            record = migration.new_operation_record(
+                root, "a" * 64, str(uuid.uuid4()), "b" * 64,
+            )
+            before = (root / migration.OPERATION_RECORD_NAME).read_bytes()
+            report = migration.inspect_operation(root)
+            after = (root / migration.OPERATION_RECORD_NAME).read_bytes()
+            self.assertEqual(before, after)
+            self.assertEqual(report["result"], "OPERATOR_RECONCILIATION_REQUIRED")
+            self.assertEqual(report["lastProvenStage"], "AUTHORIZED")
+            self.assertFalse(report["mutated"])
+            self.assertFalse(report["retryOrRollbackAuthorized"])
+
+    def test_journal_records_flyway_before_recovery_safe_core_start(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / ".project").write_text("devlog-0123456789abcdef\n")
+            record = migration.new_operation_record(
+                root, "a" * 64, str(uuid.uuid4()), "b" * 64,
+            )
+            for stage in (
+                "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
+                "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED",
+                "KEYCLOAK_IMPORT_POSSIBLE", "KEYCLOAK_IMPORTED",
+            ):
+                migration.advance_operation_record(root, record, stage)
+            migration.advance_operation_record(
+                root, record, "FLYWAY_POSSIBLE", migration="POSSIBLE",
+                write_boundary="RESTORED_SOURCE_DATA",
+            )
+            migration.advance_operation_record(root, record, "TARGET_START_POSSIBLE")
+            migration.advance_operation_record(root, record, "TARGET_STARTED")
+            self.assertEqual(record["migration"], "POSSIBLE")
+            migration.advance_operation_record(
+                root, record, "FLYWAY_VERIFIED", migration="SUCCEEDED",
+            )
+            self.assertEqual(record["lastProvenStage"], "FLYWAY_VERIFIED")
+            self.assertEqual(record["migration"], "SUCCEEDED")
+
+    def test_controlled_start_records_flyway_boundary_and_excludes_frontend(self):
+        target = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, target, True)
+        target.chmod(0o700)
+        installation_id = "devlog-0123456789abcdef"
+        (target / ".project").write_text(installation_id + "\n")
+        (target / ".env").write_text("")
+        compose_script = target / "compose.sh"
+        compose_script.write_text("#!/bin/sh\n")
+        compose_script.chmod(0o700)
+        shutil.copyfile(
+            Path(migration.__file__).with_name("maintenance.py"),
+            target / "maintenance.py",
+        )
+        manifest = {
+            "artifacts": {"images": {
+                "core": "example/core@sha256:" + "1" * 64,
+                "ai-engine": "example/ai@sha256:" + "2" * 64,
+                "frontend": "example/front@sha256:" + "3" * 64,
+            }},
+            "infrastructure": {"images": {
+                "postgres": {"image": "example/postgres@sha256:" + "4" * 64},
+                "keycloak": {"image": "example/keycloak@sha256:" + "5" * 64},
+            }},
+        }
+        encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        digest = hashlib.sha256(encoded).hexdigest()
+        release = target / "releases" / digest
+        release.mkdir(parents=True)
+        (release / "release-manifest.json").write_bytes(encoded)
+        (release / "compose.yaml").write_text(
+            "services:\n  postgres:\n    restart: unless-stopped\n",
+        )
+        (release / "compose-maintenance.yaml").write_text(
+            "services:\n  postgres:\n    restart: \"no\"\n",
+        )
+        (release / "compose.yaml").chmod(0o600)
+        (release / "compose-maintenance.yaml").chmod(0o600)
+        (target / ".active-release").write_text(digest + "\n")
+        record = migration.new_operation_record(
+            target, "a" * 64, str(uuid.uuid4()), digest,
+        )
+        for stage in (
+            "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
+            "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED",
+            "KEYCLOAK_IMPORT_POSSIBLE", "KEYCLOAK_IMPORTED",
+        ):
+            migration.advance_operation_record(target, record, stage)
+        migration.write_evidence(target, record["operationId"], "source-descriptor.json", {})
+        migration.write_evidence(target, record["operationId"], "pre-migration-flyway.json",
+                                 {"forwardVersions": ["106"]})
+        commands = []
+        source_guards = mock.patch.multiple(
+            migration, validate_descriptor=mock.DEFAULT, collect_descriptor=mock.DEFAULT,
+            verify_stopped=mock.DEFAULT, verify_no_external_mount_users=mock.DEFAULT,
+            running_container_inspect=mock.DEFAULT,
+        )
+
+        def fake_run(command, **kwargs):
+            commands.append((command, kwargs))
+            if command[:3] == ["docker", "image", "inspect"]:
+                return SimpleNamespace(
+                    returncode=0, stdout=json.dumps([command[-1]]).encode(),
+                )
+            if command[:3] == ["docker", "container", "ls"]:
+                return SimpleNamespace(returncode=0, stdout=b"postgres-id\n")
+            if command[:3] == ["docker", "container", "inspect"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps([{
+                    "State": {"Running": True},
+                    "Config": {"Labels": {"com.docker.compose.service": "postgres"}},
+                }]).encode())
+            if command[0] == str(compose_script):
+                return SimpleNamespace(returncode=0, stdout=b"")
+            return SimpleNamespace(returncode=1, stdout=b"")
+
+        with (mock.patch.object(migration.subprocess, "run", side_effect=fake_run),
+              source_guards as guards,
+              mock.patch.object(migration, "_memory_available_bytes", return_value=1024**3)):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "memory headroom"):
+                migration.start_historical_target(target, record["operationId"])
+            self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                             "KEYCLOAK_IMPORTED")
+            guards["verify_stopped"].side_effect = migration.MigrationBlocked(
+                "all historical source services must be stopped before capture")
+            with self.assertRaisesRegex(migration.MigrationBlocked, "must be stopped"):
+                migration.start_historical_target(target, record["operationId"])
+            self.assertEqual(migration.read_operation_record(target)["migration"],
+                             "NOT_ATTEMPTED")
+        self.assertFalse(any(call[0][0] == str(compose_script) for call in commands))
+        with (mock.patch.object(migration.subprocess, "run", side_effect=fake_run),
+              source_guards,
+              mock.patch.object(migration, "_memory_available_bytes", return_value=8 * 1024**3)):
+            report = migration.start_historical_target(target, record["operationId"])
+        self.assertEqual(report["result"], "RECOVERY_SAFE_TARGET_STARTED")
+        self.assertFalse(report["frontendStarted"])
+        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                         "TARGET_STARTED")
+        compose_call = next(call for call in commands if call[0][0] == str(compose_script))
+        self.assertIn("--pull", compose_call[0])
+        self.assertIn("core", compose_call[0])
+        self.assertNotIn("frontend", compose_call[0])
+        self.assertEqual(compose_call[1]["env"]["DEVLOG_RECOVERY_SAFE_MODE"], "true")
+        self.assertEqual(
+            compose_call[1]["env"]["DEVLOG_MAINTENANCE_FD"],
+            str(compose_call[1]["pass_fds"][0]),
+        )
+
+    def test_flyway_checksums_match_line_normalized_crc_and_validate_v1_to_v106(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sql = root / "V1__fixture.sql"
+            sql.write_bytes(b"\xef\xbb\xbfSELECT 1;\r\nSELECT 2;\r\n")
+            expected = zlib.crc32(b"SELECT 1;")
+            expected = zlib.crc32(b"SELECT 2;", expected)
+            expected = expected if expected < 0x80000000 else expected - 0x100000000
+            self.assertEqual(migration.flyway_sql_checksum(sql), expected)
+
+        migrations = migration.flyway_migration_inventory(
+            Path(migration.__file__).resolve().parents[2]
+            / "backend/src/main/resources/db/migration",
+        )
+        self.assertEqual(len(migrations), 106)
+        self.assertIn("106", migrations)
+        rows = [
+            {"version": version, "checksum": checksum, "type": "SQL", "success": True}
+            for version, checksum in migrations.items()
+            if int(version) <= 105
+        ]
+        result = migration.validate_flyway_history(rows, (
+            Path(migration.__file__).resolve().parents[2]
+            / "backend/src/main/resources/db/migration"
+        ))
+        self.assertEqual(result["latestVersion"], "105")
+        self.assertEqual(result["migrationCount"], 105)
+        self.assertFalse(result["v106Applied"])
+        rows[-1]["checksum"] += 1
+        with self.assertRaisesRegex(migration.MigrationBlocked, "differs"):
+            migration.validate_flyway_history(rows, (
+                Path(migration.__file__).resolve().parents[2]
+                / "backend/src/main/resources/db/migration"
+            ))
+
+    def containers(self):
+        services = ("backend", "ai-engine", "frontend", "postgres", "keycloak")
+        result = []
+        for index, service in enumerate(services, start=1):
+            result.append({
+                "Id": f"{index:064x}",
+                "Name": f"/devlog-{service}",
+                "Image": f"sha256:{index:064x}",
+                "Config": {
+                    "Image": f"example/{service}:local",
+                    "Env": ({
+                        "backend": [
+                            "DB_USERNAME=devlog",
+                            "DB_PASSWORD=" + "d" * 64,
+                            "DEVLOG_SERVICE_AUTH_SECRET=" + "a" * 64,
+                            "KEYCLOAK_ISSUER_URI="
+                            "http://devlog.localhost:18084/realms/devlog",
+                            "AI_ENGINE_PUBLIC_BASE_URL=",
+                        ],
+                        "ai-engine": [
+                            "DEVLOG_CREDENTIAL_ENCRYPTION_KEY="
+                            + base64.b64encode(b"k" * 32).decode(),
+                            "DEVLOG_SERVICE_AUTH_SECRET=" + "a" * 64,
+                        ],
+                        "postgres": [
+                            "POSTGRES_USER=devlog",
+                            "POSTGRES_PASSWORD=" + "p" * 64,
+                        ],
+                    }.get(service, [])),
+                    "Labels": {
+                        "com.docker.compose.project": "devlog-ai",
+                        "com.docker.compose.service": service,
+                        "com.docker.compose.project.working_dir": str(self.config_root),
+                        "com.docker.compose.project.config_files": str(self.compose),
+                        "com.docker.compose.project.environment_file": str(self.env),
+                    },
+                },
+                "State": {"Status": "running"},
+                "HostConfig": {
+                    "RestartPolicy": {"Name": "unless-stopped"},
+                    "PortBindings": {"8080/tcp": [{"HostIp": "", "HostPort": "18080"}]},
+                },
+                "Mounts": ([{
+                    "Type": "volume", "Name": "devlog-ai_devlog-keycloak",
+                    "Source": "/var/lib/docker/volumes/keycloak/_data",
+                    "Destination": "/opt/keycloak/data", "RW": True,
+                }] if service == "keycloak" else [{
+                    "Type": "volume", "Name": f"devlog-ai_{service}-data",
+                    "Source": f"/var/lib/docker/volumes/{service}/_data",
+                    "Destination": {
+                        "postgres": "/var/lib/postgresql/data",
+                        "ai-engine": "/data",
+                        "backend": "/var/lib/devlog-ai/workspaces",
+                        "frontend": "/data",
+                    }[service], "RW": True,
+                }]),
+                "NetworkSettings": {"Ports": {
+                    "8080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "18080"}],
+                }},
+            })
+        return result
+
+    def test_fingerprint_uses_declared_ports_so_stopping_keeps_identity(self):
+        running = migration.descriptor_from_inspect(self.containers())
+        stopped_rows = self.containers()
+        for row in stopped_rows:
+            row["State"] = {"Status": "exited"}
+            row["NetworkSettings"] = {"Ports": {}}
+        stopped = migration.descriptor_from_inspect(stopped_rows)
+        self.assertEqual(running["sourceFingerprint"], stopped["sourceFingerprint"])
+        migration.verify_stopped(running, stopped)
+        changed = self.containers()
+        changed[0]["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostPort"] = "18099"
+        self.assertNotEqual(
+            migration.descriptor_from_inspect(changed)["sourceFingerprint"],
+            running["sourceFingerprint"],
+        )
+
+    def test_inventory_preserves_historical_identity_without_claiming_release(self):
+        containers = self.containers()
+        # The assessed Keycloak store is in its container writable layer.
+        containers[-1]["Mounts"] = []
+        descriptor = migration.descriptor_from_inspect(containers)
+        self.assertEqual(descriptor["sourceReleaseIdentity"], None)
+        self.assertEqual(
+            descriptor["components"]["keycloak"]["keycloakDataStorage"],
+            "CONTAINER_WRITABLE_LAYER",
+        )
+        self.assertRegex(descriptor["sourceFingerprint"], r"^[0-9a-f]{64}$")
+        encoded = json.dumps(descriptor)
+        self.assertNotIn("must-not-be-read-or-returned", encoded)
+        self.assertEqual(
+            descriptor["components"]["backend"]["environmentFiles"][0]["sha256"],
+            hashlib.sha256(self.env.read_bytes()).hexdigest(),
+        )
+
+    def test_historical_secret_mapping_preserves_exact_values_without_reporting_them(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            secrets = root / "secrets"
+            secrets.mkdir(mode=0o700)
+            (root / ".env").write_text(
+                "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog\n"
+                "KEYCLOAK_ISSUER_ORIGIN=http://devlog.localhost:18084\n"
+                "AI_ENGINE_PUBLIC_BASE_URL=\n",
+            )
+            (root / ".env").chmod(0o600)
+            for name in (
+                "devlog-db", "devlog-service-auth", "devlog-credential-encryption",
+            ):
+                path = secrets / name
+                path.write_bytes(b"x" * 32)
+                path.chmod(0o600)
+            inspected = self.containers()
+            report = migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual(
+                (secrets / "devlog-db").read_bytes(), ("d" * 64).encode(),
+            )
+            self.assertEqual(
+                (secrets / "devlog-service-auth").read_bytes(), ("a" * 64).encode(),
+            )
+            self.assertEqual(
+                (secrets / "devlog-credential-encryption").read_bytes(),
+                base64.b64encode(b"k" * 32),
+            )
+            self.assertFalse(report["secretValuesReported"])
+            self.assertNotIn("a" * 64, json.dumps(report))
+            target_env = (root / ".env").read_text()
+            self.assertIn(
+                "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog",
+                target_env,
+            )
+            self.assertIn(
+                "KEYCLOAK_ISSUER_ORIGIN=http://devlog.localhost:18084",
+                target_env,
+            )
+            self.assertTrue(all(
+                (secrets / name).stat().st_mode & 0o777 == 0o600
+                for name in (
+                    "devlog-db", "devlog-service-auth",
+                    "devlog-credential-encryption",
+                )
+            ))
+
+    def _mapping_root(self, temporary):
+        root = Path(temporary)
+        secrets = root / "secrets"
+        secrets.mkdir(mode=0o700)
+        (root / ".env").write_text(
+            "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog\n"
+            "KEYCLOAK_ISSUER_ORIGIN=http://devlog.localhost:18084\n"
+            "AI_ENGINE_PUBLIC_BASE_URL=\n",
+        )
+        (root / ".env").chmod(0o600)
+        for name in ("devlog-db", "devlog-service-auth", "devlog-credential-encryption"):
+            path = secrets / name
+            path.write_bytes(b"x" * 32)
+            path.chmod(0o600)
+        return root, secrets
+
+    def _with_env(self, service, *entries):
+        inspected = self.containers()
+        row = next(item for item in inspected
+                   if item["Config"]["Labels"]["com.docker.compose.service"] == service)
+        row["Config"]["Env"].extend(entries)
+        return inspected
+
+    def test_provider_retrieval_and_mcp_settings_are_reconciled_exactly(self):
+        inspected = self._with_env(
+            "ai-engine", "LLM_PROVIDER=openai", "LLM_API_KEY=sk-provider-value",
+            "EMBEDDING_API_KEY=", "CHATGPT_OAUTH_ENABLED=true",
+        )
+        backend = next(item for item in inspected
+                       if item["Config"]["Labels"]["com.docker.compose.service"] == "backend")
+        backend["Config"]["Env"].extend([
+            "RETRIEVAL_ADR_SEMANTIC_ENABLED=true", "KEYCLOAK_MCP_AGENT_PROJECTS=devlog-ai",
+            "RETRIEVAL_EMBEDDING_MODEL=",
+        ])
+        with tempfile.TemporaryDirectory() as temporary:
+            root, secrets = self._mapping_root(temporary)
+            report = migration.reconcile_historical_secrets(root, inspected)
+            target_env = (root / ".env").read_text().splitlines()
+            for line in ("LLM_PROVIDER=openai", "CHATGPT_OAUTH_ENABLED=true",
+                         "RETRIEVAL_ADR_SEMANTIC_ENABLED=true",
+                         "KEYCLOAK_MCP_AGENT_PROJECTS=devlog-ai"):
+                self.assertIn(line, target_env)
+            # Empty source value with a non-empty target default keeps the
+            # target default (preflight required a human disposition).
+            self.assertFalse(any(line.startswith("RETRIEVAL_EMBEDDING_MODEL=")
+                                 for line in target_env))
+            self.assertEqual((secrets / "llm-api-key").read_bytes(), b"sk-provider-value")
+            self.assertEqual((secrets / "llm-api-key").stat().st_mode & 0o777, 0o600)
+            self.assertFalse((secrets / "embedding-api-key").exists())
+            self.assertEqual(report["reconciledOptionalSecretNames"], ["llm-api-key"])
+            self.assertIn("LLM_PROVIDER", report["reconciledSettingNames"])
+            self.assertNotIn("sk-provider-value", json.dumps(report))
+            # An exact retry is idempotent.
+            migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual(len([line for line in (root / ".env").read_text().splitlines()
+                                  if line.startswith("LLM_PROVIDER=")]), 1)
+
+    def test_unexpected_target_provider_secret_blocks_before_any_write(self):
+        inspected = self._with_env("ai-engine", "LLM_API_KEY=")
+        with tempfile.TemporaryDirectory() as temporary:
+            root, secrets = self._mapping_root(temporary)
+            stray = secrets / "llm-api-key"
+            stray.write_bytes(b"operator-value")
+            stray.chmod(0o600)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "already exists"):
+                migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual((secrets / "devlog-db").read_bytes(), b"x" * 32)
+            self.assertEqual(stray.read_bytes(), b"operator-value")
+
+    def test_unrepresentable_setting_blocks_reconciliation(self):
+        inspected = self._with_env("ai-engine", "LLM_MODEL=a b")
+        with tempfile.TemporaryDirectory() as temporary:
+            root, secrets = self._mapping_root(temporary)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "not representable"):
+                migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual((secrets / "devlog-db").read_bytes(), b"x" * 32)
+
+    def test_target_release_expresses_every_mapped_setting(self):
+        here = Path(__file__).resolve().parent
+        compose = (here / "compose.yaml").read_text(encoding="utf-8")
+        compose_sh = (here / "compose.sh").read_text(encoding="utf-8")
+        config_keys = {
+            line.split("=", 1)[0]
+            for line in (here / "config.example").read_text(encoding="utf-8").splitlines()
+            if "=" in line and not line.startswith("#")
+        }
+        repository = here.parents[1]
+        properties = (repository / "backend/src/main/resources/application.properties").read_text(
+            encoding="utf-8")
+        ai_config = (repository / "ai-engine/app/core/config.py").read_text(encoding="utf-8")
+        for key, default in migration.TARGET_OPTIONAL_SETTING_DEFAULTS.items():
+            self.assertEqual(compose.count(f"{key}: ${{{key}:-{default}}}"), 1, key)
+            self.assertRegex(compose_sh, rf"(?m)^unset [^\n]*(?:\\\n[^\n]*)*\b{key}\b", key)
+            # config.example is part of the signed upgrade contract.
+            self.assertNotIn(key, config_keys)
+            backend = re.search(rf"\${{{key}:([^}}]*)}}", properties)
+            if backend is not None:
+                self.assertEqual(backend.group(1), default, key)
+            else:
+                self.assertIn(f'"{key}"', ai_config, key)
+        for key in ("LLM_MODEL", "LLM_MAX_RETRIES"):
+            self.assertIn(
+                f'os.getenv("{key}", "{migration.TARGET_OPTIONAL_SETTING_DEFAULTS[key]}")',
+                ai_config,
+            )
+        for key, name in migration.TARGET_OPTIONAL_SECRETS.items():
+            self.assertEqual(compose.count(f"{key}: ${{{key}:-}}"), 1, key)
+            self.assertIn(f"{key}=$(read_optional_secret {name})", compose_sh)
+        self.assertIn("CHATGPT_OAUTH_STORE_PATH: /data/ai-oauth.sqlite3", compose)
+
+    def test_historical_secret_mapping_rejects_mismatched_core_ai_auth(self):
+        inspected = self.containers()
+        inspected[1]["Config"]["Env"][1] = "DEVLOG_SERVICE_AUTH_SECRET=" + "b" * 64
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            secrets = root / "secrets"
+            secrets.mkdir(mode=0o700)
+            for name in (
+                "devlog-db", "devlog-service-auth", "devlog-credential-encryption",
+            ):
+                path = secrets / name
+                path.write_bytes(b"untouched")
+                path.chmod(0o600)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "do not match"):
+                migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual((secrets / "devlog-db").read_bytes(), b"untouched")
+
+    def test_unknown_or_missing_compose_services_fail_closed(self):
+        containers = self.containers()
+        with self.assertRaisesRegex(migration.MigrationBlocked, "incomplete"):
+            migration.descriptor_from_inspect(containers[:-1])
+        containers[-1]["Config"]["Labels"]["com.docker.compose.service"] = "worker"
+        with self.assertRaisesRegex(migration.MigrationBlocked, "unknown or ambiguous"):
+            migration.descriptor_from_inspect(containers)
+
+    def test_target_storage_mount_is_not_misclassified_as_historical_layer(self):
+        containers = self.containers()
+        descriptor = migration.descriptor_from_inspect(containers)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "no longer matches"):
+            migration.validate_descriptor(descriptor)
+
+    def test_fresh_restore_refuses_preexisting_keycloak_target_volume(self):
+        inspected = []
+
+        def fake_run(command, **kwargs):
+            if command[:3] == ["docker", "container", "ls"]:
+                return SimpleNamespace(returncode=0, stdout=b"")
+            if command[:3] == ["docker", "volume", "inspect"]:
+                inspected.append(command[-1])
+                if command[-1].endswith("_keycloak-data"):
+                    return SimpleNamespace(returncode=0, stderr=b"")
+                return SimpleNamespace(returncode=1, stderr=b"Error: no such volume")
+            return SimpleNamespace(returncode=1, stderr=b"unexpected")
+
+        with mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "already exists"):
+                migration._docker_target_volume_state("devlog-0123456789abcdef")
+        self.assertIn("devlog-0123456789abcdef_keycloak-data", inspected)
+
+    def test_fingerprint_ignores_runtime_state_but_binds_container_identity(self):
+        containers = self.containers()
+        containers[-1]["Mounts"] = []
+        before = migration.descriptor_from_inspect(containers)
+        containers[0]["State"]["Status"] = "exited"
+        after = migration.descriptor_from_inspect(containers)
+        self.assertEqual(before["sourceFingerprint"], after["sourceFingerprint"])
+        containers[0]["Id"] = "f" * 64
+        changed = migration.descriptor_from_inspect(containers)
+        self.assertNotEqual(before["sourceFingerprint"], changed["sourceFingerprint"])
+
+    def test_stopped_verification_requires_exact_identity_and_every_service_exited(self):
+        containers = self.containers()
+        containers[-1]["Mounts"] = []
+        descriptor = migration.descriptor_from_inspect(containers)
+        observed_rows = self.containers()
+        for row in observed_rows:
+            row["State"]["Status"] = "exited"
+        observed_rows[-1]["Mounts"] = []
+        observed = migration.descriptor_from_inspect(observed_rows)
+        migration.verify_stopped(descriptor, observed)
+        observed_rows[0]["State"]["Status"] = "running"
+        with self.assertRaisesRegex(migration.MigrationBlocked, "must be stopped"):
+            migration.verify_stopped(
+                descriptor, migration.descriptor_from_inspect(observed_rows),
+            )
+
+    def test_running_container_must_not_share_source_volume_or_bind_mount(self):
+        containers = self.containers()
+        containers[-1]["Mounts"] = []
+        observed = migration.descriptor_from_inspect(containers)
+        external = [{
+            "Id": "f" * 64,
+            "Mounts": [{
+                "Type": "volume",
+                "Name": "devlog-ai_backend-data",
+                "Source": "/var/lib/docker/volumes/backend/_data",
+            }],
+        }]
+        with self.assertRaisesRegex(migration.MigrationBlocked, "another running container"):
+            migration.verify_no_external_mount_users(observed, external)
+
+    def test_running_container_nested_bind_mount_is_treated_as_source_access(self):
+        containers = self.containers()
+        containers[-1]["Mounts"] = []
+        observed = migration.descriptor_from_inspect(containers)
+        source = self.config_root / "shared-tree"
+        source.mkdir()
+        observed["components"]["backend"]["mounts"].append({
+            "type": "bind", "name": "", "source": str(source),
+            "destination": "/workspace", "rw": True,
+        })
+        external = [{
+            "Id": "f" * 64,
+            "Mounts": [{
+                "Type": "bind",
+                "Source": str(source / "nested"),
+            }],
+        }]
+        with self.assertRaisesRegex(migration.MigrationBlocked, "another running container"):
+            migration.verify_no_external_mount_users(observed, external)
+
+    def test_descriptor_requires_private_output_and_no_overwrite(self):
+        containers = self.containers()
+        containers[-1]["Mounts"] = []
+        descriptor = migration.descriptor_from_inspect(containers)
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "source.json"
+            migration.write_descriptor(target, descriptor)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(
+                migration.read_descriptor(target)["sourceFingerprint"],
+                descriptor["sourceFingerprint"],
+            )
+            with self.assertRaisesRegex(migration.MigrationBlocked, "already exists"):
+                migration.write_descriptor(target, descriptor)
+
+    def keycloak_export(self, root, user_id="user-id", password_hash="protected-hash"):
+        root.mkdir()
+        (root / "devlog-realm.json").write_text(json.dumps({
+            "id": "realm-id",
+            "realm": "devlog",
+            "enabled": True,
+            "roles": {"realm": [{"id": "role-id", "name": "PROJECT_OWNER"}]},
+            "clients": [{"id": "client-id", "clientId": "devlog-core"}],
+        }))
+        (root / "devlog-users-0.json").write_text(json.dumps({
+            "realm": "devlog",
+            "users": [{
+                "id": user_id,
+                "username": "sample-user",
+                "enabled": True,
+                "email": "private@example.invalid",
+                "realmRoles": ["PROJECT_OWNER"],
+                "credentials": [{
+                    "id": "credential-storage-id",
+                    "createdDate": 100,
+                    "type": "password",
+                    "credentialData": json.dumps({"algorithm": "pbkdf2"}),
+                    "secretData": password_hash,
+                }],
+            }],
+        }))
+
+    def test_keycloak_transfer_compares_ids_credentials_and_memberships_without_disclosure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            target = root / "target"
+            self.keycloak_export(source)
+            self.keycloak_export(target)
+            report = migration.compare_keycloak_exports(source, target)
+            self.assertEqual(report["result"], "IDENTITY_INVENTORY_MATCHED")
+            self.assertEqual(report["userCount"], 1)
+            self.assertEqual(report["usersWithCredentials"], 1)
+            rendered = json.dumps(report)
+            self.assertNotIn("protected-hash", rendered)
+            self.assertNotIn("private@example.invalid", rendered)
+
+    def test_keycloak_user_page_requires_matching_realm_wrapper(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "export"
+            self.keycloak_export(root)
+            page = root / "devlog-users-0.json"
+            page.write_text(json.dumps({
+                "realm": "other-realm",
+                "users": [],
+            }))
+            with self.assertRaisesRegex(migration.MigrationBlocked, "page is malformed"):
+                migration.keycloak_export_inventory(root)
+
+    def test_keycloak_transfer_rejects_changed_user_identity_or_credential(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            target = root / "target"
+            self.keycloak_export(source)
+            self.keycloak_export(target, user_id="different-user-id")
+            with self.assertRaisesRegex(migration.MigrationBlocked, "inventory differs"):
+                migration.compare_keycloak_exports(source, target)
+
+    def test_keycloak_export_rejects_escaping_user_ids_and_unknown_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "export"
+            self.keycloak_export(root, user_id="")
+            with self.assertRaisesRegex(migration.MigrationBlocked, "stable identity"):
+                migration.keycloak_export_inventory(root)
+            (root / "unexpected.json").write_text("{}")
+            with self.assertRaisesRegex(migration.MigrationBlocked, "unclassified"):
+                migration.keycloak_export_inventory(root)
+
+    def keycloak_semantic_pair(self, root):
+        """Source/target realm shapes reduced from the 2026-12-09 26.0.8 round trip."""
+        source = {
+            "id": "realm-id", "realm": "devlog", "enabled": True,
+            "attributes": {"frontendUrl": ""},
+            "clients": [
+                {"id": "c1", "clientId": "admin-cli", "protocol": "openid-connect",
+                 "bearerOnly": False, "redirectUris": [], "attributes": {}},
+                {"id": "c2", "clientId": "devlog-realm", "bearerOnly": True,
+                 "redirectUris": [], "attributes": {}},
+                {"id": "c3", "clientId": "devlog-core", "protocol": "openid-connect",
+                 "bearerOnly": False, "redirectUris": ["http://localhost/*"],
+                 "attributes": {"post.logout.redirect.uris": "+"},
+                 "protocolMappers": [{
+                     "name": "Client ID", "protocol": "openid-connect",
+                     "protocolMapper": "oidc-usersessionmodel-note-mapper",
+                     "config": {"id.token.claim": "true", "access.token.claim": "true"},
+                 }]},
+            ],
+            "clientScopes": [{"name": "acr", "protocol": "openid-connect", "protocolMappers": [{
+                "name": "acr loa level", "protocol": "openid-connect",
+                "protocolMapper": "oidc-acr-mapper",
+                "config": {"id.token.claim": "true"},
+            }]}],
+            "components": {migration._KEYCLOAK_REGISTRATION_POLICY: [{
+                "id": "p1", "name": "Allowed Protocol Mapper Types",
+                "providerId": "allowed-protocol-mappers", "subType": "anonymous",
+                "config": {"allowed-protocol-mapper-types": ["b-mapper", "a-mapper"]},
+            }]},
+        }
+        target = json.loads(json.dumps(source))
+        self.materialize_keycloak_import_defaults_value(target)
+        target["components"][migration._KEYCLOAK_REGISTRATION_POLICY][0]["config"][
+            "allowed-protocol-mapper-types"] = ["a-mapper", "b-mapper"]
+        exports = {}
+        for side, realm in (("source", source), ("target", target)):
+            self.keycloak_export(root / side)
+            (root / side / "devlog-realm.json").write_text(json.dumps(realm))
+            exports[side] = root / side
+        return exports["source"], exports["target"]
+
+    @staticmethod
+    def materialize_keycloak_import_defaults_value(realm):
+        attributes = realm.get("attributes", {})
+        for key, value in (("clientSessionIdleTimeout", "0"), ("clientSessionMaxLifespan", "0"),
+                           ("clientOfflineSessionIdleTimeout", "0"),
+                           ("clientOfflineSessionMaxLifespan", "0")):
+            attributes.setdefault(key, value)
+        for client in realm.get("clients", []):
+            if client.get("bearerOnly") is True:
+                client.setdefault("protocol", "openid-connect")
+            if "attributes" in client:
+                client["attributes"].setdefault("post.logout.redirect.uris", "+")
+            for mapper in client.get("protocolMappers", []):
+                mapper["config"].setdefault("userinfo.token.claim", "true")
+        for scope in realm.get("clientScopes", []):
+            for mapper in scope.get("protocolMappers", []):
+                mapper["config"].setdefault("userinfo.token.claim", "true")
+
+    def materialize_keycloak_import_defaults(self, root):
+        path = root / "devlog-realm.json"
+        realm = json.loads(path.read_text())
+        self.materialize_keycloak_import_defaults_value(realm)
+        path.write_text(json.dumps(realm))
+
+    def test_keycloak_semantic_profile_accepts_only_proven_26_0_8_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, target = self.keycloak_semantic_pair(Path(temporary))
+            with self.assertRaisesRegex(migration.MigrationBlocked, "post.logout.redirect.uris"):
+                migration.compare_keycloak_exports(source, target)
+            report = migration.compare_keycloak_exports(
+                source, target, migration.KEYCLOAK_SEMANTIC_PROFILE,
+            )
+            self.assertEqual(report["result"], "IDENTITY_INVENTORY_MATCHED")
+            applied = report["materializedDefaults"]["source"]
+            self.assertEqual(applied["client.attributes.post.logout.redirect.uris"], 2)
+            self.assertEqual(applied["client.protocol(bearerOnly)"], 1)
+            self.assertEqual(applied["protocolMapper.config.userinfo.token.claim"], 2)
+            self.assertEqual(applied["component.allowed-protocol-mappers.order"], 1)
+            self.assertNotIn("protected-hash", json.dumps(report))
+
+    def test_keycloak_semantic_profile_keeps_non_default_values_fail_closed(self):
+        cases = {
+            "explicit post-logout allow-list": lambda realm: realm["clients"][0][
+                "attributes"].__setitem__("post.logout.redirect.uris", "https://evil.invalid/*"),
+            "plus with extra post-logout URI": lambda realm: realm["clients"][0][
+                "attributes"].__setitem__("post.logout.redirect.uris", "+##https://evil.invalid/*"),
+            "non-default session timeout": lambda realm: realm["attributes"].__setitem__(
+                "clientSessionIdleTimeout", "60"),
+            "userinfo disabled": lambda realm: realm["clientScopes"][0]["protocolMappers"][0][
+                "config"].__setitem__("userinfo.token.claim", "false"),
+            "protocol changed on login client": lambda realm: realm["clients"][1].__setitem__(
+                "protocol", "saml"),
+            "mapper type removed": lambda realm: realm["components"][
+                migration._KEYCLOAK_REGISTRATION_POLICY][0]["config"].__setitem__(
+                "allowed-protocol-mapper-types", ["a-mapper"]),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as temporary:
+                source, target = self.keycloak_semantic_pair(Path(temporary))
+                realm = json.loads((target / "devlog-realm.json").read_text())
+                mutate(realm)
+                (target / "devlog-realm.json").write_text(json.dumps(realm))
+                with self.assertRaisesRegex(migration.MigrationBlocked, "inventory differs"):
+                    migration.compare_keycloak_exports(
+                        source, target, migration.KEYCLOAK_SEMANTIC_PROFILE,
+                    )
+
+    def test_keycloak_semantic_profile_requires_same_supported_version(self):
+        profile = migration.KEYCLOAK_SEMANTIC_PROFILE
+        self.assertEqual(migration.keycloak_semantic_profile("26.0.8", "26.0.8"), profile)
+        self.assertIsNone(migration.keycloak_semantic_profile("26.0.8", "26.0.9"))
+        self.assertIsNone(migration.keycloak_semantic_profile("26.1.0", "26.1.0"))
+        self.assertIsNone(migration.keycloak_semantic_profile(None, "26.0.8"))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "unsupported"):
+            migration.keycloak_effective_realm({}, "other-profile")
+
+    def test_keycloak_data_snapshot_inventory_hashes_h2_stream_without_staging(self):
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w") as archive:
+            for name, value in (
+                ("data/", b""),
+                ("data/keycloakdb.mv.db", b"synthetic h2 data"),
+                ("data/keycloakdb.trace.db", b"synthetic trace"),
+            ):
+                info = tarfile.TarInfo(name)
+                info.type = tarfile.DIRTYPE if name.endswith("/") else tarfile.REGTYPE
+                info.size = len(value)
+                archive.addfile(info, io.BytesIO(value) if value else None)
+        stream.seek(0)
+        result = migration.summarize_keycloak_data_archive(stream)
+        self.assertTrue(result["h2FilePresent"])
+        self.assertEqual(result["fileCount"], 2)
+        self.assertNotIn("synthetic h2 data", json.dumps(result))
+
+    def test_keycloak_data_snapshot_rejects_traversal_and_missing_h2(self):
+        for member_name in ("../escape", "data/keycloakdb.trace.db"):
+            with self.subTest(member=member_name):
+                stream = io.BytesIO()
+                with tarfile.open(fileobj=stream, mode="w") as archive:
+                    info = tarfile.TarInfo(member_name)
+                    payload = b"fixture"
+                    info.size = len(payload)
+                    archive.addfile(info, io.BytesIO(payload))
+                stream.seek(0)
+                with self.assertRaises(migration.MigrationBlocked):
+                    migration.summarize_keycloak_data_archive(stream)
+
+    def historical_backup_fixture(
+            self, recovery_recipient="age1" + "a" * 30, containers=None):
+        containers = containers or self.containers()
+        containers[-1]["Mounts"] = []
+        for row in containers:
+            row["State"]["Status"] = "exited"
+        if not any(
+                entry.startswith("DEVLOG_CREDENTIAL_ENCRYPTION_KEY=")
+                for entry in containers[1]["Config"].get("Env", [])):
+            containers[1]["Config"]["Env"][0] = (
+                "DEVLOG_CREDENTIAL_ENCRYPTION_KEY="
+                + base64.b64encode(b"k" * 32).decode()
+            )
+            containers[-1]["Config"]["Cmd"] = ["start-dev", "--import-realm"]
+        key_text = next(
+            entry.split("=", 1)[1]
+            for entry in containers[1]["Config"].get("Env", [])
+            if entry.startswith("DEVLOG_CREDENTIAL_ENCRYPTION_KEY=")
+        )
+        descriptor = migration.descriptor_from_inspect(containers)
+        nested_volume = io.BytesIO()
+        with tarfile.open(fileobj=nested_volume, mode="w") as archive:
+            info = tarfile.TarInfo("data/")
+            info.type = tarfile.DIRTYPE
+            archive.addfile(info)
+        nested_volume = nested_volume.getvalue()
+        keycloak_data = io.BytesIO()
+        with tarfile.open(fileobj=keycloak_data, mode="w") as archive:
+            payload = b"synthetic h2 database"
+            info = tarfile.TarInfo("data/keycloakdb.mv.db")
+            info.size = len(payload)
+            archive.addfile(info, io.BytesIO(payload))
+        keycloak_data = keycloak_data.getvalue()
+        descriptor_bytes = (
+            json.dumps(descriptor, sort_keys=True, separators=(",", ":")) + "\n"
+        ).encode()
+        inspected_bytes = (
+            json.dumps(containers, sort_keys=True, separators=(",", ":")) + "\n"
+        ).encode()
+        key = key_text.encode()
+        path_map = {
+            "source/descriptor.json": None,
+            "source/container-inspect.json": None,
+        }
+        sources = {
+            "source/descriptor.json": descriptor_bytes,
+            "source/container-inspect.json": inspected_bytes,
+            "source/secrets/devlog-credential-encryption": key,
+            "source/path-map.json": b"",
+            **{
+                f"source/volumes/{service}.tar": nested_volume
+                for service in migration.PERSISTENT_TARGETS
+            },
+            "source/keycloak-data.tar": keycloak_data,
+        }
+        path_map_bytes = (
+            json.dumps(path_map, sort_keys=True, separators=(",", ":")) + "\n"
+        ).encode()
+        sources["source/path-map.json"] = path_map_bytes
+        kinds = {
+            "source/descriptor.json": "inline",
+            "source/container-inspect.json": "inline",
+            "source/path-map.json": "inline",
+            "source/secrets/devlog-credential-encryption": "inline",
+            "source/keycloak-data.tar": "keycloak-data-tar",
+            **{
+                f"source/volumes/{service}.tar": "docker-volume-tar"
+                for service in migration.PERSISTENT_TARGETS
+            },
+        }
+        payloads = []
+        for name, value in sources.items():
+            payloads.append({
+                "path": name,
+                "size": len(value),
+                "sha256": hashlib.sha256(value).hexdigest(),
+                "kind": kinds[name],
+                "mode": 0o600,
+            })
+        manifest = {
+            "schemaVersion": migration.HISTORICAL_BACKUP_VERSION,
+            "backupSetId": "12345678-1234-4234-8234-123456789abc",
+            "createdAt": "2026-12-08T12:00:00+00:00",
+            "sourceKind": "historical-compose",
+            "sourceProject": migration.PROJECT,
+            "sourceFingerprint": descriptor["sourceFingerprint"],
+            "sourceComponents": {
+                service: {
+                    "containerId": component["containerId"],
+                    "imageId": component["imageId"],
+                    "imageReference": component["imageReference"],
+                }
+                for service, component in descriptor["components"].items()
+            },
+            "helperImageId": descriptor["components"]["postgres"]["imageId"],
+            "ageVersion": "v1.2.1",
+            "recoveryRecipient": recovery_recipient,
+            "consistency": {
+                "writersVerifiedStopped": True,
+                "externalMountUsersVerifiedAbsent": True,
+            },
+            "payloads": payloads,
+        }
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w") as archive:
+            for name, value in sources.items():
+                info = tarfile.TarInfo(name)
+                info.size = len(value)
+                info.mode = 0o600
+                archive.addfile(info, io.BytesIO(value))
+            encoded = (
+                json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n"
+            ).encode()
+            info = tarfile.TarInfo("manifest.json")
+            info.size = len(encoded)
+            info.mode = 0o600
+            archive.addfile(info, io.BytesIO(encoded))
+        output.seek(0)
+        return output, manifest
+
+    def test_historical_backup_manifest_verifies_source_binding_and_all_stores(self):
+        archive, manifest = self.historical_backup_fixture()
+        verified = migration.read_and_verify_historical_tar(archive)
+        self.assertEqual(verified["sourceFingerprint"], manifest["sourceFingerprint"])
+        self.assertEqual(
+            {item["path"] for item in verified["payloads"]},
+            {item["path"] for item in manifest["payloads"]},
+        )
+
+    def test_historical_backup_rejects_payload_tampering_and_source_mismatch(self):
+        archive, _ = self.historical_backup_fixture()
+        raw = archive.getvalue().replace(b"synthetic h2 database", b"changed h2 database")
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.read_and_verify_historical_tar(io.BytesIO(raw))
+
+        archive, manifest = self.historical_backup_fixture()
+        manifest["sourceFingerprint"] = "0" * 64
+        # A manifest-only identity change is rejected against the embedded descriptor.
+        original = archive.getvalue()
+        with tarfile.open(fileobj=io.BytesIO(original), mode="r:") as source:
+            members = [(item.name, source.extractfile(item).read()) for item in source]
+        rewritten = io.BytesIO()
+        with tarfile.open(fileobj=rewritten, mode="w") as output:
+            for name, data in members:
+                if name == "manifest.json":
+                    data = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                output.addfile(info, io.BytesIO(data))
+        rewritten.seek(0)
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.read_and_verify_historical_tar(rewritten)
+
+    def test_age_encrypted_historical_archive_authenticates_and_binds_identity(self):
+        recovery = migration._recovery_module()
+        try:
+            age = recovery.age_binary()
+            keygen = recovery.age_keygen_binary(age)
+        except recovery.RecoveryError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            identity = root / "recovery.agekey"
+            generated = subprocess.run(
+                [keygen, "-o", str(identity)], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+            self.assertEqual(generated.returncode, 0)
+            identity.chmod(0o600)
+            recipient = subprocess.check_output(
+                [keygen, "-y", str(identity)], stderr=subprocess.DEVNULL,
+            ).decode().strip()
+            archive, _ = self.historical_backup_fixture(recipient)
+            encrypted = root / "historical.age"
+            with encrypted.open("wb") as output:
+                result = subprocess.run(
+                    [age, "--encrypt", "--recipient", recipient],
+                    input=archive.getvalue(), stdout=output,
+                    stderr=subprocess.DEVNULL, check=False,
+                )
+            self.assertEqual(result.returncode, 0)
+            verified = migration.verify_historical_file(encrypted, identity)
+            self.assertEqual(verified["recoveryRecipient"], recipient)
+
+            ciphertext = bytearray(encrypted.read_bytes())
+            ciphertext[-1] ^= 0x01
+            encrypted.write_bytes(ciphertext)
+            with self.assertRaises(migration.MigrationBlocked):
+                migration.verify_historical_file(encrypted, identity)
+
+    def test_historical_backup_pipeline_publishes_only_fully_verified_ciphertext(self):
+        recovery = migration._recovery_module()
+        try:
+            age = recovery.age_binary()
+            keygen = recovery.age_keygen_binary(age)
+        except recovery.RecoveryError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as source_temp, tempfile.TemporaryDirectory() as output_temp:
+            source_root = Path(source_temp)
+            output_root = Path(output_temp)
+            compose = source_root / "compose.yaml"
+            env = source_root / ".env"
+            compose.write_text("services: {}\n")
+            env.write_text("BACKUP=redacted\n")
+            containers = self.containers()
+            containers[-1]["Mounts"] = []
+            containers[1]["Config"]["Env"][0] = (
+                "DEVLOG_CREDENTIAL_ENCRYPTION_KEY="
+                + base64.b64encode(b"k" * 32).decode()
+            )
+            for row in containers:
+                row["State"]["Status"] = "exited"
+            descriptor = migration.descriptor_from_inspect(containers)
+            with tempfile.TemporaryDirectory() as keys:
+                identity = Path(keys) / "identity"
+                subprocess.run(
+                    [keygen, "-o", str(identity)], stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    check=True,
+                )
+                identity.chmod(0o600)
+                recipient = subprocess.check_output(
+                    [keygen, "-y", str(identity)], stderr=subprocess.DEVNULL,
+                ).decode().strip()
+
+                payload_archive, manifest = self.historical_backup_fixture(
+                    recipient, containers=containers,
+                )
+                with tarfile.open(fileobj=payload_archive, mode="r:") as archive:
+                    payloads = {
+                        member.name: archive.extractfile(member).read()
+                        for member in archive.getmembers()
+                        if member.name != "manifest.json"
+                    }
+                items = manifest["payloads"]
+                inline = {
+                    item["path"]: payloads[item["path"]]
+                    for item in items if item["kind"] == "inline"
+                }
+                commands = {
+                    item["path"]: ["fixture", item["path"]]
+                    for item in items if item["kind"] in {
+                        "docker-volume-tar", "keycloak-data-tar",
+                    }
+                }
+                source_descriptor = source_root / "source.json"
+                source_descriptor.write_text(json.dumps(descriptor))
+                source_descriptor.chmod(0o600)
+                output = output_root / "source-backup.age"
+                args = SimpleNamespace(
+                    descriptor=source_descriptor,
+                    output=output,
+                    identity=identity,
+                    docker="docker",
+                )
+
+                def write_fixture_stream(archive, info, argv, expected_size, expected_digest):
+                    payload = payloads[argv[1]]
+                    archive.addfile(info, io.BytesIO(payload))
+                    self.assertEqual(len(payload), expected_size)
+                    self.assertEqual(hashlib.sha256(payload).hexdigest(), expected_digest)
+
+                fake_subprocess = SimpleNamespace(
+                    run=lambda command, **kwargs: SimpleNamespace(
+                        returncode=0,
+                        stdout=(command[-1] + "\n").encode(),
+                    ),
+                    check_output=subprocess.check_output,
+                    Popen=subprocess.Popen,
+                    DEVNULL=subprocess.DEVNULL,
+                    PIPE=subprocess.PIPE,
+                )
+                with (
+                    mock.patch.object(migration, "_recovery_module", return_value=recovery),
+                    mock.patch.object(migration, "read_descriptor", return_value=descriptor),
+                    mock.patch.object(migration, "docker_inspect", return_value=containers),
+                    mock.patch.object(migration, "running_container_inspect", return_value=[]),
+                    mock.patch.object(migration, "subprocess", fake_subprocess),
+                    mock.patch.object(migration, "_historical_payload_plan",
+                                      return_value=(items, {
+                                          "inline": inline,
+                                          "commands": commands,
+                                          "filePaths": {},
+                                      })),
+                    mock.patch.object(migration, "_stream_command_to_tar",
+                                      side_effect=write_fixture_stream),
+                    mock.patch.object(recovery, "validate_postgres_volume"),
+                    mock.patch.object(recovery, "validate_ai_volume"),
+                ):
+                    result = migration.backup_historical(args)
+                self.assertEqual(result["result"], "VERIFIED")
+                self.assertTrue(output.is_file())
+                self.assertEqual(output.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(
+                    migration.verify_historical_file(output, identity)["sourceFingerprint"],
+                    descriptor["sourceFingerprint"],
+                )
+
+    def test_historical_volumes_restore_to_fresh_release_bound_storage_without_startup(self):
+        recovery = migration._recovery_module()
+        try:
+            age = recovery.age_binary()
+            keygen = recovery.age_keygen_binary(age)
+        except recovery.RecoveryError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            identity = root / "identity"
+            subprocess.run(
+                [keygen, "-o", str(identity)], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
+            identity.chmod(0o600)
+            recipient = subprocess.check_output(
+                [keygen, "-y", str(identity)], stderr=subprocess.DEVNULL,
+            ).decode().strip()
+            containers = self.containers()
+            for row in containers:
+                row["State"]["Status"] = "exited"
+            containers[-1]["Mounts"] = []
+            containers[1]["Config"]["Env"] = [
+                "DEVLOG_CREDENTIAL_ENCRYPTION_KEY="
+                + base64.b64encode(b"k" * 32).decode(),
+                containers[1]["Config"]["Env"][1],
+            ]
+            archive, backup_manifest = self.historical_backup_fixture(
+                recipient, containers=containers,
+            )
+            ciphertext = root / "source.age"
+            with ciphertext.open("wb") as output:
+                result = subprocess.run(
+                    [age, "--encrypt", "--recipient", recipient],
+                    input=archive.getvalue(), stdout=output,
+                    stderr=subprocess.DEVNULL, check=False,
+                )
+            self.assertEqual(result.returncode, 0)
+
+            target = root / "target"
+            target.mkdir(mode=0o700)
+            target_id = "devlog-0123456789abcdef"
+            (target / ".project").write_text(target_id + "\n")
+            (target / ".env").write_text(
+                "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog\n"
+                "KEYCLOAK_ISSUER_ORIGIN=http://devlog.localhost:18084\n"
+                "AI_ENGINE_PUBLIC_BASE_URL=\n",
+            )
+            (target / ".env").chmod(0o600)
+            (target / "secrets").mkdir(mode=0o700)
+            for secret_name in (
+                "devlog-db", "devlog-service-auth", "devlog-credential-encryption",
+            ):
+                secret_path = target / "secrets" / secret_name
+                secret_path.write_bytes(b"x" * 32)
+                secret_path.chmod(0o600)
+            (target / "compose.sh").write_text("#!/bin/sh\n")
+            shutil.copyfile(Path(migration.__file__).with_name("maintenance.py"),
+                            target / "maintenance.py")
+            target_release = {
+                "artifacts": {"images": {
+                    "core": "example/core@sha256:" + "1" * 64,
+                    "ai-engine": "example/ai@sha256:" + "2" * 64,
+                    "frontend": "example/front@sha256:" + "3" * 64,
+                }},
+                "infrastructure": {"images": {
+                    "postgres": {"image": "example/postgres@sha256:" + "4" * 64},
+                    "keycloak": {"image": "example/keycloak@sha256:" + "5" * 64},
+                }},
+            }
+            encoded_release = json.dumps(
+                target_release, sort_keys=True, separators=(",", ":"),
+            ).encode()
+            target_manifest_sha = hashlib.sha256(encoded_release).hexdigest()
+            release_dir = target / "releases" / target_manifest_sha
+            release_dir.mkdir(parents=True)
+            (release_dir / "release-manifest.json").write_bytes(encoded_release)
+            (release_dir / "compose.yaml").write_text("services: {}\n")
+            (target / ".active-release").write_text(target_manifest_sha + "\n")
+
+            source_items = {
+                item["path"]: item for item in backup_manifest["payloads"]
+            }
+            source_descriptor = migration.descriptor_from_inspect(containers)
+
+            def fake_run(command, **kwargs):
+                if command[:3] == ["docker", "image", "inspect"]:
+                    return SimpleNamespace(
+                        returncode=0, stdout=json.dumps([command[-1]]).encode(),
+                        stderr=b"",
+                    )
+                if command[:3] == ["docker", "volume", "create"]:
+                    return SimpleNamespace(
+                        returncode=0, stdout=(command[-1] + "\n").encode(), stderr=b"",
+                    )
+                return SimpleNamespace(returncode=1, stdout=b"", stderr=b"unexpected")
+
+            def consume_volume(reader, installation_id, logical, image):
+                digest = hashlib.sha256()
+                size = 0
+                while block := reader.read(1024 * 1024):
+                    size += len(block)
+                    digest.update(block)
+                self.assertGreater(size, 0)
+                self.assertRegex(installation_id, r"^devlog-[0-9a-f]{16}$")
+
+            def snapshot(command, kind):
+                source_volume = next(
+                    part.split("source=", 1)[1].split(",", 1)[0]
+                    for part in command if "source=" in part
+                )
+                logical = source_volume.removeprefix(target_id + "_")
+                service = {
+                    "postgres-data": "postgres",
+                    "ai-data": "ai-engine",
+                    "core-workspaces": "backend",
+                }[logical]
+                item = source_items[f"source/volumes/{service}.tar"]
+                return item["size"], item["sha256"]
+
+            with (
+                mock.patch.object(migration, "_recovery_module", return_value=recovery),
+                mock.patch.object(
+                    migration, "collect_descriptor", return_value=source_descriptor,
+                ),
+                mock.patch.object(migration, "running_container_inspect", return_value=[]),
+                mock.patch.object(migration, "verify_no_external_mount_users"),
+                mock.patch.object(migration, "_docker_target_volume_state"),
+                mock.patch.object(migration, "_docker_storage_capacity"),
+                mock.patch.object(migration, "subprocess", SimpleNamespace(
+                    run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+                    Popen=subprocess.Popen, check_output=subprocess.check_output,
+                )),
+                mock.patch.object(migration, "_extract_historical_volume",
+                                  side_effect=consume_volume),
+                mock.patch.object(migration, "_snapshot_command", side_effect=snapshot),
+                mock.patch.object(recovery, "validate_postgres_volume"),
+                mock.patch.object(recovery, "validate_ai_volume"),
+            ):
+                with self.assertRaisesRegex(migration.MigrationBlocked, "BACKUP_VERIFIED"):
+                    migration.restore_historical_volumes(
+                        ciphertext, identity, target, target_manifest_sha,
+                        backup_manifest["sourceFingerprint"], operation_id="0" * 32,
+                    )
+                record = migration.new_operation_record(
+                    target, backup_manifest["sourceFingerprint"],
+                    backup_manifest["backupSetId"], target_manifest_sha,
+                )
+                for stage in ("SOURCE_STOPPED", "BACKUP_VERIFIED"):
+                    migration.advance_operation_record(target, record, stage)
+                result = migration.restore_historical_volumes(
+                    ciphertext, identity, target, target_manifest_sha,
+                    backup_manifest["sourceFingerprint"], operation_id=record["operationId"],
+                )
+            self.assertEqual(result["result"], "HISTORICAL_VOLUMES_RESTORED")
+            self.assertFalse(result["servicesStarted"])
+            operation = migration.read_operation_record(target)
+            self.assertEqual(operation["lastProvenStage"], "SOURCE_RESTORED")
+            self.assertEqual(operation["writeBoundary"], "RESTORED_SOURCE_DATA")
+
+    def test_keycloak_offline_export_uses_exact_image_and_advances_durable_stage(self):
+        recovery = migration._recovery_module()
+        try:
+            age = recovery.age_binary()
+            keygen = recovery.age_keygen_binary(age)
+        except recovery.RecoveryError as error:
+            self.skipTest(str(error))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            identity = root / "identity"
+            subprocess.run(
+                [keygen, "-o", str(identity)], stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
+            )
+            identity.chmod(0o600)
+            recipient = subprocess.check_output(
+                [keygen, "-y", str(identity)], stderr=subprocess.DEVNULL,
+            ).decode().strip()
+            containers = self.containers()
+            for row in containers:
+                row["State"]["Status"] = "exited"
+            containers[-1]["Mounts"] = []
+            containers[-1]["Config"]["Cmd"] = ["start-dev", "--import-realm"]
+            containers[1]["Config"]["Env"] = [
+                "DEVLOG_CREDENTIAL_ENCRYPTION_KEY="
+                + base64.b64encode(b"k" * 32).decode(),
+            ]
+            archive, manifest = self.historical_backup_fixture(
+                recipient, containers=containers,
+            )
+            backup = root / "historical.age"
+            with backup.open("wb") as output_file:
+                encrypted = subprocess.run(
+                    [age, "--encrypt", "--recipient", recipient],
+                    input=archive.getvalue(), stdout=output_file,
+                    stderr=subprocess.DEVNULL, check=False,
+                )
+            self.assertEqual(encrypted.returncode, 0)
+
+            target = root / "target"
+            target.mkdir(mode=0o700)
+            (target / ".project").write_text("devlog-0123456789abcdef\n")
+            shutil.copyfile(
+                Path(migration.__file__).with_name("maintenance.py"),
+                target / "maintenance.py",
+            )
+            record = migration.new_operation_record(
+                target, manifest["sourceFingerprint"], manifest["backupSetId"],
+                "b" * 64,
+            )
+            for stage in (
+                "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
+                "SOURCE_RESTORED",
+            ):
+                migration.advance_operation_record(
+                    target, record, stage,
+                    write_boundary=("RESTORED_SOURCE_DATA" if stage == "SOURCE_RESTORED" else None),
+                )
+            output = Path("/dev/shm") / f"keycloak-export-{root.name}"
+            self.addCleanup(shutil.rmtree, output, True)
+            keycloak_image = manifest["sourceComponents"]["keycloak"]["imageId"]
+            seen_export_command = []
+
+            def fake_run(command, **kwargs):
+                if command[:3] == ["docker", "image", "inspect"] and "{{json .Config.Labels}}" in command:
+                    return SimpleNamespace(returncode=0, stdout=json.dumps({
+                        "version": "26.0.8", "org.opencontainers.image.version": "26.0.8",
+                    }).encode())
+                if command[:3] == ["docker", "image", "inspect"]:
+                    return SimpleNamespace(
+                        returncode=0, stdout=(keycloak_image + "\n").encode(),
+                    )
+                if command[:3] == ["docker", "run", "--pull=never"]:
+                    seen_export_command.extend(command)
+                    transfer = next(
+                        part.split("source=", 1)[1].split(",target=", 1)[0]
+                        for part in command if "source=" in part and "target=/transfer" in part
+                    )
+                    self.keycloak_export(Path(transfer) / "generated")
+                    generated = Path(transfer) / "generated"
+                    for child in generated.iterdir():
+                        child.rename(Path(transfer) / child.name)
+                    generated.rmdir()
+                    return SimpleNamespace(returncode=0, stdout=b"")
+                return SimpleNamespace(returncode=1, stdout=b"")
+
+            with (
+                mock.patch.object(migration, "_recovery_module", return_value=recovery),
+                mock.patch.object(migration, "subprocess", SimpleNamespace(
+                    run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+                    Popen=subprocess.Popen, check_output=subprocess.check_output,
+                )),
+            ):
+                report = migration.export_historical_keycloak(
+                    backup, identity, target, record["operationId"], output,
+                )
+            self.assertEqual(report["result"], "KEYCLOAK_OFFLINE_EXPORT_VERIFIED")
+            self.assertEqual(report["userCount"], 1)
+            self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                             "KEYCLOAK_EXPORTED")
+            self.assertFalse((output / ".source-data").exists())
+            self.assertIn("export", seen_export_command)
+            self.assertIn("different_files", seen_export_command)
+            self.assertEqual(report["keycloakVersion"], "26.0.8")
+            provenance = json.loads((output / ".source-keycloak.json").read_text())
+            self.assertEqual(provenance["imageId"], keycloak_image)
+            self.assertEqual(provenance["backupSetId"], record["backupSetId"])
+            self.assertEqual(stat.S_IMODE((output / ".source-keycloak.json").stat().st_mode), 0o600)
+
+    def test_keycloak_postgres_import_is_digest_bound_and_compares_target_export(self):
+        target = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, target, True)
+        target.chmod(0o700)
+        installation_id = "devlog-0123456789abcdef"
+        (target / ".project").write_text(installation_id + "\n")
+        (target / ".env").write_text("")
+        (target / "secrets").mkdir(mode=0o700)
+        for secret_name in ("postgres-bootstrap", "keycloak-db"):
+            secret_path = target / "secrets" / secret_name
+            secret_path.write_text("a" * 64)
+            secret_path.chmod(0o600)
+        (target / "compose.sh").write_text("#!/bin/sh\n")
+        shutil.copyfile(
+            Path(migration.__file__).with_name("maintenance.py"),
+            target / "maintenance.py",
+        )
+        keycloak_ref = "example/keycloak@sha256:" + "5" * 64
+        manifest = {
+            "artifacts": {"images": {
+                "core": "example/core@sha256:" + "1" * 64,
+                "ai-engine": "example/ai@sha256:" + "2" * 64,
+                "frontend": "example/front@sha256:" + "3" * 64,
+            }},
+            "infrastructure": {"images": {
+                "postgres": {"image": "example/postgres@sha256:" + "4" * 64},
+                "keycloak": {"image": keycloak_ref},
+            }},
+        }
+        encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+        manifest_sha = hashlib.sha256(encoded).hexdigest()
+        release = target / "releases" / manifest_sha
+        release.mkdir(parents=True)
+        (release / "release-manifest.json").write_bytes(encoded)
+        (release / "compose.yaml").write_text(
+            "services:\n  postgres:\n    restart: unless-stopped\n",
+        )
+        (release / "compose-maintenance.yaml").write_text(
+            "services:\n  postgres:\n    restart: \"no\"\n",
+        )
+        (release / "compose.yaml").chmod(0o600)
+        (release / "compose-maintenance.yaml").chmod(0o600)
+        (target / ".active-release").write_text(manifest_sha + "\n")
+        backup_set_id = str(uuid.uuid4())
+        record = migration.new_operation_record(
+            target, "a" * 64, backup_set_id, manifest_sha,
+        )
+        for stage in (
+            "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
+            "SOURCE_RESTORED", "KEYCLOAK_EXPORT_POSSIBLE", "KEYCLOAK_EXPORTED",
+        ):
+            migration.advance_operation_record(
+                target, record, stage,
+                write_boundary="RESTORED_SOURCE_DATA" if stage == "SOURCE_RESTORED" else None,
+            )
+
+        source_base = Path("/dev/shm") / f"source-keycloak-{target.name}"
+        source_base.mkdir(mode=0o700)
+        self.addCleanup(shutil.rmtree, source_base, True)
+        source_export = source_base / "export"
+        (source_base / ".postgres-auth.json").write_text(json.dumps({
+            "username": "devlog", "password": "p" * 64,
+        }))
+        (source_base / ".postgres-auth.json").chmod(0o600)
+        (source_base / ".source-keycloak.json").write_text(json.dumps({
+            "operationId": record["operationId"], "backupSetId": backup_set_id,
+            "imageId": "sha256:" + "e" * 64, "version": "26.0.8",
+        }))
+        (source_base / ".source-keycloak.json").chmod(0o600)
+        target_export = Path("/dev/shm") / f"target-keycloak-{target.name}"
+        self.addCleanup(shutil.rmtree, target_export, True)
+        self.keycloak_export(source_export)
+        source_export.chmod(0o700)
+        seen = []
+
+        def fake_run(command, **kwargs):
+            if command[:3] == ["docker", "image", "inspect"] and "{{json .Config.Labels}}" in command:
+                return SimpleNamespace(returncode=0, stdout=json.dumps({
+                    "version": "26.0.8", "org.opencontainers.image.version": "26.0.8",
+                }).encode())
+            if command[:3] == ["docker", "image", "inspect"]:
+                return SimpleNamespace(
+                    returncode=0, stdout=json.dumps([keycloak_ref]).encode(),
+                )
+            if command[:3] == ["docker", "container", "ls"]:
+                return SimpleNamespace(returncode=0, stdout=b"postgres-id\n")
+            if command[:3] == ["docker", "container", "inspect"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps([{
+                    "State": {"Running": True},
+                    "Config": {"Labels": {"com.docker.compose.service": "postgres"}},
+                }]).encode())
+            if command[:2] == ["docker", "exec"]:
+                sql = kwargs.get("input", b"")
+                if b"rolsuper" in sql:
+                    return SimpleNamespace(returncode=0, stdout=b"t\n")
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=b"1\n" if b"pg_get_userbyid" in sql else b"",
+                )
+            if command[:3] == ["docker", "run", "--pull=never"]:
+                seen.append((command, kwargs.get("env", {})))
+                if "export" in command:
+                    generated = target_export / "generated"
+                    self.keycloak_export(generated)
+                    self.materialize_keycloak_import_defaults(generated)
+                    for child in generated.iterdir():
+                        child.rename(target_export / child.name)
+                    generated.rmdir()
+                return SimpleNamespace(returncode=0, stdout=b"")
+            return SimpleNamespace(returncode=1, stdout=b"")
+
+        captured = []
+        with (
+            mock.patch.object(migration, "subprocess", SimpleNamespace(
+                run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+                Popen=subprocess.Popen, check_output=subprocess.check_output,
+            )),
+            mock.patch.object(
+                migration, "capture_pre_migration_evidence",
+                side_effect=lambda *args: captured.append(args) or {"forwardVersions": ["106"]},
+            ),
+        ):
+            result = migration.import_historical_keycloak(
+                source_export, target, record["operationId"], target_export,
+            )
+        self.assertEqual(result["result"], "KEYCLOAK_POSTGRES_IMPORT_VERIFIED")
+        self.assertEqual(result["semanticProfile"], migration.KEYCLOAK_SEMANTIC_PROFILE)
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0][2:4], ("postgres-id", "devlog"))
+        self.assertEqual(result["preMigration"], {"forwardVersions": ["106"]})
+        self.assertEqual(result["userCount"], 1)
+        self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                         "KEYCLOAK_IMPORTED")
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(all("fixture-secret" not in " ".join(call[0]) for call in seen))
+        self.assertTrue(all(call[1]["KC_DB_PASSWORD"] == "a" * 64 for call in seen))
+        import_command = next(command for command, _ in seen if "import" in command)
+        self.assertIn("--override", import_command)
+        self.assertEqual(import_command[import_command.index("--override") + 1], "false")
+
+
+if __name__ == "__main__":
+    unittest.main()
