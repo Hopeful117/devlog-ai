@@ -684,6 +684,149 @@ def write_realm(directory: Path, name: str = "devlog", **fields) -> Path:
     return directory
 
 
+def key_provider(identifier, provider_id="rsa-generated", **config):
+    material = {"rsa-generated": {"privateKey": ["p-" + identifier], "certificate": ["c-" + identifier]},
+                "hmac-generated": {"secret": ["s-" + identifier], "kid": ["k-" + identifier]}}
+    return {"id": identifier, "name": provider_id, "providerId": provider_id, "subComponents": {},
+            "config": {"priority": ["100"], **material.get(provider_id, {"secret": ["s-" + identifier]}),
+                       **config}}
+
+
+class KeycloakKeyReplacementTest(unittest.TestCase):
+    """Story 0297 target-only replacement of every imported realm key."""
+
+    def export(self, root: Path, providers_by_realm: dict) -> Path:
+        directory = root / "export"
+        for name, providers in providers_by_realm.items():
+            write_realm(directory, name, components={"org.keycloak.keys.KeyProvider": providers})
+        (directory / "devlog-users-0.json").write_text(json.dumps({"realm": "devlog", "users": []}))
+        return directory
+
+    def imported_target(self, root: Path, prepared: Path) -> Path:
+        """Simulate Keycloak import + export: replacements receive fresh key material."""
+        target = root / "target"
+        shutil.copytree(prepared, target)
+        for path in target.glob("*-realm.json"):
+            realm = json.loads(path.read_text())
+            for provider in realm["components"]["org.keycloak.keys.KeyProvider"]:
+                if provider["name"].endswith(migration.KEY_REPLACEMENT_SUFFIX):
+                    provider["config"]["secret"] = ["fresh-" + provider["id"]]
+            path.write_text(json.dumps(realm))
+        return target
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.source = self.export(self.root, {
+            "master": [key_provider("m-rsa"), key_provider("m-hmac", "hmac-generated",
+                                                           algorithm=["HS512"])],
+            "devlog": [key_provider("d-rsa"), key_provider("d-aes", "aes-generated")],
+        })
+        self.before = {path.name: path.read_bytes() for path in self.source.iterdir()}
+
+    def test_every_realm_key_is_disabled_and_replaced_without_copying_material(self):
+        plan = migration.prepare_keycloak_key_replacement(self.source, self.root / "import")
+        self.assertEqual(sorted(plan), ["devlog", "master"])
+        self.assertEqual({path.name: path.read_bytes() for path in self.source.iterdir()},
+                         self.before)                              # source export unchanged
+        self.assertTrue((self.root / "import" / "devlog-users-0.json").is_file())
+        for name, entries in plan.items():
+            realm = json.loads((self.root / "import" / f"{name}-realm.json").read_text())
+            providers = {p["id"]: p for p in realm["components"]["org.keycloak.keys.KeyProvider"]}
+            self.assertEqual(len(providers), 4)
+            for entry in entries:
+                imported = providers[entry["importedId"]]["config"]
+                self.assertEqual((imported["enabled"], imported["active"]), (["false"], ["false"]))
+                replacement = providers[entry["replacementId"]]
+                self.assertEqual(replacement["providerId"], entry["providerId"])
+                self.assertEqual(replacement["config"]["enabled"], ["true"])
+                self.assertFalse(set(replacement["config"]) & migration._KEY_MATERIAL_CONFIG)
+        hmac = next(e for e in plan["master"] if e["providerId"] == "hmac-generated")
+        realm = json.loads((self.root / "import" / "master-realm.json").read_text())
+        replacement = next(p for p in realm["components"]["org.keycloak.keys.KeyProvider"]
+                           if p["id"] == hmac["replacementId"])
+        self.assertEqual(replacement["config"]["algorithm"], ["HS512"])
+
+    def test_imported_or_missing_key_material_fails_closed(self):
+        for providers, message in (
+                ([key_provider("x", "rsa")], "cannot be replaced by generation"),
+                ([key_provider("x", "java-keystore")], "cannot be replaced by generation"),
+                ([], "missing or malformed")):
+            with self.subTest(message=message, providers=providers):
+                root = Path(tempfile.mkdtemp(dir=self.root))
+                source = self.export(root, {"devlog": providers})
+                with self.assertRaisesRegex(migration.MigrationBlocked, message):
+                    migration.prepare_keycloak_key_replacement(source, root / "import")
+
+    def test_post_import_verification_accepts_only_the_planned_change(self):
+        plan = migration.prepare_keycloak_key_replacement(self.source, self.root / "import")
+        target = self.imported_target(self.root, self.root / "import")
+        evidence = migration.verify_keycloak_key_replacement(self.source, target, plan)
+        self.assertTrue(evidence["allImportedProvidersDisabled"])
+        self.assertEqual(evidence["realms"]["master"]["importedProvidersDisabled"], 2)
+        rendered = json.dumps(evidence)
+        self.assertNotIn("p-m-rsa", rendered)
+        self.assertNotIn("fresh-", rendered)
+        report = migration.compare_keycloak_exports(self.source, target, None, True)
+        self.assertEqual(report["result"], "IDENTITY_INVENTORY_MATCHED")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "inventory differs"):
+            migration.compare_keycloak_exports(self.source, target)
+
+        def mutated(change):
+            copy = Path(tempfile.mkdtemp(dir=self.root)) / "target"
+            shutil.copytree(target, copy)
+            path = copy / "devlog-realm.json"
+            realm = json.loads(path.read_text())
+            change(realm["components"]["org.keycloak.keys.KeyProvider"], plan["devlog"])
+            path.write_text(json.dumps(realm))
+            return copy
+
+        def by_id(providers, identifier):
+            return next(p for p in providers if p["id"] == identifier)
+        cases = {
+            "still enabled": lambda ps, e: by_id(ps, e[0]["importedId"])["config"].update(enabled=["true"]),
+            "passive only": lambda ps, e: by_id(ps, e[0]["importedId"])["config"].pop("enabled"),
+            "altered": lambda ps, e: by_id(ps, e[0]["importedId"])["config"].update(priority=["5"]),
+            "no material": lambda ps, e: by_id(ps, e[0]["replacementId"])["config"].pop("secret"),
+            "reused material": lambda ps, e: by_id(ps, e[0]["replacementId"])["config"].update(
+                {key: value for key, value in by_id(ps, e[0]["importedId"])["config"].items()
+                 if key in migration._KEY_MATERIAL_CONFIG}),
+            "inactive replacement": lambda ps, e: by_id(ps, e[0]["replacementId"])["config"].update(
+                active=["false"]),
+            "extra provider": lambda ps, e: ps.append(key_provider("extra")),
+            "missing replacement": lambda ps, e: ps.remove(by_id(ps, e[0]["replacementId"])),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                with self.assertRaises(migration.MigrationBlocked):
+                    migration.verify_keycloak_key_replacement(self.source, mutated(change), plan)
+
+    def test_start_requires_matching_key_replacement_evidence(self):
+        target, digest = make_target(self)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "lacks the Keycloak key replacement"):
+            migration.require_key_replacement(target, record)
+        evidence = {"result": "IMPORTED_REALM_KEYS_DISABLED", "allImportedProvidersDisabled": True}
+        record["keycloakKeyReplacementSha256"] = migration.write_evidence(
+            target, record["operationId"], "keycloak-key-replacement.json", evidence)
+        self.assertEqual(migration.require_key_replacement(target, record), evidence)
+        path = (target / migration.EVIDENCE_DIRECTORY / record["operationId"]
+                / "keycloak-key-replacement.json")
+        path.write_text(json.dumps({**evidence, "note": "x"}, sort_keys=True,
+                                   separators=(",", ":")) + "\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "does not match the journal"):
+            migration.require_key_replacement(target, record)
+
+    def test_key_replacement_field_is_written_once_at_import(self):
+        target, digest = make_target(self)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "cannot be written at this stage"):
+            migration.advance_operation_record(
+                target, record, "SOURCE_STOPPED",
+                evidence={"keycloakKeyReplacementSha256": "a" * 64})
+
+
 class KeycloakTokenSafetyTest(unittest.TestCase):
     """Story 0297 revoked-token and action-token safety boundary."""
 
@@ -826,7 +969,12 @@ class KeycloakTokenSafetyTest(unittest.TestCase):
     def test_compose_guard_refuses_target_start_before_deadline(self):
         import importlib.util
         target, record = self.journaled(self.T0 + 600)
-        for stage, kwargs in (("KEYCLOAK_IMPORT_POSSIBLE", {}), ("KEYCLOAK_IMPORTED", {}),
+        key_sha = migration.write_evidence(
+            target, record["operationId"], "keycloak-key-replacement.json",
+            {"result": "IMPORTED_REALM_KEYS_DISABLED", "allImportedProvidersDisabled": True})
+        for stage, kwargs in (("KEYCLOAK_IMPORT_POSSIBLE", {}),
+                              ("KEYCLOAK_IMPORTED",
+                               {"evidence": {"keycloakKeyReplacementSha256": key_sha}}),
                               ("FLYWAY_POSSIBLE", {"migration": "POSSIBLE"}),
                               ("TARGET_START_POSSIBLE", {})):
             migration.advance_operation_record(target, record, stage, **kwargs)
@@ -852,3 +1000,9 @@ class KeycloakTokenSafetyTest(unittest.TestCase):
                     maintenance.main()
             with mock.patch.object(maintenance.time, "time", return_value=self.T0 + 600):
                 maintenance.main()
+            journal = json.loads((target / migration.OPERATION_RECORD_NAME).read_text())
+            journal.pop("keycloakKeyReplacementSha256")
+            (target / migration.OPERATION_RECORD_NAME).write_text(json.dumps(journal))
+            with mock.patch.object(maintenance.time, "time", return_value=self.T0 + 600):
+                with self.assertRaisesRegex(maintenance.MaintenanceError, "blocks Compose changes"):
+                    maintenance.main()

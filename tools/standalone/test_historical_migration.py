@@ -172,10 +172,15 @@ class HistoricalInventoryTest(unittest.TestCase):
         safety_sha = migration.write_evidence(
             target, record["operationId"], "keycloak-token-safety.json", {"deadline": 1000},
         )
+        key_sha = migration.write_evidence(
+            target, record["operationId"], "keycloak-key-replacement.json",
+            {"result": "IMPORTED_REALM_KEYS_DISABLED", "allImportedProvidersDisabled": True},
+        )
         stage_evidence = {
             "SOURCE_STOPPED": {"sourceStoppedAt": 900},
             "KEYCLOAK_EXPORTED": {"tokenSafetyDeadline": 1000,
                                   "tokenSafetyEvidenceSha256": safety_sha},
+            "KEYCLOAK_IMPORTED": {"keycloakKeyReplacementSha256": key_sha},
         }
         for stage in (
             "SOURCE_STOPPED", "BACKUP_VERIFIED", "RESTORE_POSSIBLE",
@@ -214,6 +219,19 @@ class HistoricalInventoryTest(unittest.TestCase):
         with (mock.patch.object(migration.subprocess, "run", side_effect=fake_run),
               source_guards as guards,
               mock.patch.object(migration, "_memory_available_bytes", return_value=1024**3)):
+            # Tampered key-replacement evidence: refused before anything starts.
+            key_path = (target / migration.EVIDENCE_DIRECTORY / record["operationId"]
+                        / "keycloak-key-replacement.json")
+            original = key_path.read_bytes()
+            key_path.write_text(json.dumps({"result": "IMPORTED_REALM_KEYS_DISABLED",
+                                            "allImportedProvidersDisabled": False}) + "\n")
+            with mock.patch.object(migration.time, "time", return_value=2000):
+                with self.assertRaisesRegex(migration.MigrationBlocked, "key replacement evidence"):
+                    migration.start_historical_target(target, record["operationId"])
+            key_path.write_bytes(original)
+            self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
+                             "KEYCLOAK_IMPORTED")
+            self.assertFalse(any(c[0] == str(compose_script) for c, _ in commands))
             # Before the journaled Keycloak token-safety deadline: refused,
             # nothing started, journal unchanged and resumable.
             with mock.patch.object(migration.time, "time", return_value=999):
@@ -676,6 +694,14 @@ class HistoricalInventoryTest(unittest.TestCase):
             "accessTokenLifespan": 300,
             "roles": {"realm": [{"id": "role-id", "name": "PROJECT_OWNER"}]},
             "clients": [{"id": "client-id", "clientId": "devlog-core"}],
+            "components": {"org.keycloak.keys.KeyProvider": [
+                {"id": "rsa-id", "name": "rsa-generated", "providerId": "rsa-generated",
+                 "subComponents": {}, "config": {"priority": ["100"], "privateKey": ["old-private"],
+                                                 "certificate": ["old-certificate"]}},
+                {"id": "hmac-id", "name": "hmac-generated-hs512", "providerId": "hmac-generated",
+                 "subComponents": {}, "config": {"priority": ["100"], "algorithm": ["HS512"],
+                                                 "secret": ["old-secret"], "kid": ["old-kid"]}},
+            ]},
         }))
         (root / "devlog-users-0.json").write_text(json.dumps({
             "realm": "devlog",
@@ -1538,6 +1564,8 @@ class HistoricalInventoryTest(unittest.TestCase):
         self.keycloak_export(source_export)
         source_export.chmod(0o700)
         seen = []
+        imported_from = []
+        imported_files = {}
 
         def fake_run(command, **kwargs):
             if command[:3] == ["docker", "image", "inspect"] and "{{json .Config.Labels}}" in command:
@@ -1565,13 +1593,21 @@ class HistoricalInventoryTest(unittest.TestCase):
                 )
             if command[:3] == ["docker", "run", "--pull=never"]:
                 seen.append((command, kwargs.get("env", {})))
+                if "import" in command:
+                    mount = next(item for item in command if item.endswith("target=/transfer,readonly"))
+                    imported_from.append(Path(mount.split(",")[1].removeprefix("source=")))
+                    for path in imported_from[-1].iterdir():
+                        imported_files[path.name] = path.read_text()
                 if "export" in command:
-                    generated = target_export / "generated"
-                    self.keycloak_export(generated)
-                    self.materialize_keycloak_import_defaults(generated)
-                    for child in generated.iterdir():
-                        child.rename(target_export / child.name)
-                    generated.rmdir()
+                    # Simulate Keycloak: generated providers get fresh material.
+                    for name, text in imported_files.items():
+                        (target_export / name).write_text(text)
+                    realm = json.loads((target_export / "devlog-realm.json").read_text())
+                    for provider in realm["components"]["org.keycloak.keys.KeyProvider"]:
+                        if provider["config"].get("enabled") == ["true"]:
+                            provider["config"]["secret"] = ["new-" + provider["id"]]
+                    self.materialize_keycloak_import_defaults_value(realm)
+                    (target_export / "devlog-realm.json").write_text(json.dumps(realm))
                 return SimpleNamespace(returncode=0, stdout=b"")
             return SimpleNamespace(returncode=1, stdout=b"")
 
@@ -1603,6 +1639,25 @@ class HistoricalInventoryTest(unittest.TestCase):
         import_command = next(command for command, _ in seen if "import" in command)
         self.assertIn("--override", import_command)
         self.assertEqual(import_command[import_command.index("--override") + 1], "false")
+        # Target-only key replacement: imported from a disabled-and-replaced copy,
+        # which is removed afterwards; the source export is unchanged.
+        self.assertEqual(imported_from, [source_base / "import"])
+        self.assertFalse((source_base / "import").exists())
+        imported_realm = json.loads(imported_files["devlog-realm.json"])
+        providers = imported_realm["components"]["org.keycloak.keys.KeyProvider"]
+        self.assertEqual(sorted(p["config"]["enabled"][0] for p in providers),
+                         ["false", "false", "true", "true"])
+        replacements = [p for p in providers if p["name"].endswith(migration.KEY_REPLACEMENT_SUFFIX)]
+        self.assertEqual(len(replacements), 2)
+        self.assertTrue(all(not set(p["config"]) & migration._KEY_MATERIAL_CONFIG for p in replacements))
+        source_realm = json.loads((source_export / "devlog-realm.json").read_text())
+        self.assertNotIn("enabled", source_realm["components"]["org.keycloak.keys.KeyProvider"][0]["config"])
+        self.assertEqual(result["keyReplacement"], {"devlog": {
+            "importedProvidersDisabled": 2, "replacementProvidersActive": 2}})
+        journal = migration.read_operation_record(target)
+        evidence = migration.require_key_replacement(target, journal)
+        self.assertEqual(evidence["result"], "IMPORTED_REALM_KEYS_DISABLED")
+        self.assertNotIn("old-secret", json.dumps(evidence))
 
 
 if __name__ == "__main__":

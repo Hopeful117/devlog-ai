@@ -409,7 +409,8 @@ source or backup.
    re-hashes each restored volume against its authenticated snapshot →
    converts Keycloak (exact source image offline H2 export, plus an offline
    read of the persisted revoked-token table and the Keycloak token-safety
-   deadline below; exact target image PostgreSQL import; post-import export
+   deadline below; target-only replacement of every imported realm key;
+   exact target image PostgreSQL import; post-import export
    comparison) → with only target
    PostgreSQL running and before any Flyway, verifies the restored Flyway
    history against checksums read from the digest-verified target Core image
@@ -459,10 +460,35 @@ source or backup.
    reconfigured, or if any realm has an SMTP server. Action tokens (password
    reset, e-mail verification, admin-sent actions) are delivered by e-mail.
    Their consumed markers are lost, and admins can choose any per-request
-   lifespan, so no setting bounds their reuse. The smallest safe alternative
-   is a separately authorized rotation of the realm key that signs action
-   tokens; the helper never rotates keys itself. Redacted evidence is written once, mode 0600, under
-   `DIR/.historical-evidence/OPERATION_ID/`.
+   lifespan, so no setting bounds their reuse. The SMTP refusal stays as a
+   conservative check, although the key replacement below already
+   invalidates every historical action token. Redacted evidence is written
+   once, mode 0600, under `DIR/.historical-evidence/OPERATION_ID/`.
+
+   **Target-only key replacement.** Before the import, the helper writes a
+   private import copy beside the source export (removed afterwards; the
+   source export is unchanged). In every realm, `master` included, the copy
+   disables each imported key provider (`enabled=false`, `active=false`)
+   and adds a replacement of the same generated type and algorithm without
+   key material. Keycloak 26.0.8 generates fresh keys for it on import.
+
+   Keycloak verifies tokens only with enabled keys, and a merely passive key
+   still verifies. Disabling the imported keys therefore invalidates every
+   token issued with them: access and ID tokens (revoked or not, whatever
+   their lifespan), refresh and offline tokens, every action link, consumed
+   or not, and client-registration tokens. Core and MCP fetch the new JWKS
+   when they start.
+
+   Identities, credentials, clients, roles, memberships, subjects, issuer and
+   audience are unchanged. Any provider holding imported (non-generated) key
+   material fails closed. After the import, the identity comparison excludes
+   only key providers. A separate check requires exactly the planned key
+   change: each imported provider identical except disabled, and each
+   replacement active with new material. Its redacted digest is journaled
+   (`keycloakKeyReplacementSha256`, evidence `keycloak-key-replacement.json`).
+   `start-target` and the Compose guard refuse any target start without it.
+   Every historical session, token and action link ends; users and MCP
+   clients sign in again.
 5. **Operator validation.** Before cutover, sign in to the target issuer with
    an existing user through the normal authorization-code flow and confirm
    that the user reaches an existing project and is denied an unowned one.
