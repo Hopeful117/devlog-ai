@@ -507,3 +507,34 @@ tokens could be reused. Disposition records D-CONFIG and D-KEYCLOAK are in
 `dispositions.md`, pending acceptance. Validation: 125 standalone tests; no
 earlier campaign was repeated, because the correction only adds a read and a
 time gate.
+
+### Keycloak disposition and maintenance preparation 2026-12-09
+
+D-KEYCLOAK is revised to a target-only key replacement in every realm,
+including `master`: new providers are added, then every imported key provider
+is disabled. Both historical assumptions stay UNKNOWN. Current source SMTP:
+none in either realm (read-only H2 copy, deleted).
+
+- Recovery kit: `~/devlog-recovery-kit/v0.4.0-rc.4`.
+- Inventory: fingerprint unchanged; D-CONFIG bindings valid for rc.4.
+- Procedure and rc.4 limitations: `maintenance-procedure.md`. The two
+  limitations are no structural gate before normal startup, and local host
+  reachability of internal networks.
+
+Not ready for maintenance authorization yet.
+
+### Key-replacement correction 2026-12-09 (authorized)
+
+`import_historical_keycloak` now imports a private copy in which every
+imported realm key provider is disabled and replaced by a generated provider
+of the same type. Providers with imported key material fail closed. After the
+import, the identity comparison excludes key providers, and
+`verify_keycloak_key_replacement` requires exactly the planned change. The
+evidence digest `keycloakKeyReplacementSha256` is journaled at
+`KEYCLOAK_IMPORTED`. `start-target` and the Compose guard refuse without it.
+
+- Exact-image check: 4 `master` providers disabled and replaced; served JWKS
+  shares no key ID with the source.
+- Standalone tests: 130.
+- The migration target becomes the next release; `rc.4` stays published but
+  is not used.

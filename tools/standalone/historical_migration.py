@@ -48,11 +48,13 @@ OPTIONAL_RECORD_FIELDS = {
     "sourceStoppedAt": int,               # epoch s, after verified source stop
     "tokenSafetyDeadline": int,           # epoch s, earliest token-serving start
     "tokenSafetyEvidenceSha256": r"[0-9a-f]{64}",
+    "keycloakKeyReplacementSha256": r"[0-9a-f]{64}",  # imported realm keys disabled
 }
 RECORD_FIELD_STAGES = {
     "sourceStoppedAt": "SOURCE_STOPPED",
     "tokenSafetyDeadline": "KEYCLOAK_EXPORTED",
     "tokenSafetyEvidenceSha256": "KEYCLOAK_EXPORTED",
+    "keycloakKeyReplacementSha256": "KEYCLOAK_IMPORTED",
 }
 MAX_KEYCLOAK_DATA_BYTES = 16 * 1024**3
 MAX_KEYCLOAK_DATA_FILES = 100_000
@@ -490,7 +492,19 @@ def keycloak_semantic_profile(source_version: str | None,
     return None
 
 
-def keycloak_export_inventory(directory: Path, profile: str | None = None) -> dict:
+KEYCLOAK_KEY_PROVIDER_TYPE = "org.keycloak.keys.KeyProvider"
+
+
+def _without_key_providers(realm: dict) -> dict:
+    """Drop realm key providers; the key replacement is verified separately."""
+    components = realm.get("components")
+    if type(components) is dict:
+        components.pop(KEYCLOAK_KEY_PROVIDER_TYPE, None)
+    return realm
+
+
+def keycloak_export_inventory(directory: Path, profile: str | None = None,
+                              exclude_key_providers: bool = False) -> dict:
     """Create non-secret equality evidence from offline CLI realm exports."""
     if directory.is_symlink() or not directory.is_dir():
         raise MigrationBlocked("Keycloak export directory is missing or unsafe")
@@ -539,6 +553,8 @@ def keycloak_export_inventory(directory: Path, profile: str | None = None) -> di
             raise MigrationBlocked("Keycloak export contains duplicate user identities")
         users.sort(key=lambda user: user["id"])
         realm, _ = keycloak_effective_realm(realm, profile)
+        if exclude_key_providers:
+            _without_key_providers(realm)
         realms[realm_name] = {
             "realmSha256": hashlib.sha256(canonical_bytes(realm)).hexdigest(),
             "userSha256": hashlib.sha256(canonical_bytes({"users": users})).hexdigest(),
@@ -581,10 +597,11 @@ def _json_difference_paths(source, target, path=""):
 
 
 def keycloak_export_difference_report(source: Path, target: Path,
-                                      profile: str | None = None) -> dict:
+                                      profile: str | None = None,
+                                      exclude_key_providers: bool = False) -> dict:
     """Produce field-path-only realm config diagnostics with no exported values."""
-    source_inventory = keycloak_export_inventory(source, profile)
-    target_inventory = keycloak_export_inventory(target, profile)
+    source_inventory = keycloak_export_inventory(source, profile, exclude_key_providers)
+    target_inventory = keycloak_export_inventory(target, profile, exclude_key_providers)
     source_files = _keycloak_realm_files(source)
     target_files = _keycloak_realm_files(target)
     differences = []
@@ -599,6 +616,9 @@ def keycloak_export_difference_report(source: Path, target: Path,
         target_realm.pop("users", None)
         source_realm, source_applied = keycloak_effective_realm(source_realm, profile)
         target_realm, target_applied = keycloak_effective_realm(target_realm, profile)
+        if exclude_key_providers:
+            _without_key_providers(source_realm)
+            _without_key_providers(target_realm)
         for side, applied in (("source", source_applied), ("target", target_applied)):
             for rule, count in applied.items():
                 materialized[side][rule] = materialized[side].get(rule, 0) + count
@@ -624,10 +644,11 @@ def keycloak_export_difference_report(source: Path, target: Path,
 
 
 def compare_keycloak_exports(source: Path, target: Path,
-                             profile: str | None = None) -> dict:
-    source_inventory = keycloak_export_inventory(source, profile)
-    target_inventory = keycloak_export_inventory(target, profile)
-    report = keycloak_export_difference_report(source, target, profile)
+                             profile: str | None = None,
+                             exclude_key_providers: bool = False) -> dict:
+    source_inventory = keycloak_export_inventory(source, profile, exclude_key_providers)
+    target_inventory = keycloak_export_inventory(target, profile, exclude_key_providers)
+    report = keycloak_export_difference_report(source, target, profile, exclude_key_providers)
     if source_inventory != target_inventory or report["result"] != "MATCHED":
         paths = report["realmConfigurationPaths"]
         path_summary = json.dumps(paths[:40], separators=(",", ":"))
@@ -653,6 +674,156 @@ def compare_keycloak_exports(source: Path, target: Path,
         ).hexdigest(),
         "credentialValuesExposed": False,
     }
+
+
+# Story 0297 target-only key replacement. Keycloak 26.0.8 verifies tokens only
+# with enabled keys (KeyStatus.isEnabled: ACTIVE or PASSIVE), so every imported
+# realm key provider is disabled and a generated replacement is added before
+# the first target start. Generated factories create fresh key material when
+# an imported component has none (validateConfiguration on import). Imported
+# key material (rsa, java-keystore, ...) cannot be regenerated: fail closed.
+GENERATED_KEY_PROVIDERS = frozenset({
+    "rsa-generated", "rsa-enc-generated", "hmac-generated", "aes-generated",
+    "ecdsa-generated", "ecdh-generated", "eddsa-generated",
+})
+_KEY_SHAPE_CONFIG = frozenset({
+    "priority", "algorithm", "keySize", "secretSize", "keyUse",
+    "ecdsaEllipticCurveKey", "ecdhEllipticCurveKey", "eddsaEllipticCurveKey",
+})
+_KEY_MATERIAL_CONFIG = frozenset({
+    "privateKey", "certificate", "secret", "kid", "ecdsaPrivateKey", "ecdsaPublicKey",
+    "ecdsaX509Certificate", "ecdhPrivateKey", "ecdhPublicKey", "ecdhX509Certificate",
+    "eddsaPrivateKey", "eddsaPublicKey", "eddsaX509Certificate",
+})
+KEY_REPLACEMENT_SUFFIX = "-story0297-replacement"
+
+
+def _realm_key_providers(realm: dict) -> list:
+    components = realm.get("components")
+    providers = components.get(KEYCLOAK_KEY_PROVIDER_TYPE) if type(components) is dict else None
+    if (type(providers) is not list or not providers
+            or any(type(item) is not dict or not isinstance(item.get("id"), str)
+                   or not item["id"] or type(item.get("config", {})) is not dict
+                   for item in providers)):
+        raise MigrationBlocked("Keycloak realm key providers are missing or malformed")
+    if len({item["id"] for item in providers}) != len(providers):
+        raise MigrationBlocked("Keycloak realm key provider identities are duplicated")
+    return providers
+
+
+def _key_material_digest(config: dict) -> str:
+    material = {name: config[name] for name in sorted(_KEY_MATERIAL_CONFIG) if name in config}
+    return hashlib.sha256(canonical_bytes(material)).hexdigest() if material else ""
+
+
+def prepare_keycloak_key_replacement(source: Path, output: Path) -> dict:
+    """Write an import copy with every realm key provider disabled and replaced."""
+    files = _keycloak_realm_files(source)
+    if not files:
+        raise MigrationBlocked("Keycloak export has no realm to protect")
+    output.mkdir(mode=0o700)
+    plan = {}
+    for path in sorted(source.iterdir()):
+        if path.is_symlink() or not path.is_file():
+            raise MigrationBlocked("Keycloak export file inventory is unsafe")
+        destination = output / path.name
+        if path not in files.values():
+            destination.write_bytes(path.read_bytes())
+            destination.chmod(0o600)
+            continue
+        realm = _read_json(path)
+        providers = _realm_key_providers(realm)
+        replaced = []
+        for provider in list(providers):
+            provider_id = provider.get("providerId")
+            if provider_id not in GENERATED_KEY_PROVIDERS:
+                raise MigrationBlocked(
+                    f"realm {realm.get('realm')!s} uses key provider {provider_id!s}, whose "
+                    "imported key material cannot be replaced by generation; target-only key "
+                    "replacement needs separately supplied keys"
+                )
+            config = provider.setdefault("config", {})
+            replacement = {
+                "id": str(uuid.uuid4()),
+                "name": f"{provider.get('name') or provider_id}{KEY_REPLACEMENT_SUFFIX}",
+                "providerId": provider_id,
+                "subComponents": {},
+                "config": {**{name: value for name, value in config.items()
+                              if name in _KEY_SHAPE_CONFIG},
+                           "enabled": ["true"], "active": ["true"]},
+            }
+            config["enabled"] = ["false"]
+            config["active"] = ["false"]
+            providers.append(replacement)
+            replaced.append({"importedId": provider["id"], "replacementId": replacement["id"],
+                             "providerId": provider_id})
+        plan[realm["realm"]] = sorted(replaced, key=lambda item: item["importedId"])
+        destination.write_bytes(canonical_bytes(realm))
+        destination.chmod(0o600)
+    return plan
+
+
+def verify_keycloak_key_replacement(source: Path, target: Path, plan: dict) -> dict:
+    """Prove from the post-import export that only the planned key change happened."""
+    source_files = _keycloak_realm_files(source)
+    target_files = _keycloak_realm_files(target)
+    if set(source_files) != set(target_files) or set(plan) != set(source_files):
+        raise MigrationBlocked("Keycloak key replacement realm set differs")
+    realms = {}
+    for name in sorted(plan):
+        before = {item["id"]: item for item in _realm_key_providers(_read_json(source_files[name]))}
+        after = {item["id"]: item for item in _realm_key_providers(_read_json(target_files[name]))}
+        entries = plan[name]
+        replacements = {entry["replacementId"]: entry for entry in entries}
+        if ({entry["importedId"] for entry in entries} != set(before)
+                or set(after) != set(before) | set(replacements)):
+            raise MigrationBlocked(f"realm {name} key providers differ from the replacement plan")
+        for imported_id, original in before.items():
+            imported = after[imported_id]
+            config = dict(imported.get("config") or {})
+            if (config.pop("enabled", None) != ["false"] or config.pop("active", None) != ["false"]
+                    or {key: value for key, value in imported.items() if key != "config"}
+                    != {key: value for key, value in original.items() if key != "config"}
+                    or config != {key: value for key, value in (original.get("config") or {}).items()
+                                  if key not in {"enabled", "active"}}):
+                raise MigrationBlocked(f"realm {name} imported key provider is not exactly disabled")
+        for replacement_id, entry in replacements.items():
+            replacement = after[replacement_id]
+            config = replacement.get("config") or {}
+            material = _key_material_digest(config)
+            if (replacement.get("providerId") != entry["providerId"]
+                    or config.get("enabled", ["true"]) != ["true"]
+                    or config.get("active", ["true"]) != ["true"]
+                    or not material
+                    or material == _key_material_digest(before[entry["importedId"]].get("config") or {})):
+                raise MigrationBlocked(f"realm {name} replacement key is missing, inactive or reused")
+        realms[name] = {
+            "importedProvidersDisabled": len(before),
+            "replacementProvidersActive": len(replacements),
+            "providers": entries,
+        }
+    return {
+        "evidenceVersion": 1,
+        "keycloakSemantics": "26.0.8",
+        "result": "IMPORTED_REALM_KEYS_DISABLED",
+        "realms": realms,
+        "allImportedProvidersDisabled": True,
+        "keyMaterialReported": False,
+    }
+
+
+def require_key_replacement(root: Path, record: dict) -> dict:
+    """Refuse target startup unless journaled evidence proves imported keys are disabled."""
+    digest = record.get("keycloakKeyReplacementSha256")
+    if not isinstance(digest, str):
+        raise MigrationBlocked("journal lacks the Keycloak key replacement evidence")
+    evidence = read_evidence(root, record["operationId"], "keycloak-key-replacement.json")
+    payload = (json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    if (hashlib.sha256(payload).hexdigest() != digest
+            or evidence.get("allImportedProvidersDisabled") is not True
+            or evidence.get("result") != "IMPORTED_REALM_KEYS_DISABLED"):
+        raise MigrationBlocked("Keycloak key replacement evidence does not match the journal")
+    return evidence
 
 
 def canonical_bytes(value: dict) -> bytes:
@@ -3086,6 +3257,7 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
     source_inventory = keycloak_export_inventory(source_export)
     for path in source_export.iterdir():
         path.chmod(0o600)
+    import_copy = source_export.parent / "import"
 
     maintenance_path = root / "maintenance.py"
     spec = importlib.util.spec_from_file_location(
@@ -3189,11 +3361,17 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         _provision_target_keycloak_database(
             root, postgres_ids[0], source_postgres_username, source_postgres_password,
         )
+        # Target-only key replacement before any token-serving start: the
+        # import copy disables every imported realm key provider and adds a
+        # generated replacement; the source export stays unchanged.
+        if import_copy.exists() or import_copy.is_symlink():
+            raise MigrationBlocked("Keycloak key-replacement import copy already exists")
+        key_plan = prepare_keycloak_key_replacement(source_export, import_copy)
         target_export.mkdir(mode=0o700)
         command_prefix = [
             "docker", "run", "--pull=never", "--rm", "--network", network,
             "--user", f"{os.getuid()}:{os.getgid()}",
-            "--mount", f"type=bind,source={source_export.resolve(strict=True)},target=/transfer,readonly",
+            "--mount", f"type=bind,source={import_copy.resolve(strict=True)},target=/transfer,readonly",
             "--env", "KC_DB", "--env", "KC_DB_URL", "--env", "KC_DB_USERNAME",
             "--env", "KC_DB_PASSWORD", "--entrypoint", "/opt/keycloak/bin/kc.sh",
             image_ref,
@@ -3223,23 +3401,34 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             raise MigrationBlocked(
                 "target Keycloak verification export failed; target state requires reconciliation"
             )
-        source_inventory = keycloak_export_inventory(source_export, profile)
-        target_inventory = keycloak_export_inventory(target_export, profile)
+        source_inventory = keycloak_export_inventory(source_export, profile, True)
+        target_inventory = keycloak_export_inventory(target_export, profile, True)
         for path in target_export.iterdir():
             path.chmod(0o600)
         if target_inventory != source_inventory:
             try:
-                compare_keycloak_exports(source_export, target_export, profile)
+                compare_keycloak_exports(source_export, target_export, profile, True)
             except MigrationBlocked as error:
                 raise MigrationBlocked(
                     "target Keycloak realm, identity, credential, or membership inventory differs; "
                     f"{error}",
                 ) from error
             raise MigrationBlocked("target Keycloak inventory differs")
-        comparison = compare_keycloak_exports(source_export, target_export, profile)
-        advance_operation_record(root, record, "KEYCLOAK_IMPORTED")
+        comparison = compare_keycloak_exports(source_export, target_export, profile, True)
+        key_replacement = verify_keycloak_key_replacement(source_export, target_export, key_plan)
+        key_digest = write_evidence(
+            root, operation_id, "keycloak-key-replacement.json", key_replacement,
+        )
+        advance_operation_record(
+            root, record, "KEYCLOAK_IMPORTED",
+            evidence={"keycloakKeyReplacementSha256": key_digest},
+        )
         return {
             **comparison,
+            "keyReplacement": {
+                realm: {key: value for key, value in item.items() if key != "providers"}
+                for realm, item in key_replacement["realms"].items()
+            },
             "result": "KEYCLOAK_POSTGRES_IMPORT_VERIFIED",
             "operationId": operation_id,
             "preMigration": pre_migration,
@@ -3257,6 +3446,8 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         raise
     finally:
         (source_export.parent / ".postgres-auth.json").unlink(missing_ok=True)
+        if import_copy.is_dir() and not import_copy.is_symlink():
+            shutil.rmtree(import_copy)
         os.close(lock_fd)
 
 
@@ -3325,6 +3516,7 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         verify_stopped(descriptor, observed)
         verify_no_external_mount_users(observed, running_container_inspect())
         read_evidence(root, operation_id, "pre-migration-flyway.json")
+        require_key_replacement(root, record)
         require_token_safety(root, record)
         if _memory_available_bytes() < MIN_TARGET_START_MEMORY_BYTES:
             raise MigrationBlocked("insufficient host memory headroom for controlled target startup")

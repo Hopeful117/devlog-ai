@@ -67,14 +67,15 @@ def read_historical_record(root: Path) -> dict | None:
         "sourceFingerprint", "backupSetId", "targetManifestSha256",
         "lastProvenStage", "migration", "writeBoundary", "outcome",
     }
-    optional_fields = {"sourceStoppedAt", "tokenSafetyDeadline", "tokenSafetyEvidenceSha256"}
+    optional_fields = {"sourceStoppedAt", "tokenSafetyDeadline", "tokenSafetyEvidenceSha256",
+                       "keycloakKeyReplacementSha256"}
     if (type(record) is not dict
             or not expected_fields <= set(record)
             or not set(record) <= expected_fields | optional_fields
             or any(name in record and (type(record[name]) is not int or record[name] <= 0)
                    for name in ("sourceStoppedAt", "tokenSafetyDeadline"))
-            or ("tokenSafetyEvidenceSha256" in record and not re.fullmatch(
-                r"[0-9a-f]{64}", str(record["tokenSafetyEvidenceSha256"])))
+            or any(name in record and not re.fullmatch(r"[0-9a-f]{64}", str(record[name]))
+                   for name in ("tokenSafetyEvidenceSha256", "keycloakKeyReplacementSha256"))
             or record.get("recordVersion") != 1
             or not re.fullmatch(r"[0-9a-f]{32}", str(record.get("operationId", "")))
             or record.get("targetInstallationId") != installation_identity(root)
@@ -509,6 +510,9 @@ def main() -> None:
                         and historical["migration"] == "POSSIBLE"
                         # Story 0297: no token-serving start before the
                         # journaled Keycloak revocation-safety deadline.
+                        # Story 0297: imported realm keys proven disabled.
+                        and re.fullmatch(r"[0-9a-f]{64}", str(
+                            historical.get("keycloakKeyReplacementSha256", "")))
                         and type(historical.get("tokenSafetyDeadline")) is int
                         and time.time() >= historical["tokenSafetyDeadline"]
                     )

@@ -50,27 +50,108 @@ re-run, if any of these changes:
 
 ## D-KEYCLOAK — Keycloak state not carried by the 26.0.8 CLI export
 
-The authenticated historical backup and the historical Keycloak container,
-including its H2 store, are preserved unchanged. Every item below stays
-recoverable from them. The export carries realms, clients, users and
-credentials, realm signing keys, and the realm and user `notBefore` values.
+**Proposal, revised 2026-12-09.** The historical assumptions are replaced by a
+target-only key replacement. The operator answered both earlier assumptions
+UNKNOWN: whether SMTP was ever configured during the current source process
+lifetime, and whether revoked-token persistence was ever disabled. They are
+**not** recorded as confirmed. The resolution below does not depend on them.
 
-| Item | Not carried | Expected consequence | Safeguard |
-|---|---|---|---|
-| Historical audit events | `EVENT_ENTITY`, `ADMIN_EVENT_ENTITY` | No pre-migration audit history in the target. The repository realm does not enable events; the real row count comes from the operational inventory. | Retain the backup and H2 store for audit and retention. |
-| Online and offline sessions | Persisted user and client sessions (`PERSISTENT_USER_SESSIONS` is a default feature in 26.0.8) | Every session ends. Refresh and offline tokens stop working, so every browser user and MCP client must re-authenticate. | Expected re-authentication. Nothing becomes more permissive. |
-| In-progress authentication flows | Authentication sessions, unredeemed authorization and device codes | Logins or device authorizations in progress at the stop fail and must restart. | The data is gone, so nothing can be redeemed. |
-| Revocation state | `REVOKED_TOKEN` rows | Without a guard, an access token revoked at the source but unexpired would pass Keycloak's checks again. Core validates JWTs locally and never used this list. | **Implemented:** the journaled deadline `max(MAX(REVOKED_TOKEN.EXPIRE), sourceStoppedAt) + 60 s`; target token-serving start is refused before it. |
-| Single-use action-token markers | In-memory single-use markers | A consumed password-reset or admin-sent action link could be reused until it expires. Admins can choose any per-request lifespan, so no setting bounds this. | **Implemented, fail closed:** conversion blocks if any realm has an SMTP server, since action tokens are delivered by e-mail. Otherwise the alternative is a separately authorized rotation of the action-token signing key. No key is ever rotated automatically. |
+The authenticated historical backup and the stopped historical Keycloak
+container, with its H2 store in the container layer, are preserved unchanged.
+Every excluded item stays recoverable from them. The export carries realms,
+clients, users and credentials, realm signing keys, and the realm and user
+`notBefore` values.
 
-**Residual assumption, for the operator to confirm:**
+### Exclusions
 
-1. **No action-token delivery.** No realm of the historical Keycloak had an
-   SMTP server configured during the current Keycloak process lifetime. The
-   lost markers cover only tokens consumed since that process started, and
-   current settings cannot prove what was configured in the past.
-2. **Revocation persistence.** Revoked-token persistence was never disabled.
-   It is the default, and the conversion refuses any single-use-object SPI
-   configuration.
+| Item | Not carried | Expected consequence |
+|---|---|---|
+| Historical audit events | `EVENT_ENTITY`, `ADMIN_EVENT_ENTITY` | No pre-migration audit history in the target. User and admin events are disabled in both source realms (read-only check, 2026-12-09). |
+| Online and offline sessions | Persisted user and client sessions | All sessions end. Every browser user and MCP client re-authenticates. |
+| In-progress authentication flows | Authentication sessions, unredeemed codes | In-progress logins and device authorizations must restart. |
+| Revocation state | `REVOKED_TOKEN` rows | Covered by the key replacement below, whatever the persistence history. The revoked-token start deadline still applies. |
+| Single-use action-token markers | In-memory markers | Covered by the key replacement below, whatever the SMTP history. |
+
+### Controlled target-only key replacement
+
+The migration helper does this during the offline Keycloak conversion,
+before any target token-serving start. This is the correction authorized
+2026-12-09; it needs a release after `v0.4.0-rc.4`. It covers **every realm,
+including `master`**:
+
+1. The private import copy disables every imported key provider
+   (`enabled=false`, `active=false`). Nothing is deleted.
+2. It adds a replacement of the same generated type and algorithm, without
+   key material. Keycloak generates fresh keys on import.
+3. Providers holding imported key material fail closed.
+4. After the import, a key-specific check must pass and its evidence is
+   journaled. `start-target` and the Compose guard refuse any target start
+   without it.
+
+No administrator credential, live admin step or post-release window is
+involved. The source is never touched: no source key rotation, no source
+credential or SMTP change.
+
+Keycloak 26.0.8 verifies tokens only with enabled keys (`KeyStatus.isEnabled()`
+is ACTIVE or PASSIVE; `DefaultKeyManager.getKey` filters on it). Marking a key
+passive is therefore **not** enough. After the old keys are disabled, every
+token issued with an imported key fails verification:
+
+| Token | Signing key | Invalidated |
+|---|---|---|
+| Access, ID tokens, including revoked ones and any lifespan override | realm RSA (RS256) | yes; old key IDs leave the JWKS |
+| Refresh and offline tokens | `INTERNAL` HS512 | yes |
+| Action tokens: password-reset, execute-actions, verify-email links, consumed or not | `INTERNAL` HS512 | yes; their check never reads `notBefore` |
+| Client-registration access tokens | `INTERNAL` HS512 | yes; no DevLog component uses dynamic registration |
+
+`notBefore` alone would not be enough: action tokens ignore it, and Core
+validates JWTs locally against the JWKS.
+
+**Preserved:** realm, user and client identities; OIDC subjects; password
+credentials; client secrets; roles, groups, permissions and memberships;
+issuer and audience; Core authorization. None of these involves realm signing
+keys. **Ended:** every historical session, token and action link, and every
+token the target issued before the replacement.
+
+**Evidence: disposable test, 2026-12-09.** Exact image, synthetic realm, user,
+client and SMTP sink. Not to be repeated.
+
+- **Disabled imported keys:**
+  - old access token: userinfo 401, introspection inactive;
+  - revoked access token: rejected;
+  - old refresh and offline tokens: 400;
+  - 24-hour admin execute-actions link: action page before, 400 after;
+  - all still rejected after a Keycloak restart.
+- **Unchanged after the replacement:** the same password and client secret
+  still authenticate, and the user ID, `sub` and issuer are unchanged.
+- **Control, old keys left passive only:** old access, refresh, offline and
+  action tokens all stayed valid.
+
+**Current source state (read-only, 2026-12-09).** Checked on a private,
+deleted copy of the H2 store:
+
+- **SMTP:** realms `devlog` and `master` have no SMTP configuration, so the
+  conversion's SMTP check will not block.
+- **Source container:** `start-dev` since 2026-11-23, 0 restarts, no `KC_SPI_*`
+  setting.
+
+**Implementation evidence (2026-12-09).**
+- **Real image.** Exact 26.0.8, disposable store, offline only:
+  - the helper's import copy disabled and replaced all 4 `master` providers
+    (RSA, RSA-enc, HMAC, AES);
+  - after `kc.sh import` and `export`, the identity comparison excluding key
+    providers matched, and the key-replacement check passed;
+  - the comparison including key providers blocked, as expected;
+  - the served JWKS shares no key ID with the source's.
+- **Unit tests.** Every realm replaced; imported or missing material fails
+  closed; only the planned change is accepted (still enabled, passive only,
+  altered, missing or reused material, inactive, extra and missing providers
+  all refused); start and Compose guard refuse without matching evidence.
+
+**Why the helper and not an operator step.** With `v0.4.0-rc.4`, an operator
+could replace keys only after `release-target`. Nothing would then stop normal
+startup if the step failed, and host processes could reach target Keycloak and
+Core by container IP until it was done. Doing it in the helper, before any
+start, removes both gaps.
 
 **Operator acceptance:** _not recorded_.
