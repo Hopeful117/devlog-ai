@@ -355,8 +355,25 @@ source or backup.
    volumes (`.target-preparation.json`). No service starts and Flyway does not
    run. The historical source may still be running.
 2. **Inventory and preflight (read-only).** `inventory --output PRIVATE.json`
-   records the source identity (container/image IDs, Compose inputs, declared
-   port bindings, mounts). `preflight --descriptor … --target DIR
+   records the source identity (container/image IDs, Compose and
+   environment-file content digests, declared port bindings, mounts). Version 2
+   identity binds Compose content, not file locations, working directory or
+   file modes, so moving unchanged Compose inputs does not change the source.
+   Compose or environment inputs that are absent at inventory block the run.
+   A legacy version 1 capture is adopted only with
+   `inventory --retain-from LEGACY.json --output PRIVATE.json`: the live
+   container, image, mount and port evidence must reproduce the legacy
+   fingerprint exactly. Each Compose and environment input is then in one of
+   three explicit states, and the command prints them as `inputEvidence`:
+   - `PRESENT_VERIFIED`: present now and matching its captured digest.
+   - `RETAINED_UNVERIFIABLE`: captured with a digest but absent now. Its
+     content is not reconstructed or reverified; only the captured digest,
+     size and mode are kept, and the input is listed by name.
+   - `UNKNOWN_AT_CAPTURE`: already absent when the legacy capture was made.
+     It is never regenerated.
+   A retained input that reappears with different content, or an
+   `UNKNOWN_AT_CAPTURE` input that reappears at all, blocks the run. Version 2
+   inventories never accept retained or unknown inputs. `preflight --descriptor … --target DIR
    --target-manifest-sha256 SHA [--dispositions FILE]` re-checks the source
    identity, the selected release package and local digest-pinned images, the
    verified-empty prepared storage, the persistent `age` pair, the exact AI

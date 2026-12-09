@@ -32,7 +32,9 @@ from contextlib import contextmanager
 PROJECT = "devlog-ai"
 REQUIRED_SERVICES = {"backend", "ai-engine", "frontend", "postgres", "keycloak"}
 KEYCLOAK_DATA = "/opt/keycloak/data"
-DESCRIPTOR_VERSION = 1
+DESCRIPTOR_VERSION = 2
+LEGACY_DESCRIPTOR_VERSION = 1
+RETAINED_PROVENANCE_MODE = "RETAINED_FROM_CAPTURE"
 OPERATION_RECORD_VERSION = 1
 OPERATION_RECORD_NAME = ".historical-migration.json"
 OPERATION_STAGES = (
@@ -925,11 +927,20 @@ def validate_flyway_history(history: list[dict], migration_directory: Path | dic
     }
 
 
-def source_fingerprint(components: dict) -> str:
-    """Bind immutable container/config/storage identity, excluding runtime state."""
+def source_fingerprint(components: dict, version: int = DESCRIPTOR_VERSION) -> str:
+    """Bind immutable container/config/storage identity, excluding runtime state.
+
+    Version 1 (legacy captures) also binds Compose and environment-file
+    locations, working directory, modes and availability. Version 2 binds only
+    the content evidence of those inputs, so moving an unchanged file cannot
+    change source identity, while any content change still does. Container,
+    image, mount and port identity is bound identically in both versions.
+    """
+    if version not in {LEGACY_DESCRIPTOR_VERSION, DESCRIPTOR_VERSION}:
+        raise MigrationBlocked("source fingerprint version is unsupported")
     identity = {}
     for service, component in sorted(components.items()):
-        identity[service] = {
+        entry = {
             key: component[key]
             for key in (
                 "containerId", "containerName", "imageReference", "imageId",
@@ -938,6 +949,16 @@ def source_fingerprint(components: dict) -> str:
                 "keycloakDataStorage", "configurationCompleteness",
             )
         }
+        if version == DESCRIPTOR_VERSION:
+            entry.pop("composeWorkingDirectory")
+            for key in ("composeFiles", "environmentFiles"):
+                entry[key] = [
+                    {"sha256": item["sha256"], "size": item["size"], "mode": item["mode"]}
+                    for item in component[key]
+                ]
+        identity[service] = entry
+    if version == DESCRIPTOR_VERSION:
+        identity = {"fingerprintVersion": DESCRIPTOR_VERSION, "components": identity}
     return hashlib.sha256(canonical_bytes(identity)).hexdigest()
 
 
@@ -983,7 +1004,121 @@ def _port_bindings(ports: dict | None) -> list[dict]:
     ))
 
 
-def descriptor_from_inspect(containers: list[dict], project: str = PROJECT) -> dict:
+def _apply_retained_evidence(by_service: dict, retained: dict) -> dict:
+    """Carry legacy Compose evidence forward; live inputs may only confirm it.
+
+    A captured input that is still present must match its captured content,
+    and an input recorded as UNKNOWN must not reappear. Absent inputs stay
+    explicit UNKNOWN provenance: they are never regenerated or trusted.
+    """
+    captured_components = retained.get("components")
+    if not isinstance(captured_components, dict) or set(captured_components) != set(by_service):
+        raise MigrationBlocked("retained source evidence does not match the live services")
+    unknown = []
+    retained_unverifiable = []
+    for service, component in by_service.items():
+        captured = captured_components[service]
+        component["composeWorkingDirectory"] = captured["composeWorkingDirectory"]
+        for key, role in (("composeFiles", "compose"), ("environmentFiles", "environment")):
+            live_items, captured_items = component[key], captured[key]
+            if len(live_items) != len(captured_items):
+                raise MigrationBlocked("retained Compose input inventory no longer matches the live source")
+            for index, (live, kept) in enumerate(zip(live_items, captured_items)):
+                if live["path"] != kept["path"]:
+                    raise MigrationBlocked("retained Compose input location no longer matches the live source")
+                if live["available"]:
+                    if not kept["available"]:
+                        raise MigrationBlocked("an input recorded as UNKNOWN has reappeared; refusing to trust it")
+                    if any(live[field] != kept[field] for field in ("sha256", "size", "mode")):
+                        raise MigrationBlocked("a retained Compose or environment input content changed")
+                if not kept["available"]:
+                    # UNKNOWN_AT_CAPTURE: never present in the capture.
+                    unknown.append({
+                        "service": service, "role": role,
+                        "index": index, "path": kept["path"],
+                    })
+                elif not live["available"]:
+                    # RETAINED_UNVERIFIABLE: digest captured, now absent. Its
+                    # original content is not reconstructed or reverified.
+                    retained_unverifiable.append({
+                        "service": service, "role": role, "index": index,
+                        "path": kept["path"], "capturedSha256": kept["sha256"],
+                        "capturedSize": kept["size"], "capturedMode": kept["mode"],
+                    })
+            component[key] = [dict(item) for item in captured_items]
+    order = (lambda item: (item["service"], item["role"], item["index"]))
+    unknown.sort(key=order)
+    retained_unverifiable.sort(key=order)
+    return {
+        "mode": RETAINED_PROVENANCE_MODE,
+        "retainedSourceFingerprint": retained["sourceFingerprint"],
+        "reverifiable": False,
+        "unknownInputs": unknown,
+        "retainedUnverifiableInputs": retained_unverifiable,
+    }
+
+
+def _validate_retained_inputs(components: dict, listed: list) -> None:
+    """Each RETAINED_UNVERIFIABLE entry must match its captured digest binding."""
+    if not isinstance(listed, list):
+        raise MigrationBlocked("retained input classification is invalid")
+    keys = []
+    for entry in listed:
+        if (not isinstance(entry, dict)
+                or set(entry) != {
+                    "service", "role", "index", "path",
+                    "capturedSha256", "capturedSize", "capturedMode",
+                }
+                or entry["service"] not in components
+                or entry["role"] not in {"compose", "environment"}
+                or not isinstance(entry["index"], int)):
+            raise MigrationBlocked("retained input classification is invalid")
+        key = "composeFiles" if entry["role"] == "compose" else "environmentFiles"
+        items = components[entry["service"]][key]
+        if not 0 <= entry["index"] < len(items):
+            raise MigrationBlocked("retained input classification is invalid")
+        item = items[entry["index"]]
+        if (item["available"] is not True
+                or item["path"] != entry["path"]
+                or item["sha256"] != entry["capturedSha256"]
+                or item["size"] != entry["capturedSize"]
+                or item["mode"] != entry["capturedMode"]):
+            raise MigrationBlocked("retained input classification is invalid")
+        keys.append((entry["service"], entry["role"], entry["index"]))
+    if keys != sorted(keys) or len(set(keys)) != len(keys):
+        raise MigrationBlocked("retained input classification is invalid")
+
+
+def _input_evidence_summary(descriptor: dict) -> dict:
+    """Operator-visible account of each Compose and environment input's state."""
+    provenance = descriptor.get("contentProvenance")
+    total = sum(
+        len(component[key])
+        for component in descriptor["components"].values()
+        for key in ("composeFiles", "environmentFiles")
+    )
+    if provenance is None:
+        return {"PRESENT_VERIFIED": total, "RETAINED_UNVERIFIABLE": [], "UNKNOWN_AT_CAPTURE": []}
+    unknown = provenance["unknownInputs"]
+    retained = provenance["retainedUnverifiableInputs"]
+    return {
+        "PRESENT_VERIFIED": total - len(unknown) - len(retained),
+        "RETAINED_UNVERIFIABLE": [
+            {key: item[key] for key in ("service", "role", "index", "path", "capturedSha256")}
+            for item in retained
+        ],
+        "UNKNOWN_AT_CAPTURE": unknown,
+    }
+
+
+def descriptor_from_inspect(containers: list[dict], project: str = PROJECT,
+                            retained: dict | None = None) -> dict:
+    """Build a source descriptor from live Docker evidence.
+
+    Without retained evidence (or with a version 2 descriptor) every Compose and
+    environment input must currently exist, and identity is content-based. A
+    legacy version 1 descriptor is carried forward explicitly instead.
+    """
     if project != PROJECT:
         raise MigrationBlocked("only the observed historical Compose project is supported")
     by_service = {}
@@ -1065,14 +1200,31 @@ def descriptor_from_inspect(containers: list[dict], project: str = PROJECT) -> d
             raise MigrationBlocked(
                 "historical authoritative storage mount is missing or ambiguous"
             )
+    provenance = None
+    if retained is None or retained.get("schemaVersion") == DESCRIPTOR_VERSION:
+        for component in by_service.values():
+            for key in ("composeFiles", "environmentFiles"):
+                if any(not item["available"] for item in component[key]):
+                    raise MigrationBlocked(
+                        "historical Compose or environment input is unavailable; "
+                        "retained legacy evidence is required",
+                    )
+        version = DESCRIPTOR_VERSION
+    elif retained.get("schemaVersion") == LEGACY_DESCRIPTOR_VERSION:
+        version = LEGACY_DESCRIPTOR_VERSION
+        provenance = _apply_retained_evidence(by_service, retained)
+    else:
+        raise MigrationBlocked("retained source descriptor version is unsupported")
     descriptor = {
-        "schemaVersion": DESCRIPTOR_VERSION,
+        "schemaVersion": version,
         "sourceKind": "historical-compose",
         "project": PROJECT,
         "sourceReleaseIdentity": None,
         "components": dict(sorted(by_service.items())),
     }
-    descriptor["sourceFingerprint"] = source_fingerprint(descriptor["components"])
+    if provenance is not None:
+        descriptor["contentProvenance"] = provenance
+    descriptor["sourceFingerprint"] = source_fingerprint(descriptor["components"], version)
     return descriptor
 
 
@@ -1102,11 +1254,12 @@ def docker_inspect(project: str = PROJECT, docker: str = "docker") -> list[dict]
     return values
 
 
-def collect_descriptor(project: str = PROJECT, docker: str = "docker") -> dict:
-    return descriptor_from_inspect(docker_inspect(project, docker), project)
+def collect_descriptor(project: str = PROJECT, docker: str = "docker",
+                       retained: dict | None = None) -> dict:
+    return descriptor_from_inspect(docker_inspect(project, docker), project, retained)
 
 
-def read_descriptor(path: Path) -> dict:
+def read_descriptor(path: Path, *, legacy_capture: bool = False) -> dict:
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024**2:
         raise MigrationBlocked("source descriptor is missing, unsafe or too large")
     info = path.stat(follow_symlinks=False)
@@ -1116,22 +1269,49 @@ def read_descriptor(path: Path) -> dict:
         descriptor = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise MigrationBlocked("source descriptor is malformed or unreadable") from error
-    return validate_descriptor(descriptor)
+    return validate_descriptor(descriptor, legacy_capture=legacy_capture)
 
 
-def validate_descriptor(descriptor: dict) -> dict:
+def _valid_file_evidence(item: dict, *, allow_unavailable: bool) -> bool:
+    if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"]:
+        return False
+    if item.get("available") is False:
+        return (allow_unavailable and set(item) == {"path", "available", "sha256"}
+                and item.get("sha256") is None)
+    return (item.get("available") is True
+            and set(item) == {"path", "available", "sha256", "size", "mode"}
+            and isinstance(item["size"], int) and item["size"] >= 0
+            and isinstance(item["mode"], int)
+            and re.fullmatch(r"[0-9a-f]{64}", str(item["sha256"])) is not None)
+
+
+def validate_descriptor(descriptor: dict, *, legacy_capture: bool = False) -> dict:
+    """Validate a source descriptor.
+
+    Version 2 binds Compose content evidence and requires every input present.
+    Version 1 is the legacy location-bound identity: unavailable inputs are
+    accepted only with explicit contentProvenance listing exactly those inputs
+    as UNKNOWN, or when legacy_capture is set for adoption of a legacy file.
+    """
+    base_keys = {
+        "schemaVersion", "sourceKind", "project", "sourceReleaseIdentity",
+        "components", "sourceFingerprint",
+    }
+    version = descriptor.get("schemaVersion") if isinstance(descriptor, dict) else None
     if (not isinstance(descriptor, dict)
-            or set(descriptor) != {
-                "schemaVersion", "sourceKind", "project", "sourceReleaseIdentity",
-                "components", "sourceFingerprint",
-            }
-            or descriptor.get("schemaVersion") != DESCRIPTOR_VERSION
+            or not base_keys <= set(descriptor)
+            or not set(descriptor) <= base_keys | {"contentProvenance"}
+            or version not in {DESCRIPTOR_VERSION, LEGACY_DESCRIPTOR_VERSION}
+            or ("contentProvenance" in descriptor and version != LEGACY_DESCRIPTOR_VERSION)
             or descriptor.get("sourceKind") != "historical-compose"
             or descriptor.get("project") != PROJECT
             or descriptor.get("sourceReleaseIdentity") is not None
             or not isinstance(descriptor.get("components"), dict)
             or set(descriptor["components"]) != REQUIRED_SERVICES):
         raise MigrationBlocked("source descriptor identity or fingerprint is invalid")
+    unavailable_allowed = version == LEGACY_DESCRIPTOR_VERSION and (
+        "contentProvenance" in descriptor or legacy_capture
+    )
     component_fields = {
         "containerId", "containerName", "imageReference", "imageId", "state",
         "composeProject", "composeWorkingDirectory", "composeFiles",
@@ -1154,13 +1334,7 @@ def validate_descriptor(descriptor: dict) -> dict:
             raise MigrationBlocked("source descriptor component is malformed")
         for files in (component["composeFiles"], component["environmentFiles"]):
             if not isinstance(files, list) or any(
-                    not isinstance(item, dict)
-                    or not {"path", "available", "sha256", "size", "mode"} <= set(item)
-                    or item.get("available") is not True
-                    or not isinstance(item.get("path"), str)
-                    or not isinstance(item.get("size"), int) or item["size"] < 0
-                    or not isinstance(item.get("mode"), int)
-                    or not re.fullmatch(r"[0-9a-f]{64}", str(item.get("sha256", "")))
+                    not _valid_file_evidence(item, allow_unavailable=unavailable_allowed)
                     for item in files):
                 raise MigrationBlocked("source Compose or environment-file evidence is incomplete")
         if not component["composeFiles"]:
@@ -1190,7 +1364,33 @@ def validate_descriptor(descriptor: dict) -> dict:
     keycloak = descriptor["components"]["keycloak"]
     if keycloak.get("keycloakDataStorage") != "CONTAINER_WRITABLE_LAYER":
         raise MigrationBlocked("observed Keycloak data storage no longer matches the assessed source")
-    if descriptor.get("sourceFingerprint") != source_fingerprint(descriptor["components"]):
+    expected_unknown = sorted(
+        (
+            {"service": service, "role": role, "index": index, "path": item["path"]}
+            for service, component in descriptor["components"].items()
+            for role, key in (("compose", "composeFiles"), ("environment", "environmentFiles"))
+            for index, item in enumerate(component[key])
+            if item["available"] is False
+        ),
+        key=lambda item: (item["service"], item["role"], item["index"]),
+    )
+    provenance = descriptor.get("contentProvenance")
+    if provenance is None:
+        if expected_unknown and not legacy_capture:
+            raise MigrationBlocked("source descriptor has UNKNOWN inputs without provenance")
+    elif (not isinstance(provenance, dict)
+          or set(provenance) != {
+              "mode", "retainedSourceFingerprint", "reverifiable",
+              "unknownInputs", "retainedUnverifiableInputs",
+          }
+          or provenance["mode"] != RETAINED_PROVENANCE_MODE
+          or provenance["reverifiable"] is not False
+          or not re.fullmatch(r"[0-9a-f]{64}", str(provenance["retainedSourceFingerprint"]))
+          or provenance["unknownInputs"] != expected_unknown):
+        raise MigrationBlocked("source descriptor content provenance is invalid")
+    if provenance is not None:
+        _validate_retained_inputs(descriptor["components"], provenance["retainedUnverifiableInputs"])
+    if descriptor.get("sourceFingerprint") != source_fingerprint(descriptor["components"], version):
         raise MigrationBlocked("source descriptor identity or fingerprint is invalid")
     return descriptor
 
@@ -1335,17 +1535,27 @@ def inspect_stopped_keycloak_data(container_id: str, docker: str = "docker") -> 
 
 def _source_paths(descriptor: dict) -> list[Path]:
     """Return all declared Compose inputs and bind sources; reject unsafe trees."""
-    roots = set()
+    # Legacy Compose/environment inputs are not reverifiable: present ones are
+    # copied, absent ones remain digests-only evidence in the descriptor.
+    legacy = descriptor.get("schemaVersion") == LEGACY_DESCRIPTOR_VERSION
+    roots: dict[Path, bool] = {}
     for component in descriptor["components"].values():
         for collection in ("composeFiles", "environmentFiles"):
-            roots.update(Path(item["path"]) for item in component[collection])
+            for item in component[collection]:
+                if item["available"]:
+                    path_value = Path(item["path"])
+                    roots[path_value] = roots.get(path_value, True) and legacy
         for mount in component["mounts"]:
             if mount["type"] == "bind" and mount["source"]:
-                roots.add(Path(mount["source"]))
+                roots[Path(mount["source"])] = False
 
     files = set()
-    for source in roots:
-        if source.is_symlink() or not source.exists():
+    for source, optional in roots.items():
+        if source.is_symlink():
+            raise MigrationBlocked("a required historical configuration or bind source is unavailable")
+        if not source.exists():
+            if optional:
+                continue
             raise MigrationBlocked("a required historical configuration or bind source is unavailable")
         if source.is_file():
             files.add(source.resolve(strict=True))
@@ -1912,7 +2122,10 @@ def _historical_payload_plan(descriptor: dict, inspected: list[dict],
                              helper_image: str,
                              credential_key_text: bytes) -> tuple[list[dict], dict[str, list[str]]]:
     recovery = _recovery_module()
-    files = _source_paths(descriptor)
+    live = descriptor_from_inspect(inspected, retained=descriptor)
+    if live["sourceFingerprint"] != descriptor["sourceFingerprint"]:
+        raise MigrationBlocked("historical source identity changed since inventory")
+    files = _source_paths(live)
     commands: dict[str, list[str]] = {}
     items = []
     path_map = {}
@@ -2264,7 +2477,7 @@ def backup_historical(args) -> dict:
         raise MigrationBlocked("source PostgreSQL image content identity changed")
 
     inspected = docker_inspect(docker=args.docker)
-    observed = descriptor_from_inspect(inspected)
+    observed = descriptor_from_inspect(inspected, retained=descriptor)
     verify_stopped(descriptor, observed)
     verify_no_external_mount_users(observed, running_container_inspect(docker=args.docker))
     destination_resolved = destination.resolve(strict=False)
@@ -2648,7 +2861,7 @@ def restore_historical_volumes(backup: Path, identity_path: Path, target_root: P
                 ))
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise MigrationBlocked("authenticated source descriptor is malformed") from error
-            observed = collect_descriptor()
+            observed = collect_descriptor(retained=source_descriptor)
             verify_stopped(source_descriptor, observed)
             verify_no_external_mount_users(observed, running_container_inspect())
 
@@ -3512,7 +3725,7 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
             raise MigrationBlocked("target startup isolation cannot be verified") from error
         descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
-        observed = collect_descriptor()
+        observed = collect_descriptor(retained=descriptor)
         verify_stopped(descriptor, observed)
         verify_no_external_mount_users(observed, running_container_inspect())
         read_evidence(root, operation_id, "pre-migration-flyway.json")
@@ -3978,7 +4191,7 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     recovery.age_binary()
     descriptor = read_descriptor(descriptor_path)
     inspected = docker_inspect()
-    observed = descriptor_from_inspect(inspected)
+    observed = descriptor_from_inspect(inspected, retained=descriptor)
     if observed["sourceFingerprint"] != descriptor["sourceFingerprint"]:
         raise MigrationBlocked("historical source identity changed since inventory")
     root = target_root.resolve(strict=True)
@@ -4120,7 +4333,7 @@ def stop_historical_source(target_root: Path, operation_id: str) -> dict:
         descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
         if descriptor["sourceFingerprint"] != record["sourceFingerprint"]:
             raise MigrationBlocked("authorized source descriptor does not match the journal")
-        observed = collect_descriptor()
+        observed = collect_descriptor(retained=descriptor)
         if observed["sourceFingerprint"] != record["sourceFingerprint"]:
             raise MigrationBlocked("historical source identity changed since authorization")
         for service in SOURCE_STOP_ORDER:
@@ -4135,7 +4348,7 @@ def stop_historical_source(target_root: Path, operation_id: str) -> dict:
                 raise MigrationBlocked(f"historical {service} stop did not complete") from error
             if stopped.returncode:
                 raise MigrationBlocked(f"historical {service} stop failed")
-        observed = collect_descriptor()
+        observed = collect_descriptor(retained=descriptor)
         verify_stopped(descriptor, observed)
         verify_no_external_mount_users(observed, running_container_inspect())
         keycloak = inspect_stopped_keycloak_data(
@@ -4514,7 +4727,7 @@ def validate_historical_target(target_root: Path, operation_id: str) -> dict:
         installation_id, values = _target_installation(root, record["targetManifestSha256"])
         health = wait_for_target_health(installation_id)
         descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
-        observed = collect_descriptor()
+        observed = collect_descriptor(retained=descriptor)
         verify_stopped(descriptor, observed)
         verify_no_external_mount_users(observed, running_container_inspect())
         postgres = [
@@ -4587,7 +4800,7 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
         if statement != f"{RELEASE_PREFIX} operation={operation_id}":
             raise MigrationBlocked("target release was not explicitly confirmed")
         descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
-        observed = collect_descriptor()
+        observed = collect_descriptor(retained=descriptor)
         verify_stopped(descriptor, observed)
         record["writeBoundary"] = "NEW_AUTHORITATIVE_TARGET_WRITE"
         write_operation_record(root, record)
@@ -4723,6 +4936,10 @@ def main() -> None:
     )
     inventory.add_argument("--output", required=True, type=Path)
     inventory.add_argument("--docker", default="docker")
+    inventory.add_argument(
+        "--retain-from", type=Path,
+        help="adopt a legacy version 1 descriptor; absent inputs stay UNKNOWN",
+    )
     stopped = commands.add_parser(
         "verify-stopped", help="compare source identity and require stopped services",
     )
@@ -4847,7 +5064,11 @@ def main() -> None:
     reconcile.add_argument("--target", required=True, type=Path)
     args = parser.parse_args()
     if args.command == "inventory":
-        descriptor = collect_descriptor(docker=args.docker)
+        retained = (read_descriptor(args.retain_from, legacy_capture=True)
+                    if args.retain_from else None)
+        descriptor = collect_descriptor(docker=args.docker, retained=retained)
+        if retained is not None and descriptor["sourceFingerprint"] != retained["sourceFingerprint"]:
+            raise MigrationBlocked("retained legacy source identity does not reproduce from live evidence")
         write_descriptor(args.output, descriptor)
         print(json.dumps({
             "result": "INVENTORIED",
@@ -4856,10 +5077,11 @@ def main() -> None:
             "components": sorted(descriptor["components"]),
             "sourceReleaseIdentity": None,
             "secretsRead": False,
+            "inputEvidence": _input_evidence_summary(descriptor),
         }, sort_keys=True))
     elif args.command == "verify-stopped":
         descriptor = read_descriptor(args.descriptor)
-        observed = collect_descriptor(docker=args.docker)
+        observed = collect_descriptor(docker=args.docker, retained=descriptor)
         verify_stopped(descriptor, observed)
         verify_no_external_mount_users(
             observed, running_container_inspect(docker=args.docker),

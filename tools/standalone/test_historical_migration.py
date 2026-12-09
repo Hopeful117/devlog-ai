@@ -1660,5 +1660,252 @@ class HistoricalInventoryTest(unittest.TestCase):
         self.assertNotIn("old-secret", json.dumps(evidence))
 
 
+
+class ComposeInputIdentityTest(unittest.TestCase):
+    """Story 0297 Phase 10: Compose input locations are not source identity."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.config_root = Path(temporary.name)
+        self.compose = self.config_root / "compose.yaml"
+        self.env = self.config_root / ".env"
+        self.compose.write_text("services: {}\n")
+        self.env.write_text("TOKEN=must-not-be-read-or-returned\n")
+
+    def containers(self):
+        rows = HistoricalInventoryTest.containers(self)
+        # The assessed Keycloak store is in its container writable layer.
+        rows[-1]["Mounts"] = []
+        return rows
+
+    def relocate(self, rows, config_root):
+        for row in rows:
+            labels = row["Config"]["Labels"]
+            labels["com.docker.compose.project.working_dir"] = str(config_root)
+            labels["com.docker.compose.project.config_files"] = str(config_root / "compose.yaml")
+            labels["com.docker.compose.project.environment_file"] = str(config_root / ".env")
+        return rows
+
+    def legacy_descriptor(self, unknown_path):
+        """A version 1 capture where the Postgres Compose input was already absent."""
+        components = migration.descriptor_from_inspect(self.containers())["components"]
+        for service, component in components.items():
+            component["composeWorkingDirectory"] = str(self.config_root)
+            component["composeFiles"] = [migration._file_identity(str(self.compose))]
+            component["environmentFiles"] = [migration._file_identity(str(self.env))]
+        components["postgres"]["composeFiles"] = [
+            {"path": unknown_path, "available": False, "sha256": None},
+        ]
+        rows = self.containers()
+        for row in rows:
+            if row["Config"]["Labels"]["com.docker.compose.service"] == "postgres":
+                row["Config"]["Labels"]["com.docker.compose.project.config_files"] = unknown_path
+        components["postgres"]["composeWorkingDirectory"] = str(self.config_root)
+        return {
+            "schemaVersion": migration.LEGACY_DESCRIPTOR_VERSION,
+            "sourceKind": "historical-compose",
+            "project": migration.PROJECT,
+            "sourceReleaseIdentity": None,
+            "components": components,
+            "sourceFingerprint": migration.source_fingerprint(
+                components, migration.LEGACY_DESCRIPTOR_VERSION,
+            ),
+        }, rows
+
+    def test_moving_unchanged_compose_inputs_keeps_source_identity(self):
+        before = migration.descriptor_from_inspect(self.containers())
+        moved_root = self.config_root / "relocated"
+        moved_root.mkdir()
+        shutil.move(str(self.compose), str(moved_root / "compose.yaml"))
+        shutil.move(str(self.env), str(moved_root / ".env"))
+        rows = self.relocate(self.containers(), moved_root)
+        after = migration.descriptor_from_inspect(rows)
+        self.assertEqual(before["sourceFingerprint"], after["sourceFingerprint"])
+        # Backup payloads follow the live location, never the stale stored path.
+        self.assertIn(str((moved_root / "compose.yaml").resolve()), {
+            str(path) for path in migration._source_paths(after)
+        })
+
+    def test_changed_compose_content_changes_source_identity(self):
+        before = migration.descriptor_from_inspect(self.containers())
+        self.compose.write_text("services: {backend: {}}\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "identity changed"):
+            migration.verify_stopped(before, migration.descriptor_from_inspect(self.containers()))
+
+    def test_missing_compose_input_is_blocked_without_retained_evidence(self):
+        self.compose.unlink()
+        with self.assertRaisesRegex(migration.MigrationBlocked, "retained legacy evidence"):
+            migration.descriptor_from_inspect(self.containers())
+
+    def test_container_image_mount_and_port_drift_still_change_identity(self):
+        before = migration.descriptor_from_inspect(self.containers())
+        drifted = self.containers()
+        drifted[0]["Image"] = "sha256:" + "f" * 64
+        self.assertNotEqual(
+            migration.descriptor_from_inspect(drifted)["sourceFingerprint"],
+            before["sourceFingerprint"],
+        )
+        drifted = self.containers()
+        drifted[1]["HostConfig"]["PortBindings"]["8080/tcp"][0]["HostPort"] = "18099"
+        self.assertNotEqual(
+            migration.descriptor_from_inspect(drifted)["sourceFingerprint"],
+            before["sourceFingerprint"],
+        )
+        drifted = self.containers()
+        drifted[0]["Mounts"][0]["Name"] = "devlog-ai_other-backend"
+        self.assertNotEqual(
+            migration.descriptor_from_inspect(drifted)["sourceFingerprint"],
+            before["sourceFingerprint"],
+        )
+
+    def test_legacy_capture_reproduces_identity_with_explicit_unknown_input(self):
+        legacy, rows = self.legacy_descriptor("/gone/compose.yaml")
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        self.assertEqual(adopted["sourceFingerprint"], legacy["sourceFingerprint"])
+        self.assertEqual(adopted["schemaVersion"], migration.LEGACY_DESCRIPTOR_VERSION)
+        self.assertEqual(adopted["contentProvenance"]["unknownInputs"], [{
+            "service": "postgres", "role": "compose", "index": 0, "path": "/gone/compose.yaml",
+        }])
+        self.assertFalse(adopted["contentProvenance"]["reverifiable"])
+        self.assertEqual(migration.validate_descriptor(adopted), adopted)
+
+    def test_legacy_unavailable_input_is_rejected_without_adoption(self):
+        legacy, _ = self.legacy_descriptor("/gone/compose.yaml")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "evidence is incomplete"):
+            migration.validate_descriptor(legacy)
+
+    def test_reappearing_unknown_input_is_blocked(self):
+        reappeared = self.config_root / "reappeared.yaml"
+        legacy, rows = self.legacy_descriptor(str(reappeared))
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        reappeared.write_text("services: {postgres: {}}\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "UNKNOWN"):
+            migration.descriptor_from_inspect(rows, retained=legacy)
+
+    def test_retained_input_content_change_is_blocked(self):
+        legacy, rows = self.legacy_descriptor("/gone/compose.yaml")
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        self.compose.write_text("services: {tampered: {}}\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "content changed"):
+            migration.descriptor_from_inspect(rows, retained=legacy)
+
+    def test_provenance_must_list_exactly_the_unknown_inputs(self):
+        legacy, rows = self.legacy_descriptor("/gone/compose.yaml")
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        omitted = json.loads(json.dumps(adopted))
+        omitted["contentProvenance"]["unknownInputs"] = []
+        with self.assertRaisesRegex(migration.MigrationBlocked, "provenance is invalid"):
+            migration.validate_descriptor(omitted)
+        version_two = json.loads(json.dumps(adopted))
+        version_two["schemaVersion"] = migration.DESCRIPTOR_VERSION
+        with self.assertRaisesRegex(migration.MigrationBlocked, "identity or fingerprint|identity"):
+            migration.validate_descriptor(version_two)
+
+    def test_backup_paths_skip_only_absent_legacy_inputs(self):
+        legacy, rows = self.legacy_descriptor("/gone/compose.yaml")
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        paths = {str(path) for path in migration._source_paths(adopted)}
+        self.assertIn(str(self.compose.resolve()), paths)
+        self.assertNotIn("/gone/compose.yaml", paths)
+        current = migration.descriptor_from_inspect(self.containers())
+        self.assertIn(str(self.compose.resolve()), {
+            str(path) for path in migration._source_paths(current)
+        })
+
+
+
+class RetainedEvidenceStatesTest(unittest.TestCase):
+    """Three explicit evidence states for legacy Compose/environment inputs."""
+
+    setUp = ComposeInputIdentityTest.setUp
+    containers = ComposeInputIdentityTest.containers
+    legacy_descriptor = ComposeInputIdentityTest.legacy_descriptor
+
+    def adopt(self):
+        legacy, rows = self.legacy_descriptor("/gone/compose.yaml")
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        return legacy, rows
+
+    def test_present_verified_input_is_not_listed_as_retained(self):
+        legacy, rows = self.adopt()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        self.assertEqual(adopted["contentProvenance"]["retainedUnverifiableInputs"], [])
+        summary = migration._input_evidence_summary(adopted)
+        self.assertEqual(summary["PRESENT_VERIFIED"], 9)
+        self.assertEqual(len(summary["UNKNOWN_AT_CAPTURE"]), 1)
+
+    def test_captured_file_disappearing_after_inventory_is_retained_unverifiable(self):
+        legacy, rows = self.adopt()
+        captured = legacy["components"]["backend"]["composeFiles"][0]
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        # The identity is preserved exactly; the loss of re-verifiability is explicit.
+        self.assertEqual(adopted["sourceFingerprint"], legacy["sourceFingerprint"])
+        listed = adopted["contentProvenance"]["retainedUnverifiableInputs"]
+        self.assertIn({
+            "service": "backend", "role": "compose", "index": 0,
+            "path": str(self.compose), "capturedSha256": captured["sha256"],
+            "capturedSize": captured["size"], "capturedMode": captured["mode"],
+        }, listed)
+        self.assertEqual(len(listed), 4)
+        summary = migration._input_evidence_summary(adopted)
+        # Five environment files stay present and verified; four Compose inputs are retained.
+        self.assertEqual(summary["PRESENT_VERIFIED"], 5)
+        self.assertEqual(len(summary["RETAINED_UNVERIFIABLE"]), 4)
+        self.assertEqual(migration.validate_descriptor(adopted), adopted)
+        # Strict version 2 inventory is unchanged: a missing input still blocks.
+        with self.assertRaisesRegex(migration.MigrationBlocked, "retained legacy evidence"):
+            migration.descriptor_from_inspect(rows)
+
+    def test_retained_input_reappearing_with_other_content_fails_closed(self):
+        legacy, rows = self.adopt()
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        self.compose.write_text("services: {different: {}}\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "content changed"):
+            migration.descriptor_from_inspect(rows, retained=adopted)
+
+    def test_retained_input_reappearing_with_identical_content_is_accepted(self):
+        legacy, rows = self.adopt()
+        original = self.compose.read_text()
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        self.compose.write_text(original)
+        again = migration.descriptor_from_inspect(rows, retained=adopted)
+        self.assertEqual(again["sourceFingerprint"], legacy["sourceFingerprint"])
+
+    def test_unknown_at_capture_input_reappearing_fails_closed(self):
+        reappeared = self.config_root / "late.yaml"
+        legacy, rows = self.legacy_descriptor(str(reappeared))
+        legacy = migration.validate_descriptor(legacy, legacy_capture=True)
+        reappeared.write_text("services: {postgres: {}}\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "UNKNOWN"):
+            migration.descriptor_from_inspect(rows, retained=legacy)
+
+    def test_retained_classification_cannot_be_forged_or_used_in_strict_v2(self):
+        legacy, rows = self.adopt()
+        self.compose.unlink()
+        adopted = migration.descriptor_from_inspect(rows, retained=legacy)
+        forged_digest = json.loads(json.dumps(adopted))
+        forged_digest["contentProvenance"]["retainedUnverifiableInputs"][0]["capturedSha256"] = "0" * 64
+        with self.assertRaisesRegex(migration.MigrationBlocked, "classification is invalid"):
+            migration.validate_descriptor(forged_digest)
+        invented = json.loads(json.dumps(adopted))
+        invented["contentProvenance"]["retainedUnverifiableInputs"].append(
+            dict(invented["contentProvenance"]["retainedUnverifiableInputs"][0],
+                 service="postgres", role="environment", index=0),
+        )
+        with self.assertRaisesRegex(migration.MigrationBlocked, "classification is invalid"):
+            migration.validate_descriptor(invented)
+        version_two = json.loads(json.dumps(adopted))
+        version_two["schemaVersion"] = migration.DESCRIPTOR_VERSION
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.validate_descriptor(version_two)
+
+
 if __name__ == "__main__":
     unittest.main()
