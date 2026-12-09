@@ -1385,12 +1385,15 @@ def _reconcile_installation_environment(root: Path, settings: dict[str, str]) ->
         if key in positions:
             raise MigrationBlocked("target installation environment contains duplicate settings")
         positions[key] = index
-    if not set(settings).issubset(positions):
+    if not (set(settings) - set(positions)).issubset(TARGET_OPTIONAL_SETTING_DEFAULTS):
         raise MigrationBlocked("target installation environment lacks documented migration settings")
-    for key, value in settings.items():
+    for key, value in sorted(settings.items()):
         if "\x00" in value or "\n" in value or "\r" in value:
             raise MigrationBlocked("historical configuration mapping contains an invalid value")
-        lines[positions[key]] = f"{key}={value}"
+        if key in positions:
+            lines[positions[key]] = f"{key}={value}"
+        else:
+            lines.append(f"{key}={value}")
     temporary = path.with_name(f".env.{uuid.uuid4().hex}.tmp")
     try:
         fd = os.open(
@@ -1583,20 +1586,91 @@ def reconcile_historical_secrets(root: Path, inspected: list[dict]) -> dict:
         "devlog-service-auth": core_auth,
         "devlog-db": database_password,
     }
-    for name, value in mappings.items():
-        _replace_installation_secret(root, name, value)
     settings = {
         "KEYCLOAK_ISSUER_URI": issuer,
         "KEYCLOAK_ISSUER_ORIGIN": f"{issuer_match.group(1)}://{issuer_match.group(2)}",
     }
-    if "AI_ENGINE_PUBLIC_BASE_URL" in core:
-        settings["AI_ENGINE_PUBLIC_BASE_URL"] = core["AI_ENGINE_PUBLIC_BASE_URL"]
+    optional_secrets = {}
+    for service, environment in (("backend", core), ("ai-engine", ai)):
+        for key, rule in HISTORICAL_CONFIGURATION_POLICY[service].items():
+            if key not in environment or key == "KEYCLOAK_ISSUER_URI":
+                continue
+            value = environment[key]
+            kind, _, target = rule.partition(":")
+            if kind == "optional-secret":
+                if value and not representable_optional_secret(value):
+                    raise MigrationBlocked(
+                        f"historical configuration mapping for {key} is not representable",
+                    )
+                optional_secrets[target] = value.encode("ascii")
+            elif kind == "setting":
+                if not representable_setting(value):
+                    raise MigrationBlocked(
+                        f"historical configuration mapping for {key} is not representable",
+                    )
+                if value == "" and TARGET_OPTIONAL_SETTING_DEFAULTS.get(target):
+                    # Preflight required a human disposition accepting the
+                    # target default for this empty source value.
+                    continue
+                if settings.get(target, value) != value:
+                    raise MigrationBlocked(
+                        f"historical configuration mapping for {key} is ambiguous",
+                    )
+                settings[target] = value
+    for name in TARGET_OPTIONAL_SECRETS.values():
+        _verify_optional_installation_secret(root, name, optional_secrets.get(name, b""))
+    for name, value in mappings.items():
+        _replace_installation_secret(root, name, value)
+    for name, value in sorted(optional_secrets.items()):
+        if value:
+            _install_optional_installation_secret(root, name, value)
     mapped_settings = _reconcile_installation_environment(root, settings)
     return {
         "reconciledSecretNames": sorted(mappings),
+        "reconciledOptionalSecretNames": sorted(
+            name for name, value in optional_secrets.items() if value
+        ),
         "reconciledSettingNames": mapped_settings,
         "secretValuesReported": False,
     }
+
+
+def _verify_optional_installation_secret(root: Path, name: str, value: bytes) -> None:
+    """A fresh target has no provider credential; only an exact retry may match."""
+    path = root / "secrets" / name
+    if not path.exists() and not path.is_symlink():
+        return
+    if not value or _read_installation_secret(root, name).encode("ascii") != value:
+        raise MigrationBlocked(f"target optional secret {name} already exists")
+
+
+def _install_optional_installation_secret(root: Path, name: str, value: bytes) -> None:
+    directory = root / "secrets"
+    destination = directory / name
+    if destination.exists() or destination.is_symlink():
+        return  # exact-retry match proven by _verify_optional_installation_secret
+    if directory.is_symlink() or not directory.is_dir():
+        raise MigrationBlocked("target secret directory is missing or unsafe")
+    temporary = directory / f".{name}.{uuid.uuid4().hex}.tmp"
+    try:
+        fd = os.open(
+            temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            | getattr(os, "O_NOFOLLOW", 0), 0o600,
+        )
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, destination)
+        temporary.unlink()
+        directory_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    except OSError as error:
+        temporary.unlink(missing_ok=True)
+        raise MigrationBlocked(f"target optional secret {name} could not be written safely") from error
 
 
 @contextmanager
@@ -3112,13 +3186,78 @@ DISPOSITION_EXCLUDE = "EXCLUDE_TARGET_DEFAULT"
 #   equal:<value>    identity/data-critical fixed value; source must match
 #   fixed:<value>    target release fixes this value; a difference needs a
 #                    human disposition accepting the target value
+#   optional-secret:<name>  exact bytes into an optional target secret file
+#                    (provider credentials); an empty source value maps to
+#                    no file
 #   topology         replaced by the target's isolated service topology
+# Optional .env settings the selected release reads through
+# ${KEY:-default} in compose.yaml. config.example stays unchanged (its digest
+# is part of the supported upgrade contract), so migration appends absent keys.
+# An empty source value cannot be represented when the target default is not
+# empty: Compose substitutes the default for an empty .env value.
+TARGET_OPTIONAL_SETTING_DEFAULTS = {
+    "REPOSITORY_OBSERVATION_ENABLED": "true",
+    "RETRIEVAL_BACKFILL_ENABLED": "false",
+    "RETRIEVAL_ADR_INDEXING_ENABLED": "false",
+    "RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED": "false",
+    "RETRIEVAL_ADR_SEMANTIC_ENABLED": "false",
+    "RETRIEVAL_LEXICAL_FULLTEXT_ENABLED": "false",
+    "RETRIEVAL_EMBEDDING_MODEL": "text-embedding-3-small",
+    "RETRIEVAL_EMBEDDING_SPACE_PROVIDER": "",
+    "RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL": "",
+    "RETRIEVAL_EMBEDDING_SPACE_PROFILE": "",
+    "RETRIEVAL_EMBEDDING_QUOTA_PROVIDER": "configured",
+    "RETRIEVAL_EMBEDDING_QUOTA_SCOPE": "default",
+    "RETRIEVAL_EMBEDDING_QUOTA_AGENT_RESUME_ENABLED": "false",
+    "REPOSITORY_CONTEXT_MAX_TOKENS": "6000",
+    "REPOSITORY_CONTEXT_DOCUMENT_MAX_CHARS": "4000",
+    "REPOSITORY_CONTEXT_DOCUMENT_MAX_TOTAL_CHARS": "12000",
+    "AI_ENGINE_READ_TIMEOUT": "5s",
+    "DEVICE_BASE_URL": "http://127.0.0.1:65535",
+    "KEYCLOAK_MCP_ACTOR_CLIENT_ID": "",
+    "KEYCLOAK_MCP_AGENT_PRINCIPAL_ID": "",
+    "KEYCLOAK_MCP_AGENT_PROJECTS": "",
+    "LLM_PROVIDER": "",
+    "LLM_MODEL": "gpt-5.6-luna",
+    "LLM_MAX_RETRIES": "2",
+    "EMBEDDING_PROVIDER": "",
+    "ANTHROPIC_WORKSPACE_ID": "",
+    "CHATGPT_OAUTH_ENABLED": "false",
+    "CHATGPT_REDIRECT_URI": "",
+    "CHATGPT_EXT_AGENT_HOST_ID": "",
+}
+_BACKEND_OPTIONAL_SETTINGS = (
+    "REPOSITORY_OBSERVATION_ENABLED", "RETRIEVAL_BACKFILL_ENABLED",
+    "RETRIEVAL_ADR_INDEXING_ENABLED", "RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED",
+    "RETRIEVAL_ADR_SEMANTIC_ENABLED", "RETRIEVAL_LEXICAL_FULLTEXT_ENABLED",
+    "RETRIEVAL_EMBEDDING_MODEL", "RETRIEVAL_EMBEDDING_SPACE_PROVIDER",
+    "RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL", "RETRIEVAL_EMBEDDING_SPACE_PROFILE",
+    "RETRIEVAL_EMBEDDING_QUOTA_PROVIDER", "RETRIEVAL_EMBEDDING_QUOTA_SCOPE",
+    "RETRIEVAL_EMBEDDING_QUOTA_AGENT_RESUME_ENABLED", "REPOSITORY_CONTEXT_MAX_TOKENS",
+    "REPOSITORY_CONTEXT_DOCUMENT_MAX_CHARS", "REPOSITORY_CONTEXT_DOCUMENT_MAX_TOTAL_CHARS",
+    "AI_ENGINE_READ_TIMEOUT", "DEVICE_BASE_URL", "KEYCLOAK_MCP_ACTOR_CLIENT_ID",
+    "KEYCLOAK_MCP_AGENT_PRINCIPAL_ID", "KEYCLOAK_MCP_AGENT_PROJECTS",
+)
+_AI_ENGINE_OPTIONAL_SETTINGS = (
+    "LLM_PROVIDER", "LLM_MODEL", "LLM_MAX_RETRIES", "EMBEDDING_PROVIDER",
+    "ANTHROPIC_WORKSPACE_ID", "CHATGPT_OAUTH_ENABLED", "CHATGPT_REDIRECT_URI",
+    "CHATGPT_EXT_AGENT_HOST_ID",
+)
+TARGET_OPTIONAL_SECRETS = {
+    "LLM_API_KEY": "llm-api-key",
+    "EMBEDDING_API_KEY": "embedding-api-key",
+    "ANTHROPIC_API_KEY": "anthropic-api-key",
+    "GEMINI_API_KEY": "gemini-api-key",
+    "GOOGLE_API_KEY": "google-api-key",
+    "OPENROUTER_API_KEY": "openrouter-api-key",
+}
 HISTORICAL_CONFIGURATION_POLICY = {
     "backend": {
         "DB_PASSWORD": "secret:devlog-db",
         "DEVLOG_SERVICE_AUTH_SECRET": "secret:devlog-service-auth",
         "KEYCLOAK_ISSUER_URI": "setting:KEYCLOAK_ISSUER_URI",
         "AI_ENGINE_PUBLIC_BASE_URL": "setting:AI_ENGINE_PUBLIC_BASE_URL",
+        **{key: f"setting:{key}" for key in _BACKEND_OPTIONAL_SETTINGS},
         "DB_USERNAME": "equal:devlog",
         "KEYCLOAK_AUDIENCE": "equal:devlog-core",
         "COLLECTION_WORKSPACE_ROOT": "equal:/var/lib/devlog-ai/workspaces",
@@ -3132,10 +3271,11 @@ HISTORICAL_CONFIGURATION_POLICY = {
         "DEVLOG_SERVICE_AUTH_SECRET": "secret:devlog-service-auth",
         "DEVLOG_BINDING_STORE_PATH": "equal:/data/ai-bindings.sqlite3",
         "DEVLOG_CREDENTIAL_STORE_PATH": "equal:/data/ai-credentials.sqlite3",
+        # The OAuth store lives in the restored AI Engine volume.
+        "CHATGPT_OAUTH_STORE_PATH": "equal:/data/ai-oauth.sqlite3",
         "CORE_BASE_URL": "topology",
-        "LLM_PROVIDER": "fixed:",
-        "EMBEDDING_PROVIDER": "fixed:",
-        "CHATGPT_OAUTH_ENABLED": "fixed:false",
+        **{key: f"setting:{key}" for key in _AI_ENGINE_OPTIONAL_SETTINGS},
+        **{key: f"optional-secret:{name}" for key, name in TARGET_OPTIONAL_SECRETS.items()},
     },
     "keycloak": {
         # Bootstrap admin variables only act on an empty master realm; the
@@ -3236,6 +3376,21 @@ def load_configuration_dispositions(path: Path | None, source_fingerprint_value:
     return result
 
 
+def representable_setting(value: str) -> bool:
+    """A value Compose reads back unchanged from an unquoted .env line."""
+    return value.isascii() and all(
+        33 <= ord(character) <= 126 and character not in "$'\"#\\`"
+        for character in value
+    )
+
+
+def representable_optional_secret(value: str) -> bool:
+    """A credential compose.sh accepts from an optional secret file."""
+    return 0 < len(value) <= 4096 and value.isascii() and all(
+        33 <= ord(character) <= 126 for character in value
+    )
+
+
 def classify_historical_configuration(inspected: list[dict], image_environment: dict,
                                       dispositions: dict) -> dict:
     """Classify every historical container setting; report key names only."""
@@ -3270,8 +3425,28 @@ def classify_historical_configuration(inspected: list[dict], image_environment: 
                     blocking.append(f"{service}:{key}")
             elif rule.startswith("secret:"):
                 rows[key] = "MAPPED_SECRET_EXACT_BYTES"
+            elif rule.startswith("optional-secret:"):
+                if value == "":
+                    rows[key] = "EQUALS_TARGET_CONTRACT"
+                elif not representable_optional_secret(value):
+                    rows[key] = "NOT_REPRESENTABLE_IN_TARGET"
+                    blocking.append(f"{service}:{key}")
+                else:
+                    rows[key] = "MAPPED_SECRET_EXACT_BYTES"
             elif rule.startswith("setting:"):
-                rows[key] = "MAPPED_SETTING_EXACT_VALUE"
+                default = TARGET_OPTIONAL_SETTING_DEFAULTS.get(rule.split(":", 1)[1])
+                if not representable_setting(value):
+                    rows[key] = "NOT_REPRESENTABLE_IN_TARGET"
+                    blocking.append(f"{service}:{key}")
+                elif value == "" and default:
+                    if dispositions.get(service, {}).get(key) == DISPOSITION_EXCLUDE:
+                        rows[key] = "TARGET_VALUE_ACCEPTED_BY_HUMAN_DISPOSITION"
+                        used_dispositions.add((service, key))
+                    else:
+                        rows[key] = "NOT_REPRESENTABLE_IN_TARGET"
+                        blocking.append(f"{service}:{key}")
+                else:
+                    rows[key] = "MAPPED_SETTING_EXACT_VALUE"
             elif rule == "topology":
                 rows[key] = "REPLACED_BY_TARGET_TOPOLOGY"
             elif rule == "issuer-origin":

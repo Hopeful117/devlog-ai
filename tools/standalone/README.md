@@ -56,6 +56,22 @@ or migrate an existing database. A port conflict found before creation leaves
 the requested path unused. If Docker detects a late conflict, free the port
 and resume the prepared installation as directed by the bootstrap diagnostic.
 
+Optional application settings. The release reads provider selection
+(`LLM_PROVIDER`, `LLM_MODEL`, `EMBEDDING_PROVIDER`, …), ChatGPT OAuth,
+retrieval/ADR tuning, MCP actor settings, repository-context limits and the AI
+read timeout from the installation `.env` as `${KEY:-default}` (see
+`compose.yaml` for the exact keys and application defaults). An absent or
+empty entry keeps the default, so a fresh installation stays provider-free.
+These keys are deliberately not in `config.example`, whose digest is part of
+the supported upgrade contract. Provider credentials are never read from
+`.env` or the shell: `compose.sh` reads them only from optional 0600 files
+`secrets/llm-api-key`, `embedding-api-key`, `anthropic-api-key`,
+`gemini-api-key`, `google-api-key` and `openrouter-api-key`; an absent file
+means no credential. Ambient shell values for these settings are ignored. In
+isolated recovery mode the provider, ChatGPT OAuth and credentials are forced
+off. The ChatGPT OAuth store is fixed at `/data/ai-oauth.sqlite3` in the
+persistent AI Engine volume.
+
 To establish a fresh destination before its controlled migration/startup,
 prepare the verified bundle without starting services:
 
@@ -347,14 +363,20 @@ source or backup.
    credential key and the Keycloak versions, and classifies **every**
    historical container setting by key name. Values are never printed.
 3. **Resolve configuration.** Settings are mapped exactly (secrets into
-   target secret files, issuer and public AI URL into `.env`), must equal the
-   target contract, are replaced by the target topology, or are image
-   defaults. Anything else, or a difference from a value the target release
-   fixes, blocks until a human lists it in a source-bound disposition file:
+   target secret files; provider API keys into the optional secret files;
+   issuer, public AI URL and the optional provider/retrieval/MCP settings above
+   into `.env`, appending absent keys), must equal the target contract, are
+   replaced by the target topology, or are image defaults. A value that an
+   unquoted `.env` line or a secret file cannot carry unchanged (whitespace,
+   `$`, quotes, `#`, backslash, backtick, non-ASCII) blocks, as does an empty
+   source value where the target default is not empty. A pre-existing
+   provider secret file in the target also blocks. Anything else, or a
+   difference from a value the target release fixes, blocks until a human
+   lists it in a source-bound disposition file:
 
    ```json
    {"dispositionVersion": 1, "sourceFingerprint": "<from preflight>",
-    "dispositions": {"ai-engine": {"LLM_PROVIDER": "EXCLUDE_TARGET_DEFAULT"}}}
+    "dispositions": {"ai-engine": {"LOG_LEVEL": "EXCLUDE_TARGET_DEFAULT"}}}
    ```
 
    `EXCLUDE_TARGET_DEFAULT` means "the target release's behaviour applies";

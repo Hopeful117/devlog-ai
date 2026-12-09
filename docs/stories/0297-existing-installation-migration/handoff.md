@@ -457,3 +457,23 @@ checkpoint). The canonical Story's "Implementation evidence status" and
 - **Validation.** 107 standalone + 29 release-contract tests; py_compile,
   `bash -n`, `git diff --check`. Not re-run: the Flyway Testcontainers replay
   (no backend change).
+
+### Continuation 2026-12-09 (b) — release expresses historical settings
+
+Uncommitted on top of `bee37ec5`. `compose.yaml` passes 29 optional settings
+as `${KEY:-default}` (defaults equal `application.properties` /
+`ai-engine/app/core/config.py`, guarded by a contract test) and six provider
+API keys from optional `secrets/` files read by `compose.sh`. Ambient values
+are unset, and recovery-safe mode forces providers and credentials off.
+`config.example` and `SECRET_CONTRACT` are unchanged: their digests gate the
+supported upgrade path (`candidate_upgrade.py`, `deploy.py`).
+`CHATGPT_OAUTH_STORE_PATH` is fixed to `/data/ai-oauth.sqlite3`; the
+target's relative default would have ignored the restored OAuth store.
+
+Migration maps these keys exactly (`setting:` / `optional-secret:`), appends
+absent `.env` keys, blocks unrepresentable values and pre-existing provider
+secret files. The private disposition file was regenerated outside Git:
+53 keys, previous version kept as `*.v1-89.json`. The live read-only
+classification is `CONFIGURATION_RECONCILED`.
+Validation: 116 standalone + 54 release tests, `docker compose config` render
+with synthetic values, `bash -n`, py_compile.

@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -411,6 +412,116 @@ class HistoricalInventoryTest(unittest.TestCase):
                     "devlog-credential-encryption",
                 )
             ))
+
+    def _mapping_root(self, temporary):
+        root = Path(temporary)
+        secrets = root / "secrets"
+        secrets.mkdir(mode=0o700)
+        (root / ".env").write_text(
+            "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog\n"
+            "KEYCLOAK_ISSUER_ORIGIN=http://devlog.localhost:18084\n"
+            "AI_ENGINE_PUBLIC_BASE_URL=\n",
+        )
+        (root / ".env").chmod(0o600)
+        for name in ("devlog-db", "devlog-service-auth", "devlog-credential-encryption"):
+            path = secrets / name
+            path.write_bytes(b"x" * 32)
+            path.chmod(0o600)
+        return root, secrets
+
+    def _with_env(self, service, *entries):
+        inspected = self.containers()
+        row = next(item for item in inspected
+                   if item["Config"]["Labels"]["com.docker.compose.service"] == service)
+        row["Config"]["Env"].extend(entries)
+        return inspected
+
+    def test_provider_retrieval_and_mcp_settings_are_reconciled_exactly(self):
+        inspected = self._with_env(
+            "ai-engine", "LLM_PROVIDER=openai", "LLM_API_KEY=sk-provider-value",
+            "EMBEDDING_API_KEY=", "CHATGPT_OAUTH_ENABLED=true",
+        )
+        backend = next(item for item in inspected
+                       if item["Config"]["Labels"]["com.docker.compose.service"] == "backend")
+        backend["Config"]["Env"].extend([
+            "RETRIEVAL_ADR_SEMANTIC_ENABLED=true", "KEYCLOAK_MCP_AGENT_PROJECTS=devlog-ai",
+            "RETRIEVAL_EMBEDDING_MODEL=",
+        ])
+        with tempfile.TemporaryDirectory() as temporary:
+            root, secrets = self._mapping_root(temporary)
+            report = migration.reconcile_historical_secrets(root, inspected)
+            target_env = (root / ".env").read_text().splitlines()
+            for line in ("LLM_PROVIDER=openai", "CHATGPT_OAUTH_ENABLED=true",
+                         "RETRIEVAL_ADR_SEMANTIC_ENABLED=true",
+                         "KEYCLOAK_MCP_AGENT_PROJECTS=devlog-ai"):
+                self.assertIn(line, target_env)
+            # Empty source value with a non-empty target default keeps the
+            # target default (preflight required a human disposition).
+            self.assertFalse(any(line.startswith("RETRIEVAL_EMBEDDING_MODEL=")
+                                 for line in target_env))
+            self.assertEqual((secrets / "llm-api-key").read_bytes(), b"sk-provider-value")
+            self.assertEqual((secrets / "llm-api-key").stat().st_mode & 0o777, 0o600)
+            self.assertFalse((secrets / "embedding-api-key").exists())
+            self.assertEqual(report["reconciledOptionalSecretNames"], ["llm-api-key"])
+            self.assertIn("LLM_PROVIDER", report["reconciledSettingNames"])
+            self.assertNotIn("sk-provider-value", json.dumps(report))
+            # An exact retry is idempotent.
+            migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual(len([line for line in (root / ".env").read_text().splitlines()
+                                  if line.startswith("LLM_PROVIDER=")]), 1)
+
+    def test_unexpected_target_provider_secret_blocks_before_any_write(self):
+        inspected = self._with_env("ai-engine", "LLM_API_KEY=")
+        with tempfile.TemporaryDirectory() as temporary:
+            root, secrets = self._mapping_root(temporary)
+            stray = secrets / "llm-api-key"
+            stray.write_bytes(b"operator-value")
+            stray.chmod(0o600)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "already exists"):
+                migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual((secrets / "devlog-db").read_bytes(), b"x" * 32)
+            self.assertEqual(stray.read_bytes(), b"operator-value")
+
+    def test_unrepresentable_setting_blocks_reconciliation(self):
+        inspected = self._with_env("ai-engine", "LLM_MODEL=a b")
+        with tempfile.TemporaryDirectory() as temporary:
+            root, secrets = self._mapping_root(temporary)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "not representable"):
+                migration.reconcile_historical_secrets(root, inspected)
+            self.assertEqual((secrets / "devlog-db").read_bytes(), b"x" * 32)
+
+    def test_target_release_expresses_every_mapped_setting(self):
+        here = Path(__file__).resolve().parent
+        compose = (here / "compose.yaml").read_text(encoding="utf-8")
+        compose_sh = (here / "compose.sh").read_text(encoding="utf-8")
+        config_keys = {
+            line.split("=", 1)[0]
+            for line in (here / "config.example").read_text(encoding="utf-8").splitlines()
+            if "=" in line and not line.startswith("#")
+        }
+        repository = here.parents[1]
+        properties = (repository / "backend/src/main/resources/application.properties").read_text(
+            encoding="utf-8")
+        ai_config = (repository / "ai-engine/app/core/config.py").read_text(encoding="utf-8")
+        for key, default in migration.TARGET_OPTIONAL_SETTING_DEFAULTS.items():
+            self.assertEqual(compose.count(f"{key}: ${{{key}:-{default}}}"), 1, key)
+            self.assertRegex(compose_sh, rf"(?m)^unset [^\n]*(?:\\\n[^\n]*)*\b{key}\b", key)
+            # config.example is part of the signed upgrade contract.
+            self.assertNotIn(key, config_keys)
+            backend = re.search(rf"\${{{key}:([^}}]*)}}", properties)
+            if backend is not None:
+                self.assertEqual(backend.group(1), default, key)
+            else:
+                self.assertIn(f'"{key}"', ai_config, key)
+        for key in ("LLM_MODEL", "LLM_MAX_RETRIES"):
+            self.assertIn(
+                f'os.getenv("{key}", "{migration.TARGET_OPTIONAL_SETTING_DEFAULTS[key]}")',
+                ai_config,
+            )
+        for key, name in migration.TARGET_OPTIONAL_SECRETS.items():
+            self.assertEqual(compose.count(f"{key}: ${{{key}:-}}"), 1, key)
+            self.assertIn(f"{key}=$(read_optional_secret {name})", compose_sh)
+        self.assertIn("CHATGPT_OAUTH_STORE_PATH: /data/ai-oauth.sqlite3", compose)
 
     def test_historical_secret_mapping_rejects_mismatched_core_ai_auth(self):
         inspected = self.containers()

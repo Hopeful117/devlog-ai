@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -122,29 +123,72 @@ class ConfigurationClassificationTest(unittest.TestCase):
         self.assertNotIn("devlog.localhost", json.dumps(report))
 
     def test_unsupported_or_conflicting_settings_block_until_dispositioned(self):
-        inspected = self.inspected(ai_engine=["LLM_PROVIDER=openai", "LLM_API_KEY=secret"],
+        inspected = self.inspected(ai_engine=["LOG_LEVEL=debug"],
                                    backend=["KEYCLOAK_AUDIENCE=other"])
         report = migration.classify_historical_configuration(inspected, self.images, {})
         self.assertEqual(report["result"], "BLOCKED")
         self.assertEqual(report["blockingKeys"], [
-            "ai-engine:LLM_API_KEY", "ai-engine:LLM_PROVIDER", "backend:KEYCLOAK_AUDIENCE",
+            "ai-engine:LOG_LEVEL", "backend:KEYCLOAK_AUDIENCE",
         ])
-        self.assertNotIn("openai", json.dumps(report))
-        self.assertNotIn("secret", json.dumps(report).replace("SECRET", ""))
-        dispositions = {"ai-engine": {"LLM_PROVIDER": migration.DISPOSITION_EXCLUDE,
-                                      "LLM_API_KEY": migration.DISPOSITION_EXCLUDE}}
+        self.assertNotIn("debug", json.dumps(report))
+        dispositions = {"ai-engine": {"LOG_LEVEL": migration.DISPOSITION_EXCLUDE}}
         report = migration.classify_historical_configuration(inspected, self.images, dispositions)
         self.assertEqual(report["blockingKeys"], ["backend:KEYCLOAK_AUDIENCE"])
-        self.assertEqual(report["classification"]["ai-engine"]["LLM_API_KEY"],
+        self.assertEqual(report["classification"]["ai-engine"]["LOG_LEVEL"],
                          "EXCLUDED_BY_HUMAN_DISPOSITION")
 
+    def test_provider_retrieval_and_mcp_settings_map_without_dispositions(self):
+        inspected = self.inspected(
+            ai_engine=["LLM_PROVIDER=openai", "LLM_API_KEY=sk-provider-value",
+                       "EMBEDDING_API_KEY=", "CHATGPT_OAUTH_ENABLED=true",
+                       "CHATGPT_OAUTH_STORE_PATH=/data/ai-oauth.sqlite3"],
+            backend=["RETRIEVAL_ADR_SEMANTIC_ENABLED=true",
+                     "KEYCLOAK_MCP_AGENT_PROJECTS=devlog-ai,other",
+                     "DEVICE_BASE_URL=http://host.docker.internal:7777"],
+        )
+        report = migration.classify_historical_configuration(inspected, self.images, {})
+        self.assertEqual(report["result"], "CONFIGURATION_RECONCILED", report["blockingKeys"])
+        rows = report["classification"]
+        self.assertEqual(rows["ai-engine"]["LLM_PROVIDER"], "MAPPED_SETTING_EXACT_VALUE")
+        self.assertEqual(rows["ai-engine"]["LLM_API_KEY"], "MAPPED_SECRET_EXACT_BYTES")
+        self.assertEqual(rows["ai-engine"]["EMBEDDING_API_KEY"], "EQUALS_TARGET_CONTRACT")
+        self.assertEqual(rows["ai-engine"]["CHATGPT_OAUTH_STORE_PATH"], "EQUALS_TARGET_CONTRACT")
+        self.assertEqual(rows["backend"]["KEYCLOAK_MCP_AGENT_PROJECTS"],
+                         "MAPPED_SETTING_EXACT_VALUE")
+        encoded = json.dumps(report)
+        for value in ("openai", "sk-provider-value", "host.docker.internal", "other"):
+            self.assertNotIn(value, encoded)
+
+    def test_unrepresentable_or_relocated_values_block(self):
+        inspected = self.inspected(
+            ai_engine=["LLM_MODEL=model with space", "GEMINI_API_KEY=has space",
+                       "CHATGPT_OAUTH_STORE_PATH=data/ai-oauth.sqlite3"],
+            backend=["DEVICE_BASE_URL=http://x/$HOME", "RETRIEVAL_EMBEDDING_MODEL="],
+        )
+        report = migration.classify_historical_configuration(inspected, self.images, {})
+        self.assertEqual(report["blockingKeys"], [
+            "ai-engine:CHATGPT_OAUTH_STORE_PATH", "ai-engine:GEMINI_API_KEY",
+            "ai-engine:LLM_MODEL", "backend:DEVICE_BASE_URL",
+            "backend:RETRIEVAL_EMBEDDING_MODEL",
+        ])
+        self.assertEqual(report["classification"]["backend"]["RETRIEVAL_EMBEDDING_MODEL"],
+                         "NOT_REPRESENTABLE_IN_TARGET")
+        # An empty value the target default would replace needs a human disposition.
+        report = migration.classify_historical_configuration(
+            inspected, self.images,
+            {"backend": {"RETRIEVAL_EMBEDDING_MODEL": migration.DISPOSITION_EXCLUDE}},
+        )
+        self.assertEqual(report["classification"]["backend"]["RETRIEVAL_EMBEDDING_MODEL"],
+                         "TARGET_VALUE_ACCEPTED_BY_HUMAN_DISPOSITION")
+        self.assertNotIn("backend:RETRIEVAL_EMBEDDING_MODEL", report["blockingKeys"])
+
     def test_fixed_target_value_needs_disposition_but_critical_value_cannot_be_waived(self):
-        inspected = self.inspected(ai_engine=["LLM_PROVIDER=openai"],
-                                   backend=["KEYCLOAK_AUDIENCE=other"])
-        dispositions = {"ai-engine": {"LLM_PROVIDER": migration.DISPOSITION_EXCLUDE},
-                        "backend": {"KEYCLOAK_AUDIENCE": migration.DISPOSITION_EXCLUDE}}
+        inspected = self.inspected(backend=["SPRING_PROFILES_ACTIVE=prod",
+                                            "KEYCLOAK_AUDIENCE=other"])
+        dispositions = {"backend": {"SPRING_PROFILES_ACTIVE": migration.DISPOSITION_EXCLUDE,
+                                    "KEYCLOAK_AUDIENCE": migration.DISPOSITION_EXCLUDE}}
         report = migration.classify_historical_configuration(inspected, self.images, dispositions)
-        self.assertEqual(report["classification"]["ai-engine"]["LLM_PROVIDER"],
+        self.assertEqual(report["classification"]["backend"]["SPRING_PROFILES_ACTIVE"],
                          "TARGET_VALUE_ACCEPTED_BY_HUMAN_DISPOSITION")
         self.assertIn("backend:KEYCLOAK_AUDIENCE", report["blockingKeys"])
         self.assertIn("backend:KEYCLOAK_AUDIENCE", report["staleDispositions"])
@@ -561,3 +605,67 @@ class MigrateDestinationTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TargetComposeWrapperTest(unittest.TestCase):
+    """compose.sh passes provider credentials only from optional secret files."""
+
+    def run_wrapper(self, *, optional=None, environment=None):
+        here = Path(__file__).resolve().parent
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "install"
+            (root / "secrets").mkdir(parents=True, mode=0o700)
+            shutil.copy2(here / "compose.sh", root / "compose.sh")
+            (root / "maintenance.py").write_text("import sys\nsys.exit(0)\n")
+            (root / "compose.yaml").write_text("services: {}\n")
+            (root / "recovery.override.yaml").write_text("services: {}\n")
+            (root / ".env").write_text("LLM_PROVIDER=openai\n")
+            (root / ".project").write_text("devlog-0123456789abcdef")
+            for name in ("postgres-bootstrap", "devlog-db", "keycloak-db",
+                         "keycloak-admin", "devlog-service-auth"):
+                (root / "secrets" / name).write_text("a" * 64)
+            (root / "secrets" / "devlog-credential-encryption").write_text("A" * 43 + "=")
+            for name, value in (optional or {}).items():
+                (root / "secrets" / name).write_text(value)
+            bin_dir = Path(temporary) / "bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "docker"
+            fake.write_text(
+                "#!/bin/sh\n"
+                "for k in LLM_PROVIDER LLM_API_KEY EMBEDDING_API_KEY CHATGPT_OAUTH_ENABLED; do\n"
+                "  eval \"v=\\${$k-UNSET}\"; printf '%s=%s\\n' \"$k\" \"$v\"\n"
+                "done\n"
+            )
+            fake.chmod(0o755)
+            env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": temporary,
+                   "LLM_PROVIDER": "ambient", "LLM_API_KEY": "ambient",
+                   "EMBEDDING_API_KEY": "ambient", **(environment or {})}
+            result = subprocess.run(["bash", str(root / "compose.sh"), "config"],
+                                    capture_output=True, env=env, timeout=30)
+            values = dict(line.split("=", 1) for line in result.stdout.decode().splitlines()
+                          if "=" in line)
+            return result, values
+
+    def test_optional_secret_file_is_the_only_credential_source(self):
+        result, values = self.run_wrapper(optional={"llm-api-key": "sk-file-value\n"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values["LLM_API_KEY"], "sk-file-value")
+        self.assertEqual(values["EMBEDDING_API_KEY"], "")
+        # The provider comes from .env interpolation, never the ambient shell.
+        self.assertEqual(values["LLM_PROVIDER"], "UNSET")
+
+    def test_recovery_safe_mode_disables_providers_and_credentials(self):
+        result, values = self.run_wrapper(
+            optional={"llm-api-key": "sk-file-value"},
+            environment={"DEVLOG_RECOVERY_SAFE_MODE": "true"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values["LLM_PROVIDER"], "")
+        self.assertEqual(values["LLM_API_KEY"], "")
+        self.assertEqual(values["CHATGPT_OAUTH_ENABLED"], "false")
+
+    def test_malformed_optional_secret_blocks(self):
+        result, _ = self.run_wrapper(optional={"embedding-api-key": "has space"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"secrets/embedding-api-key has an invalid format", result.stderr)
+        self.assertNotIn(b"has space", result.stderr)
