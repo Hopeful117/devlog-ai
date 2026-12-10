@@ -301,11 +301,27 @@ def check_installation(root: Path) -> dict:
     secrets = root / "secrets"
     if secrets.is_symlink() or not secrets.is_dir():
         raise DeploymentBlocked("installation secret directory is missing or unsafe")
+    validate_secret_files(secrets)
+    return values
+
+
+def read_secret_value(path: Path) -> str:
+    """Canonical secret-file form: the value followed by exactly one LF (bootstrap.sh)."""
+    try:
+        text = path.read_bytes().decode("ascii")
+    except UnicodeDecodeError as error:
+        raise DeploymentBlocked("required installation secret format is unsupported") from error
+    if text.endswith("\n"):
+        text = text[:-1]
+    return text
+
+
+def validate_secret_files(secrets: Path) -> None:
     for name in SECRET_CONTRACT["secrets"]:
         secret = secrets / name
         if secret.is_symlink() or not secret.is_file() or secret.stat().st_mode & 0o077:
             raise DeploymentBlocked("required installation secret is missing or has unsafe permissions")
-        value = secret.read_text(encoding="ascii").rstrip("\n")
+        value = read_secret_value(secret)
         if name == "devlog-credential-encryption":
             valid = bool(re.fullmatch(r"[A-Za-z0-9+/]{43}=", value)) and (
                 base64.b64encode(base64.b64decode(value)).decode("ascii") == value
@@ -314,7 +330,6 @@ def check_installation(root: Path) -> dict:
             valid = bool(re.fullmatch(r"[0-9a-f]{64}", value))
         if not valid:
             raise DeploymentBlocked("required installation secret format is unsupported")
-    return values
 
 
 def assert_controls(root: Path, *, legacy_bundle: Path | None = None) -> None:
