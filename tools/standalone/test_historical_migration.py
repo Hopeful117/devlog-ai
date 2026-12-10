@@ -427,11 +427,11 @@ class HistoricalInventoryTest(unittest.TestCase):
             self.assertRegex(generated, r"[0-9a-f]{64}")
             self.assertNotEqual(generated, "d" * 64)
             self.assertEqual(
-                (secrets / "devlog-service-auth").read_bytes(), ("a" * 64).encode(),
+                (secrets / "devlog-service-auth").read_bytes(), ("a" * 64).encode() + b"\n",
             )
             self.assertEqual(
                 (secrets / "devlog-credential-encryption").read_bytes(),
-                base64.b64encode(b"k" * 32),
+                base64.b64encode(b"k" * 32) + b"\n",
             )
             self.assertFalse(report["secretValuesReported"])
             self.assertNotIn("a" * 64, json.dumps(report))
@@ -498,7 +498,7 @@ class HistoricalInventoryTest(unittest.TestCase):
             # target default (preflight required a human disposition).
             self.assertFalse(any(line.startswith("RETRIEVAL_EMBEDDING_MODEL=")
                                  for line in target_env))
-            self.assertEqual((secrets / "llm-api-key").read_bytes(), b"sk-provider-value")
+            self.assertEqual((secrets / "llm-api-key").read_bytes(), b"sk-provider-value\n")
             self.assertEqual((secrets / "llm-api-key").stat().st_mode & 0o777, 0o600)
             self.assertFalse((secrets / "embedding-api-key").exists())
             self.assertEqual(report["reconciledOptionalSecretNames"], ["llm-api-key"])

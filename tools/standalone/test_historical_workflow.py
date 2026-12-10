@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1012,3 +1013,72 @@ class KeycloakTokenSafetyTest(unittest.TestCase):
             with mock.patch.object(maintenance.time, "time", return_value=self.T0 + 600):
                 with self.assertRaisesRegex(maintenance.MaintenanceError, "blocks Compose changes"):
                     maintenance.main()
+
+
+class BootstrapSecretFileContractTest(unittest.TestCase):
+    """Producer-consumer contract: bootstrap.sh secret files and the migration reader/writer."""
+
+    HEX_NAMES = ("postgres-bootstrap", "devlog-db", "keycloak-db",
+                 "keycloak-admin", "devlog-service-auth")
+
+    def generate_with_bootstrap(self, root: Path) -> None:
+        """Run bootstrap.sh's own secret-generation loop, extracted verbatim."""
+        source = (Path(__file__).resolve().parent / "bootstrap.sh").read_text(encoding="utf-8")
+        match = re.search(r"^    for name in postgres-bootstrap .*?^    done$", source,
+                          re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(match, "bootstrap.sh no longer contains the secret generation loop")
+        script = "set -euo pipefail\nroot=\"$1\"\n" + match.group(0) + "\n"
+        subprocess.run(["bash", "-c", script, "bootstrap-secrets", str(root)], check=True)
+
+    def write_secret(self, root: Path, name: str, content: str) -> None:
+        path = root / "secrets" / name
+        path.write_text(content)
+        path.chmod(0o600)
+
+    def make_root(self, temporary: str) -> Path:
+        root = Path(temporary) / "install"
+        (root / "secrets").mkdir(parents=True, mode=0o700)
+        return root
+
+    def test_reader_accepts_bootstrap_generated_secret_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_root(temporary)
+            self.generate_with_bootstrap(root)
+            for name in self.HEX_NAMES:
+                raw = (root / "secrets" / name).read_bytes()
+                self.assertEqual(len(raw), 65, name)
+                self.assertEqual(raw[-1:], b"\n", name)
+                value = migration._read_installation_secret(root, name)
+                self.assertRegex(value, r"^[0-9a-f]{64}$", name)
+            key = migration._read_installation_secret(root, "devlog-credential-encryption")
+            self.assertRegex(key, r"^[A-Za-z0-9+/]{43}=$")
+
+    def test_reader_accepts_unterminated_form_already_written_by_reconcile(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_root(temporary)
+            self.write_secret(root, "devlog-db", "b" * 64)
+            self.assertEqual(migration._read_installation_secret(root, "devlog-db"), "b" * 64)
+
+    def test_reader_rejects_extra_or_embedded_line_breaks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_root(temporary)
+            for content in ("c" * 64 + "\n\n", "c" * 32 + "\n" + "c" * 32 + "\n", "c" * 64 + "\r\n", "\n"):
+                self.write_secret(root, "devlog-db", content)
+                with self.assertRaisesRegex(migration.MigrationBlocked, "invalid format"):
+                    migration._read_installation_secret(root, "devlog-db")
+
+    def test_reconcile_writer_emits_the_bootstrap_canonical_form(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.make_root(temporary)
+            self.generate_with_bootstrap(root)
+            replacement = b"d" * 64
+            migration._replace_installation_secret(root, "devlog-db", replacement)
+            raw = (root / "secrets" / "devlog-db").read_bytes()
+            self.assertEqual(raw, replacement + b"\n")
+            self.assertEqual(migration._read_installation_secret(root, "devlog-db"), "d" * 64)
+
+    def test_writer_refuses_values_outside_the_file_contract(self):
+        with self.assertRaises(migration.MigrationBlocked):
+            migration._canonical_secret_file_bytes(b"abc\ndef")
+        with self.assertRaises(migration.MigrationBlocked):
+            migration._canonical_secret_file_bytes(b"")

@@ -1725,6 +1725,14 @@ def _required_secret_value(environment: dict[str, str], key: str) -> bytes:
     return value.encode("utf-8")
 
 
+# Canonical secret-file representation (bootstrap.sh producer, compose.sh and
+# deploy.py consumers): the value followed by exactly one LF.
+def _canonical_secret_file_bytes(value: bytes) -> bytes:
+    if not value or b"\x00" in value or b"\n" in value or b"\r" in value:
+        raise MigrationBlocked("secret value is not representable in the secret-file contract")
+    return value + b"\n"
+
+
 def _replace_installation_secret(root: Path, name: str, value: bytes) -> None:
     directory = root / "secrets"
     destination = directory / name
@@ -1742,7 +1750,7 @@ def _replace_installation_secret(root: Path, name: str, value: bytes) -> None:
             | getattr(os, "O_NOFOLLOW", 0), 0o600,
         )
         with os.fdopen(fd, "wb") as stream:
-            stream.write(value)
+            stream.write(_canonical_secret_file_bytes(value))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
@@ -1767,9 +1775,13 @@ def _read_installation_secret(root: Path, name: str) -> str:
             or info.st_size > 4096):
         raise MigrationBlocked(f"target secret {name} permissions or size are unsafe")
     try:
-        value = path.read_text(encoding="ascii")
+        # Raw bytes, not read_text(): universal newlines would rewrite CRLF and
+        # hide a carriage return that compose.sh and deploy.py reject.
+        value = path.read_bytes().decode("ascii")
     except (OSError, UnicodeError) as error:
         raise MigrationBlocked(f"target secret {name} is unreadable") from error
+    if value.endswith("\n"):
+        value = value[:-1]  # exactly one terminating LF, as bootstrap.sh writes it
     if not value or "\x00" in value or "\n" in value or "\r" in value:
         raise MigrationBlocked(f"target secret {name} has an invalid format")
     return value
@@ -2119,7 +2131,7 @@ def _install_optional_installation_secret(root: Path, name: str, value: bytes) -
             | getattr(os, "O_NOFOLLOW", 0), 0o600,
         )
         with os.fdopen(fd, "wb") as stream:
-            stream.write(value)
+            stream.write(_canonical_secret_file_bytes(value))
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, destination)
