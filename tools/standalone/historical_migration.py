@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 from pathlib import PurePosixPath
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -1724,6 +1725,14 @@ def _required_secret_value(environment: dict[str, str], key: str) -> bytes:
     return value.encode("utf-8")
 
 
+# Canonical secret-file representation (bootstrap.sh producer, compose.sh and
+# deploy.py consumers): the value followed by exactly one LF.
+def _canonical_secret_file_bytes(value: bytes) -> bytes:
+    if not value or b"\x00" in value or b"\n" in value or b"\r" in value:
+        raise MigrationBlocked("secret value is not representable in the secret-file contract")
+    return value + b"\n"
+
+
 def _replace_installation_secret(root: Path, name: str, value: bytes) -> None:
     directory = root / "secrets"
     destination = directory / name
@@ -1741,7 +1750,7 @@ def _replace_installation_secret(root: Path, name: str, value: bytes) -> None:
             | getattr(os, "O_NOFOLLOW", 0), 0o600,
         )
         with os.fdopen(fd, "wb") as stream:
-            stream.write(value)
+            stream.write(_canonical_secret_file_bytes(value))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, destination)
@@ -1766,9 +1775,13 @@ def _read_installation_secret(root: Path, name: str) -> str:
             or info.st_size > 4096):
         raise MigrationBlocked(f"target secret {name} permissions or size are unsafe")
     try:
-        value = path.read_text(encoding="ascii")
+        # Raw bytes, not read_text(): universal newlines would rewrite CRLF and
+        # hide a carriage return that compose.sh and deploy.py reject.
+        value = path.read_bytes().decode("ascii")
     except (OSError, UnicodeError) as error:
         raise MigrationBlocked(f"target secret {name} is unreadable") from error
+    if value.endswith("\n"):
+        value = value[:-1]  # exactly one terminating LF, as bootstrap.sh writes it
     if not value or "\x00" in value or "\n" in value or "\r" in value:
         raise MigrationBlocked(f"target secret {name} has an invalid format")
     return value
@@ -1879,6 +1892,56 @@ def _read_staged_postgres_auth(output_root: Path) -> tuple[str, str]:
     return username, password
 
 
+def rotate_restored_database_role(root: Path, postgres_container: str,
+                                  superuser: str, superuser_password: str) -> None:
+    """Replace the restored application role's historical password.
+
+    The target's generated devlog-db secret becomes the role password. The
+    superuser authenticates with the staged source credential over stdin, so
+    no password appears in a command line. The rotated value is then verified
+    by logging in with it.
+    """
+    new_password = _read_installation_secret(root, "devlog-db")
+    if not re.fullmatch(r"[0-9a-f]{64}", new_password):
+        raise MigrationBlocked("target application database secret does not match the release secret contract")
+    new_password_bytes = new_password.encode("ascii")
+    psql = [
+        "docker", "exec", "-i", postgres_container, "bash", "-ec",
+        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
+        f'exec psql -X -h 127.0.0.1 -U {superuser} -d postgres '
+        '-v ON_ERROR_STOP=1 -Atq',
+    ]
+    statement = f"ALTER ROLE devlog WITH PASSWORD '{new_password}';\n".encode("ascii")
+    try:
+        rotated = subprocess.run(
+            psql, input=superuser_password.encode("utf-8") + b"\n" + statement,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+    except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("restored application database credential rotation could not run") from error
+    if rotated.returncode:
+        raise MigrationBlocked("restored application database credential rotation failed")
+    # Loopback connections are trust-authenticated in the release image, so the
+    # login check must use a non-loopback address, where scram-sha-256 applies.
+    # With no such address the check fails closed.
+    verify = [
+        "docker", "exec", "-i", postgres_container, "bash", "-ec",
+        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
+        'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
+        '[ -n "$address" ] || exit 3; '
+        'exec psql -X -h "$address" -U devlog -d postgres -v ON_ERROR_STOP=1 -Atq',
+    ]
+    try:
+        checked = subprocess.run(
+            verify, input=new_password_bytes + b"\nSELECT 1;\n",
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("rotated application database credential could not be verified") from error
+    if checked.returncode or checked.stdout.strip() != b"1":
+        raise MigrationBlocked("rotated application database credential does not authenticate")
+
+
 def _provision_target_keycloak_database(root: Path, postgres_container: str,
                                         source_username: str,
                                         source_password: str) -> None:
@@ -1971,7 +2034,7 @@ def reconcile_historical_secrets(root: Path, inspected: list[dict]) -> dict:
         raise MigrationBlocked(
             "historical Core and AI Engine service credentials do not match",
         )
-    database_password = _required_secret_value(core, "DB_PASSWORD")
+    _required_secret_value(core, "DB_PASSWORD")  # presence only; rotated, never installed
     if core.get("DB_USERNAME") != "devlog":
         raise MigrationBlocked(
             "historical database username differs from the supported target role",
@@ -1985,15 +2048,16 @@ def reconcile_historical_secrets(root: Path, inspected: list[dict]) -> dict:
         raise MigrationBlocked(
             "historical Keycloak issuer cannot be mapped to the standalone configuration",
         )
-    if (not re.fullmatch(rb"[0-9a-f]{64}", ai_auth)
-            or not re.fullmatch(rb"[0-9a-f]{64}", database_password)):
+    if not re.fullmatch(rb"[0-9a-f]{64}", ai_auth):
         raise MigrationBlocked(
             "historical service or database credential does not match the target secret contract",
         )
     mappings = {
         "devlog-credential-encryption": credential_key,
         "devlog-service-auth": core_auth,
-        "devlog-db": database_password,
+        # The restored role keeps its historical password only until
+        # rotate_restored_database_role replaces it with this generated value.
+        "devlog-db": secrets.token_hex(32).encode("ascii"),
     }
     settings = {
         "KEYCLOAK_ISSUER_URI": issuer,
@@ -2067,7 +2131,7 @@ def _install_optional_installation_secret(root: Path, name: str, value: bytes) -
             | getattr(os, "O_NOFOLLOW", 0), 0o600,
         )
         with os.fdopen(fd, "wb") as stream:
-            stream.write(value)
+            stream.write(_canonical_secret_file_bytes(value))
             stream.flush()
             os.fsync(stream.fileno())
         os.link(temporary, destination)
@@ -2207,7 +2271,7 @@ def _historical_payload_plan(descriptor: dict, inspected: list[dict],
         "inline": {
             inspected_member: inspected_bytes,
             descriptor_member: descriptor_bytes,
-            key_member: credential_key,
+            key_member: credential_key_text,
             "source/path-map.json": path_map_bytes,
         },
         "filePaths": {
@@ -3535,6 +3599,9 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             source_postgres_password, values["CORE_IMAGE"],
         )
         _provision_target_keycloak_database(
+            root, postgres_ids[0], source_postgres_username, source_postgres_password,
+        )
+        rotate_restored_database_role(
             root, postgres_ids[0], source_postgres_username, source_postgres_password,
         )
         # Target-only key replacement before any token-serving start: the

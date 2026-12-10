@@ -219,6 +219,21 @@ coupled process. Operational acceptance therefore explicitly requires:
 - **Preserved guarantees:** security, provenance, backup and explicit human
   authorization are never weakened to gain speed or simplicity.
 
+**Validation architecture evidence (Story 0297, 2026-12-10).** The rc.10 backup
+stage stopped the historical source and then failed with a `NameError` in the
+backup payload plan. Operational validation had let the defect reach production:
+the backup tests replaced the plan with a mock, and the Fast Validation Gate
+neither checked undefined names nor ran the `tools/standalone` suite. Resolution:
+the payload plan uses its own argument and is executed by a regression test; the
+Fast Validation Gate now runs a pinned, hash-locked pyflakes undefined-name check
+over operational tooling and the full standalone suite; CLI parser construction is
+tested for every subcommand; and the real stream helpers are tested against real
+subprocess and tar streams. Remaining gaps are explicit: the real preflight,
+target-validation, target-Flyway and CLI dispatch bodies are not executed by the
+suite and depend on live Docker, PostgreSQL and recovery state. Those paths are
+exercised only by their stage evidence, and their undefined names are covered by
+the static check.
+
 **Epic closure gate.** Before the Installation & Lifecycle epic is closed, a
 focused architectural assessment of the complete process must identify
 unnecessary coupling, duplicated validation, circular dependencies, fragile
