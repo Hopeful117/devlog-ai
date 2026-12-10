@@ -24,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import traceback
 import zlib
 import uuid
 from contextlib import contextmanager
@@ -2448,81 +2449,31 @@ def backup_historical(args) -> dict:
     descriptor = read_descriptor(Path(args.descriptor))
     destination = Path(args.output).absolute()
     descriptor_path = Path(args.descriptor).resolve(strict=True)
-    if (destination.exists() or destination.is_symlink()
-            or not destination.parent.is_dir()
-            or destination == descriptor_path):
-        raise MigrationBlocked("historical backup output must be a new path outside its source descriptor")
-    parent = destination.parent.resolve(strict=True)
-    if parent != destination.parent:
-        raise MigrationBlocked("historical backup parent path must be canonical")
-    parent_stat = parent.stat()
-    if (not stat.S_ISDIR(parent_stat.st_mode)
-            or parent_stat.st_uid not in {0, os.geteuid()}
-            or parent_stat.st_mode & 0o022):
-        raise MigrationBlocked("historical backup parent must be trusted and not group/world writable")
-    if not Path("/dev/shm").is_dir():
-        raise MigrationBlocked("memory-backed recovery-key staging is unavailable")
-
-    try:
-        listed = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{.Id}}",
-             descriptor["components"]["postgres"]["imageId"]],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=30, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise MigrationBlocked("source PostgreSQL helper image cannot be verified") from error
+    _check_backup_destination_location(destination, descriptor_path)
+    _verify_image_identity(descriptor["components"]["postgres"]["imageId"],
+                           "source PostgreSQL helper")
     helper_image = descriptor["components"]["postgres"]["imageId"]
-    if listed.returncode or listed.stdout.decode("ascii", "ignore").strip() != helper_image:
-        raise MigrationBlocked("source PostgreSQL image content identity changed")
 
     inspected = docker_inspect(docker=args.docker)
     observed = descriptor_from_inspect(inspected, retained=descriptor)
     verify_stopped(descriptor, observed)
     verify_no_external_mount_users(observed, running_container_inspect(docker=args.docker))
-    destination_resolved = destination.resolve(strict=False)
-    source_roots = {
-        Path(component["composeWorkingDirectory"]).resolve(strict=False)
-        for component in descriptor["components"].values()
-        if component["composeWorkingDirectory"]
-    }
-    source_roots.update(
-        Path(mount["source"]).resolve(strict=False)
-        for component in descriptor["components"].values()
-        for mount in component["mounts"]
-        if mount["type"] == "bind" and mount["source"]
-        and Path(mount["source"]).is_dir()
-    )
-    if any(destination_resolved == root or root in destination_resolved.parents
-           for root in source_roots):
-        raise MigrationBlocked("historical backup destination must be outside source inputs")
+    _check_destination_outside_sources(destination, descriptor)
     key_text, _ = _credential_key_from_inspect(inspected)
-
-    ai_mounts = [
-        mount for mount in descriptor["components"]["ai-engine"]["mounts"]
-        if mount["destination"] == PERSISTENT_TARGETS["ai-engine"]
-    ]
-    if len(ai_mounts) != 1 or ai_mounts[0]["type"] != "volume":
-        raise MigrationBlocked("historical AI Engine volume is missing or ambiguous")
     postgres_mounts = [
         mount for mount in descriptor["components"]["postgres"]["mounts"]
         if mount["destination"] == PERSISTENT_TARGETS["postgres"]
     ]
     if len(postgres_mounts) != 1 or postgres_mounts[0]["type"] != "volume":
         raise MigrationBlocked("historical PostgreSQL volume is missing or ambiguous")
+
     with _locked_secret_file(key_text.encode("ascii")) as key_stage:
         recovery.validate_postgres_volume(
             postgres_mounts[0]["name"], helper_image,
         )
         ai_image_id = descriptor["components"]["ai-engine"]["imageId"]
-        image_check = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{.Id}}", ai_image_id],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, timeout=30, check=False,
-        )
-        if image_check.returncode or image_check.stdout.decode("ascii", "ignore").strip() != ai_image_id:
-            raise MigrationBlocked("source AI Engine image content identity changed")
-        recovery.validate_ai_volume(ai_mounts[0]["name"], ai_image_id, key_stage)
+        _verify_image_identity(ai_image_id, "source AI Engine")
+        recovery.validate_ai_volume(_ai_volume(descriptor)["name"], ai_image_id, key_stage)
     items, sources = _historical_payload_plan(
             descriptor, inspected, helper_image, key_text.encode("ascii"),
         )
@@ -4196,8 +4147,172 @@ def _memory_available_bytes() -> int:
     raise MigrationBlocked("host memory headroom cannot be verified")
 
 
+STOPPED_SOURCE_CHECKS = (
+    "postgres-control-data-clean-shutdown",
+    "postgres-volume-stream-structure-and-hash",
+    "volume-stream-encryption-and-reverification",
+    "ai-store-validation-after-stop",
+    "exact-capacity-after-quiescence",
+    "keycloak-stopped-data-export",
+    "stopped-source-verification",
+)
+
+
+def _verify_image_identity(image_id: str, label: str) -> None:
+    try:
+        listed = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image_id],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked(f"{label} image cannot be verified") from error
+    if listed.returncode or listed.stdout.decode("ascii", "ignore").strip() != image_id:
+        raise MigrationBlocked(f"{label} image content identity changed")
+
+
+def _check_backup_destination_location(destination: Path, descriptor_path: Path) -> None:
+    if (destination.exists() or destination.is_symlink()
+            or not destination.parent.is_dir()
+            or destination == descriptor_path):
+        raise MigrationBlocked("historical backup output must be a new path outside its source descriptor")
+    parent = destination.parent.resolve(strict=True)
+    if parent != destination.parent:
+        raise MigrationBlocked("historical backup parent path must be canonical")
+    parent_stat = parent.stat()
+    if (not stat.S_ISDIR(parent_stat.st_mode)
+            or parent_stat.st_uid not in {0, os.geteuid()}
+            or parent_stat.st_mode & 0o022):
+        raise MigrationBlocked("historical backup parent must be trusted and not group/world writable")
+    if not Path("/dev/shm").is_dir():
+        raise MigrationBlocked("memory-backed recovery-key staging is unavailable")
+
+
+def _check_destination_outside_sources(destination: Path, descriptor: dict) -> None:
+    destination_resolved = destination.resolve(strict=False)
+    source_roots = {
+        Path(component["composeWorkingDirectory"]).resolve(strict=False)
+        for component in descriptor["components"].values()
+        if component["composeWorkingDirectory"]
+    }
+    source_roots.update(
+        Path(mount["source"]).resolve(strict=False)
+        for component in descriptor["components"].values()
+        for mount in component["mounts"]
+        if mount["type"] == "bind" and mount["source"]
+        and Path(mount["source"]).is_dir()
+    )
+    if any(destination_resolved == root or root in destination_resolved.parents
+           for root in source_roots):
+        raise MigrationBlocked("historical backup destination must be outside source inputs")
+
+
+def _ai_volume(descriptor: dict) -> dict:
+    mounts = [
+        mount for mount in descriptor["components"]["ai-engine"]["mounts"]
+        if mount["destination"] == PERSISTENT_TARGETS["ai-engine"]
+    ]
+    if len(mounts) != 1 or mounts[0]["type"] != "volume":
+        raise MigrationBlocked("historical AI Engine volume is missing or ambiguous")
+    return mounts[0]
+
+
+def _verify_ai_store(descriptor: dict, key_text: str) -> None:
+    recovery = _recovery_module()
+    ai_image_id = descriptor["components"]["ai-engine"]["imageId"]
+    volume = _ai_volume(descriptor)
+    with _locked_secret_file(key_text.encode("ascii")) as key_stage:
+        _verify_image_identity(ai_image_id, "source AI Engine")
+        recovery.validate_ai_volume(volume["name"], ai_image_id, key_stage)
+
+
+def _recipient_consistency(root: Path, identity: Path) -> None:
+    recovery = _recovery_module()
+    configured = recovery.parse_recipient(root / ".env")
+    with recovery.secure_identity(identity) as (_, _, derived):
+        if derived != configured:
+            raise MigrationBlocked("BACKUP_AGE_RECIPIENT does not match the recovery identity")
+
+
+def _capacity_estimate(descriptor: dict, helper_image: str, destination: Path) -> None:
+    recovery = _recovery_module()
+    total = 0
+    for service, mount_destination in sorted(PERSISTENT_TARGETS.items()):
+        matches = [
+            mount for mount in descriptor["components"][service]["mounts"]
+            if mount["destination"] == mount_destination
+        ]
+        if len(matches) != 1 or matches[0]["type"] != "volume":
+            raise MigrationBlocked("historical authoritative volume is missing or ambiguous")
+        total += recovery.volume_size(matches[0]["name"], helper_image)
+    if total > MAX_HISTORICAL_BACKUP_BYTES:
+        raise MigrationBlocked("historical backup exceeds the bounded source capture size")
+    required = int(total * 1.05) + 16 * 1024 * 1024
+    stats = os.statvfs(destination.parent)
+    if stats.f_bavail * stats.f_frsize < required:
+        raise MigrationBlocked("insufficient backup destination capacity before encryption")
+
+
+def backup_prerequisites_before_shutdown(root: Path, descriptor: dict, descriptor_path: Path,
+                                         inspected: list[dict], identity: Path | None,
+                                         backup_output: Path | None) -> dict:
+    """Run every non-mutating backup prerequisite that is safe before shutdown.
+
+    Each check is VERIFIED_BEFORE_SHUTDOWN, BLOCKED, or UNKNOWN (not supplied). Checks
+    that only mean something for a stopped source are listed separately.
+    """
+    states: dict[str, str] = {}
+    blockers: list[dict] = []
+
+    def run(name: str, action) -> None:
+        try:
+            action()
+            states[name] = "VERIFIED_BEFORE_SHUTDOWN"
+        except Exception as error:
+            states[name] = "BLOCKED"
+            blockers.append({"check": name, "detail": _failure_detail(error)})
+
+    helper_image = descriptor["components"]["postgres"]["imageId"]
+    run("helper-image-identity", lambda: _verify_image_identity(
+        helper_image, "source PostgreSQL helper"))
+    key_text = None
+
+    def credential() -> None:
+        nonlocal key_text
+        key_text, _ = _credential_key_from_inspect(inspected)
+
+    run("credential-key-material", credential)
+    if key_text is not None:
+        run("ai-store-validation-live", lambda: _verify_ai_store(descriptor, key_text))
+    else:
+        states["ai-store-validation-live"] = "BLOCKED"
+        blockers.append({"check": "ai-store-validation-live",
+                         "detail": "credential key material is unavailable"})
+    if identity is None:
+        states["recovery-recipient-consistency"] = "UNKNOWN"
+        blockers.append({"check": "recovery-recipient-consistency",
+                         "detail": "recovery identity was not supplied"})
+    else:
+        run("recovery-recipient-consistency", lambda: _recipient_consistency(root, identity))
+    if backup_output is None:
+        for name in ("backup-destination-location", "backup-destination-outside-sources",
+                     "capacity-estimate"):
+            states[name] = "UNKNOWN"
+        blockers.append({"check": "backup-destination-location",
+                         "detail": "backup output path was not supplied"})
+    else:
+        run("backup-destination-location", lambda: _check_backup_destination_location(
+            backup_output, descriptor_path))
+        run("backup-destination-outside-sources", lambda: _check_destination_outside_sources(
+            backup_output, descriptor))
+        run("capacity-estimate", lambda: _capacity_estimate(
+            descriptor, helper_image, backup_output))
+    return {"states": dict(sorted(states.items())), "blockers": blockers}
+
+
 def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha256: str,
-                         dispositions_path: Path | None) -> dict:
+                         dispositions_path: Path | None, *, identity: Path | None = None,
+                         backup_output: Path | None = None) -> dict:
     """Read-only preflight whose redacted digest the operator must authorize."""
     recovery = _recovery_module()
     recovery.age_binary()
@@ -4231,6 +4346,10 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     _credential_key_from_inspect(inspected)
     keycloak_source = keycloak_image_version(descriptor["components"]["keycloak"]["imageId"])
     keycloak_target = keycloak_image_version(values["KEYCLOAK_IMAGE"])
+    prerequisites = backup_prerequisites_before_shutdown(
+        root, descriptor, descriptor_path, inspected, identity, backup_output,
+    )
+    tooling = tooling_identity(root)
     report = {
         "sourceKind": "historical-compose",
         "sourceFingerprint": descriptor["sourceFingerprint"],
@@ -4239,6 +4358,10 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
         "targetManifestSha256": manifest_sha256,
         "targetStorage": storage,
         "configuration": configuration,
+        "backupPrerequisites": prerequisites["states"],
+        "stoppedSourceChecks": {name: "REQUIRES_STOPPED_SOURCE" for name in STOPPED_SOURCE_CHECKS},
+        "toolingSha256": tooling["toolingSha256"],
+        "toolingMismatchedWithTarget": tooling["mismatchedWithTarget"],
         "keycloak": {
             "sourceVersion": keycloak_source, "targetVersion": keycloak_target,
             "semanticProfile": keycloak_semantic_profile(keycloak_source, keycloak_target),
@@ -4246,9 +4369,15 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
         "secretValuesReported": False,
     }
     digest = hashlib.sha256(canonical_bytes(report)).hexdigest()
-    blocked = configuration["result"] != "CONFIGURATION_RECONCILED"
+    prerequisites_blocked = any(state != "VERIFIED_BEFORE_SHUTDOWN"
+                                for state in prerequisites["states"].values())
+    blocked = (configuration["result"] != "CONFIGURATION_RECONCILED"
+               or prerequisites_blocked or bool(tooling["mismatchedWithTarget"]))
     return {
         **report,
+        "stoppedSourceChecksPassed": False,
+        "prerequisiteBlockers": prerequisites["blockers"],
+        "toolingIdentity": tooling,
         "result": "PREFLIGHT_BLOCKED" if blocked else "PREFLIGHT_READY",
         "preflightSha256": digest,
         "authorizationStatement": None if blocked else (
@@ -4260,12 +4389,73 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     }
 
 
+def configure_backup_recipient(root: Path, identity: Path, *, write: bool) -> dict:
+    """Derive the public recipient from the recovery identity and bind it into target .env.
+
+    Only the public recipient is returned or written; the identity is never printed.
+    Without write=True the command only reports consistency.
+    """
+    recovery = _recovery_module()
+    env_path = root / ".env"
+    with recovery.secure_identity(identity) as (_, _, derived):
+        public_recipient = derived
+    if not re.fullmatch(r"age1[0-9a-z]{20,}", public_recipient):
+        raise MigrationBlocked("recovery identity did not produce a valid age recipient")
+    configured = recovery.env_values(env_path).get("BACKUP_AGE_RECIPIENT", "").strip()
+    if configured == public_recipient:
+        return {"result": "RECIPIENT_CONSISTENT", "written": False, "recipient": public_recipient}
+    if configured:
+        raise MigrationBlocked(
+            "BACKUP_AGE_RECIPIENT is already set to a different recipient; refusing to replace it"
+        )
+    if not write:
+        return {"result": "RECIPIENT_NOT_CONFIGURED", "written": False, "recipient": public_recipient}
+    _replace_env_value(env_path, "BACKUP_AGE_RECIPIENT", public_recipient)
+    if recovery.parse_recipient(env_path) != public_recipient:
+        raise MigrationBlocked("BACKUP_AGE_RECIPIENT was not written consistently")
+    return {"result": "RECIPIENT_CONFIGURED", "written": True, "recipient": public_recipient}
+
+
+def _replace_env_value(path: Path, key: str, value: str) -> None:
+    """Atomically set one KEY=value line in a private env file, keeping every other line."""
+    if path.is_symlink() or not path.is_file():
+        raise MigrationBlocked("target environment file is missing or unsafe")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    matches = [index for index, line in enumerate(lines) if line.split("=", 1)[0] == key]
+    if len(matches) > 1:
+        raise MigrationBlocked(f"{key} appears more than once in the target environment file")
+    if matches:
+        lines[matches[0]] = f"{key}={value}"
+    else:
+        lines.append(f"{key}={value}")
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.partial")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 def authorize_historical_operation(descriptor_path: Path, target_root: Path,
                                    manifest_sha256: str, dispositions_path: Path | None,
-                                   statement: str) -> dict:
+                                   statement: str, *, identity: Path | None = None,
+                                   backup_output: Path | None = None) -> dict:
     """Bind source, target, release, reviewed preflight and backup set before mutation."""
     preflight = historical_preflight(
         descriptor_path, target_root, manifest_sha256, dispositions_path,
+        identity=identity, backup_output=backup_output,
     )
     if preflight["result"] != "PREFLIGHT_READY":
         raise MigrationBlocked(
@@ -4285,6 +4475,7 @@ def authorize_historical_operation(descriptor_path: Path, target_root: Path,
         descriptor = read_descriptor(descriptor_path)
         write_evidence(root, record["operationId"], "source-descriptor.json", descriptor)
         write_evidence(root, record["operationId"], "preflight.json", preflight)
+        write_evidence(root, record["operationId"], "tooling.json", tooling_identity(root))
         return {
             "result": "OPERATION_AUTHORIZED",
             "operationId": record["operationId"],
@@ -4832,20 +5023,143 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
 
 
 _FAILURE_DETAIL_LIMIT = 300
+_TOOLING_FILES = ("historical_migration.py", "recovery.py", "maintenance.py", "verify_manifest.py")
+# Files that the target installation also carries; the executing copy must match them.
+_INSTALLED_TOOLING_FILES = ("recovery.py", "maintenance.py", "verify_manifest.py")
+_AGE_IDENTITY = re.compile(r"AGE-SECRET-KEY-1[0-9A-Za-z]*")
+_KEYED_SECRET = re.compile(
+    r"(?i)\b(password|passwd|secret|token|credential|private[_ -]?key|api[_-]?key)\b\S*\s*[=:]\s*\S+"
+)
+_LONG_TOKEN = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
+
+
+def redact_diagnostic(text: str) -> str:
+    """Remove secret-shaped content first, then bound the length.
+
+    Truncation alone is not redaction: identities, keyed secrets and long
+    base64/hex-like tokens are replaced before any text is kept.
+    """
+    text = " ".join(str(text).split())
+    text = _AGE_IDENTITY.sub("<redacted-age-identity>", text)
+    text = _KEYED_SECRET.sub(lambda match: f"{match.group(1)}=<redacted>", text)
+    text = _LONG_TOKEN.sub("<redacted-token>", text)
+    if len(text) > _FAILURE_DETAIL_LIMIT:
+        text = text[:_FAILURE_DETAIL_LIMIT] + "...<truncated>"
+    return text
+
+
+# Messages written by this tooling's own guards; their text is controlled and reviewed.
+_DIAGNOSTIC_MESSAGE_TYPES = frozenset({"MigrationBlocked", "RecoveryError"})
+
+
+def _diagnostic_message(error: BaseException) -> str:
+    """Message text that is safe to keep.
+
+    Guard messages from this tooling are kept after redaction. Any other exception
+    text (library or OS messages, which can echo arbitrary input) cannot be proven
+    free of secrets by pattern matching, so only its length and a digest are kept.
+    """
+    if type(error).__name__ in _DIAGNOSTIC_MESSAGE_TYPES:
+        return redact_diagnostic(error)
+    text = str(error)
+    digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+    return f"<withheld: {len(text)} characters, sha256 prefix {digest}>"
 
 
 def _failure_detail(error: BaseException) -> str:
-    """Operator-facing cause of a stage failure.
-
-    Blocked outcomes carry their own message. Anything else keeps its exception
-    class and a bounded message so the real cause is visible without a traceback.
-    """
+    """Operator-facing cause of a stage failure: class plus a safe message."""
     if isinstance(error, MigrationBlocked):
-        return str(error)
-    text = " ".join(str(error).split())
-    if len(text) > _FAILURE_DETAIL_LIMIT:
-        text = text[:_FAILURE_DETAIL_LIMIT] + "..."
-    return f"{type(error).__name__}: {text}" if text else type(error).__name__
+        return _diagnostic_message(error)
+    return f"{type(error).__name__}: {_diagnostic_message(error)}"
+
+
+def _sha256_path(path: Path) -> str | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def tooling_identity(target_root: Path) -> dict:
+    """Bind the executing migration tooling to the target's installed release copies."""
+    here = Path(__file__).resolve().parent
+    executing = {name: _sha256_path(here / name) for name in _TOOLING_FILES}
+    installed = {name: _sha256_path(target_root / name) for name in _INSTALLED_TOOLING_FILES}
+    mismatched = sorted(
+        name for name in _INSTALLED_TOOLING_FILES
+        if installed[name] is None or installed[name] != executing[name]
+    )
+    identity = {
+        "schemaVersion": 1,
+        "executingSha256": executing,
+        "targetInstalledSha256": installed,
+        "mismatchedWithTarget": mismatched,
+        "historicalMigrationInstalledOnTarget": False,
+    }
+    identity["toolingSha256"] = hashlib.sha256(canonical_bytes(identity)).hexdigest()
+    return identity
+
+
+def _failure_origin(error: BaseException) -> dict | None:
+    frames = traceback.extract_tb(error.__traceback__)
+    ours = [frame for frame in frames if os.path.basename(frame.filename) in _TOOLING_FILES]
+    frame = (ours or frames or [None])[-1]
+    if frame is None:
+        return None
+    return {
+        "module": os.path.basename(frame.filename),
+        "function": frame.name,
+        "line": frame.lineno,
+    }
+
+
+def _write_durable_json(directory: Path, name: str, value) -> str:
+    """Write once, durably, with mode 0600: fsync the file, link it into place, fsync the directory."""
+    payload = (json.dumps(value, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    final = directory / name
+    temporary = directory / f".{name}.{uuid.uuid4().hex}.partial"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, final)  # fails if the name exists: no silent overwrite
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    dir_fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def persist_failure_evidence(root: Path, operation_id: str, stage: str, error: BaseException,
+                             *, classification: str, tooling_sha256: str) -> dict:
+    """Durable, redacted failure record written before the operation journal is closed."""
+    record = {
+        "schemaVersion": 1,
+        "operationId": operation_id,
+        "stage": stage,
+        "recordedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "classification": classification,
+        "exceptionClass": type(error).__name__,
+        "message": _diagnostic_message(error),
+        "origin": _failure_origin(error),
+        "toolingSha256": tooling_sha256,
+        "secretValuesReported": False,
+    }
+    name = f"failure-{stage}-{uuid.uuid4().hex[:12]}.json"
+    digest = _write_durable_json(_evidence_directory(root, operation_id), name, record)
+    return {"name": name, "sha256": digest}
 
 
 def migrate_destination(args) -> dict:
@@ -4854,8 +5168,10 @@ def migrate_destination(args) -> dict:
     authorized = authorize_historical_operation(
         args.descriptor, target, args.target_manifest_sha256,
         args.dispositions, args.authorize,
+        identity=args.identity, backup_output=args.backup_output,
     )
     operation_id = authorized["operationId"]
+    tooling = tooling_identity(target)
     steps = [authorized]
     stage = "authorize"
     source_work = Path("/dev/shm") / f"devlog-historical-{operation_id}-source"
@@ -4887,6 +5203,17 @@ def migrate_destination(args) -> dict:
         stage = "validate-target"
         steps.append(validate_historical_target(target, operation_id))
     except Exception as error:
+        classification = "MIGRATION_BLOCKED" if isinstance(error, MigrationBlocked) else "UNEXPECTED"
+        evidence_note = ""
+        try:
+            evidence = persist_failure_evidence(
+                target, operation_id, stage, error,
+                classification=classification, tooling_sha256=tooling["toolingSha256"],
+            )
+            evidence_note = f"; failureEvidence={evidence['name']}"
+        except Exception as persistence_error:
+            # The original classification is preserved; the loss of evidence is reported with it.
+            evidence_note = f"; failure evidence not persisted ({type(persistence_error).__name__})"
         record = read_operation_record(target)
         if (record is not None and record["operationId"] == operation_id
                 and stage in {"stop-source", "backup"}
@@ -4896,9 +5223,9 @@ def migrate_destination(args) -> dict:
             except MigrationBlocked:
                 pass
         state = inspect_operation(target)
-        detail = _failure_detail(error)
         raise MigrationBlocked(
-            f"migration stopped at {stage}: {detail}; journal={json.dumps(state, sort_keys=True)}"
+            f"migration stopped at {stage}: {_failure_detail(error)}{evidence_note}; "
+            f"journal={json.dumps(state, sort_keys=True)}"
         ) from error
     return {
         "result": "TARGET_MIGRATED_AND_VALIDATED_CLOSED",
@@ -5054,9 +5381,19 @@ def main() -> None:
         command.add_argument("--dispositions", type=Path)
         if name != "preflight":
             command.add_argument("--authorize", required=True)
-        if name == "migrate-destination":
-            command.add_argument("--identity", required=True, type=Path)
-            command.add_argument("--backup-output", required=True, type=Path)
+        required = name == "migrate-destination"
+        command.add_argument("--identity", required=required, type=Path,
+                             help="recovery identity; its public recipient is checked")
+        command.add_argument("--backup-output", required=required, type=Path,
+                             help="backup output path; its location and capacity are checked")
+    recipient = commands.add_parser(
+        "configure-recipient",
+        help="derive BACKUP_AGE_RECIPIENT from the recovery identity; prints only the public recipient",
+    )
+    recipient.add_argument("--target", required=True, type=Path)
+    recipient.add_argument("--identity", required=True, type=Path)
+    recipient.add_argument("--write", action="store_true",
+                           help="write the recipient when it is unset; otherwise only report consistency")
     stop_source = commands.add_parser(
         "stop-source", help="stop (never remove) the authorized historical containers",
     )
@@ -5171,11 +5508,17 @@ def main() -> None:
     elif args.command == "preflight":
         print(json.dumps(historical_preflight(
             args.descriptor, args.target, args.target_manifest_sha256, args.dispositions,
+            identity=args.identity, backup_output=args.backup_output,
         ), sort_keys=True))
     elif args.command == "authorize":
         print(json.dumps(authorize_historical_operation(
             args.descriptor, args.target, args.target_manifest_sha256,
             args.dispositions, args.authorize,
+            identity=args.identity, backup_output=args.backup_output,
+        ), sort_keys=True))
+    elif args.command == "configure-recipient":
+        print(json.dumps(configure_backup_recipient(
+            args.target, args.identity, write=args.write,
         ), sort_keys=True))
     elif args.command == "migrate-destination":
         print(json.dumps(migrate_destination(args), sort_keys=True))

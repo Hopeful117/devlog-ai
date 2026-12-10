@@ -559,7 +559,7 @@ class MigrateDestinationTest(unittest.TestCase):
 
         with mock.patch.multiple(
             migration,
-            authorize_historical_operation=lambda *a: order.append("authorize")
+            authorize_historical_operation=lambda *a, **k: order.append("authorize")
             or {"result": "authorize", "operationId": "a" * 32},
             stop_historical_source=step("stop"), backup_for_operation=step("backup"),
             restore_historical_volumes=step("restore"),
@@ -580,7 +580,7 @@ class MigrateDestinationTest(unittest.TestCase):
         target, digest = make_target(self)
         closed = []
         base = dict(
-            authorize_historical_operation=lambda *a: {"operationId": "a" * 32},
+            authorize_historical_operation=lambda *a, **k: {"operationId": "a" * 32},
             stop_historical_source=lambda *a: {},
             read_operation_record=lambda root: {"operationId": "a" * 32,
                                                 "outcome": "IN_PROGRESS",

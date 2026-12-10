@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 import uuid
 import zlib
+from contextlib import contextmanager
 
 import historical_migration as migration
 
@@ -1953,20 +1954,28 @@ class LocalDigestReferenceTest(unittest.TestCase):
 class FailureDetailTest(unittest.TestCase):
     def test_unexpected_error_keeps_class_and_message(self):
         detail = migration._failure_detail(ValueError("bad payload length"))
-        self.assertEqual(detail, "ValueError: bad payload length")
+        self.assertRegex(detail, r"^ValueError: <withheld: 18 characters, sha256 prefix [0-9a-f]{16}>$")
 
     def test_blocked_outcome_keeps_its_own_message(self):
         detail = migration._failure_detail(migration.MigrationBlocked("digest mismatch"))
         self.assertEqual(detail, "digest mismatch")
 
-    def test_long_message_is_bounded(self):
-        detail = migration._failure_detail(RuntimeError("x" * 1000))
-        self.assertTrue(detail.startswith("RuntimeError: "))
-        self.assertTrue(detail.endswith("..."))
-        self.assertLessEqual(len(detail), len("RuntimeError: ") + 300 + 3)
+    def test_long_prose_is_bounded_and_marked(self):
+        prose = " ".join(["stage detail"] * 200)
+        detail = migration._failure_detail(RuntimeError(prose))
+        self.assertTrue(detail.startswith("RuntimeError: <withheld: "))
+        self.assertLessEqual(len(detail), 200)
+        guard = migration._failure_detail(migration.MigrationBlocked(prose))
+        self.assertTrue(guard.endswith("...<truncated>"))
+        self.assertLessEqual(len(guard), 300 + len("...<truncated>"))
+
+    def test_guard_messages_are_redacted_when_kept(self):
+        detail = migration._failure_detail(migration.MigrationBlocked(f"bad {SECRET_TOKEN}"))
+        self.assertNotIn(SECRET_TOKEN, detail)
 
     def test_message_free_error_names_only_its_class(self):
-        self.assertEqual(migration._failure_detail(KeyError()), "KeyError")
+        self.assertRegex(migration._failure_detail(KeyError()),
+                         r"^KeyError: <withheld: 0 characters, sha256 prefix [0-9a-f]{16}>$")
 
     def test_migrate_destination_reports_the_real_cause(self):
         args = SimpleNamespace(
@@ -1980,8 +1989,189 @@ class FailureDetailTest(unittest.TestCase):
              mock.patch.object(migration, "read_operation_record", return_value=None), \
              mock.patch.object(migration, "inspect_operation", return_value={"state": "NONE"}):
             with self.assertRaisesRegex(migration.MigrationBlocked,
-                                        r"stopped at stop-source: ValueError: docker says no"):
+                                        r"stopped at stop-source: ValueError: <withheld: 14 characters, sha256 prefix [0-9a-f]{16}>"):
                 migration.migrate_destination(args)
+
+
+
+SECRET_IDENTITY = "AGE-SECRET-KEY-1" + "QPZRYMZ" * 8
+SECRET_PASSWORD = "hunter2-" + "x" * 8
+SECRET_TOKEN = "Zm9vYmFyYmF6cXV4" * 4
+
+
+class OperationalGapCorrectionTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="gap-correction-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name) / "target"
+        self.root.mkdir(mode=0o700)
+
+    def _operation_dir(self):
+        op = str(uuid.uuid4().hex)
+        return op
+
+    def test_redaction_removes_identities_keys_and_long_tokens(self):
+        text = (f"failed with {SECRET_IDENTITY} password={SECRET_PASSWORD} "
+                f"blob {SECRET_TOKEN} path /srv/devlog/file")
+        redacted = migration.redact_diagnostic(text)
+        for secret in (SECRET_IDENTITY, SECRET_PASSWORD, SECRET_TOKEN):
+            self.assertNotIn(secret, redacted)
+        self.assertIn("<redacted-age-identity>", redacted)
+        self.assertIn("password=<redacted>", redacted)
+        self.assertIn("/srv/devlog/file", redacted)
+
+    def test_persisted_failure_record_is_private_and_excludes_secrets(self):
+        operation_id = self._operation_dir()
+        error = migration.MigrationBlocked(f"secret {SECRET_IDENTITY} token={SECRET_TOKEN}")
+        try:
+            raise error
+        except migration.MigrationBlocked as caught:
+            evidence = migration.persist_failure_evidence(
+                self.root, operation_id, "backup", caught,
+                classification="MIGRATION_BLOCKED", tooling_sha256="a" * 64,
+            )
+        path = migration._evidence_directory(self.root, operation_id) / evidence["name"]
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        content = path.read_text(encoding="utf-8")
+        self.assertNotIn(SECRET_IDENTITY, content)
+        self.assertNotIn(SECRET_TOKEN, content)
+        record = json.loads(content)
+        self.assertEqual(record["stage"], "backup")
+        self.assertEqual(record["classification"], "MIGRATION_BLOCKED")
+        self.assertEqual(record["exceptionClass"], "MigrationBlocked")
+        self.assertEqual(record["toolingSha256"], "a" * 64)
+        self.assertFalse(record["secretValuesReported"])
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), evidence["sha256"])
+
+    def test_unexpected_failure_keeps_class_and_origin_without_message_secrets(self):
+        operation_id = self._operation_dir()
+        try:
+            raise OSError(f"cannot read {SECRET_PASSWORD}")
+        except OSError as caught:
+            evidence = migration.persist_failure_evidence(
+                self.root, operation_id, "backup", caught,
+                classification="UNEXPECTED", tooling_sha256="b" * 64,
+            )
+        record = json.loads((migration._evidence_directory(self.root, operation_id)
+                             / evidence["name"]).read_text(encoding="utf-8"))
+        self.assertEqual(record["exceptionClass"], "OSError")
+        self.assertEqual(record["classification"], "UNEXPECTED")
+        self.assertEqual(record["origin"]["module"], "test_historical_migration.py")
+        self.assertNotIn(SECRET_PASSWORD, json.dumps(record))
+        self.assertIn("withheld", record["message"])
+
+    def test_durable_write_never_overwrites_an_existing_record(self):
+        directory = self.root / "evidence"
+        directory.mkdir(mode=0o700)
+        migration._write_durable_json(directory, "failure-x.json", {"a": 1})
+        with self.assertRaises(FileExistsError):
+            migration._write_durable_json(directory, "failure-x.json", {"a": 2})
+        self.assertEqual(json.loads((directory / "failure-x.json").read_text()), {"a": 1})
+        self.assertEqual(sorted(p.name for p in directory.iterdir()), ["failure-x.json"])
+
+    def test_failed_evidence_persistence_preserves_original_classification(self):
+        args = SimpleNamespace(
+            target=self.root, descriptor=Path("d"), target_manifest_sha256="0" * 64,
+            dispositions=Path("p"), authorize="x", backup_output=Path("o"), identity=Path("i"),
+        )
+        authorized = {"operationId": uuid.uuid4().hex}
+        with mock.patch.object(migration, "authorize_historical_operation", return_value=authorized), \
+             mock.patch.object(migration, "tooling_identity", return_value={"toolingSha256": "c" * 64}), \
+             mock.patch.object(migration, "stop_historical_source",
+                               side_effect=ValueError("docker says no")), \
+             mock.patch.object(migration, "persist_failure_evidence",
+                               side_effect=OSError("disk full")), \
+             mock.patch.object(migration, "read_operation_record", return_value=None), \
+             mock.patch.object(migration, "inspect_operation", return_value={"state": "NONE"}):
+            with self.assertRaisesRegex(
+                    migration.MigrationBlocked,
+                    r"stopped at stop-source: ValueError: <withheld: 14 characters, sha256 prefix [0-9a-f]{16}>; "
+                    r"failure evidence not persisted \(OSError\)"):
+                migration.migrate_destination(args)
+
+    def test_tooling_identity_binds_executing_files_to_target_copies(self):
+        here = Path(migration.__file__).resolve().parent
+        self.assertEqual(migration.tooling_identity(self.root)["mismatchedWithTarget"],
+                         ["maintenance.py", "recovery.py", "verify_manifest.py"])
+        for name in ("recovery.py", "maintenance.py", "verify_manifest.py"):
+            (self.root / name).write_bytes((here / name).read_bytes())
+        self.assertEqual(migration.tooling_identity(self.root)["mismatchedWithTarget"], [])
+        (self.root / "recovery.py").write_bytes(b"# drifted copy\n")
+        identity = migration.tooling_identity(self.root)
+        self.assertEqual(identity["mismatchedWithTarget"], ["recovery.py"])
+        self.assertFalse(identity["historicalMigrationInstalledOnTarget"])
+        self.assertRegex(identity["toolingSha256"], r"^[0-9a-f]{64}$")
+
+    def test_prerequisite_states_distinguish_verified_blocked_and_unknown(self):
+        descriptor = {"components": {"postgres": {"imageId": "sha256:pg"}}}
+        with mock.patch.object(migration, "_verify_image_identity"), \
+             mock.patch.object(migration, "_credential_key_from_inspect",
+                               return_value=("key", b"key")), \
+             mock.patch.object(migration, "_verify_ai_store"):
+            result = migration.backup_prerequisites_before_shutdown(
+                self.root, descriptor, Path("d"), [], None, None,
+            )
+        self.assertEqual(result["states"]["helper-image-identity"], "VERIFIED_BEFORE_SHUTDOWN")
+        self.assertEqual(result["states"]["ai-store-validation-live"], "VERIFIED_BEFORE_SHUTDOWN")
+        self.assertEqual(result["states"]["recovery-recipient-consistency"], "UNKNOWN")
+        self.assertEqual(result["states"]["backup-destination-location"], "UNKNOWN")
+        self.assertEqual(result["states"]["capacity-estimate"], "UNKNOWN")
+
+        with mock.patch.object(migration, "_verify_image_identity",
+                               side_effect=migration.MigrationBlocked("image changed")), \
+             mock.patch.object(migration, "_credential_key_from_inspect",
+                               return_value=("key", b"key")), \
+             mock.patch.object(migration, "_verify_ai_store"):
+            blocked = migration.backup_prerequisites_before_shutdown(
+                self.root, descriptor, Path("d"), [], None, None,
+            )
+        self.assertEqual(blocked["states"]["helper-image-identity"], "BLOCKED")
+        self.assertEqual(blocked["blockers"][0]["check"], "helper-image-identity")
+
+    def test_stopped_source_checks_are_declared_not_passed(self):
+        self.assertIn("postgres-control-data-clean-shutdown", migration.STOPPED_SOURCE_CHECKS)
+        self.assertIn("volume-stream-encryption-and-reverification", migration.STOPPED_SOURCE_CHECKS)
+
+    def _patched_loader(self, recipient):
+        real = migration._recovery_module()
+
+        @contextmanager
+        def fake(identity):
+            yield (self.root, identity, recipient)
+        real.secure_identity = fake
+        return mock.patch.object(migration, "_recovery_module", return_value=real)
+
+    def _env(self, recipient_line):
+        env = self.root / ".env"
+        env.write_text("FRONTEND_PORT=18080\n" + recipient_line + "\nPOSTGRES_IMAGE=x\n")
+        env.chmod(0o600)
+        return env
+
+    def test_recipient_is_written_only_when_unset_and_stays_private(self):
+        recipient = "age1" + "q" * 58
+        env = self._env("BACKUP_AGE_RECIPIENT=")
+        identity = self.root / "identity"
+        with self._patched_loader(recipient):
+            report_only = migration.configure_backup_recipient(self.root, identity, write=False)
+            self.assertEqual(report_only["result"], "RECIPIENT_NOT_CONFIGURED")
+            self.assertNotIn("BACKUP_AGE_RECIPIENT=age1", env.read_text())
+            written = migration.configure_backup_recipient(self.root, identity, write=True)
+            self.assertEqual(written["result"], "RECIPIENT_CONFIGURED")
+            again = migration.configure_backup_recipient(self.root, identity, write=True)
+            self.assertEqual(again["result"], "RECIPIENT_CONSISTENT")
+        text = env.read_text()
+        self.assertIn(f"BACKUP_AGE_RECIPIENT={recipient}", text)
+        self.assertIn("FRONTEND_PORT=18080", text)
+        self.assertEqual(env.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("AGE-SECRET-KEY", text)
+
+    def test_different_existing_recipient_is_never_replaced(self):
+        recipient = "age1" + "q" * 58
+        env = self._env("BACKUP_AGE_RECIPIENT=age1" + "z" * 58)
+        with self._patched_loader(recipient):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "refusing to replace"):
+                migration.configure_backup_recipient(self.root, self.root / "i", write=True)
+        self.assertIn("z" * 58, env.read_text())
 
 
 if __name__ == "__main__":

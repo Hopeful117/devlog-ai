@@ -379,6 +379,33 @@ source or backup.
    verified-empty prepared storage, the persistent `age` pair, the exact AI
    credential key and the Keycloak versions, and classifies **every**
    historical container setting by key name. Values are never printed.
+
+   Preflight also runs every backup prerequisite that is safe before the
+   source is stopped, and reports each one as `VERIFIED_BEFORE_SHUTDOWN`,
+   `BLOCKED` or `UNKNOWN`: helper and AI Engine image identity, the credential
+   key, the live read-only AI store validation, `BACKUP_AGE_RECIPIENT` equal to
+   the public key of `--identity`, the backup output location, its source
+   separation, and its capacity estimate (`--identity` and `--backup-output`).
+   The checks that only mean something for a stopped source are listed under
+   `stoppedSourceChecks` as `REQUIRES_STOPPED_SOURCE`, with
+   `stoppedSourceChecksPassed: false`. `PREFLIGHT_READY` therefore does not
+   imply that those have passed; they run again at the backup stage. The
+   report also binds the executing tooling: `toolingIdentity` must match the
+   target's installed `recovery.py`, `maintenance.py` and `verify_manifest.py`
+   byte for byte, or preflight blocks.
+
+   Before preflight, set the recipient from the recovery identity. Only the
+   public recipient is printed or written; the private identity is never
+   displayed:
+
+   ```sh
+   python3 -I historical_migration.py configure-recipient --target DIR --identity RECOVERY_IDENTITY
+   python3 -I historical_migration.py configure-recipient --target DIR --identity RECOVERY_IDENTITY --write
+   ```
+
+   Without `--write` the command only reports `RECIPIENT_CONSISTENT` or
+   `RECIPIENT_NOT_CONFIGURED`. With `--write` it sets an empty recipient and
+   refuses to replace a different one.
 3. **Resolve configuration.** Settings are mapped exactly (secrets into
    target secret files; provider API keys into the optional secret files;
    issuer, public AI URL and the optional provider/retrieval/MCP settings above
@@ -414,6 +441,15 @@ source or backup.
    ```
 
    A missing or different statement, or any preflight drift, changes nothing.
+   If a stage fails, the operator sees its class and a safe message in the
+   error. A durable, redacted `failure-<stage>-<id>.json` record (stage,
+   classification, exception class, origin, tooling digest; mode 0600) is
+   written in the operation evidence directory before the journal is closed.
+   Only guard messages from this tooling keep their text. Other exception text
+   is withheld as a length and digest, because pattern redaction cannot prove
+   free text is free of secrets. If that record cannot be written, the error
+   still reports the original classification and says the evidence was not
+   persisted.
    Otherwise the journal is created (stage `AUTHORIZED`, backup-set identity
    pre-allocated) **before** any mutation, and the helper then:
    stops — never removes — the five authorized source containers by ID
