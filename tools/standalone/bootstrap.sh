@@ -381,7 +381,7 @@ PY
       cp -- "$manager_path" "$release_dir/$(basename "$manager_path")"
       cp -- "$compatibility_path" "$release_dir/$(basename "$compatibility_path")"
       python3 -I - "$root/compose.yaml" "$release_dir/compose.yaml" "$manifest" "$root/.active-release" "$manifest_digest" <<'PY'
-import json,sys
+import json,os,sys
 template=open(sys.argv[1],encoding="utf-8").read()
 m=json.load(open(sys.argv[3],encoding="utf-8"))
 images={
@@ -396,7 +396,18 @@ for key,value in images.items():
   ("CORE_IMAGE","AI_ENGINE_IMAGE","FRONTEND_IMAGE") else "verified infrastructure image required")+"}"
  if template.count(token) != 1: raise SystemExit(1)
  template=template.replace(token,value)
-open(sys.argv[2],"x",encoding="utf-8").write(template)
+def write_private(path, text):
+ fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(fd,"w",encoding="utf-8") as stream:
+  stream.write(text)
+  stream.flush()
+  os.fsync(stream.fileno())
+# The maintenance profile is the release profile with restarts disabled, as
+# deploy.py renders it; the historical preflight requires it to exist.
+if template.count("restart: unless-stopped") < 1: raise SystemExit(1)
+maintenance=template.replace("restart: unless-stopped",'restart: "no"')
+write_private(sys.argv[2],template)
+write_private(os.path.join(os.path.dirname(sys.argv[2]),"compose-maintenance.yaml"),maintenance)
 open(sys.argv[4],"x",encoding="ascii").write(sys.argv[5]+"\n")
 PY
       chmod 600 "$root/.active-release"

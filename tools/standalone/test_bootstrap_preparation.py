@@ -235,5 +235,81 @@ with open(output,"w",encoding="utf-8") as stream:
             self.assertNotIn("compose run", docker_log.read_text())
 
 
+class ReleaseProfileTest(unittest.TestCase):
+    """The release-profile renderer that bootstrap.sh runs for schema 3 releases."""
+
+    def snippet(self):
+        text = BOOTSTRAP.read_text(encoding="utf-8")
+        start = text.index('"$release_dir/compose.yaml" "$manifest"')
+        body = text.index("<<'PY'\n", start) + len("<<'PY'\n")
+        return text[body:text.index("\nPY\n", body) + 1]
+
+    def render(self, root, template_text):
+        template = root / "compose.yaml"
+        template.write_text(template_text, encoding="utf-8")
+        manifest = root / "release-manifest.json"
+        manifest.write_text(json.dumps({"artifacts": {"images": {
+            "core": "ghcr.io/x/core@sha256:" + "1" * 64,
+            "ai-engine": "ghcr.io/x/ai@sha256:" + "2" * 64,
+            "frontend": "ghcr.io/x/fe@sha256:" + "3" * 64,
+        }}, "infrastructure": {"images": {
+            "postgres": {"image": "postgres@sha256:" + "4" * 64},
+            "keycloak": {"image": "keycloak@sha256:" + "5" * 64},
+        }}}), encoding="utf-8")
+        release_dir = root / "releases" / ("a" * 64)
+        release_dir.mkdir(parents=True, exist_ok=True)
+        return subprocess.run(
+            [sys.executable, "-I", "-", str(template), str(release_dir / "compose.yaml"),
+             str(manifest), str(root / ".active-release"), "a" * 64],
+            input=self.snippet(), text=True, capture_output=True, check=False,
+        ), release_dir
+
+    TEMPLATE = (
+        "services:\n"
+        "  core:\n    image: ${CORE_IMAGE:?verified release image required}\n"
+        "    restart: unless-stopped\n"
+        "  ai-engine:\n    image: ${AI_ENGINE_IMAGE:?verified release image required}\n"
+        "    restart: unless-stopped\n"
+        "  frontend:\n    image: ${FRONTEND_IMAGE:?verified release image required}\n"
+        "    restart: unless-stopped\n"
+        "  postgres:\n    image: ${POSTGRES_IMAGE:?verified infrastructure image required}\n"
+        "    restart: unless-stopped\n"
+        "  keycloak:\n    image: ${KEYCLOAK_IMAGE:?verified infrastructure image required}\n"
+        "    restart: unless-stopped\n"
+    )
+
+    def test_renders_private_release_and_maintenance_profiles(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result, release_dir = self.render(Path(temporary), self.TEMPLATE)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            regular = release_dir / "compose.yaml"
+            maintenance = release_dir / "compose-maintenance.yaml"
+            for path in (regular, maintenance):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600, path)
+            rendered = regular.read_text(encoding="utf-8")
+            self.assertNotIn("${", rendered)
+            self.assertIn("core@sha256:" + "1" * 64, rendered)
+            self.assertEqual(
+                maintenance.read_text(encoding="utf-8"),
+                rendered.replace("restart: unless-stopped", 'restart: "no"'),
+            )
+
+    def test_refuses_to_overwrite_an_existing_profile(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self.render(root, self.TEMPLATE)
+            (root / ".active-release").unlink()
+            result, _ = self.render(root, self.TEMPLATE)
+            self.assertNotEqual(result.returncode, 0)
+
+    def test_rejects_a_template_without_the_reviewed_restart_policy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result, release_dir = self.render(
+                Path(temporary), self.TEMPLATE.replace("restart: unless-stopped", ""),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((release_dir / "compose-maintenance.yaml").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
