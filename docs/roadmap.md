@@ -187,6 +187,46 @@ disposition. Its isolated protocol probe is not proof of client compatibility.
 These obligations remain open until Phase 09 evidence is collected; this
 roadmap entry does not change Story 0294 acceptance-criteria wording or statuses.
 
+
+### Phase 10 — Operational Acceptance (architectural quality gate)
+
+Successful migration or release is not sufficient to close the Installation &
+Lifecycle epic. Repeated migration and release failure cycles showed that
+individually reasonable safeguards can combine into an inefficient and tightly
+coupled process. Operational acceptance therefore explicitly requires:
+
+- **Separation of responsibilities:** development, validation, distribution and
+  operational actions are separate, with no step that is both producer and
+  sole verifier of its own output.
+- **Fast local feedback:** diagnostic iterations run locally or in disposable
+  environments and never require a public release.
+- **Proportionate validation:** the depth of validation follows the change's
+  scope and risk, without duplicating checks across stages.
+- **Fail-fast prerequisites:** every operationally detectable prerequisite is
+  checked before any service interruption or authorization is requested.
+- **Idempotent operations** where applicable, so a repeated step converges on
+  the same state instead of failing or duplicating effects.
+- **Safe recovery from partial completion:** an interrupted operation has a
+  defined, verifiable recovery path that neither rebuilds nor overwrites
+  completed, verified work.
+- **Durable, actionable, secret-safe diagnostics:** failure evidence survives
+  process termination, agent handoff and host restart, and never contains
+  secret material.
+- **Persistent, reproducible dependencies:** tooling and artifacts are bound to
+  verified identities rather than to ambient state.
+- **Maintainability:** unnecessary complexity, coupling and duplicated
+  validation are removed rather than accumulated.
+- **Preserved guarantees:** security, provenance, backup and explicit human
+  authorization are never weakened to gain speed or simplicity.
+
+**Epic closure gate.** Before the Installation & Lifecycle epic is closed, a
+focused architectural assessment of the complete process must identify
+unnecessary coupling, duplicated validation, circular dependencies, fragile
+state transitions and avoidable operational costs. Material architectural
+defects found there are corrected before closure. Minor improvements may be
+deferred only with a documented justification. This gate adds no approval
+gates; it is a quality requirement on the existing process.
+
 ## Future Evolution
 
 Potential future capabilities include:
