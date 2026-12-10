@@ -75,7 +75,7 @@ For each operational failure: the immediate cause, the underlying weakness, why 
 
 ### 3.4 Security-relevant residuals
 
-- **Loopback trust in the release PostgreSQL image.** Loopback is `trust`; non-loopback connections require `scram-sha-256`. Any check that relies on loopback authentication proves nothing about password authentication. The Keycloak provisioning superuser check still uses loopback and is therefore not effective. Status: corrected on branch `fix/0297-contracts-preflight` (not merged): every superuser and application-role operation now uses one password-authenticated non-loopback connection that fails closed. This is a correctness and security weakness in the release contract, not only in the migration.
+- **Loopback trust in the release PostgreSQL image.** Loopback is `trust`; non-loopback connections require `scram-sha-256`. Any check that relies on loopback authentication proves nothing about password authentication. The Keycloak provisioning superuser check still uses loopback and is therefore not effective. Status: corrected in PR #339 (merged): every superuser and application-role operation now uses one password-authenticated non-loopback connection that fails closed. This is a correctness and security weakness in the release contract, not only in the migration.
 - **Target `devlog-db` after an interrupted restore.** The rotation runs after provisioning; a failure in provisioning leaves the restored role with the historical password while the target's `devlog-db` file holds a new value (rc.12 evidence).
 
 ### 3.5 Authorization by process identity
@@ -93,7 +93,7 @@ For each operational failure: the immediate cause, the underlying weakness, why 
 ### 4.1 Principles
 
 1. **One owner per contract.** Secret representation, environment parsing, stage names and identity are defined once in a small shared Python module (`installation_contract.py`) imported by `deploy.py`, `recovery.py`, `historical_migration.py` and `maintenance.py`. `compose.sh` and `bootstrap.sh` keep their bash implementation but are verified against the shared module by a test that executes them.
-2. **Authorization by journaled evidence, not by process identity.** The migration writes an operation-bound start capability (operation ID, stage, nonce, token-safety deadline) to the journal before calling `compose.sh`; `maintenance.py` accepts a start only when the journal contains the matching, unconsumed capability. Process checks remain as defence in depth, not as the decision.
+2. **Authorization by caller-bound evidence, not by process identity (proposal; mechanism pending approval, §11.4).** The migration writes an operation-bound start capability (operation ID, stage, nonce, token-safety deadline) to the journal before calling `compose.sh`; `maintenance.py` accepts a start only when the journal contains the matching, unconsumed capability. Process checks remain as defence in depth, not as the decision.
 3. **Stage contracts are declarative.** Each stage declares: preconditions, evidence it produces, whether it is retryable, the write boundary it crosses, and the recovery action on interruption. The stage table is the single source for the journal, the guard and the reconciliation command.
 4. **Preflight checks everything that can be checked before a stop.** Including source secret classification against the target contract, host-port conflicts with the source, loopback-trust policy of the image, and image digests.
 5. **Release code and rehearsal code are the same code.** The rehearsal runs the production CLI with a rehearsal identity recorded as such; production refuses that identity (§5.3).
@@ -177,10 +177,10 @@ Effort: S (hours), M (1–3 days), L (1–2 weeks). Classification: BLOCKING (be
 
 | # | Item | Class | Effort | Depends on | Acceptance criteria |
 |---|---|---|---|---|---|
-| 1 | Journal-bound start capability replacing `/proc`-based authorization for the recovery-safe start | BLOCKING | M | — | Guard accepts only the matching, unconsumed capability; relative, absolute and wrapped invocations behave identically; a process without a capability is refused; tests use real processes |
+| 1 | Caller-bound start authorization replacing `/proc`-based authorization for the recovery-safe start (mechanism per §11.4; the journaled capability is a candidate, not mandated) | BLOCKING (proposal, pending design approval) | M | — | Guard accepts only the matching, unconsumed capability; relative, absolute and wrapped invocations behave identically; a process without a capability is refused; tests use real processes |
 | 2 | Local operational rehearsal (Level 2) covering the full migration path to `TARGET_VALIDATED` on synthetic resources, with the rehearsal identity design of §5.3 reviewed | BLOCKING | L | 1 | Scenario passes end-to-end with the production CLI and real `compose.sh`; interruption at each stage yields the documented journal state; no production identity accepted on the rehearsal path |
 | 3 | Loopback-trust remediation: make superuser and authentication checks use a non-loopback, password-authenticated path, or remove the reliance on loopback | BLOCKING | M | — | Keycloak provisioning superuser check exercised over a password-authenticated path; rehearsal demonstrates a refused wrong password |
-| 4 | Preflight compatibility: classify source secrets as supported transformations or real incompatibilities, and classify host-port overlap with the historical source as sequential reuse (released by the stop before target start); only a listener that is not the historical source blocks | BLOCKING (revised: a short historical secret that is rotated is supported, not a failure; expected sequential port reuse is not an unconditional failure) | S | — | Covered by executable tests: short historical `DB_PASSWORD` is not rejected; source-held port is `SEQUENTIAL_SOURCE_REUSE`; foreign listener is `BLOCKED_LISTENER`. Implemented on branch `fix/0297-contracts-preflight` (not merged) |
+| 4 | Preflight compatibility: classify source secrets as supported transformations or real incompatibilities, and classify host-port overlap with the historical source as sequential reuse (released by the stop before target start); only a listener that is not the historical source blocks | BLOCKING (revised: a short historical secret that is rotated is supported, not a failure; expected sequential port reuse is not an unconditional failure) | S | — | Covered by executable tests: short historical `DB_PASSWORD` is not rejected; source-held port is `SEQUENTIAL_SOURCE_REUSE`; foreign listener is `BLOCKED_LISTENER`. Implemented on branch `fix/0297-contracts-preflight` (merged in PR #339) |
 | 5 | Single shared contract module (`installation_contract.py`) for secret representation, environment parsing and stage names, imported by all Python consumers; bash consumers verified by an executing test | REQUIRED | M | — | No duplicate `env_values`; `deploy.py` CRLF behaviour matches `compose.sh`; stage-table test fails when journal, guard and contract disagree |
 | 6 | Read-only reconciliation command (§6.3) | REQUIRED | M | 2 | Same report on re-run; classifies the rc.12 and rc.13 states correctly from existing evidence (test vectors) |
 | 7 | Mock reduction for migration and guard tests (§5.4) | REQUIRED | M | 2 | No mock on the guard, secret reader/writer, journal transitions, CLI dispatch; inventory listed in the assessment is covered by real-process tests |
@@ -207,7 +207,7 @@ Installation & Lifecycle is closed only when:
 
 1. A successful, fully rehearsed migration on a Level 4 installation has completed with no manual data repair.
 2. Every contract in §3.3 has a single owner, and a test fails on any divergence.
-3. No authorization decision depends on process identity; the start path is governed by journaled capabilities.
+3. No start authorization depends on process identity alone, and the start path is bound to the caller by a mechanism approved under §11.4. The journaled capability is one candidate; it is not mandatory by this criterion.
 4. Each stage declared in §6.1 has its retryability and evidence requirements implemented and tested; the reconciliation command reports the state of each interrupted scenario.
 5. Loopback-trust and superuser checks are exercised over a password-authenticated path.
 6. Release publication is idempotent and transient build failures are retried, with attestations unchanged.
@@ -249,7 +249,7 @@ These were accepted in review and constrain all later work:
 
 ### 11.3 First remediation package: status
 
-Implemented on branch `fix/0297-contracts-preflight` (not merged):
+Merged into `main` as PR #339 (merge commit `eed23ceb`):
 
 - `deploy.py` secret reader aligned to the canonical contract (one optional LF, CRLF and extra terminators rejected). Before: CRLF and double-LF were accepted. Now: rejected.
 - `compose.sh` secret readers reject extra trailing terminators. Before: double LF was accepted. Now: rejected.
