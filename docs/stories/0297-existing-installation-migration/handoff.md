@@ -644,3 +644,13 @@ It has not been created.
   require a fresh dispatch, when attempt 1 is not the one publishing.
 - `historical_migration.py` maps a missing target directory to "unexpected failure;
   operation state must be reconciled". Report the missing prerequisite explicitly.
+
+## Phase 10 — Release rc.9 partial publication and recovery (2026-12-10)
+
+- **Release:** `v0.4.0-rc.9` from `35933d07d52e64b7ae6b84f6e6af3185a2f52479` (main after PR #329). The run was dispatched twice: run `48452810838` failed in the MCP test job on a transient Maven download, before publish; run `48453873458` built and attested all seven subjects, then failed in the final publish step with `gh: Not Found (HTTP 404)`.
+- **State after the failed run:** the tag `v0.4.0-rc.9` existed at the exact source SHA; draft `476081791` held the six staged assets, unpublished.
+- **Diagnosis:** the 404 was not reproduced. The only unguarded read after the tag-creation `POST` is an immediate read of that tag or of the draft; the script has no retry for either. Read-after-write lag is the most likely cause but is not proven.
+- **Verification before finalization (read-only):** the six staged assets match the API digests and the manifest; the five file subjects and the three image subjects verify with `gh attestation verify` against the release-build predicate, the release workflow and source `35933d07`.
+- **Finalization:** the existing draft was published as a prerelease (same body, `make_latest=false`) without rebuilding, re-attesting, or creating a tag or draft. Anonymous metadata, tag, downloads (byte-identical to staged), jar checksum, attestations, and the migration provenance reconciliation all pass.
+- **Release-engineering defect (to consolidate in Phase 10):** the publish path is not idempotent after tag creation. A post-`POST` read failure leaves a tag and draft that block a fresh dispatch (`check_tag_absent`) and gives no automatic resume. Proposed minimal path: make the finalization steps resumable against an existing tag at the same SHA and an existing verified draft, with bounded retries on read-after-write reads, and a readback before each irreversible step. No general workflow refactor is proposed.
+- **Not authorized and not performed:** migration, backup, source stop, active-installation change, cutover, disposition approval, Story 0297 completion.
