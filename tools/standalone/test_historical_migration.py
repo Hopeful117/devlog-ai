@@ -1347,7 +1347,7 @@ class HistoricalInventoryTest(unittest.TestCase):
                 mock.patch.object(migration, "_docker_target_volume_state"),
                 mock.patch.object(migration, "_docker_storage_capacity"),
                 mock.patch.object(migration, "subprocess", SimpleNamespace(
-                    run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+                    run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT,
                     Popen=subprocess.Popen, check_output=subprocess.check_output,
                 )),
                 mock.patch.object(migration, "_extract_historical_volume",
@@ -1471,7 +1471,7 @@ class HistoricalInventoryTest(unittest.TestCase):
             with (
                 mock.patch.object(migration, "_recovery_module", return_value=recovery),
                 mock.patch.object(migration, "subprocess", SimpleNamespace(
-                    run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+                    run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT,
                     Popen=subprocess.Popen, check_output=subprocess.check_output,
                 )),
             ):
@@ -1589,7 +1589,8 @@ class HistoricalInventoryTest(unittest.TestCase):
             if command[:2] == ["docker", "exec"]:
                 sql = kwargs.get("input", b"")
                 if b"rolsuper" in sql:
-                    return SimpleNamespace(returncode=0, stdout=b"t\n")
+                    # rolsuper::text is rendered by PostgreSQL as "true"/"false".
+                    return SimpleNamespace(returncode=0, stdout=b"true\n", stderr=b"")
                 return SimpleNamespace(
                     returncode=0,
                     stdout=b"1\n" if b"pg_get_userbyid" in sql else b"",
@@ -1617,7 +1618,7 @@ class HistoricalInventoryTest(unittest.TestCase):
         captured = []
         with (
             mock.patch.object(migration, "subprocess", SimpleNamespace(
-                run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE,
+                run=fake_run, DEVNULL=subprocess.DEVNULL, PIPE=subprocess.PIPE, STDOUT=subprocess.STDOUT,
                 Popen=subprocess.Popen, check_output=subprocess.check_output,
             )),
             mock.patch.object(
@@ -1638,7 +1639,10 @@ class HistoricalInventoryTest(unittest.TestCase):
         self.assertEqual(result["userCount"], 1)
         self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
                          "KEYCLOAK_IMPORTED")
-        self.assertEqual(len(seen), 2)
+        # One import, then the matching export and its three confirmation exports.
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(result["keycloakExportConvergence"],
+                         {"converged": True, "attempts": 4, "matches": [True, True, True, True]})
         self.assertTrue(all("fixture-secret" not in " ".join(call[0]) for call in seen))
         self.assertTrue(all(call[1]["KC_DB_PASSWORD"] == "a" * 64 for call in seen))
         import_command = next(command for command, _ in seen if "import" in command)

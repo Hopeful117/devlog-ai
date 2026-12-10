@@ -102,7 +102,7 @@ class ConfigurationClassificationTest(unittest.TestCase):
             "backend": ["DB_USERNAME=devlog", "DB_PASSWORD=x", "PATH=/bin",
                         "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog",
                         "DB_URL=jdbc:postgresql://postgres:5432/devlog_ai"],
-            "ai-engine": ["DEVLOG_CREDENTIAL_ENCRYPTION_KEY=k", "CORE_BASE_URL=http://backend:8080"],
+            "ai-engine": ["DEVLOG_CREDENTIAL_ENCRYPTION_KEY=" + "A" * 43 + "=","CORE_BASE_URL=http://backend:8080"],
             "keycloak": ["KC_HOSTNAME=http://devlog.localhost:18084"],
             "postgres": ["POSTGRES_DB=devlog_ai", "POSTGRES_USER=devlog", "POSTGRES_PASSWORD=p"],
             "frontend": ["NGINX_VERSION=1"],
