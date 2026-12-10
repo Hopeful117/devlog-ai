@@ -1949,5 +1949,40 @@ class LocalDigestReferenceTest(unittest.TestCase):
                 migration._verify_local_digest_images(values, ("POSTGRES_IMAGE",))
 
 
+
+class FailureDetailTest(unittest.TestCase):
+    def test_unexpected_error_keeps_class_and_message(self):
+        detail = migration._failure_detail(ValueError("bad payload length"))
+        self.assertEqual(detail, "ValueError: bad payload length")
+
+    def test_blocked_outcome_keeps_its_own_message(self):
+        detail = migration._failure_detail(migration.MigrationBlocked("digest mismatch"))
+        self.assertEqual(detail, "digest mismatch")
+
+    def test_long_message_is_bounded(self):
+        detail = migration._failure_detail(RuntimeError("x" * 1000))
+        self.assertTrue(detail.startswith("RuntimeError: "))
+        self.assertTrue(detail.endswith("..."))
+        self.assertLessEqual(len(detail), len("RuntimeError: ") + 300 + 3)
+
+    def test_message_free_error_names_only_its_class(self):
+        self.assertEqual(migration._failure_detail(KeyError()), "KeyError")
+
+    def test_migrate_destination_reports_the_real_cause(self):
+        args = SimpleNamespace(
+            target=Path(tempfile.gettempdir()), descriptor=Path("d"),
+            target_manifest_sha256="0" * 64, dispositions=Path("p"),
+            authorize="x", backup_output=Path("o"), identity=Path("i"),
+        )
+        authorized = {"operationId": "op-1"}
+        with mock.patch.object(migration, "authorize_historical_operation", return_value=authorized), \
+             mock.patch.object(migration, "stop_historical_source", side_effect=ValueError("docker says no")), \
+             mock.patch.object(migration, "read_operation_record", return_value=None), \
+             mock.patch.object(migration, "inspect_operation", return_value={"state": "NONE"}):
+            with self.assertRaisesRegex(migration.MigrationBlocked,
+                                        r"stopped at stop-source: ValueError: docker says no"):
+                migration.migrate_destination(args)
+
+
 if __name__ == "__main__":
     unittest.main()
