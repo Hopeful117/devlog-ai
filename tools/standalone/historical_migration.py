@@ -18,6 +18,7 @@ from pathlib import Path
 from pathlib import PurePosixPath
 import re
 import secrets
+import shlex
 import shutil
 import stat
 import subprocess
@@ -1892,6 +1893,23 @@ def _read_staged_postgres_auth(output_root: Path) -> tuple[str, str]:
     return username, password
 
 
+def _password_psql_script(username: str) -> str:
+    """Bash body for psql over a non-loopback address.
+
+    The release image authenticates loopback connections with trust, so a
+    loopback check proves nothing about the password. A non-loopback address
+    is scram-sha-256. The password is read from stdin and the connection fails
+    closed (exit 3) when no non-loopback address exists.
+    """
+    return (
+        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
+        'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
+        '[ -n "$address" ] || exit 3; '
+        f'exec psql -X -h "$address" -U {shlex.quote(username)} -d postgres '
+        '-v ON_ERROR_STOP=1 -Atq'
+    )
+
+
 def rotate_restored_database_role(root: Path, postgres_container: str,
                                   superuser: str, superuser_password: str) -> None:
     """Replace the restored application role's historical password.
@@ -1907,9 +1925,7 @@ def rotate_restored_database_role(root: Path, postgres_container: str,
     new_password_bytes = new_password.encode("ascii")
     psql = [
         "docker", "exec", "-i", postgres_container, "bash", "-ec",
-        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
-        f'exec psql -X -h 127.0.0.1 -U {superuser} -d postgres '
-        '-v ON_ERROR_STOP=1 -Atq',
+        _password_psql_script(superuser),
     ]
     statement = f"ALTER ROLE devlog WITH PASSWORD '{new_password}';\n".encode("ascii")
     try:
@@ -1921,15 +1937,9 @@ def rotate_restored_database_role(root: Path, postgres_container: str,
         raise MigrationBlocked("restored application database credential rotation could not run") from error
     if rotated.returncode:
         raise MigrationBlocked("restored application database credential rotation failed")
-    # Loopback connections are trust-authenticated in the release image, so the
-    # login check must use a non-loopback address, where scram-sha-256 applies.
-    # With no such address the check fails closed.
     verify = [
         "docker", "exec", "-i", postgres_container, "bash", "-ec",
-        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
-        'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
-        '[ -n "$address" ] || exit 3; '
-        'exec psql -X -h "$address" -U devlog -d postgres -v ON_ERROR_STOP=1 -Atq',
+        _password_psql_script("devlog"),
     ]
     try:
         checked = subprocess.run(
@@ -1952,9 +1962,7 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
         raise MigrationBlocked("target database credentials do not match the release secret contract")
     psql = [
         "docker", "exec", "-i", postgres_container, "bash", "-ec",
-        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
-        f'exec psql -X -h 127.0.0.1 -U {source_username} -d postgres '
-        '-v ON_ERROR_STOP=1 -Atq',
+        _password_psql_script(source_username),
     ]
 
     def execute_sql(statement: bytes, *, capture: bool = False):
@@ -4377,6 +4385,60 @@ def backup_prerequisites_before_shutdown(root: Path, descriptor: dict, descripto
     return {"states": dict(sorted(states.items())), "blockers": blockers}
 
 
+TARGET_PUBLISHED_PORT = re.compile(r"127\.0\.0\.1:\$\{([A-Z_]+_PORT)\}")
+
+
+def classify_host_port_overlap(target_ports: dict[str, int], source_ports: set[int],
+                               listening: set[int]) -> dict:
+    """Classify each host port the target will publish.
+
+    SEQUENTIAL_SOURCE_REUSE: held by the historical source, which the migration
+    stops before any target start, so the port is released in sequence.
+    BLOCKED_LISTENER: held by a listener that is not the historical source.
+    """
+    entries = []
+    for setting in sorted(target_ports):
+        port = target_ports[setting]
+        if port in source_ports:
+            state = "SEQUENTIAL_SOURCE_REUSE"
+        elif port in listening:
+            state = "BLOCKED_LISTENER"
+        else:
+            state = "FREE"
+        entries.append({"setting": setting, "port": port, "state": state})
+    blocked = any(entry["state"] == "BLOCKED_LISTENER" for entry in entries)
+    return {
+        "entries": entries,
+        "result": "HOST_PORTS_BLOCKED" if blocked else "HOST_PORTS_AVAILABLE",
+    }
+
+
+def listening_tcp_ports(proc_net: Path = Path("/proc/net")) -> set[int]:
+    """Read-only inventory of IPv4 and IPv6 TCP listeners (state 0A)."""
+    ports: set[int] = set()
+    for name in ("tcp", "tcp6"):
+        try:
+            lines = (proc_net / name).read_text(encoding="ascii").splitlines()[1:]
+        except (OSError, UnicodeError) as error:
+            raise MigrationBlocked("host listening ports cannot be inspected") from error
+        for line in lines:
+            fields = line.split()
+            if len(fields) > 3 and fields[3] == "0A":
+                ports.add(int(fields[1].rsplit(":", 1)[1], 16))
+    return ports
+
+
+def target_published_ports(root: Path, values: dict[str, str]) -> dict[str, int]:
+    """Host ports the target Compose file publishes on loopback, from its settings."""
+    text = (root / "compose.yaml").read_text(encoding="utf-8")
+    ports: dict[str, int] = {}
+    for setting in TARGET_PUBLISHED_PORT.findall(text):
+        if setting not in values or not values[setting].isdigit():
+            raise MigrationBlocked(f"target published port setting {setting} is missing or invalid")
+        ports[setting] = int(values[setting])
+    return ports
+
+
 def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha256: str,
                          dispositions_path: Path | None, *, identity: Path | None = None,
                          backup_output: Path | None = None) -> dict:
@@ -4438,16 +4500,27 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
         },
         "secretValuesReported": False,
     }
+    host_ports = classify_host_port_overlap(
+        target_published_ports(root, values),
+        {int(port["hostPort"]) for component in descriptor["components"].values()
+         for port in component.get("ports", []) if str(port.get("hostPort", "")).isdigit()},
+        listening_tcp_ports(),
+    )
+    report["hostPorts"] = host_ports
     digest = hashlib.sha256(canonical_bytes(report)).hexdigest()
     prerequisites_blocked = any(state != "VERIFIED_BEFORE_SHUTDOWN"
                                 for state in prerequisites["states"].values())
     blocked = (configuration["result"] != "CONFIGURATION_RECONCILED"
-               or prerequisites_blocked or not tooling["reconciled"])
+               or prerequisites_blocked or not tooling["reconciled"]
+               or host_ports["result"] != "HOST_PORTS_AVAILABLE")
     return {
         **report,
         "stoppedSourceChecksPassed": False,
         "prerequisiteBlockers": prerequisites["blockers"]
-        + ([{"check": "tooling", "detail": tooling["blocker"]}] if "blocker" in tooling else []),
+        + ([{"check": "tooling", "detail": tooling["blocker"]}] if "blocker" in tooling else [])
+        + ([{"check": "host-port-availability",
+             "detail": "a target host port is held by a listener that is not the historical source"}]
+           if host_ports["result"] != "HOST_PORTS_AVAILABLE" else []),
         "toolingIdentity": tooling,
         "result": "PREFLIGHT_BLOCKED" if blocked else "PREFLIGHT_READY",
         "preflightSha256": digest,
