@@ -4831,6 +4831,23 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
         os.close(lock_fd)
 
 
+_FAILURE_DETAIL_LIMIT = 300
+
+
+def _failure_detail(error: BaseException) -> str:
+    """Operator-facing cause of a stage failure.
+
+    Blocked outcomes carry their own message. Anything else keeps its exception
+    class and a bounded message so the real cause is visible without a traceback.
+    """
+    if isinstance(error, MigrationBlocked):
+        return str(error)
+    text = " ".join(str(error).split())
+    if len(text) > _FAILURE_DETAIL_LIMIT:
+        text = text[:_FAILURE_DETAIL_LIMIT] + "..."
+    return f"{type(error).__name__}: {text}" if text else type(error).__name__
+
+
 def migrate_destination(args) -> dict:
     """One operator invocation from authorization through closed target validation."""
     target = args.target.resolve(strict=True)
@@ -4879,7 +4896,7 @@ def migrate_destination(args) -> dict:
             except MigrationBlocked:
                 pass
         state = inspect_operation(target)
-        detail = str(error) if isinstance(error, MigrationBlocked) else "unexpected failure"
+        detail = _failure_detail(error)
         raise MigrationBlocked(
             f"migration stopped at {stage}: {detail}; journal={json.dumps(state, sort_keys=True)}"
         ) from error
@@ -5209,8 +5226,9 @@ if __name__ == "__main__":
         main()
     except MigrationBlocked as error:
         sys.exit(f"Historical migration blocked: {error}")
-    except Exception:
+    except Exception as error:
         sys.exit(
-            "Historical migration blocked: unexpected failure; operation state "
+            "Historical migration blocked: unexpected failure "
+            f"({_failure_detail(error)}); operation state "
             "must be reconciled before retry."
         )
