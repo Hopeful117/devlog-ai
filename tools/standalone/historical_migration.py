@@ -653,6 +653,184 @@ def keycloak_export_difference_report(source: Path, target: Path,
     }
 
 
+_STRUCTURE_ID = re.compile(r"[0-9a-fA-F-]{16,}|[A-Za-z0-9+/=_-]{40,}")
+
+
+def _structure_key(key: object) -> str:
+    """A JSON key as a non-identifying shape: long identifiers and odd text are masked."""
+    text = _STRUCTURE_ID.sub("<id>", str(key))
+    return text if len(text) <= 60 and re.fullmatch(r"[A-Za-z0-9_.<>-]+", text) else "<key>"
+
+
+def _json_kind(value: object) -> str:
+    if isinstance(value, dict):
+        return "object"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    return "null" if value is None else "other"
+
+
+def _structure_differences(left: object, right: object, path: str, found: list) -> None:
+    """Collect (kind, shaped path) pairs. Values are never recorded, only their kinds."""
+    if _json_kind(left) != _json_kind(right):
+        found.append(("TYPE", path or "/"))
+    elif isinstance(left, dict):
+        for key in sorted(set(left) | set(right), key=str):
+            shaped = f"{path}/{_structure_key(key)}"
+            if key not in left:
+                found.append(("ONLY_TARGET", shaped))
+            elif key not in right:
+                found.append(("ONLY_SOURCE", shaped))
+            else:
+                _structure_differences(left[key], right[key], shaped, found)
+    elif isinstance(left, list):
+        if len(left) != len(right):
+            found.append(("LENGTH", path or "/"))
+        for item_left, item_right in zip(left, right):
+            _structure_differences(item_left, item_right, f"{path}[]", found)
+    elif left != right:
+        found.append(("VALUE", path or "/"))
+
+
+def _keycloak_write_activity(postgres_container: str, keycloak_password: str) -> dict:
+    """Measurement only: cumulative row writes recorded for the keycloak database.
+
+    Read-only: queries pg_stat_user_tables through the keycloak role. The
+    count is not a verdict input; it locates writes between two exports.
+    """
+    script = (
+        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
+        'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
+        '[ -n "$address" ] || exit 3; '
+        'exec psql -X -h "$address" -U keycloak -d keycloak -v ON_ERROR_STOP=1 -Atq'
+    )
+    digest = ("(SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM {} t)")
+    sql = ("SELECT coalesce(sum(n_tup_ins+n_tup_upd+n_tup_del),0) || ' ' || "
+           + " || ' ' || ".join(digest.format(table) for table in
+                                ("realm_attribute", "component_config", "client_attributes"))
+           + " FROM pg_stat_user_tables;\n")
+    try:
+        result = subprocess.run(
+            ["docker", "exec", "-i", postgres_container, "bash", "-ec", script],
+            input=(keycloak_password + "\n" + sql).encode("utf-8"),
+            capture_output=True, timeout=60, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"probeError": type(error).__name__}
+    if result.returncode:
+        return {"probeError": f"psql exit {result.returncode}"}
+    try:
+        writes, realm_md5, component_md5, client_md5 = (
+            result.stdout.decode("utf-8", errors="replace").split()[:4])
+        return {"cumulativeRowWrites": int(writes), "realmAttributesMd5": realm_md5,
+                "componentConfigMd5": component_md5, "clientAttributesMd5": client_md5}
+    except ValueError:
+        return {"probeError": "unparseable activity counters"}
+
+
+def _keycloak_settle_probe(image_ref: str, network: str, environment: dict, profile: str | None,
+                           source_inventory: dict, postgres_container: str,
+                           keycloak_password: str,
+                           delays: tuple = (0, 20)) -> list:
+    """Measurement only: re-export the target at fixed delays after a failed comparison.
+
+    Records inventory digests and exit codes, never exported content. Each probe
+    directory is memory-backed and removed immediately. The verdict is unchanged.
+    """
+    source_digest = hashlib.sha256(
+        json.dumps(source_inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    results = []
+    started = time.monotonic()
+    for delay in delays:
+        remaining = delay - (time.monotonic() - started)
+        if remaining > 0:
+            time.sleep(remaining)
+        entry: dict = {"delaySeconds": delay,
+                       "databaseState": _keycloak_write_activity(postgres_container, keycloak_password)}
+        probe = Path(tempfile.mkdtemp(prefix="kc-probe-", dir="/dev/shm"))
+        try:
+            probe.chmod(0o700)
+            log_path = Path("/dev/shm") / f"kc-probe-log-{delay}-{os.getpid()}.txt"
+            log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            entry["logFile"] = log_path.name
+            with os.fdopen(log_fd, "wb") as log_stream:
+                exported = subprocess.run(
+                    ["docker", "run", "--pull=never", "--rm", "--network", network,
+                     "--user", f"{os.getuid()}:{os.getgid()}",
+                     "--mount", f"type=bind,source={probe},target=/transfer",
+                     "--env", "KC_DB", "--env", "KC_DB_URL", "--env", "KC_DB_USERNAME",
+                     "--env", "KC_DB_PASSWORD", "--entrypoint", "/opt/keycloak/bin/kc.sh",
+                     image_ref, "export", "--dir", "/transfer", "--users", "different_files",
+                     "--log-level=org.keycloak:debug"],
+                    stdin=subprocess.DEVNULL, stdout=log_stream,
+                    stderr=subprocess.STDOUT, timeout=1800, check=False, env=environment,
+                )
+            entry["exportReturnCode"] = exported.returncode
+            if not exported.returncode:
+                for item in probe.iterdir():
+                    item.chmod(0o600)
+                inventory = keycloak_export_inventory(probe, profile, True)
+                digest = hashlib.sha256(
+                    json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+                entry["inventorySha256"] = digest
+                entry["equalsSourceInventory"] = digest == source_digest
+        except (OSError, MigrationBlocked, subprocess.TimeoutExpired) as error:
+            entry["probeError"] = type(error).__name__
+        finally:
+            shutil.rmtree(probe, ignore_errors=True)
+        results.append(entry)
+    return results
+
+
+def keycloak_structure_shape(source: Path, target: Path, limit: int = 60) -> dict:
+    """Non-secret structural diagnostic of two offline Keycloak exports.
+
+    Reports file presence, difference kinds and shaped key paths with counts.
+    Realm and user values are never included.
+    """
+    from collections import Counter
+
+    names = sorted({item.name for item in source.iterdir() if item.suffix == ".json"}
+                   | {item.name for item in target.iterdir() if item.suffix == ".json"})
+    files: dict[str, str] = {}
+    occurrences: Counter = Counter()
+    for name in names:
+        left_path, right_path = source / name, target / name
+        if not left_path.is_file():
+            files[name] = "ONLY_TARGET"
+            continue
+        if not right_path.is_file():
+            files[name] = "ONLY_SOURCE"
+            continue
+        try:
+            left = json.loads(left_path.read_text(encoding="utf-8"))
+            right = json.loads(right_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            files[name] = "UNREADABLE"
+            continue
+        found: list = []
+        _structure_differences(left, right, "", found)
+        files[name] = "DIFFERS" if found else "MATCHED"
+        for kind, shaped in found:
+            occurrences[(name, kind, shaped)] += 1
+    kinds = Counter()
+    for (name, kind, shaped), count in occurrences.items():
+        kinds[kind] += count
+    return {
+        "files": files,
+        "differenceKindCounts": dict(sorted(kinds.items())),
+        "shapes": [{"file": name, "kind": kind, "path": shaped, "count": count}
+                   for (name, kind, shaped), count in occurrences.most_common(limit)],
+        "shapesTruncated": len(occurrences) > limit,
+    }
+
+
 def compare_keycloak_exports(source: Path, target: Path,
                              profile: str | None = None,
                              exclude_key_providers: bool = False) -> dict:
@@ -666,10 +844,24 @@ def compare_keycloak_exports(source: Path, target: Path,
         suffix = f" and {remaining} more paths" if remaining else ""
         if report["userInventoryChangedRealms"]:
             suffix += "; user identity, credential, membership or profile inventory changed"
-        raise MigrationBlocked(
+        error = MigrationBlocked(
             "Keycloak realm, user, credential or membership inventory differs; "
             f"redacted realm paths={path_summary}{suffix}",
         )
+        structure = keycloak_structure_shape(source, target)
+        structure["comparatorInputs"] = {
+            "semanticProfile": profile,
+            "excludeKeyProviders": exclude_key_providers,
+            "sourceInventorySha256": hashlib.sha256(
+                json.dumps(source_inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            "targetInventorySha256": hashlib.sha256(
+                json.dumps(target_inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
+            "inventoriesEqual": source_inventory == target_inventory,
+            "reportResult": report["result"],
+            "realmConfigurationPathCount": len(paths),
+        }
+        error.structure_diagnostic = structure
+        raise error
     return {
         "result": "IDENTITY_INVENTORY_MATCHED",
         "semanticProfile": profile,
@@ -1851,6 +2043,33 @@ def _reconcile_installation_environment(root: Path, settings: dict[str, str]) ->
     return sorted(settings)
 
 
+def compose_entry_name(root: Path) -> str:
+    """Official entry point, or the candidate wrapper for a marked disposable target."""
+    marked = root / LOCAL_CANDIDATE_MARKER
+    return "compose-candidate.sh" if (marked.exists() or marked.is_symlink()) else "compose.sh"
+
+
+def _bounded_redacted_output(output: bytes | None, root: Path, environment: dict,
+                             limit: int = 1500) -> str:
+    """Last bounded lines of a child's output, with every local secret value removed."""
+    secrets_seen = set()
+    for key, value in environment.items():
+        if re.search(r"PASSWORD|SECRET|KEY|TOKEN", key) and len(value) >= 8:
+            secrets_seen.add(value)
+    secret_directory = root / "secrets"
+    if secret_directory.is_dir() and not secret_directory.is_symlink():
+        for entry in secret_directory.iterdir():
+            if entry.is_file() and not entry.is_symlink():
+                content = entry.read_text(encoding="utf-8", errors="replace").strip()
+                if len(content) >= 8:
+                    secrets_seen.add(content)
+    text = (output or b"").decode("utf-8", errors="replace")
+    for value in sorted(secrets_seen, key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return " | ".join(lines)[-limit:] or "no diagnostic output"
+
+
 def _target_postgres_containers(installation_id: str) -> tuple[list[str], set[str]]:
     try:
         listed = subprocess.run(
@@ -1982,7 +2201,7 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
             return subprocess.run(
                 psql, input=source_password.encode("utf-8") + b"\n" + statement,
                 stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, timeout=30, check=False,
+                stderr=subprocess.PIPE, timeout=30, check=False,
             )
         except (OSError, UnicodeError, subprocess.TimeoutExpired) as error:
             raise MigrationBlocked("target PostgreSQL provisioning command could not run") from error
@@ -1998,8 +2217,12 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
         )
     except MigrationBlocked:
         raise
-    if superuser.returncode or superuser.stdout.strip() != b"t":
-        raise MigrationBlocked("historical PostgreSQL account is not an authenticated superuser")
+    if superuser.returncode or superuser.stdout.strip() != b"true":
+        diagnostic = _bounded_redacted_output(
+            superuser.stderr or superuser.stdout, root, {"POSTGRES_PASSWORD": source_password})
+        raise MigrationBlocked(
+            "historical PostgreSQL account is not an authenticated superuser "
+            f"(psql exit {superuser.returncode}): {diagnostic}")
     if existing.returncode:
         raise MigrationBlocked(
             "historical PostgreSQL superuser credentials cannot authenticate",
@@ -3497,6 +3720,38 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
         os.close(lock_fd)
 
 
+KEYCLOAK_CONVERGENCE_MAX_EXPORTS = 15
+KEYCLOAK_CONVERGENCE_STREAK = 4  # one matching export plus three confirmations
+KEYCLOAK_CONVERGENCE_INTERVAL_SECONDS = 2
+
+
+def converge_keycloak_verification_exports(run_export, directory: Path, source_inventory,
+                                           *, inventory,
+                                           interval: float = KEYCLOAK_CONVERGENCE_INTERVAL_SECONDS) -> dict:
+    """Repeat the offline verification export into one directory until
+    KEYCLOAK_CONVERGENCE_STREAK consecutive exports equal the source inventory.
+
+    Every attempt is a complete export compared with the same strict equality as
+    before; only the number of attempts is bounded. The directory keeps the last
+    export. Returns the attempt record without any realm or user values.
+    """
+    matches, streak = [], 0
+    for attempt in range(1, KEYCLOAK_CONVERGENCE_MAX_EXPORTS + 1):
+        if attempt > 1:
+            for path in directory.iterdir():
+                path.unlink()
+            time.sleep(interval)
+        run_export()
+        equal = inventory(directory) == source_inventory
+        for path in directory.iterdir():
+            path.chmod(0o600)
+        matches.append(equal)
+        streak = streak + 1 if equal else 0
+        if streak == KEYCLOAK_CONVERGENCE_STREAK:
+            return {"converged": True, "attempts": attempt, "matches": matches}
+    return {"converged": False, "attempts": len(matches), "matches": matches}
+
+
 def import_historical_keycloak(source_export: Path, target_root: Path,
                                operation_id: str, target_export: Path) -> dict:
     """Import a private CLI export into the stopped target Keycloak's PostgreSQL DB."""
@@ -3593,10 +3848,12 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         advance_operation_record(root, record, "KEYCLOAK_IMPORT_POSSIBLE")
         postgres_ids, services = _target_postgres_containers(installation_id)
         if not postgres_ids:
-            compose_script = root / "compose.sh"
+            compose_script = root / compose_entry_name(root)
             if (compose_script.is_symlink() or not compose_script.is_file()
                     or not os.access(compose_script, os.X_OK)):
                 raise MigrationBlocked("verified target Compose entry point is unavailable")
+            # Safe-mode startup refuses to run without the isolated override.
+            _recovery_module().write_recovery_override(root)
             os.set_inheritable(lock_fd, True)
             compose_environment = os.environ.copy()
             compose_environment.update({
@@ -3606,12 +3863,15 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             started = subprocess.run(
                 [str(compose_script), "up", "--pull", "never", "-d", "postgres"],
                 cwd=root, env=compose_environment, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 timeout=900, check=False, pass_fds=(lock_fd,),
             )
             if started.returncode:
+                tail = _bounded_redacted_output(started.stdout, root, compose_environment)
                 raise MigrationBlocked(
-                    "target PostgreSQL startup failed; operation requires reconciliation",
+                    "target PostgreSQL startup failed "
+                    f"(compose exit {started.returncode}): {tail}; "
+                    "operation requires reconciliation",
                 )
             postgres_ids, services = _target_postgres_containers(installation_id)
         if services != {"postgres"} or len(postgres_ids) != 1:
@@ -3643,11 +3903,17 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             "--env", "KC_DB_PASSWORD", "--entrypoint", "/opt/keycloak/bin/kc.sh",
             image_ref,
         ]
+        import_started = time.monotonic()
         imported = subprocess.run(
             command_prefix + ["import", "--dir", "/transfer", "--override", "false"],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=1800, check=False, env=environment,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=1800, check=False, env=environment,
         )
+        import_seconds = round(time.monotonic() - import_started, 3)
+        import_output_tail = _bounded_redacted_output(
+            imported.stdout, root, environment, limit=3000,
+        )
+        writes_after_import = _keycloak_write_activity(postgres_ids[0], password)
         if imported.returncode:
             raise MigrationBlocked(
                 "Keycloak PostgreSQL import failed; target state requires read-only reconciliation"
@@ -3660,26 +3926,50 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             "--env", "KC_DB_PASSWORD", "--entrypoint", "/opt/keycloak/bin/kc.sh",
             image_ref, "export", "--dir", "/transfer", "--users", "different_files",
         ]
-        exported = subprocess.run(
-            export_command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=1800, check=False, env=environment,
-        )
-        if exported.returncode:
-            raise MigrationBlocked(
-                "target Keycloak verification export failed; target state requires reconciliation"
+        def run_verification_export() -> None:
+            exported = subprocess.run(
+                export_command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=1800, check=False, env=environment,
             )
+            if exported.returncode:
+                raise MigrationBlocked(
+                    "target Keycloak verification export failed; target state requires reconciliation"
+                )
+
         source_inventory = keycloak_export_inventory(source_export, profile, True)
-        target_inventory = keycloak_export_inventory(target_export, profile, True)
-        for path in target_export.iterdir():
-            path.chmod(0o600)
-        if target_inventory != source_inventory:
+        convergence = converge_keycloak_verification_exports(
+            run_verification_export, target_export, source_inventory,
+            inventory=lambda path: keycloak_export_inventory(path, profile, True),
+        )
+        if not convergence["converged"]:
+            target_inventory = keycloak_export_inventory(target_export, profile, True)
+            if target_inventory == source_inventory:
+                raise MigrationBlocked(
+                    "target Keycloak export did not converge to the source inventory within bound"
+                )
             try:
                 compare_keycloak_exports(source_export, target_export, profile, True)
             except MigrationBlocked as error:
-                raise MigrationBlocked(
+                diagnostic = getattr(error, "structure_diagnostic", None)
+                if diagnostic is not None:
+                    diagnostic["kcImport"] = {
+                        "wallSeconds": import_seconds,
+                        "outputTail": import_output_tail,
+                    }
+                    diagnostic["writeActivity"] = {
+                        "afterKcImport": writes_after_import,
+                        "afterFirstExport": _keycloak_write_activity(postgres_ids[0], password),
+                    }
+                    diagnostic["settleProbe"] = _keycloak_settle_probe(
+                        image_ref, network, environment, profile, source_inventory,
+                        postgres_ids[0], password,
+                    )
+                wrapped = MigrationBlocked(
                     "target Keycloak realm, identity, credential, or membership inventory differs; "
                     f"{error}",
-                ) from error
+                )
+                wrapped.structure_diagnostic = diagnostic
+                raise wrapped from error
             raise MigrationBlocked("target Keycloak inventory differs")
         comparison = compare_keycloak_exports(source_export, target_export, profile, True)
         key_replacement = verify_keycloak_key_replacement(source_export, target_export, key_plan)
@@ -3703,6 +3993,7 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             "credentialsProvidedInArguments": False,
             "postgresStartedByHelper": True,
             "otherServicesStartedByHelper": False,
+            "keycloakExportConvergence": convergence,
         }
     except Exception:
         record = read_operation_record(root)
@@ -3716,6 +4007,98 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         if import_copy.is_dir() and not import_copy.is_symlink():
             shutil.rmtree(import_copy)
         os.close(lock_fd)
+
+
+REHEARSAL_RELAY_SCRIPT = r"""
+import asyncio, sys
+PORT, TARGET_HOST, TARGET_PORT = int(sys.argv[1]), "keycloak", 8080
+
+
+async def pipe(reader, writer):
+    try:
+        while chunk := await reader.read(65536):
+            writer.write(chunk)
+            await writer.drain()
+    except Exception:
+        pass
+    finally:
+        writer.close()
+
+
+async def handle(client_reader, client_writer):
+    try:
+        upstream_reader, upstream_writer = await asyncio.open_connection(TARGET_HOST, TARGET_PORT)
+    except Exception:
+        client_writer.close()
+        return
+    await asyncio.gather(pipe(client_reader, upstream_writer), pipe(upstream_reader, client_writer))
+
+
+async def main():
+    server = await asyncio.start_server(handle, "0.0.0.0", PORT)
+    async with server:
+        await server.serve_forever()
+
+
+asyncio.run(main())
+"""
+
+REHEARSAL_RELAY_CHECK = r"""
+import json, sys, urllib.request
+port, issuer = int(sys.argv[1]), sys.argv[2]
+request = urllib.request.Request(
+    f"http://127.0.0.1:{port}/realms/devlog/.well-known/openid-configuration",
+    headers={"Host": f"devlog.localhost:{port}"},
+)
+with urllib.request.urlopen(request, timeout=5) as response:
+    document = json.load(response)
+sys.exit(0 if document.get("issuer") == issuer else 1)
+"""
+
+
+def _start_rehearsal_issuer_relay(root: Path, installation_id: str, ai_image: str,
+                                  issuer_uri: str) -> None:
+    """Expose the verified issuer origin to core inside the disposable rehearsal network.
+
+    Local candidate targets only. The relay is a plain TCP forwarder from the
+    issuer's host and port to the Keycloak service, started with the pinned
+    AI Engine image and carrying no Compose labels, so Compose health and
+    isolation checks never see it. Its discovery document must advertise the
+    exact configured issuer before core is started.
+    """
+    from urllib.parse import urlsplit
+
+    parts = urlsplit(issuer_uri)
+    if parts.scheme != "http" or parts.hostname != "devlog.localhost" or parts.port is None:
+        raise MigrationBlocked("rehearsal issuer relay supports only the verified local issuer origin")
+    port = str(parts.port)
+    name = f"{installation_id}-issuer-relay"
+    network = f"{installation_id}_default"
+    subprocess.run(["docker", "rm", "-f", name], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
+    started = subprocess.run(
+        ["docker", "run", "-d", "--name", name, "--network", network,
+         "--network-alias", parts.hostname, "--pull=never", "--entrypoint", "python",
+         ai_image, "-c", REHEARSAL_RELAY_SCRIPT, port],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
+    )
+    if started.returncode:
+        raise MigrationBlocked("rehearsal issuer relay could not start")
+    deadline = time.monotonic() + 60
+    while True:
+        probe = subprocess.run(
+            ["docker", "exec", name, "python", "-c", REHEARSAL_RELAY_CHECK, port, issuer_uri],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30, check=False,
+        )
+        if probe.returncode == 0:
+            return
+        if time.monotonic() > deadline:
+            subprocess.run(["docker", "rm", "-f", name], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           timeout=60, check=False)
+            raise MigrationBlocked("rehearsal issuer relay does not advertise the verified issuer")
+        time.sleep(2)
 
 
 def start_historical_target(target_root: Path, operation_id: str) -> dict:
@@ -3747,7 +4130,7 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
             target_values,
             ("POSTGRES_IMAGE", "KEYCLOAK_IMAGE", "AI_ENGINE_IMAGE", "CORE_IMAGE"),
         )
-        compose_script = root / "compose.sh"
+        compose_script = root / compose_entry_name(root)
         if compose_script.is_symlink() or not compose_script.is_file() or not os.access(compose_script, os.X_OK):
             raise MigrationBlocked("verified target Compose entry point is unavailable")
         try:
@@ -3795,20 +4178,32 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         environment["DEVLOG_RECOVERY_SAFE_MODE"] = "true"
         environment["DEVLOG_MAINTENANCE_FD"] = str(lock_fd)
         os.set_inheritable(lock_fd, True)
-        command = [
-            str(compose_script), "up", "--pull", "never", "-d",
-            "postgres", "keycloak", "ai-engine", "core",
-        ]
-        result = subprocess.run(
-            command, cwd=root, env=environment,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=1800, check=False,
-            pass_fds=(lock_fd,),
+        def compose_up(services: list[str], *extra: str) -> int:
+            return subprocess.run(
+                [str(compose_script), "up", "--pull", "never", "-d", *extra, *services],
+                cwd=root, env=environment,
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=1800, check=False,
+                pass_fds=(lock_fd,),
+            ).returncode
+
+        failure = (
+            "recovery-safe target startup or Flyway execution failed; reconcile before retry"
         )
-        if result.returncode:
-            raise MigrationBlocked(
-                "recovery-safe target startup or Flyway execution failed; reconcile before retry"
+        if (root / LOCAL_CANDIDATE_MARKER).is_file():
+            # Rehearsal only: the release has no listener for its issuer origin
+            # inside the network without the frontend, so core is started after
+            # a disposable relay exposes that origin (see _start_rehearsal_issuer_relay).
+            if compose_up(["postgres", "keycloak", "ai-engine"], "--wait"):
+                raise MigrationBlocked(failure)
+            _start_rehearsal_issuer_relay(
+                root, record["targetInstallationId"], target_values["AI_ENGINE_IMAGE"],
+                target_values["KEYCLOAK_ISSUER_URI"],
             )
+            if compose_up(["core"]):
+                raise MigrationBlocked(failure)
+        elif compose_up(["postgres", "keycloak", "ai-engine", "core"]):
+            raise MigrationBlocked(failure)
         advance_operation_record(root, record, "TARGET_STARTED")
         return {
             "result": "RECOVERY_SAFE_TARGET_STARTED",
@@ -4052,6 +4447,14 @@ def representable_setting(value: str) -> bool:
     )
 
 
+CREDENTIAL_KEY_NAMES = {"DEVLOG_CREDENTIAL_ENCRYPTION_KEY"}
+
+
+def credential_key_representable(value: str) -> bool:
+    """The target contract accepts only standard base64 of 32 bytes (compose.sh rule)."""
+    return re.fullmatch(r"[A-Za-z0-9+/]{43}=", value) is not None
+
+
 def representable_optional_secret(value: str) -> bool:
     """A credential compose.sh accepts from an optional secret file."""
     return 0 < len(value) <= 4096 and value.isascii() and all(
@@ -4092,7 +4495,11 @@ def classify_historical_configuration(inspected: list[dict], image_environment: 
                     rows[key] = "UNSUPPORTED_REQUIRES_DISPOSITION"
                     blocking.append(f"{service}:{key}")
             elif rule.startswith("secret:"):
-                rows[key] = "MAPPED_SECRET_EXACT_BYTES"
+                if key in CREDENTIAL_KEY_NAMES and not credential_key_representable(value):
+                    rows[key] = "NOT_REPRESENTABLE_IN_TARGET"
+                    blocking.append(f"{service}:{key}")
+                else:
+                    rows[key] = "MAPPED_SECRET_EXACT_BYTES"
             elif rule.startswith("optional-secret:"):
                 if value == "":
                     rows[key] = "EQUALS_TARGET_CONTRACT"
@@ -4495,7 +4902,7 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
         root, descriptor, descriptor_path, inspected, identity, backup_output,
     )
     try:
-        tooling = verified_tooling_identity(root, manifest_sha256)
+        tooling = tooling_identity(root, manifest_sha256)
     except MigrationBlocked as error:
         tooling = {"reconciled": False, "toolingSha256": None, "blocker": _failure_detail(error)}
     report = {
@@ -4636,7 +5043,7 @@ def authorize_historical_operation(descriptor_path: Path, target_root: Path,
         write_evidence(root, record["operationId"], "source-descriptor.json", descriptor)
         write_evidence(root, record["operationId"], "preflight.json", preflight)
         write_evidence(root, record["operationId"], "tooling.json",
-                       verified_tooling_identity(root, manifest_sha256))
+                       tooling_identity(root, manifest_sha256))
         return {
             "result": "OPERATION_AUTHORIZED",
             "operationId": record["operationId"],
@@ -5383,6 +5790,16 @@ def _archive_file_digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+LOCAL_CANDIDATE_MARKER = ".local-candidate.json"
+# Set only by the explicit local-candidate entry point; None selects the official gate.
+TOOLING_IDENTITY_PROVIDER = None
+
+
+def tooling_identity(root: Path, manifest_sha256: str) -> dict:
+    provider = TOOLING_IDENTITY_PROVIDER or verified_tooling_identity
+    return provider(root, manifest_sha256)
+
+
 def verified_tooling_identity(root: Path, manifest_sha256: str, *,
                               executing_dir: Path | None = None) -> dict:
     """Reconcile selected, installed and executing tooling; fail closed on any mismatch.
@@ -5391,7 +5808,11 @@ def verified_tooling_identity(root: Path, manifest_sha256: str, *,
     - installed: the target's releases/<digest>/ archive and its inventory, plus the
       helper copies at the target root;
     - executing: the helper files this process runs.
+
+    A target marked as a local candidate can never satisfy this official gate.
     """
+    if (root / LOCAL_CANDIDATE_MARKER).exists() or (root / LOCAL_CANDIDATE_MARKER).is_symlink():
+        raise MigrationBlocked("local candidate target cannot satisfy official release provenance")
     provenance = verified_release_provenance(root, manifest_sha256)
     expected = provenance["expected"]
     base = executing_dir or Path(__file__).resolve().parent
@@ -5473,6 +5894,9 @@ def persist_failure_evidence(root: Path, operation_id: str, stage: str, error: B
         "toolingSha256": tooling_sha256,
         "secretValuesReported": False,
     }
+    diagnostic = getattr(error, "structure_diagnostic", None)
+    if diagnostic is not None:
+        record["structureDiagnostic"] = diagnostic
     name = f"failure-{stage}-{uuid.uuid4().hex[:12]}.json"
     digest = _write_durable_json(_evidence_directory(root, operation_id), name, record)
     return {"name": name, "sha256": digest}
@@ -5487,7 +5911,7 @@ def migrate_destination(args) -> dict:
         identity=args.identity, backup_output=args.backup_output,
     )
     operation_id = authorized["operationId"]
-    tooling = verified_tooling_identity(target, args.target_manifest_sha256)
+    tooling = tooling_identity(target, args.target_manifest_sha256)
     steps = [authorized]
     stage = "authorize"
     source_work = Path("/dev/shm") / f"devlog-historical-{operation_id}-source"
@@ -5749,6 +6173,10 @@ def main() -> None:
     )
     reconcile.add_argument("--target", required=True, type=Path)
     args = parser.parse_args()
+    if TOOLING_IDENTITY_PROVIDER is None and getattr(args, "target", None) is not None:
+        marked = Path(args.target).resolve() / LOCAL_CANDIDATE_MARKER
+        if marked.exists() or marked.is_symlink():
+            raise SystemExit("local candidate targets require the local candidate entry point")
     if args.command == "inventory":
         retained = (read_descriptor(args.retain_from, legacy_capture=True)
                     if args.retain_from else None)

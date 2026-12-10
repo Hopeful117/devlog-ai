@@ -124,3 +124,12 @@ class StreamConsumptionContractTest(unittest.TestCase):
         recovery.drain_member(reader)
         self.assertEqual(reader.size, len(full))
         self.assertEqual(reader.digest.hexdigest(), hashlib.sha256(full).hexdigest())
+
+
+class CredentialKeyContractTest(unittest.TestCase):
+    def test_only_the_standard_base64_contract_is_representable(self):
+        self.assertTrue(migration.credential_key_representable("A" * 43 + "="))
+        self.assertTrue(migration.credential_key_representable("abc+/" * 8 + "abc+/" [:3] + "="))
+        self.assertFalse(migration.credential_key_representable("A" * 42 + "_" + "="))
+        self.assertFalse(migration.credential_key_representable("A" * 43))
+        self.assertFalse(migration.credential_key_representable("A" * 43 + "=\n"))

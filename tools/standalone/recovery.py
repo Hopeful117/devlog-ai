@@ -879,6 +879,22 @@ def compose_cli(root: Path, project: str, *args, recovery=True):
                           stderr=subprocess.DEVNULL, check=False)
 
 
+RECOVERY_OVERRIDE = (
+    "services:\n"
+    "  frontend:\n"
+    "    ports: !override []\n"
+    "networks:\n"
+    "  default:\n"
+    "    internal: true\n"
+)
+
+
+def write_recovery_override(root: Path) -> None:
+    """Write the isolated Compose override that every safe-mode startup requires."""
+    (root / "recovery.override.yaml").write_text(RECOVERY_OVERRIDE, encoding="utf-8")
+    (root / "recovery.override.yaml").chmod(0o600)
+
+
 def prepare_restore_compose(root: Path, project: str, manifest: dict):
     env_path = root / ".env"
     values = env_values(env_path)
@@ -891,16 +907,7 @@ def prepare_restore_compose(root: Path, project: str, manifest: dict):
     with env_path.open("w", encoding="utf-8") as stream:
         for key, value in values.items():
             stream.write(f"{key}={value}\n")
-    (root / "recovery.override.yaml").write_text(
-        "services:\n"
-        "  frontend:\n"
-        "    ports: !override []\n"
-        "networks:\n"
-        "  default:\n"
-        "    internal: true\n",
-        encoding="utf-8",
-    )
-    (root / "recovery.override.yaml").chmod(0o600)
+    write_recovery_override(root)
     created = compose_cli(root, project, "create", "--no-build", "--pull", "never")
     if created.returncode:
         fail("could not create isolated recovery containers; check pinned images and Docker")
