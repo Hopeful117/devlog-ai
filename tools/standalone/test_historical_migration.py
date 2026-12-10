@@ -2316,7 +2316,8 @@ class HistoricalPayloadPlanTest(unittest.TestCase):
     def test_plan_builds_inline_key_material_from_its_argument(self):
         key = b"credential-key-material\n"
         fingerprint = "f" * 64
-        descriptor = {"sourceFingerprint": fingerprint, "components": {
+        descriptor = {"sourceFingerprint": fingerprint, "project": migration.PROJECT,
+                      "components": {
             "keycloak": {"containerId": "keycloak-container"},
             **{service: {"mounts": [{"destination": destination, "type": "volume",
                                      "name": f"vol-{service}"}]}

@@ -32,7 +32,12 @@ import uuid
 from contextlib import contextmanager
 
 
-PROJECT = "devlog-ai"
+PROJECT = "devlog-ai"  # default historical source; any other source must be explicit
+SOURCE_PROJECT_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}")
+
+
+def _valid_source_project(value) -> bool:
+    return isinstance(value, str) and SOURCE_PROJECT_PATTERN.fullmatch(value) is not None
 REQUIRED_SERVICES = {"backend", "ai-engine", "frontend", "postgres", "keycloak"}
 KEYCLOAK_DATA = "/opt/keycloak/data"
 DESCRIPTOR_VERSION = 2
@@ -1122,12 +1127,14 @@ def descriptor_from_inspect(containers: list[dict], project: str = PROJECT,
     environment input must currently exist, and identity is content-based. A
     legacy version 1 descriptor is carried forward explicitly instead.
     """
-    if project != PROJECT:
-        raise MigrationBlocked("only the observed historical Compose project is supported")
+    if not _valid_source_project(project):
+        raise MigrationBlocked("source Compose project identity is invalid")
+    if retained is not None and retained.get("project") != project:
+        raise MigrationBlocked("retained source descriptor belongs to a different project")
     by_service = {}
     for item in containers:
         labels = item.get("Config", {}).get("Labels") or {}
-        if labels.get("com.docker.compose.project") != PROJECT:
+        if labels.get("com.docker.compose.project") != project:
             continue
         service = labels.get("com.docker.compose.service", "")
         if service not in REQUIRED_SERVICES or service in by_service:
@@ -1172,7 +1179,7 @@ def descriptor_from_inspect(containers: list[dict], project: str = PROJECT,
             "imageReference": image_ref,
             "imageId": image_id,
             "state": item.get("State", {}).get("Status", "UNKNOWN"),
-            "composeProject": PROJECT,
+            "composeProject": project,
             "composeWorkingDirectory": labels.get(
                 "com.docker.compose.project.working_dir", "",
             ),
@@ -1221,7 +1228,7 @@ def descriptor_from_inspect(containers: list[dict], project: str = PROJECT,
     descriptor = {
         "schemaVersion": version,
         "sourceKind": "historical-compose",
-        "project": PROJECT,
+        "project": project,
         "sourceReleaseIdentity": None,
         "components": dict(sorted(by_service.items())),
     }
@@ -1257,8 +1264,11 @@ def docker_inspect(project: str = PROJECT, docker: str = "docker") -> list[dict]
     return values
 
 
-def collect_descriptor(project: str = PROJECT, docker: str = "docker",
+def collect_descriptor(project: str | None = None, docker: str = "docker",
                        retained: dict | None = None) -> dict:
+    """Inventory the source project; a retained descriptor fixes its project."""
+    if project is None:
+        project = retained.get("project", PROJECT) if retained is not None else PROJECT
     return descriptor_from_inspect(docker_inspect(project, docker), project, retained)
 
 
@@ -1307,7 +1317,7 @@ def validate_descriptor(descriptor: dict, *, legacy_capture: bool = False) -> di
             or version not in {DESCRIPTOR_VERSION, LEGACY_DESCRIPTOR_VERSION}
             or ("contentProvenance" in descriptor and version != LEGACY_DESCRIPTOR_VERSION)
             or descriptor.get("sourceKind") != "historical-compose"
-            or descriptor.get("project") != PROJECT
+            or not _valid_source_project(descriptor.get("project"))
             or descriptor.get("sourceReleaseIdentity") is not None
             or not isinstance(descriptor.get("components"), dict)
             or set(descriptor["components"]) != REQUIRED_SERVICES):
@@ -1323,7 +1333,7 @@ def validate_descriptor(descriptor: dict, *, legacy_capture: bool = False) -> di
     }
     for component in descriptor["components"].values():
         if (not isinstance(component, dict) or set(component) != component_fields
-                or component.get("composeProject") != PROJECT
+                or component.get("composeProject") != descriptor.get("project")
                 or component.get("configurationCompleteness")
                 != "COMPOSE_AND_DECLARED_ENV_FILES_ONLY"
                 or not re.fullmatch(r"[0-9a-f]{12,64}", str(component.get("containerId", "")))
@@ -2195,7 +2205,7 @@ def _historical_payload_plan(descriptor: dict, inspected: list[dict],
                              helper_image: str,
                              credential_key_text: bytes) -> tuple[list[dict], dict[str, list[str]]]:
     recovery = _recovery_module()
-    live = descriptor_from_inspect(inspected, retained=descriptor)
+    live = descriptor_from_inspect(inspected, project=descriptor["project"], retained=descriptor)
     if live["sourceFingerprint"] != descriptor["sourceFingerprint"]:
         raise MigrationBlocked("historical source identity changed since inventory")
     files = _source_paths(live)
@@ -2363,7 +2373,7 @@ def read_and_verify_historical_tar(stream) -> dict:
             or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
                                 str(manifest["backupSetId"]))
             or manifest["sourceKind"] != "historical-compose"
-            or manifest["sourceProject"] != PROJECT
+            or not _valid_source_project(manifest["sourceProject"])
             or not isinstance(manifest["createdAt"], str)
             or not re.fullmatch(r"[0-9a-f]{64}", str(manifest["sourceFingerprint"]))
             or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(manifest["helperImageId"]))
@@ -2438,7 +2448,7 @@ def read_and_verify_historical_tar(stream) -> dict:
     for row in inspected:
         labels = row.get("Config", {}).get("Labels") or {}
         service = labels.get("com.docker.compose.service")
-        if labels.get("com.docker.compose.project") != PROJECT or service not in REQUIRED_SERVICES:
+        if labels.get("com.docker.compose.project") != manifest["sourceProject"] or service not in REQUIRED_SERVICES:
             raise MigrationBlocked("historical backup container inventory contains an unknown service")
         if row.get("State", {}).get("Status") != "exited":
             raise MigrationBlocked("historical backup container inventory includes a running source")
@@ -2526,8 +2536,8 @@ def backup_historical(args) -> dict:
                            "source PostgreSQL helper")
     helper_image = descriptor["components"]["postgres"]["imageId"]
 
-    inspected = docker_inspect(docker=args.docker)
-    observed = descriptor_from_inspect(inspected, retained=descriptor)
+    inspected = docker_inspect(project=descriptor["project"], docker=args.docker)
+    observed = descriptor_from_inspect(inspected, project=descriptor["project"], retained=descriptor)
     verify_stopped(descriptor, observed)
     verify_no_external_mount_users(observed, running_container_inspect(docker=args.docker))
     _check_destination_outside_sources(destination, descriptor)
@@ -2570,7 +2580,7 @@ def backup_historical(args) -> dict:
         "backupSetId": backup_set_id,
         "createdAt": dt.datetime.now(dt.timezone.utc).isoformat(),
         "sourceKind": "historical-compose",
-        "sourceProject": PROJECT,
+        "sourceProject": descriptor["project"],
         "sourceFingerprint": descriptor["sourceFingerprint"],
         "sourceComponents": component_ids,
         "helperImageId": helper_image,
@@ -2896,6 +2906,8 @@ def restore_historical_volumes(backup: Path, identity_path: Path, target_root: P
                 ))
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise MigrationBlocked("authenticated source descriptor is malformed") from error
+            if source_descriptor["project"] != manifest["sourceProject"]:
+                raise MigrationBlocked("authenticated source project differs from the backup manifest")
             observed = collect_descriptor(retained=source_descriptor)
             verify_stopped(source_descriptor, observed)
             verify_no_external_mount_users(observed, running_container_inspect())
@@ -4446,8 +4458,8 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     recovery = _recovery_module()
     recovery.age_binary()
     descriptor = read_descriptor(descriptor_path)
-    inspected = docker_inspect()
-    observed = descriptor_from_inspect(inspected, retained=descriptor)
+    inspected = docker_inspect(project=descriptor["project"])
+    observed = descriptor_from_inspect(inspected, project=descriptor["project"], retained=descriptor)
     if observed["sourceFingerprint"] != descriptor["sourceFingerprint"]:
         raise MigrationBlocked("historical source identity changed since inventory")
     root = target_root.resolve(strict=True)
@@ -5593,6 +5605,10 @@ def main() -> None:
     inventory.add_argument("--output", required=True, type=Path)
     inventory.add_argument("--docker", default="docker")
     inventory.add_argument(
+        "--source-project", default=PROJECT,
+        help="Compose project of the source; fixed by the descriptor once written",
+    )
+    inventory.add_argument(
         "--retain-from", type=Path,
         help="adopt a legacy version 1 descriptor; absent inputs stay UNKNOWN",
     )
@@ -5732,7 +5748,11 @@ def main() -> None:
     if args.command == "inventory":
         retained = (read_descriptor(args.retain_from, legacy_capture=True)
                     if args.retain_from else None)
-        descriptor = collect_descriptor(docker=args.docker, retained=retained)
+        if retained is not None and args.source_project != retained["project"]:
+            raise MigrationBlocked("--source-project differs from the retained descriptor")
+        descriptor = collect_descriptor(
+            project=args.source_project, docker=args.docker, retained=retained,
+        )
         if retained is not None and descriptor["sourceFingerprint"] != retained["sourceFingerprint"]:
             raise MigrationBlocked("retained legacy source identity does not reproduce from live evidence")
         write_descriptor(args.output, descriptor)
