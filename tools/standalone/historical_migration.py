@@ -4349,7 +4349,10 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     prerequisites = backup_prerequisites_before_shutdown(
         root, descriptor, descriptor_path, inspected, identity, backup_output,
     )
-    tooling = tooling_identity(root)
+    try:
+        tooling = verified_tooling_identity(root, manifest_sha256)
+    except MigrationBlocked as error:
+        tooling = {"reconciled": False, "toolingSha256": None, "blocker": _failure_detail(error)}
     report = {
         "sourceKind": "historical-compose",
         "sourceFingerprint": descriptor["sourceFingerprint"],
@@ -4360,8 +4363,8 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
         "configuration": configuration,
         "backupPrerequisites": prerequisites["states"],
         "stoppedSourceChecks": {name: "REQUIRES_STOPPED_SOURCE" for name in STOPPED_SOURCE_CHECKS},
+        "toolingReconciled": tooling["reconciled"],
         "toolingSha256": tooling["toolingSha256"],
-        "toolingMismatchedWithTarget": tooling["mismatchedWithTarget"],
         "keycloak": {
             "sourceVersion": keycloak_source, "targetVersion": keycloak_target,
             "semanticProfile": keycloak_semantic_profile(keycloak_source, keycloak_target),
@@ -4372,11 +4375,12 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     prerequisites_blocked = any(state != "VERIFIED_BEFORE_SHUTDOWN"
                                 for state in prerequisites["states"].values())
     blocked = (configuration["result"] != "CONFIGURATION_RECONCILED"
-               or prerequisites_blocked or bool(tooling["mismatchedWithTarget"]))
+               or prerequisites_blocked or not tooling["reconciled"])
     return {
         **report,
         "stoppedSourceChecksPassed": False,
-        "prerequisiteBlockers": prerequisites["blockers"],
+        "prerequisiteBlockers": prerequisites["blockers"]
+        + ([{"check": "tooling", "detail": tooling["blocker"]}] if "blocker" in tooling else []),
         "toolingIdentity": tooling,
         "result": "PREFLIGHT_BLOCKED" if blocked else "PREFLIGHT_READY",
         "preflightSha256": digest,
@@ -4475,7 +4479,8 @@ def authorize_historical_operation(descriptor_path: Path, target_root: Path,
         descriptor = read_descriptor(descriptor_path)
         write_evidence(root, record["operationId"], "source-descriptor.json", descriptor)
         write_evidence(root, record["operationId"], "preflight.json", preflight)
-        write_evidence(root, record["operationId"], "tooling.json", tooling_identity(root))
+        write_evidence(root, record["operationId"], "tooling.json",
+                       verified_tooling_identity(root, manifest_sha256))
         return {
             "result": "OPERATION_AUTHORIZED",
             "operationId": record["operationId"],
@@ -5023,9 +5028,25 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
 
 
 _FAILURE_DETAIL_LIMIT = 300
-_TOOLING_FILES = ("historical_migration.py", "recovery.py", "maintenance.py", "verify_manifest.py")
-# Files that the target installation also carries; the executing copy must match them.
-_INSTALLED_TOOLING_FILES = ("recovery.py", "maintenance.py", "verify_manifest.py")
+# Inventory path of each executing helper -> its file name in the executing directory.
+_EXECUTING_TOOLING = {
+    "tools/standalone/historical_migration.py": "historical_migration.py",
+    "tools/standalone/recovery.py": "recovery.py",
+    "tools/standalone/maintenance.py": "maintenance.py",
+    "tools/standalone/verify_manifest.py": "verify_manifest.py",
+}
+# Helper file name installed at the target root -> its inventory path.
+_TARGET_INSTALLED_TOOLING = {
+    "recovery.py": "tools/standalone/recovery.py",
+    "maintenance.py": "tools/standalone/maintenance.py",
+    "verify_manifest.py": "tools/standalone/verify_manifest.py",
+}
+_TOOLING_FILES = tuple(_EXECUTING_TOOLING.values())
+_MANAGER_INVENTORY = "manager-inventory.json"
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_MANIFEST_BYTES_LIMIT = 1024 * 1024
+_ARCHIVE_MEMBER_LIMIT = 4096
+_ARCHIVE_MEMBER_BYTES = 64 * 1024 * 1024
 _AGE_IDENTITY = re.compile(r"AGE-SECRET-KEY-1[0-9A-Za-z]*")
 _KEYED_SECRET = re.compile(
     r"(?i)\b(password|passwd|secret|token|credential|private[_ -]?key|api[_-]?key)\b\S*\s*[=:]\s*\S+"
@@ -5083,21 +5104,160 @@ def _sha256_path(path: Path) -> str | None:
     return digest.hexdigest()
 
 
-def tooling_identity(target_root: Path) -> dict:
-    """Bind the executing migration tooling to the target's installed release copies."""
-    here = Path(__file__).resolve().parent
-    executing = {name: _sha256_path(here / name) for name in _TOOLING_FILES}
-    installed = {name: _sha256_path(target_root / name) for name in _INSTALLED_TOOLING_FILES}
-    mismatched = sorted(
-        name for name in _INSTALLED_TOOLING_FILES
-        if installed[name] is None or installed[name] != executing[name]
+def _read_bounded(path: Path, limit: int) -> bytes:
+    if path.is_symlink() or not path.is_file():
+        raise MigrationBlocked(f"{path.name} is missing or not a regular file")
+    if path.stat().st_size > limit:
+        raise MigrationBlocked(f"{path.name} exceeds its size limit")
+    return path.read_bytes()
+
+
+def _archive_entries(archive_path: Path) -> tuple[dict[str, str], bytes]:
+    """Hash every member of the deployment-manager archive, streaming and bounded.
+
+    Only regular, safely named members are accepted; nothing is extracted to disk.
+    """
+    entries: dict[str, str] = {}
+    inventory: bytes | None = None
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive:
+            for member in archive:
+                name = member.name[2:] if member.name.startswith("./") else member.name
+                if (len(entries) >= _ARCHIVE_MEMBER_LIMIT or not member.isfile()
+                        or not safe_archive_name(name) or name in entries
+                        or member.size > _ARCHIVE_MEMBER_BYTES):
+                    raise MigrationBlocked("deployment-manager archive has an unsafe or unexpected member")
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise MigrationBlocked("deployment-manager archive member is unreadable")
+                digest = hashlib.sha256()
+                collected = bytearray() if name == _MANAGER_INVENTORY else None
+                while block := stream.read(1024 * 1024):
+                    digest.update(block)
+                    if collected is not None:
+                        collected.extend(block)
+                entries[name] = digest.hexdigest()
+                if collected is not None:
+                    inventory = bytes(collected)
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise MigrationBlocked("deployment-manager archive is unreadable") from error
+    if inventory is None:
+        raise MigrationBlocked("deployment-manager archive has no manager-inventory.json")
+    return entries, inventory
+
+
+def safe_archive_name(name: str) -> bool:
+    path = PurePosixPath(name)
+    return (bool(name) and not path.is_absolute() and ".." not in path.parts
+            and "\\" not in name and str(path) == name)
+
+
+def _validated_inventory(raw: bytes, archive_entries: dict[str, str]) -> dict[str, str]:
+    try:
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise MigrationBlocked("manager-inventory.json is unreadable") from error
+    if type(data) is not dict or set(data) != {"schemaVersion", "files"} or data["schemaVersion"] != 1:
+        raise MigrationBlocked("manager-inventory.json has an unsupported shape")
+    files = data["files"]
+    if type(files) is not list:
+        raise MigrationBlocked("manager-inventory.json has an unsupported shape")
+    inventory: dict[str, str] = {}
+    for item in files:
+        if (type(item) is not dict or set(item) != {"path", "sha256"}
+                or type(item["path"]) is not str or type(item["sha256"]) is not str
+                or not _HEX64.fullmatch(item["sha256"]) or item["path"] in inventory):
+            raise MigrationBlocked("manager-inventory.json has an invalid or duplicate entry")
+        inventory[item["path"]] = item["sha256"]
+    archive_files = set(archive_entries) - {_MANAGER_INVENTORY}
+    if set(inventory) != archive_files:
+        raise MigrationBlocked("deployment-manager contents do not match manager-inventory.json")
+    for path, digest in inventory.items():
+        if archive_entries[path] != digest:
+            raise MigrationBlocked("deployment-manager member does not match manager-inventory.json")
+    missing = set(_EXECUTING_TOOLING) - set(inventory)
+    if missing:
+        raise MigrationBlocked("manager-inventory.json does not list the migration tooling")
+    return inventory
+
+
+def verified_release_provenance(root: Path, manifest_sha256: str) -> dict:
+    """Selected release -> installed release: manifest, archive, and its inventory.
+
+    Everything is read from the target's own releases/<manifest-sha>/ directory,
+    so no operator input beyond the selected manifest digest is needed.
+    """
+    if not _HEX64.fullmatch(manifest_sha256 or ""):
+        raise MigrationBlocked("selected release manifest identity is malformed")
+    release = root / "releases" / manifest_sha256
+    if release.is_symlink() or not release.is_dir():
+        raise MigrationBlocked("installed release directory for the selected manifest is missing")
+    raw_manifest = _read_bounded(release / "release-manifest.json", _MANIFEST_BYTES_LIMIT)
+    if hashlib.sha256(raw_manifest).hexdigest() != manifest_sha256:
+        raise MigrationBlocked("installed release manifest does not match the selected identity")
+    try:
+        manifest = json.loads(raw_manifest.decode("utf-8"), object_pairs_hook=_unique_pairs)
+        deploy = manifest["artifacts"]["deploymentManager"]
+        asset, expected_sha = deploy["asset"], deploy["sha256"]
+    except (UnicodeError, json.JSONDecodeError, KeyError, TypeError) as error:
+        raise MigrationBlocked("release manifest does not identify a deployment-manager artifact") from error
+    if (type(asset) is not str or not re.fullmatch(r"devlog-deploy-v[^/]+\.tar\.gz", asset)
+            or type(expected_sha) is not str or not _HEX64.fullmatch(expected_sha)):
+        raise MigrationBlocked("release manifest deployment-manager identity is malformed")
+    archive = release / asset
+    if _archive_file_digest(archive) != expected_sha:
+        raise MigrationBlocked("installed deployment-manager archive is not the selected official artifact")
+    entries, raw_inventory = _archive_entries(archive)
+    inventory = _validated_inventory(raw_inventory, entries)
+    return {
+        "selectedReleaseManifestSha256": manifest_sha256,
+        "deploymentManagerSha256": expected_sha,
+        "inventorySha256": hashlib.sha256(raw_inventory).hexdigest(),
+        "expected": inventory,
+    }
+
+
+def _archive_file_digest(path: Path) -> str:
+    if path.is_symlink() or not path.is_file():
+        raise MigrationBlocked("installed deployment-manager archive is missing")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verified_tooling_identity(root: Path, manifest_sha256: str, *,
+                              executing_dir: Path | None = None) -> dict:
+    """Reconcile selected, installed and executing tooling; fail closed on any mismatch.
+
+    - selected: the manifest digest the operator authorized;
+    - installed: the target's releases/<digest>/ archive and its inventory, plus the
+      helper copies at the target root;
+    - executing: the helper files this process runs.
+    """
+    provenance = verified_release_provenance(root, manifest_sha256)
+    expected = provenance["expected"]
+    base = executing_dir or Path(__file__).resolve().parent
+    executing = {path: _sha256_path(base / name) for path, name in _EXECUTING_TOOLING.items()}
+    installed = {name: _sha256_path(root / name) for name in _TARGET_INSTALLED_TOOLING}
+    unreconciled = sorted(
+        [f"executing:{name}" for path, name in _EXECUTING_TOOLING.items()
+         if executing[path] != expected[path]]
+        + [f"installed:{name}" for name, path in _TARGET_INSTALLED_TOOLING.items()
+           if installed[name] != expected[path]]
     )
+    if unreconciled:
+        raise MigrationBlocked("tooling cannot be reconciled with the verified release: "
+                               + ", ".join(unreconciled))
     identity = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
+        "selectedReleaseManifestSha256": provenance["selectedReleaseManifestSha256"],
+        "deploymentManagerSha256": provenance["deploymentManagerSha256"],
+        "inventorySha256": provenance["inventorySha256"],
         "executingSha256": executing,
-        "targetInstalledSha256": installed,
-        "mismatchedWithTarget": mismatched,
-        "historicalMigrationInstalledOnTarget": False,
+        "installedSha256": installed,
+        "reconciled": True,
     }
     identity["toolingSha256"] = hashlib.sha256(canonical_bytes(identity)).hexdigest()
     return identity
@@ -5171,7 +5331,7 @@ def migrate_destination(args) -> dict:
         identity=args.identity, backup_output=args.backup_output,
     )
     operation_id = authorized["operationId"]
-    tooling = tooling_identity(target)
+    tooling = verified_tooling_identity(target, args.target_manifest_sha256)
     steps = [authorized]
     stage = "authorize"
     source_work = Path("/dev/shm") / f"devlog-historical-{operation_id}-source"

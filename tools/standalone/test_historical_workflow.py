@@ -279,6 +279,8 @@ class AuthorizationTest(unittest.TestCase):
         preflight = self.preflight(digest)
         with (mock.patch.object(migration, "historical_preflight", return_value=preflight),
               mock.patch.object(migration, "read_descriptor", return_value={"x": 1}),
+              mock.patch.object(migration, "verified_tooling_identity",
+                                return_value={"toolingSha256": "e" * 64}),
               mock.patch.object(migration.subprocess, "run") as run):
             result = migration.authorize_historical_operation(
                 Path("d"), target, digest, None, preflight["authorizationStatement"])
@@ -292,7 +294,9 @@ class AuthorizationTest(unittest.TestCase):
         evidence = target / migration.EVIDENCE_DIRECTORY / record["operationId"]
         self.assertEqual(evidence.stat().st_mode & 0o777, 0o700)
         with (mock.patch.object(migration, "historical_preflight", return_value=preflight),
-              mock.patch.object(migration, "read_descriptor", return_value={"x": 1})):
+              mock.patch.object(migration, "read_descriptor", return_value={"x": 1}),
+              mock.patch.object(migration, "verified_tooling_identity",
+                                return_value={"toolingSha256": "e" * 64})):
             with self.assertRaisesRegex(migration.MigrationBlocked, "unresolved"):
                 migration.authorize_historical_operation(
                     Path("d"), target, digest, None, preflight["authorizationStatement"])
@@ -559,6 +563,7 @@ class MigrateDestinationTest(unittest.TestCase):
 
         with mock.patch.multiple(
             migration,
+            verified_tooling_identity=lambda *a, **k: {"toolingSha256": "e" * 64},
             authorize_historical_operation=lambda *a, **k: order.append("authorize")
             or {"result": "authorize", "operationId": "a" * 32},
             stop_historical_source=step("stop"), backup_for_operation=step("backup"),
@@ -580,6 +585,7 @@ class MigrateDestinationTest(unittest.TestCase):
         target, digest = make_target(self)
         closed = []
         base = dict(
+            verified_tooling_identity=lambda *a, **k: {"toolingSha256": "e" * 64},
             authorize_historical_operation=lambda *a, **k: {"operationId": "a" * 32},
             stop_historical_source=lambda *a: {},
             read_operation_record=lambda root: {"operationId": "a" * 32,

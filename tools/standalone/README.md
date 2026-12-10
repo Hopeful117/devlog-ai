@@ -390,9 +390,17 @@ source or backup.
    `stoppedSourceChecks` as `REQUIRES_STOPPED_SOURCE`, with
    `stoppedSourceChecksPassed: false`. `PREFLIGHT_READY` therefore does not
    imply that those have passed; they run again at the backup stage. The
-   report also binds the executing tooling: `toolingIdentity` must match the
-   target's installed `recovery.py`, `maintenance.py` and `verify_manifest.py`
-   byte for byte, or preflight blocks.
+   Tooling is reconciled from three identities, and any mismatch blocks:
+   **selected** — the manifest digest the operator authorizes, which must name
+   `releases/DIGEST/release-manifest.json`; **installed** — the target's own
+   `releases/DIGEST/` deployment-manager archive, whose SHA-256 the manifest
+   names, whose members are hashed against its `manager-inventory.json` (exact
+   member set, no extraction to disk), and whose `recovery.py`,
+   `maintenance.py` and `verify_manifest.py` must equal the target-root copies;
+   **executing** — the running `historical_migration.py`, `recovery.py`,
+   `maintenance.py` and `verify_manifest.py`, which must equal their inventory
+   entries. The migration itself is listed in the inventory and is not
+   duplicated in the install bundle. No extra operator input is needed.
 
    Before preflight, set the recipient from the recovery identity. Only the
    public recipient is printed or written; the private identity is never

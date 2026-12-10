@@ -1985,6 +1985,7 @@ class FailureDetailTest(unittest.TestCase):
         )
         authorized = {"operationId": "op-1"}
         with mock.patch.object(migration, "authorize_historical_operation", return_value=authorized), \
+             mock.patch.object(migration, "verified_tooling_identity", return_value={"toolingSha256": "d" * 64}), \
              mock.patch.object(migration, "stop_historical_source", side_effect=ValueError("docker says no")), \
              mock.patch.object(migration, "read_operation_record", return_value=None), \
              mock.patch.object(migration, "inspect_operation", return_value={"state": "NONE"}):
@@ -2076,7 +2077,7 @@ class OperationalGapCorrectionTest(unittest.TestCase):
         )
         authorized = {"operationId": uuid.uuid4().hex}
         with mock.patch.object(migration, "authorize_historical_operation", return_value=authorized), \
-             mock.patch.object(migration, "tooling_identity", return_value={"toolingSha256": "c" * 64}), \
+             mock.patch.object(migration, "verified_tooling_identity", return_value={"toolingSha256": "c" * 64}), \
              mock.patch.object(migration, "stop_historical_source",
                                side_effect=ValueError("docker says no")), \
              mock.patch.object(migration, "persist_failure_evidence",
@@ -2088,19 +2089,6 @@ class OperationalGapCorrectionTest(unittest.TestCase):
                     r"stopped at stop-source: ValueError: <withheld: 14 characters, sha256 prefix [0-9a-f]{16}>; "
                     r"failure evidence not persisted \(OSError\)"):
                 migration.migrate_destination(args)
-
-    def test_tooling_identity_binds_executing_files_to_target_copies(self):
-        here = Path(migration.__file__).resolve().parent
-        self.assertEqual(migration.tooling_identity(self.root)["mismatchedWithTarget"],
-                         ["maintenance.py", "recovery.py", "verify_manifest.py"])
-        for name in ("recovery.py", "maintenance.py", "verify_manifest.py"):
-            (self.root / name).write_bytes((here / name).read_bytes())
-        self.assertEqual(migration.tooling_identity(self.root)["mismatchedWithTarget"], [])
-        (self.root / "recovery.py").write_bytes(b"# drifted copy\n")
-        identity = migration.tooling_identity(self.root)
-        self.assertEqual(identity["mismatchedWithTarget"], ["recovery.py"])
-        self.assertFalse(identity["historicalMigrationInstalledOnTarget"])
-        self.assertRegex(identity["toolingSha256"], r"^[0-9a-f]{64}$")
 
     def test_prerequisite_states_distinguish_verified_blocked_and_unknown(self):
         descriptor = {"components": {"postgres": {"imageId": "sha256:pg"}}}
@@ -2172,6 +2160,150 @@ class OperationalGapCorrectionTest(unittest.TestCase):
             with self.assertRaisesRegex(migration.MigrationBlocked, "refusing to replace"):
                 migration.configure_backup_recipient(self.root, self.root / "i", write=True)
         self.assertIn("z" * 58, env.read_text())
+
+
+
+class ToolingProvenanceTest(unittest.TestCase):
+    """Selected release -> installed release -> executing tooling, fail closed."""
+
+    FILES = {
+        "tools/standalone/historical_migration.py": b"migration v1\n",
+        "tools/standalone/recovery.py": b"recovery v1\n",
+        "tools/standalone/maintenance.py": b"maintenance v1\n",
+        "tools/standalone/verify_manifest.py": b"verify v1\n",
+        "tools/release/ghcr.py": b"release tooling\n",
+    }
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="provenance-")
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.root = self.base / "target"
+        self.root.mkdir(mode=0o700)
+        self.executing = self.base / "executing"
+        self.executing.mkdir()
+        for path, content in self.FILES.items():
+            if path.startswith("tools/standalone/"):
+                (self.executing / Path(path).name).write_bytes(content)
+        for name in ("recovery.py", "maintenance.py", "verify_manifest.py"):
+            (self.root / name).write_bytes(self.FILES[f"tools/standalone/{name}"])
+
+    def _archive(self, members, inventory_entries):
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            inventory = json.dumps({"schemaVersion": 1, "files": inventory_entries},
+                                   sort_keys=True).encode()
+            for name, content in [("manager-inventory.json", inventory), *members]:
+                info = tarfile.TarInfo(name)
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+        return archive.getvalue()
+
+    def _release(self, archive_bytes=None, inventory_override=None, manifest_sha_override=None,
+                 members=None):
+        members = list(self.FILES.items()) if members is None else members
+        inventory_entries = inventory_override or [
+            {"path": path, "sha256": hashlib.sha256(content).hexdigest()}
+            for path, content in self.FILES.items()
+        ]
+        archive_bytes = archive_bytes or self._archive(members, inventory_entries)
+        asset = "devlog-deploy-v0.0.0-test.tar.gz"
+        manifest = json.dumps({"artifacts": {"deploymentManager": {
+            "asset": asset,
+            "sha256": hashlib.sha256(archive_bytes).hexdigest(),
+        }}}, sort_keys=True).encode()
+        manifest_sha = hashlib.sha256(manifest).hexdigest()
+        release = self.root / "releases" / (manifest_sha_override or manifest_sha)
+        release.mkdir(parents=True, mode=0o700)
+        (release / "release-manifest.json").write_bytes(manifest)
+        (release / asset).write_bytes(archive_bytes)
+        return manifest_sha
+
+    def _reconcile(self, manifest_sha):
+        return migration.verified_tooling_identity(
+            self.root, manifest_sha, executing_dir=self.executing)
+
+    def test_matching_release_reconciles_all_three_identities(self):
+        identity = self._reconcile(self._release())
+        self.assertTrue(identity["reconciled"])
+        self.assertRegex(identity["toolingSha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(identity["executingSha256"]["tools/standalone/historical_migration.py"],
+                         hashlib.sha256(self.FILES["tools/standalone/historical_migration.py"]).hexdigest())
+
+    def test_missing_installed_release_fails_closed(self):
+        with self.assertRaisesRegex(migration.MigrationBlocked, "installed release directory"):
+            self._reconcile("0" * 64)
+
+    def test_altered_release_manifest_fails_closed(self):
+        manifest_sha = self._release()
+        (self.root / "releases" / manifest_sha / "release-manifest.json").write_bytes(b"{}")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "does not match the selected identity"):
+            self._reconcile(manifest_sha)
+
+    def test_archive_not_identified_by_manifest_fails_closed(self):
+        archive = self._archive(list(self.FILES.items()), [
+            {"path": p, "sha256": hashlib.sha256(c).hexdigest()} for p, c in self.FILES.items()])
+        manifest_sha = self._release(archive_bytes=archive)
+        release = self.root / "releases" / manifest_sha
+        (release / "devlog-deploy-v0.0.0-test.tar.gz").write_bytes(archive + b"tampered")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "not the selected official artifact"):
+            self._reconcile(manifest_sha)
+
+    def test_archive_member_differing_from_inventory_fails_closed(self):
+        entries = [{"path": p, "sha256": hashlib.sha256(c).hexdigest()} for p, c in self.FILES.items()]
+        members = [(p, b"changed\n" if p.endswith("recovery.py") else c) for p, c in self.FILES.items()]
+        with self.assertRaisesRegex(migration.MigrationBlocked, "does not match manager-inventory"):
+            self._reconcile(self._release(inventory_override=entries, members=members))
+
+    def test_extra_archive_member_outside_inventory_fails_closed(self):
+        members = list(self.FILES.items()) + [("tools/standalone/extra.py", b"extra\n")]
+        entries = [{"path": p, "sha256": hashlib.sha256(c).hexdigest()} for p, c in self.FILES.items()]
+        with self.assertRaisesRegex(migration.MigrationBlocked, "do not match manager-inventory"):
+            self._reconcile(self._release(inventory_override=entries, members=members))
+
+    def test_inventory_must_list_the_migration_tooling(self):
+        entries = [{"path": p, "sha256": hashlib.sha256(c).hexdigest()}
+                   for p, c in self.FILES.items() if "historical_migration" not in p]
+        members = [(p, c) for p, c in self.FILES.items() if "historical_migration" not in p]
+        with self.assertRaisesRegex(migration.MigrationBlocked, "does not list the migration tooling"):
+            self._reconcile(self._release(inventory_override=entries, members=members))
+
+    def test_installed_helper_drift_fails_closed(self):
+        manifest_sha = self._release()
+        (self.root / "recovery.py").write_bytes(b"drifted\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "installed:recovery.py"):
+            self._reconcile(manifest_sha)
+
+    def test_executing_migration_drift_fails_closed(self):
+        manifest_sha = self._release()
+        (self.executing / "historical_migration.py").write_bytes(b"local edit\n")
+        with self.assertRaisesRegex(migration.MigrationBlocked, "executing:historical_migration.py"):
+            self._reconcile(manifest_sha)
+
+    def test_unsafe_archive_member_name_fails_closed(self):
+        members = list(self.FILES.items()) + [("../escape.py", b"x\n")]
+        entries = [{"path": p, "sha256": hashlib.sha256(c).hexdigest()} for p, c in self.FILES.items()]
+        with self.assertRaisesRegex(migration.MigrationBlocked, "unsafe or unexpected member"):
+            self._reconcile(self._release(inventory_override=entries, members=members))
+
+    def test_inventory_with_unexpected_keys_fails_closed(self):
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+            raw = json.dumps({"schemaVersion": 1, "files": [], "extra": True}).encode()
+            info = tarfile.TarInfo("manager-inventory.json")
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "unsupported shape"):
+            self._reconcile(self._release(archive_bytes=archive.getvalue(), members=[]))
+
+    def test_symlinked_release_directory_fails_closed(self):
+        manifest_sha = self._release()
+        real = self.root / "releases" / manifest_sha
+        moved = self.base / "moved"
+        real.rename(moved)
+        real.symlink_to(moved, target_is_directory=True)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "installed release directory"):
+            self._reconcile(manifest_sha)
 
 
 if __name__ == "__main__":
