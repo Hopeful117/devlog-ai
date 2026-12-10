@@ -2709,6 +2709,18 @@ def _require_maintenance_compose_profile(root: Path, manifest_sha256: str) -> Pa
     return maintenance
 
 
+def _local_digest_reference_present(image_ref: str, repo_digests) -> bool:
+    """Match a pinned reference to Docker's RepoDigests.
+
+    Docker reports repository@digest without any tag, so a reference such as
+    repo:tag@sha256:... is present when its repository and digest are listed.
+    """
+    match = re.fullmatch(r"(?P<repo>[^@]+?)(?::[^:/@]+)?@(?P<digest>sha256:[0-9a-f]{64})", image_ref)
+    if match is None or not isinstance(repo_digests, list):
+        return False
+    return f"{match['repo']}@{match['digest']}" in repo_digests
+
+
 def _verify_local_digest_images(values: dict[str, str], keys) -> None:
     for key in keys:
         image_ref = values.get(key, "")
@@ -2722,7 +2734,7 @@ def _verify_local_digest_images(values: dict[str, str], keys) -> None:
             digests = json.loads(result.stdout) if result.returncode == 0 else None
         except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
             raise MigrationBlocked("selected target image identity cannot be verified locally") from error
-        if not isinstance(digests, list) or image_ref not in digests:
+        if not _local_digest_reference_present(image_ref, digests):
             raise MigrationBlocked("selected target image is not locally available at its verified digest")
 
 
@@ -3507,7 +3519,7 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             repo_digests = json.loads(image.stdout) if image.returncode == 0 else None
         except (UnicodeError, json.JSONDecodeError):
             repo_digests = None
-        if not isinstance(repo_digests, list) or image_ref not in repo_digests:
+        if not _local_digest_reference_present(image_ref, repo_digests):
             raise MigrationBlocked("verified target Keycloak image is not locally available")
         network = f"{installation_id}_default"
         password = _read_installation_secret(root, "keycloak-db")

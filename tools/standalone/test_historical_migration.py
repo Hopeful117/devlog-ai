@@ -1907,5 +1907,47 @@ class RetainedEvidenceStatesTest(unittest.TestCase):
             migration.validate_descriptor(version_two)
 
 
+class LocalDigestReferenceTest(unittest.TestCase):
+    """Pinned references match Docker's digest-only RepoDigests."""
+
+    DIGEST = "0a547a6067fdea4eec4cfb0887c4ddae2e91b1932cecc071541c14ee318312ce"
+
+    def test_tagged_pinned_reference_matches_its_repository_digest(self):
+        present = ["pgvector/pgvector@sha256:" + self.DIGEST]
+        self.assertTrue(migration._local_digest_reference_present(
+            "pgvector/pgvector:pg17@sha256:" + self.DIGEST, present))
+        self.assertTrue(migration._local_digest_reference_present(
+            "pgvector/pgvector@sha256:" + self.DIGEST, present))
+
+    def test_digest_or_repository_mismatch_is_rejected(self):
+        present = ["pgvector/pgvector@sha256:" + self.DIGEST]
+        self.assertFalse(migration._local_digest_reference_present(
+            "pgvector/pgvector:pg17@sha256:" + "1" * 64, present))
+        self.assertFalse(migration._local_digest_reference_present(
+            "other/pgvector:pg17@sha256:" + self.DIGEST, present))
+        self.assertFalse(migration._local_digest_reference_present(
+            "pgvector/pgvector:pg17", present))
+        self.assertFalse(migration._local_digest_reference_present(
+            "pgvector/pgvector:pg17@sha256:" + self.DIGEST, None))
+
+    def test_registry_port_in_repository_is_preserved(self):
+        self.assertTrue(migration._local_digest_reference_present(
+            "localhost:5000/x:tag@sha256:" + self.DIGEST,
+            ["localhost:5000/x@sha256:" + self.DIGEST]))
+
+    def test_verify_local_images_accepts_tagged_references_from_docker(self):
+        values = {"POSTGRES_IMAGE": "pgvector/pgvector:pg17@sha256:" + self.DIGEST}
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(["pgvector/pgvector@sha256:" + self.DIGEST]).encode(),
+        )
+        with mock.patch.object(migration.subprocess, "run", return_value=completed):
+            migration._verify_local_digest_images(values, ("POSTGRES_IMAGE",))
+        missing = SimpleNamespace(returncode=0, stdout=b"[]")
+        with mock.patch.object(migration.subprocess, "run", return_value=missing):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "not locally available"):
+                migration._verify_local_digest_images(values, ("POSTGRES_IMAGE",))
+
+
 if __name__ == "__main__":
     unittest.main()
