@@ -643,6 +643,44 @@ class VolumeStreamOrderingTest(unittest.TestCase):
         ])
         recovery.validate_volume_stream(self._stream(payload))
 
+    @unittest.skipUnless(shutil.which("tar"), "GNU tar is required")
+    def test_producer_stores_hard_links_as_independent_files(self):
+        # Git object stores hard-link files; the producer must emit each as a
+        # regular file, never a link entry the validator rejects.
+        temp = tempfile.TemporaryDirectory(prefix="volume-hardlink-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name) / "tree"
+        (root / "objects").mkdir(parents=True)
+        (root / "objects" / "a").write_bytes(b"object-content")
+        os.link(root / "objects" / "a", root / "objects" / "b")
+        command = recovery.volume_command("devlog-ai_devlog-workspaces", "helper:image")
+        self.assertIn("--hard-dereference", command)
+        tar_arguments = command[command.index("helper:image") + 1:]
+        tar_arguments = [f"--directory={root}" if item == "--directory=/source" else item
+                         for item in tar_arguments]
+        output = subprocess.run(["tar", *tar_arguments], stdout=subprocess.PIPE,
+                                check=True).stdout
+        recovery.validate_volume_stream(self._stream(output))
+        restored = Path(temp.name) / "restored"
+        restored.mkdir()
+        subprocess.run(["tar", "--extract", "--file=-", "--directory", str(restored)],
+                       input=output, check=True)
+        self.assertEqual((restored / "objects" / "a").read_bytes(), b"object-content")
+        self.assertEqual((restored / "objects" / "b").read_bytes(), b"object-content")
+
+    def test_hard_link_entries_remain_rejected(self):
+        nested = io.BytesIO()
+        with tarfile.open(fileobj=nested, mode="w") as archive:
+            info = tarfile.TarInfo("a")
+            info.size = 0
+            archive.addfile(info, io.BytesIO())
+            link = tarfile.TarInfo("b")
+            link.type = tarfile.LNKTYPE
+            link.linkname = "a"
+            archive.addfile(link)
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.validate_volume_stream(self._stream(nested.getvalue()))
+
     def test_duplicate_directory_after_its_sibling_is_rejected(self):
         nested = io.BytesIO()
         with tarfile.open(fileobj=nested, mode="w") as archive:

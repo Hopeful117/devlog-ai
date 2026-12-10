@@ -165,8 +165,8 @@ def volume_command(volume: str, image: str) -> list[str]:
         "docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0",
         "--mount", f"type=volume,source={volume},target=/source,readonly",
         "--entrypoint", "tar", image, "--create", "--file=-", "--directory=/source",
-        "--numeric-owner", "--sort=name", "--mtime=@0", "--owner=0", "--group=0",
-        "--format=pax", "--pax-option=delete=atime,delete=ctime", ".",
+        "--numeric-owner", "--sort=name", "--hard-dereference", "--mtime=@0",
+        "--owner=0", "--group=0", "--format=pax", "--pax-option=delete=atime,delete=ctime", ".",
     ]
 
 
