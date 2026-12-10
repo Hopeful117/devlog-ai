@@ -1,0 +1,2 @@
+# Pinned static-analysis tool for the Fast Validation Gate (undefined-name check).
+pyflakes==4.1.0 --hash=sha256:b2e05e6bac8e49b67be2a6ffa63422c60f7193fc72e8180255907b41ec997dc1
