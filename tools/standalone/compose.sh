@@ -61,7 +61,9 @@ read_secret() {
     return 1
   fi
   value=$(<"secrets/$name")
-  if [[ ! "$value" =~ $pattern ]]; then
+  # Canonical form is the value plus at most one LF. $(<file) drops every
+  # trailing LF, so the raw byte count rejects extra terminators.
+  if (( $(wc -c < "secrets/$name") - ${#value} > 1 )) || [[ ! "$value" =~ $pattern ]]; then
     printf 'Installation blocked: local secret file secrets/%s has an invalid format.\n' "$name" >&2
     return 1
   fi
@@ -80,7 +82,7 @@ read_optional_secret() {
     return 1
   fi
   value=$(<"secrets/$name")
-  if [[ ! "$value" =~ ^[[:graph:]]+$ || ${#value} -gt 4096 ]]; then
+  if (( $(wc -c < "secrets/$name") - ${#value} > 1 )) || [[ ! "$value" =~ ^[[:graph:]]+$ || ${#value} -gt 4096 ]]; then
     printf 'Installation blocked: optional local secret file secrets/%s has an invalid format.\n' "$name" >&2
     return 1
   fi
