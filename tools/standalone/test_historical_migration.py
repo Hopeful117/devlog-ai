@@ -5,6 +5,8 @@ import json
 import re
 from pathlib import Path
 import shutil
+import contextlib
+import sys
 import stat
 from types import SimpleNamespace
 import subprocess
@@ -2337,3 +2339,25 @@ class HistoricalPayloadPlanTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommandLineParserTest(unittest.TestCase):
+    """Every operator subcommand must build its parser and accept --help."""
+
+    def _run(self, argv):
+        out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["historical_migration.py", *argv]):
+            with contextlib.redirect_stdout(out):
+                with self.assertRaises(SystemExit) as raised:
+                    migration.main()
+        return raised.exception.code, out.getvalue()
+
+    def test_every_subcommand_builds_and_shows_help(self):
+        code, listing = self._run(["--help"])
+        self.assertEqual(code, 0)
+        names = sorted(set(re.findall(r"^\s{4}([a-z][a-z-]+)\s", listing, re.MULTILINE)))
+        self.assertGreaterEqual(len(names), 10, listing)
+        for name in names:
+            with self.subTest(subcommand=name):
+                code, _ = self._run([name, "--help"])
+                self.assertEqual(code, 0)

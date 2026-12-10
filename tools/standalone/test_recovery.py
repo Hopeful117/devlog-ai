@@ -6,6 +6,7 @@ from pathlib import Path
 import contextlib
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -729,3 +730,38 @@ class VolumeStreamOrderingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StreamHelpersTest(unittest.TestCase):
+    """Real subprocess and tar streams; only the external command is a real local process."""
+
+    def test_stream_command_hashes_real_output(self):
+        size, digest = recovery.stream_command(
+            [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'abc')"])
+        self.assertEqual(size, 3)
+        self.assertEqual(digest, hashlib.sha256(b"abc").hexdigest())
+
+    def test_stream_command_fails_closed_on_nonzero_exit(self):
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.stream_command(
+                [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x'); sys.exit(3)"])
+
+    def _tar_with_stream(self, expected_digest):
+        archive_bytes = io.BytesIO()
+        with tarfile.open(fileobj=archive_bytes, mode="w") as archive:
+            info = tarfile.TarInfo("payload")
+            info.size = 7
+            recovery.stream_into_tar(
+                archive, info,
+                [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'payload')"],
+                expected_digest)
+        return archive_bytes.getvalue()
+
+    def test_stream_into_tar_accepts_matching_digest(self):
+        payload = self._tar_with_stream(hashlib.sha256(b"payload").hexdigest())
+        with tarfile.open(fileobj=io.BytesIO(payload), mode="r") as archive:
+            self.assertEqual(archive.extractfile("payload").read(), b"payload")
+
+    def test_stream_into_tar_rejects_changed_content(self):
+        with self.assertRaises(recovery.RecoveryError):
+            self._tar_with_stream(hashlib.sha256(b"other").hexdigest())
