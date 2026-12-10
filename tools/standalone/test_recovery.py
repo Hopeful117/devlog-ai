@@ -601,5 +601,93 @@ os.execv(sys.executable, [sys.executable, *args])
             self.assertEqual(len(started_projects), 1)
 
 
+
+class VolumeStreamOrderingTest(unittest.TestCase):
+    """Volume archives are GNU tar --sort=name output: depth-first, siblings sorted."""
+
+    def _gnu_tar(self, tree):
+        temp = tempfile.TemporaryDirectory(prefix="volume-order-")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name) / "tree"
+        for relative, kind in tree:
+            path = root / relative
+            if kind == "d":
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"")
+        output = subprocess.run(
+            ["tar", "--create", "--file=-", "--directory", str(root),
+             "--sort=name", "--format=pax", "."],
+            stdout=subprocess.PIPE, check=True,
+        ).stdout
+        return output
+
+    def _stream(self, payload):
+        return recovery.HashingReader(io.BytesIO(payload))
+
+    @unittest.skipUnless(shutil.which("tar"), "GNU tar is required")
+    def test_real_gnu_tar_sibling_prefix_order_is_accepted(self):
+        # Depth-first output places "base/1/f" before the sibling "base-x";
+        # a global lexicographic comparison wrongly rejected this order.
+        payload = self._gnu_tar([
+            ("base/1/f", "f"), ("base-x/g", "f"),
+        ])
+        recovery.validate_volume_stream(self._stream(payload))
+
+    @unittest.skipUnless(shutil.which("tar"), "GNU tar is required")
+    def test_real_gnu_tar_nested_tree_is_accepted(self):
+        payload = self._gnu_tar([
+            ("base/1/f", "f"), ("base/1.x", "d"), ("global/pg_control", "f"),
+            ("pg_wal/0001", "f"), ("pg_xact/0000", "f"), ("postgresql.conf", "f"),
+        ])
+        recovery.validate_volume_stream(self._stream(payload))
+
+    def test_duplicate_directory_after_its_sibling_is_rejected(self):
+        nested = io.BytesIO()
+        with tarfile.open(fileobj=nested, mode="w") as archive:
+            for name, kind in (("a", tarfile.DIRTYPE), ("a/x", tarfile.REGTYPE),
+                               ("b", tarfile.DIRTYPE), ("a", tarfile.DIRTYPE)):
+                info = tarfile.TarInfo(name)
+                info.type = kind
+                info.size = 0
+                archive.addfile(info, io.BytesIO())
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.validate_volume_stream(self._stream(nested.getvalue()))
+
+    def test_child_before_its_parent_directory_is_rejected(self):
+        nested = io.BytesIO()
+        with tarfile.open(fileobj=nested, mode="w") as archive:
+            info = tarfile.TarInfo("missing/file")
+            info.size = 0
+            archive.addfile(info, io.BytesIO())
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.validate_volume_stream(self._stream(nested.getvalue()))
+
+    def test_depth_limit_fails_closed(self):
+        nested = io.BytesIO()
+        with tarfile.open(fileobj=nested, mode="w") as archive:
+            path = ""
+            for index in range(4):
+                path = f"{path}/d{index}" if path else f"d{index}"
+                info = tarfile.TarInfo(path)
+                info.type = tarfile.DIRTYPE
+                archive.addfile(info, io.BytesIO())
+        with mock.patch.object(recovery, "MAX_VOLUME_DEPTH", 2):
+            with self.assertRaises(recovery.RecoveryError):
+                recovery.validate_volume_stream(self._stream(nested.getvalue()))
+
+    def test_unsafe_and_escaping_paths_remain_rejected(self):
+        for name in ("/absolute", "a/../../escape", "a\\b"):
+            with self.subTest(name=name):
+                nested = io.BytesIO()
+                with tarfile.open(fileobj=nested, mode="w") as archive:
+                    info = tarfile.TarInfo(name)
+                    info.size = 0
+                    archive.addfile(info, io.BytesIO())
+                with self.assertRaises(recovery.RecoveryError):
+                    recovery.validate_volume_stream(self._stream(nested.getvalue()))
+
+
 if __name__ == "__main__":
     unittest.main()

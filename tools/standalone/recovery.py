@@ -606,8 +606,19 @@ class HashingReader:
         return block
 
 
+MAX_VOLUME_DEPTH = 256
+
+
 def validate_volume_stream(source):
-    previous_name = None
+    """Validate a `tar --sort=name` volume stream without buffering its names.
+
+    GNU tar emits depth-first: each directory is followed by its subtree, and
+    siblings appear in name order. The check therefore tracks only the chain of
+    open directories (bounded by MAX_VOLUME_DEPTH) and the last sibling name at
+    each level. A duplicate or out-of-order sibling, a path whose parent is not
+    open, or an escaping path fails closed.
+    """
+    open_directories = [("", None)]  # (directory path, last sibling leaf name)
     try:
         with tarfile.open(fileobj=source, mode="r|") as inner:
             for item in inner:
@@ -617,12 +628,23 @@ def validate_volume_stream(source):
                 name = str(PurePosixPath(name))
                 if name in ("", "."):
                     continue
-                if (not safe_member(name)
-                        or (previous_name is not None and name <= previous_name)):
-                    fail("volume snapshot contains an unsafe, duplicate, or unordered path")
-                previous_name = name
+                if not safe_member(name):
+                    fail("volume snapshot contains an unsafe path")
                 if not (item.isfile() or item.isdir() or item.issym()):
                     fail("volume snapshot contains an unsupported filesystem object")
+                parent, _, leaf = name.rpartition("/")
+                while open_directories[-1][0] != parent:
+                    if len(open_directories) == 1:
+                        fail("volume snapshot contains an unordered path")
+                    open_directories.pop()
+                frame_path, last_leaf = open_directories[-1]
+                if last_leaf is not None and leaf <= last_leaf:
+                    fail("volume snapshot contains a duplicate or unordered path")
+                open_directories[-1] = (frame_path, leaf)
+                if item.isdir():
+                    if len(open_directories) > MAX_VOLUME_DEPTH:
+                        fail("volume snapshot is nested too deeply")
+                    open_directories.append((name, None))
                 if item.issym():
                     target = PurePosixPath(name).parent.joinpath(item.linkname)
                     parts = []
