@@ -4,11 +4,63 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 import maintenance
 
+
+
+class HistoricalManagerProcessTest(unittest.TestCase):
+    """is_historical_manager reads real /proc command lines (no mocks)."""
+
+    def spawn(self, script: str, subcommand: str, cwd: str) -> subprocess.Popen:
+        child = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(10)", script, subcommand],
+            cwd=cwd,
+        )
+        deadline = time.time() + 10
+        while time.time() < deadline:  # wait until the kernel reports the new argv
+            try:
+                argv = Path(f"/proc/{child.pid}/cmdline").read_bytes().split(b"\0")
+            except OSError:
+                argv = []
+            if subcommand.encode() in argv:
+                return child
+            time.sleep(0.05)
+        self.fail("spawned process did not expose its command line")
+
+    def test_relative_manager_invocation_is_recognised(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            child = self.spawn("historical_migration.py", "migrate-destination", temporary)
+            try:
+                self.assertTrue(maintenance.is_historical_manager(child.pid))
+            finally:
+                child.kill()
+                child.wait()
+
+    def test_absolute_manager_invocation_is_recognised(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            script = str(Path(temporary) / "historical_migration.py")
+            child = self.spawn(script, "import-keycloak", temporary)
+            try:
+                self.assertTrue(maintenance.is_historical_manager(child.pid))
+            finally:
+                child.kill()
+                child.wait()
+
+    def test_other_scripts_and_non_manager_subcommands_are_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            other = self.spawn("other_tool.py", "migrate-destination", temporary)
+            status = self.spawn("historical_migration.py", "inspect-operation", temporary)
+            try:
+                self.assertFalse(maintenance.is_historical_manager(other.pid))
+                self.assertFalse(maintenance.is_historical_manager(status.pid))
+            finally:
+                for child in (other, status):
+                    child.kill()
+                    child.wait()
 
 class MaintenanceTest(unittest.TestCase):
     def setUp(self):
