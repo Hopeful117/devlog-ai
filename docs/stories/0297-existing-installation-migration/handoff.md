@@ -603,6 +603,11 @@ current binding for this migration only.
 
 ### rc.6 operational readiness (2026-12-10)
 
+> **Historical evidence.** This section records the state at rc.6. It does not
+> supersede the current operational requirements: the active tooling release is
+> `v0.4.0-rc.9`, and the Phase 10 sections below and in `docs/roadmap.md`
+> (including mandatory architectural acceptance) govern further preparation.
+
 **Release.** `v0.4.0-rc.6` is published from source `f3f1a0672bddcabed438e8e2cae30fdc5fe8e6d6`
 (run `48431425929`). The manifest is v3, the five files and three images carry
 release-build attestations, the compatibility report is empty, and the deployment
