@@ -611,6 +611,18 @@ class HashingReader:
 MAX_VOLUME_DEPTH = 256
 
 
+def drain_member(reader):
+    """Consume the rest of a tar member.
+
+    Tar validators stop at the end-of-archive marker and leave the stream's
+    trailing padding unread. Size and digest accounting is only sound after the
+    member has been drained to EOF, so every tar member consumer calls this.
+    """
+    while reader.read(CHUNK):
+        pass
+    return reader
+
+
 def validate_volume_stream(source):
     """Validate a `tar --sort=name` volume stream without buffering its names.
 
@@ -689,9 +701,7 @@ def read_and_verify_tar(stream):
                 reader = HashingReader(payload)
                 if member.name.startswith("volumes/") and member.name.endswith(".tar"):
                     validate_volume_stream(reader)
-                else:
-                    while reader.read(CHUNK):
-                        pass
+                drain_member(reader)
                 observed.append({"path": member.name, "size": reader.size,
                                  "sha256": reader.digest.hexdigest(), "mode": member.mode & 0o777})
     except (tarfile.TarError, OSError, json.JSONDecodeError, KeyError, TypeError):

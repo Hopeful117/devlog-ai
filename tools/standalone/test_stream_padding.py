@@ -72,3 +72,55 @@ class StreamPaddingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def padded_tar(padding: int) -> bytes:
+    """A GNU tar stream with a Keycloak-style H2 member and trailing record padding."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT) as archive:
+        folder = tarfile.TarInfo("h2")
+        folder.type = tarfile.DIRTYPE
+        folder.mode = 0o755
+        archive.addfile(folder)
+        payload = b"historical payload"
+        info = tarfile.TarInfo("h2/keycloakdb.mv.db")
+        info.size = len(payload)
+        archive.addfile(info, io.BytesIO(payload))
+    return buffer.getvalue() + b"\0" * padding
+
+
+class StreamConsumptionContractTest(unittest.TestCase):
+    """Reproduces the stream-consumption mismatch without building a backup.
+
+    A tar validator stops at the end-of-archive marker. Size and digest taken
+    at that point omit the trailing padding, so they cannot match a member
+    that was written and read to EOF.
+    """
+
+    def test_validator_stops_before_trailing_padding(self):
+        recovery = migration._recovery_module()
+        full = padded_tar(512)
+        reader = recovery.HashingReader(io.BytesIO(full))
+        migration.summarize_keycloak_data_archive(reader)
+        self.assertLess(reader.size, len(full))
+        self.assertEqual(len(full) - reader.size, 512)
+
+    def test_drain_member_accounts_every_byte(self):
+        recovery = migration._recovery_module()
+        for padding in (0, 512, 10240):
+            with self.subTest(padding=padding):
+                full = padded_tar(padding)
+                reader = recovery.HashingReader(io.BytesIO(full))
+                migration.summarize_keycloak_data_archive(reader)
+                recovery.drain_member(reader)
+                self.assertEqual(reader.size, len(full))
+                self.assertEqual(reader.digest.hexdigest(), hashlib.sha256(full).hexdigest())
+
+    def test_volume_validator_then_drain_accounts_every_byte(self):
+        recovery = migration._recovery_module()
+        full = padded_tar(10240)
+        reader = recovery.HashingReader(io.BytesIO(full))
+        recovery.validate_volume_stream(reader)
+        recovery.drain_member(reader)
+        self.assertEqual(reader.size, len(full))
+        self.assertEqual(reader.digest.hexdigest(), hashlib.sha256(full).hexdigest())
