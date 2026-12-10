@@ -2306,5 +2306,34 @@ class ToolingProvenanceTest(unittest.TestCase):
             self._reconcile(manifest_sha)
 
 
+class HistoricalPayloadPlanTest(unittest.TestCase):
+    """Runs the real payload plan; the backup tests mock it, which hid a NameError."""
+
+    def test_plan_builds_inline_key_material_from_its_argument(self):
+        key = b"credential-key-material\n"
+        fingerprint = "f" * 64
+        descriptor = {"sourceFingerprint": fingerprint, "components": {
+            "keycloak": {"containerId": "keycloak-container"},
+            **{service: {"mounts": [{"destination": destination, "type": "volume",
+                                     "name": f"vol-{service}"}]}
+               for service, destination in migration.PERSISTENT_TARGETS.items()},
+        }}
+        recovery = mock.Mock()
+        recovery.volume_command.return_value = ["docker", "run"]
+        with (mock.patch.object(migration, "_recovery_module", return_value=recovery),
+              mock.patch.object(migration, "descriptor_from_inspect",
+                                return_value={"sourceFingerprint": fingerprint}),
+              mock.patch.object(migration, "_source_paths", return_value=[]),
+              mock.patch.object(migration, "_snapshot_command",
+                                return_value=(1, "a" * 64))):
+            items, sources = migration._historical_payload_plan(
+                descriptor, [], "helper:image", key)
+        member = "source/secrets/devlog-credential-encryption"
+        self.assertEqual(sources["inline"][member], key)
+        key_item = next(item for item in items if item["path"] == member)
+        self.assertEqual(key_item["sha256"], hashlib.sha256(key).hexdigest())
+        self.assertEqual(key_item["size"], len(key))
+
+
 if __name__ == "__main__":
     unittest.main()
