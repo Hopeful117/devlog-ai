@@ -601,6 +601,55 @@ here.
 historical source's Compose inputs with the operation evidence, or accept the
 current binding for this migration only.
 
+### rc.6 operational readiness (2026-12-10)
+
+> **Historical evidence.** This section records the state at rc.6. It does not
+> supersede the current operational requirements: the active tooling release is
+> `v0.4.0-rc.9`, and the Phase 10 sections below and in `docs/roadmap.md`
+> (including mandatory architectural acceptance) govern further preparation.
+
+**Release.** `v0.4.0-rc.6` is published from source `f3f1a0672bddcabed438e8e2cae30fdc5fe8e6d6`
+(run `48431425929`). The manifest is v3, the five files and three images carry
+release-build attestations, the compatibility report is empty, and the deployment
+package contains the rc.6 `historical_migration.py` byte-identical to `main`.
+
+**Verified tools (persistence checked 2026-12-10).**
+- `age` v1.2.1 in `/usr/local/bin`, root-owned, present across restarts.
+- Docker 29.1.3 (`docker` and `containerd` enabled) and Compose v2.40.3.
+- Python 3.12.3 at `/usr/bin/python3`.
+- `~/.local/bin` is on PATH through `~/.profile`.
+- `gh` at `/usr/bin` is 2.45.0 and too old for `bootstrap.sh` (requires ≥ 2.49).
+  The verified replacement is gh 2.106.1, whose release tarball SHA-256 is
+  `1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d`; the
+  installed binary's SHA-256 is `d7c84653fee9e492ca7da25ba8619635e9d7b6d6d7ce3f1f0e0dea67bb61675c`.
+  It must be installed persistently under `~/.local/bin` (not `/tmp`).
+
+**Recovery kit.** `~/devlog-recovery-kit/v0.4.0-rc.6` holds `recover.sh` and
+`recovery.py`, byte-identical to the signed bundle inventory and to the rc.5 kit,
+plus `release-manifest.json` and `KIT-PROVENANCE.json`. It contains no private identity.
+The recovery identity is not yet generated; it is an operator action in separate custody.
+
+**Historical source.** The official rc.6 tooling adopted the legacy descriptor
+with `inventory --retain-from`, producing a 0600 descriptor. The fingerprint is
+`827e4571437b3149230447ff63746881a34eeaf767e8d4515d0b516707a98522`, and the
+classification is 22 `PRESENT_VERIFIED`, 5 `RETAINED_UNVERIFIABLE` and 1
+`UNKNOWN_AT_CAPTURE`. The D-CONFIG target-contract blobs (`compose.yaml`,
+`application.properties`, `config.py`, `logging.py`, `interaction_trace.py`) are
+unchanged between the recorded commit and rc.6. No disposition acceptance is recorded.
+
+**Blocker.** Preflight requires a prepared target directory (`bootstrap.sh install … --prepare-only`).
+It has not been created.
+
+**Deferred release-engineering improvements.**
+- Maven download from `repo.maven.apache.org` inside BuildKit failed transiently
+  in two of three `v0.4.0-rc.6` attempts (`wget: Failed to fetch`). Add retry or a mirror
+  and pin the download checksum.
+- Re-running a failed release run reports `success` while the build, attest and publish
+  jobs are skipped because they only run on attempt 1. Make the workflow fail, or
+  require a fresh dispatch, when attempt 1 is not the one publishing.
+- `historical_migration.py` maps a missing target directory to "unexpected failure;
+  operation state must be reconciled". Report the missing prerequisite explicitly.
+
 ## Phase 10 — Release rc.9 partial publication and recovery (2026-12-10)
 
 - **Release:** `v0.4.0-rc.9` from `35933d07d52e64b7ae6b84f6e6af3185a2f52479` (main after PR #329). The run was dispatched twice: run `48452810838` failed in the MCP test job on a transient Maven download, before publish; run `48453873458` built and attested all seven subjects, then failed in the final publish step with `gh: Not Found (HTTP 404)`.
