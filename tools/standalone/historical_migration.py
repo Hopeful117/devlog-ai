@@ -2207,7 +2207,7 @@ def _historical_payload_plan(descriptor: dict, inspected: list[dict],
         "inline": {
             inspected_member: inspected_bytes,
             descriptor_member: descriptor_bytes,
-            key_member: credential_key,
+            key_member: credential_key_text,
             "source/path-map.json": path_map_bytes,
         },
         "filePaths": {
