@@ -1630,9 +1630,11 @@ def _snapshot_command(argv: list[str], kind: str) -> tuple[int, str]:
             recovery.validate_volume_stream(reader)
         elif kind == "keycloak-data-tar":
             summarize_keycloak_data_archive(reader)
-        else:
-            while reader.read(1024 * 1024):
-                pass
+        # Tar validators stop at the end-of-archive marker and leave the stream's
+        # trailing padding unread. Drain to EOF so the recorded size and digest
+        # cover every byte the encryption pass will later read.
+        while reader.read(1024 * 1024):
+            pass
         process.stdout.close()
         if process.wait(timeout=120):
             raise MigrationBlocked(f"historical snapshot command failed: {Path(argv[0]).name}")
