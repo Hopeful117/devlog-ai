@@ -120,8 +120,10 @@ def is_historical_manager(pid: int) -> bool:
         command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
     except OSError:
         return False
+    # The manager may be started as "python3 historical_migration.py" (relative)
+    # or with an absolute path, so match the script's basename.
     return (
-        any(item.endswith(b"/historical_migration.py") for item in command)
+        any(os.path.basename(item) == b"historical_migration.py" for item in command)
         and any(item in {
             b"restore-volumes", b"export-keycloak", b"import-keycloak",
             b"migrate-destination", b"start-target",
