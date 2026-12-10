@@ -423,9 +423,9 @@ class HistoricalInventoryTest(unittest.TestCase):
                 path.chmod(0o600)
             inspected = self.containers()
             report = migration.reconcile_historical_secrets(root, inspected)
-            self.assertEqual(
-                (secrets / "devlog-db").read_bytes(), ("d" * 64).encode(),
-            )
+            generated = (secrets / "devlog-db").read_bytes().decode("ascii")
+            self.assertRegex(generated, r"[0-9a-f]{64}")
+            self.assertNotEqual(generated, "d" * 64)
             self.assertEqual(
                 (secrets / "devlog-service-auth").read_bytes(), ("a" * 64).encode(),
             )
@@ -1624,10 +1624,12 @@ class HistoricalInventoryTest(unittest.TestCase):
                 migration, "capture_pre_migration_evidence",
                 side_effect=lambda *args: captured.append(args) or {"forwardVersions": ["106"]},
             ),
+            mock.patch.object(migration, "rotate_restored_database_role") as rotate,
         ):
             result = migration.import_historical_keycloak(
                 source_export, target, record["operationId"], target_export,
             )
+        rotate.assert_called_once()
         self.assertEqual(result["result"], "KEYCLOAK_POSTGRES_IMPORT_VERIFIED")
         self.assertEqual(result["semanticProfile"], migration.KEYCLOAK_SEMANTIC_PROFILE)
         self.assertEqual(len(captured), 1)
@@ -2361,3 +2363,58 @@ class CommandLineParserTest(unittest.TestCase):
             with self.subTest(subcommand=name):
                 code, _ = self._run([name, "--help"])
                 self.assertEqual(code, 0)
+
+
+class RestoredRoleRotationTest(unittest.TestCase):
+    """Real rotation logic; only the Docker exec boundary is replaced."""
+
+    def _root(self, temporary, secret):
+        root = Path(temporary) / "target"
+        secrets_dir = root / "secrets"
+        secrets_dir.mkdir(parents=True)
+        secrets_dir.chmod(0o700)
+        (secrets_dir / "devlog-db").write_bytes(secret.encode("ascii"))
+        (secrets_dir / "devlog-db").chmod(0o600)
+        return root
+
+    def test_rotation_sends_password_over_stdin_and_verifies_login(self):
+        new = "e" * 64
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            stdout = b"1\n" if kwargs.get("stdout") == subprocess.PIPE else b""
+            return subprocess.CompletedProcess(argv, 0, stdout=stdout)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self._root(temporary, new)
+            with mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
+                migration.rotate_restored_database_role(root, "pg-container", "devlog", "oldpw")
+        self.assertEqual(len(calls), 2)
+        for argv, kwargs in calls:
+            self.assertNotIn(new, " ".join(argv))
+            self.assertNotIn("oldpw", " ".join(argv))
+        self.assertIn(b"ALTER ROLE devlog WITH PASSWORD '" + new.encode() + b"';",
+                      calls[0][1]["input"])
+        self.assertTrue(calls[0][1]["input"].startswith(b"oldpw\n"))
+        self.assertIn(new.encode() + b"\nSELECT 1;", calls[1][1]["input"])
+
+    def test_failed_verification_blocks(self):
+        def fake_run(argv, **kwargs):
+            if kwargs.get("stdout") == subprocess.PIPE:
+                return subprocess.CompletedProcess(argv, 2, stdout=b"")
+            return subprocess.CompletedProcess(argv, 0, stdout=b"")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self._root(temporary, "f" * 64)
+            with mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
+                with self.assertRaisesRegex(migration.MigrationBlocked, "does not authenticate"):
+                    migration.rotate_restored_database_role(root, "pg", "devlog", "old")
+
+    def test_non_contract_secret_blocks_before_any_database_contact(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self._root(temporary, "short")
+            with mock.patch.object(migration.subprocess, "run") as run:
+                with self.assertRaisesRegex(migration.MigrationBlocked, "release secret contract"):
+                    migration.rotate_restored_database_role(root, "pg", "devlog", "old")
+            run.assert_not_called()
