@@ -2358,6 +2358,7 @@ def read_and_verify_historical_tar(stream) -> dict:
                 else:
                     while reader.read(1024 * 1024):
                         pass
+                recovery.drain_member(reader)
                 observed.append({
                     "path": member.name, "size": reader.size,
                     "sha256": reader.digest.hexdigest(), "mode": member.mode & 0o777,
@@ -3409,6 +3410,7 @@ def export_historical_keycloak(backup: Path, identity_path: Path, target_root: P
                                 break
                             if member.name == "source/keycloak-data.tar":
                                 _extract_keycloak_data(reader, source_data)
+                                recovery.drain_member(reader)
                                 extracted = True
                             else:
                                 while reader.read(1024 * 1024):
