@@ -20,6 +20,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -5323,7 +5324,7 @@ def _target_service_rows(installation_id: str) -> list[dict]:
 
 
 def wait_for_target_health(installation_id: str, timeout_seconds: int = 900,
-                           sleep=None) -> dict:
+                           sleep=None, *, operational: bool = False) -> dict:
     import time
     sleep = sleep or time.sleep
     expected = {"postgres", "keycloak", "ai-engine", "core", "frontend"}
@@ -5348,9 +5349,12 @@ def wait_for_target_health(installation_id: str, timeout_seconds: int = 900,
         if set(services) == expected and all(
                 value in {"healthy", "running-no-healthcheck"} for value in states.values()):
             core_env = services["core"].get("Config", {}).get("Env") or []
-            if "DEVLOG_RECOVERY_SAFE_MODE=true" not in core_env:
+            safe = "DEVLOG_RECOVERY_SAFE_MODE=true" in core_env
+            if operational and safe:
+                raise MigrationBlocked("target Core is still in recovery-safe mode")
+            if not operational and not safe:
                 raise MigrationBlocked("target Core is not running in recovery-safe mode")
-            return {"services": states, "frontendRunning": False, "recoverySafeMode": True}
+            return {"services": states, "frontendRunning": False, "recoverySafeMode": safe}
         if any(value == "unhealthy" for value in states.values()) or time.monotonic() > deadline:
             raise MigrationBlocked("target services did not become healthy; reconcile before retry")
         sleep(5)
@@ -5476,6 +5480,186 @@ def authorize_historical_cutover(target_root: Path, operation_id: str, statement
         os.close(lock_fd)
 
 
+OPERATIONAL_SERVICES = frozenset({"postgres", "keycloak", "ai-engine", "core", "frontend"})
+# Release contract: compose.yaml publishes the issuer origin on this host port.
+OPERATIONAL_ISSUER_PORT = 18084
+
+
+def _operational_host_bindings(frontend_port: int) -> set:
+    """Exact host bindings the operational frontend must publish, and nothing else."""
+    return {
+        ("8080/tcp", "127.0.0.1", str(frontend_port)),
+        ("18084/tcp", "127.0.0.1", str(OPERATIONAL_ISSUER_PORT)),
+    }
+
+
+def _host_ports_available(addresses) -> None:
+    """Fail before any mutation when a required operational host port is taken."""
+    for host, port in addresses:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind((host, port))
+        except OSError:
+            raise MigrationBlocked(
+                f"operational host port {port} is not available; resolve the conflict and retry; "
+                "no target service was stopped",
+            ) from None
+        finally:
+            probe.close()
+
+
+def _inspect_network(name: str) -> dict:
+    try:
+        inspected = subprocess.run(
+            ["docker", "network", "inspect", "--format", "{{json .}}", name],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        row = json.loads(inspected.stdout) if inspected.returncode == 0 else None
+    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("target network cannot be inspected") from error
+    if type(row) is not dict:
+        raise MigrationBlocked("target network cannot be inspected")
+    return row
+
+
+def _verify_target_volume_ownership(installation_id: str) -> None:
+    """Persistent volumes must be this installation's own labelled volumes; data is never touched."""
+    for logical in sorted(TARGET_PERSISTENT_VOLUMES):
+        name = f"{installation_id}_{logical}"
+        try:
+            listed = subprocess.run(
+                ["docker", "volume", "inspect", "--format", "{{json .Labels}}", name],
+                stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+            )
+            labels = json.loads(listed.stdout) if listed.returncode == 0 else None
+        except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+            raise MigrationBlocked("target persistent volume cannot be verified") from error
+        if (type(labels) is not dict
+                or labels.get("com.docker.compose.project") != installation_id
+                or labels.get("com.docker.compose.volume") != logical):
+            raise MigrationBlocked("target persistent volume ownership cannot be verified")
+
+
+def _published_bindings(row: dict) -> set:
+    bindings = set()
+    ports = (row.get("NetworkSettings") or {}).get("Ports") or {}
+    for port, entries in ports.items():
+        for binding in entries or []:
+            bindings.add((port, binding.get("HostIp"), binding.get("HostPort")))
+    return bindings
+
+
+def verify_operational_topology(installation_id: str, previous_network_id: str,
+                                frontend_port: int) -> dict:
+    """Observe the operational topology in Docker; fail closed on any difference."""
+    rows = _target_service_rows(installation_id)
+    names = [(row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service")
+             for row in rows]
+    if len(names) != len(set(names)) or set(names) != OPERATIONAL_SERVICES:
+        raise MigrationBlocked("operational target services are not exactly the closed set")
+    network_name = f"{installation_id}_default"
+    network = _inspect_network(network_name)
+    labels = network.get("Labels") or {}
+    if (network.get("Internal") is not False or network.get("Driver") != "bridge"
+            or network.get("Id") == previous_network_id
+            or labels.get("com.docker.compose.project") != installation_id
+            or labels.get("com.docker.compose.network") != "default"):
+        raise MigrationBlocked("operational network does not match the required topology")
+    if set(network.get("Containers") or {}) != {row["Id"] for row in rows}:
+        raise MigrationBlocked("operational network membership differs from the target services")
+    published = set()
+    for row, name in zip(rows, names):
+        if (row.get("State") or {}).get("Running") is not True:
+            raise MigrationBlocked(f"operational target {name} is not running")
+        attached = set(((row.get("NetworkSettings") or {}).get("Networks") or {}).keys())
+        if attached != {network_name}:
+            raise MigrationBlocked(f"operational target {name} is attached to unexpected networks")
+        bindings = _published_bindings(row)
+        if name == "frontend":
+            published = bindings
+        elif bindings:
+            raise MigrationBlocked(f"operational target {name} publishes unexpected host ports")
+    if published != _operational_host_bindings(frontend_port):
+        raise MigrationBlocked("operational frontend published ports differ from the release contract")
+    return {
+        "networkId": network["Id"],
+        "internal": False,
+        "services": sorted(names),
+        "frontendPublishedPorts": sorted(
+            f"{ip}:{host}->{port}" for port, ip, host in published
+        ),
+    }
+
+
+def _reconcile_operational_network(root: Path, installation_id: str, previous_network_id: str,
+                                   lock_fd: int) -> None:
+    """Stop only identified target services, replace the recovery network, restart normally.
+
+    Volumes and installation configuration are never removed or rewritten. Compose
+    is invoked through the installation's own wrapper, which selects the steady
+    profile only after the authorized new-write boundary is journaled.
+    """
+    rows = _target_service_rows(installation_id)
+    names = {(row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service")
+             for row in rows}
+    if not names <= OPERATIONAL_SERVICES:
+        raise MigrationBlocked("unexpected target service blocks operational reconciliation")
+    network_name = f"{installation_id}_default"
+    network = _inspect_network(network_name)
+    if network.get("Id") != previous_network_id or network.get("Internal") is not True:
+        raise MigrationBlocked("recovery network identity changed before reconciliation")
+    running = [row["Id"] for row in rows if (row.get("State") or {}).get("Running") is True]
+    if running:
+        stopped = subprocess.run(
+            ["docker", "stop", "--time", "60", *running],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=900, check=False,
+        )
+        if stopped.returncode:
+            raise MigrationBlocked("target services could not be stopped for reconciliation")
+    for container_id in sorted(network.get("Containers") or {}):
+        detached = subprocess.run(
+            ["docker", "network", "disconnect", "-f", network_name, container_id],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
+        )
+        if detached.returncode:
+            raise MigrationBlocked("target container could not be detached from recovery network")
+    if _inspect_network(network_name).get("Containers"):
+        raise MigrationBlocked("recovery network still has attached containers")
+    removed = subprocess.run(
+        ["docker", "network", "rm", network_name],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
+    )
+    if removed.returncode:
+        raise MigrationBlocked("recovery network could not be replaced; reconcile before retry")
+    compose_script = root / compose_entry_name(root)
+    if (compose_script.is_symlink() or not compose_script.is_file()
+            or not os.access(compose_script, os.X_OK)):
+        raise MigrationBlocked("verified target Compose entry point is unavailable")
+    os.set_inheritable(lock_fd, True)
+    environment = os.environ.copy()
+    environment.update({
+        "DEVLOG_MAINTENANCE_FD": str(lock_fd),
+        "DEVLOG_RECOVERY_SAFE_MODE": "false",
+    })
+
+    def compose_up(services: list[str], *extra: str) -> None:
+        started = subprocess.run(
+            [str(compose_script), "up", "--pull", "never", "-d", *extra, *services],
+            cwd=root, env=environment, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=900, check=False, pass_fds=(lock_fd,),
+        )
+        if started.returncode:
+            raise MigrationBlocked(
+                f"operational target startup failed (compose exit {started.returncode}); "
+                "operation requires reconciliation",
+            )
+
+    compose_up(["postgres", "keycloak", "ai-engine"], "--wait")
+    # Same ordering as recovery startup: the issuer origin is served by the frontend.
+    compose_up(["frontend", "core"])
+
+
 def release_historical_target(target_root: Path, operation_id: str, statement: str) -> dict:
     """Record the new-write boundary before the operator reopens normal use."""
     root = target_root.resolve(strict=True)
@@ -5487,17 +5671,48 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
         descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
         observed = collect_descriptor(retained=descriptor)
         verify_stopped(descriptor, observed)
+        installation_id, _values = _target_installation(root, record["targetManifestSha256"])
+        if record["targetInstallationId"] != installation_id:
+            raise MigrationBlocked("target identity differs from the authorized operation")
+        previous_network_id = _prepared_network_id(root, installation_id)
+        verify_recovery_network(installation_id, previous_network_id)
+        _verify_target_volume_ownership(installation_id)
+        env = _recovery_module().env_values(root / ".env")
+        frontend_port = env.get("FRONTEND_PORT", "")
+        if not re.fullmatch(r"[1-9][0-9]{3,4}", frontend_port) or not 1024 <= int(frontend_port) <= 65535:
+            raise MigrationBlocked("installation frontend port is invalid for operational publishing")
+        # No mutation has happened yet: a taken port leaves the operation resumable.
+        _host_ports_available([("127.0.0.1", int(frontend_port)), ("127.0.0.1", OPERATIONAL_ISSUER_PORT)])
         record["writeBoundary"] = "NEW_AUTHORITATIVE_TARGET_WRITE"
         write_operation_record(root, record)
-        advance_operation_record(root, record, "CUTOVER_COMPLETE")
-        complete_operation_record(root, record)
+        try:
+            _reconcile_operational_network(root, installation_id, previous_network_id, lock_fd)
+            health = wait_for_target_health(installation_id, operational=True)
+            topology = verify_operational_topology(
+                installation_id, previous_network_id, int(frontend_port),
+            )
+            write_evidence(root, operation_id, "operational-topology.json",
+                           {"health": health, "topology": topology})
+            advance_operation_record(root, record, "CUTOVER_COMPLETE")
+            complete_operation_record(root, record)
+        except Exception as error:
+            failure = str(error)[:_FAILURE_DETAIL_LIMIT] if isinstance(error, MigrationBlocked) else "unexpected"
+            write_evidence(root, operation_id, "operational-transition-failure.json",
+                           {"failureClass": type(error).__name__, "detail": failure})
+            current = read_operation_record(root)
+            if (current is not None and current["operationId"] == operation_id
+                    and current["outcome"] == "IN_PROGRESS"):
+                mark_operation_uncertain(root, current, "UNKNOWN")
+            raise
         return {
             "result": "TARGET_RELEASED_FOR_OPERATOR_CUTOVER",
             "operationId": operation_id,
             "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
+            "operationalTopologyVerified": True,
+            "topology": topology,
             "historicalSourceStopped": True,
             "historicalSourceRetained": True,
-            "entryPointsChangedByHelper": False,
+            "entryPointsChangedByHelper": True,
             "mcpReconnectedByHelper": False,
         }
     finally:
