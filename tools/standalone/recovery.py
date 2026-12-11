@@ -533,8 +533,36 @@ def backup(args):
         identity_context.__exit__(None, None, None)
 
 
-def preflight(args):
+def require_update_prerequisites() -> str:
+    """Environmental contract shared by the backup preflight and the early candidate gate.
+
+    Returns the trusted age executable. Each check fails closed with an actionable reason.
+    """
     age = age_binary()
+    age_keygen_binary(age)
+    if not Path("/dev/shm").is_dir() or not os.access("/dev/shm", os.W_OK):
+        fail("memory-backed /dev/shm is unavailable or not writable; refusing persistent key staging")
+    for tool in ("docker", "tar"):
+        if not shutil.which(tool):
+            fail(f"{tool} is required on the host and must be on PATH")
+    try:
+        daemon = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        fail("the Docker daemon could not be queried; check that Docker is running")
+    if daemon.returncode or not daemon.stdout.strip():
+        fail("the Docker daemon is not reachable; start Docker and retry")
+    compose = subprocess.run(["docker", "compose", "version", "--short"],
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=30, check=False)
+    if compose.returncode or not re.match(rb"v?2\.\d+\.", compose.stdout.strip() + b"."):
+        fail("Docker Compose v2 is required on the host (docker compose version)")
+    return age
+
+
+def preflight(args):
+    age = require_update_prerequisites()
     root = Path(args.installation).resolve(strict=True)
     destination = Path(args.output).resolve(strict=False)
     if not root.is_dir() or root == destination or root in destination.parents:
@@ -543,8 +571,6 @@ def preflight(args):
         fail("backup output already exists; refusing to overwrite")
     if not destination.parent.is_dir() or not os.access(destination.parent, os.W_OK):
         fail("backup parent must exist and be writable")
-    if not Path("/dev/shm").is_dir():
-        fail("memory-backed /dev/shm is unavailable; refusing persistent key staging")
     info = os.statvfs("/dev/shm")
     required = Path(args.identity).stat().st_size + 1024 * 1024
     if info.f_bavail * info.f_frsize < required:
@@ -557,8 +583,6 @@ def preflight(args):
     helper_image = values.get("POSTGRES_IMAGE")
     if not helper_image:
         fail("the pinned PostgreSQL helper image is not configured")
-    if not shutil.which("docker") or not shutil.which("tar"):
-        fail("Docker and GNU tar are required for persistent-volume snapshots")
     project = (root / ".project").read_text(encoding="utf-8").strip()
     for logical in VOLUME_NAMES:
         run_checked(["docker", "volume", "inspect", f"{project}_{logical}"],

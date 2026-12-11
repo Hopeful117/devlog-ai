@@ -152,3 +152,32 @@ Requirements for Phase 10 acceptance:
 - No workflow was edited.
 - No CI run was measured for this document. The baselines are the figures recorded for 0297, not new measurements.
 - The change-based selection and cache changes are proposals and need validation on a branch before adoption.
+
+## Mandatory architectural acceptance requirements (recorded after the rc.21 candidate failure)
+
+The failed rc.21 candidate job (an environmental `age` ownership refusal that surfaced
+only after a full build) showed a systemic gap between release infrastructure and
+operational requirements. These requirements are mandatory for Phase 10 acceptance:
+
+1. **Shared operational prerequisite contracts.** Candidate and release gates call the
+   same validators production uses (`recovery.require_update_prerequisites`,
+   `candidate_upgrade.verify_source`, `deploy.release_images`). Workflow-specific
+   scripts must not duplicate business rules.
+2. **Early failure detection.** Every candidate prerequisite that does not depend on
+   built artifacts runs in the `preflight` job, before fast validation and the build.
+   Artifact-dependent validation remains at its later stage.
+3. **Actionable and secret-safe diagnostics.** Subprocess failures report the operation
+   (name and subcommand, never arguments), the exit status, and a bounded, redacted
+   stderr tail. Inline code and secret-shaped values never appear in messages.
+4. **Local candidate validation independent of public publication.** The prerequisite
+   gate runs locally against the exact pinned source and reproduces CI failures without
+   publishing anything.
+5. **Elimination of unnecessary repeated validation.** A gate failure must not require
+   a full build to surface; repeated release attempts are reserved for changes that the
+   local gate cannot prove.
+6. **Measurable reduction of CI/CD iteration time.** The environmental gate's local
+   measurement (rc.19 source, this host): satisfied in about 12 s; the CI-style refusal
+   of a user-owned `age` in about 0.25 s, against roughly 7.5 minutes of build before the
+   same failure in run 48773501823.
+
+The full Phase 10 optimization program is not implemented by this record.

@@ -165,8 +165,7 @@ def verify_source_manifest(manifest, raw, version, expected_sha):
 def verify_source(directory, version, expected_sha):
     release.validate_request(version, "0" * 40)
     release.require(re.fullmatch(release.SHAPE, expected_sha), "Expected an exact source manifest SHA-256.")
-    release.run(["bash", str(STANDALONE / "bootstrap.sh"), "fetch", version],
-                cwd=directory, stage="Official source manifest or bundle verification failed.")
+    deploy.run_command(["bash", str(STANDALONE / "bootstrap.sh"), "fetch", version], cwd=directory)
     manifest_path = directory / release.MANIFEST
     raw = manifest_path.read_bytes()
     manifest = release.read_json(manifest_path)
@@ -249,8 +248,7 @@ def verify_candidate_manager(path):
 def isolated_fixture(work, directory, manifest, identity_file):
     root = work / f"devlog-{secrets.token_hex(8)}"
     assert_isolation(root.name)
-    recipient = release.run(["age-keygen", "-y", str(identity_file)],
-                            stage="Cannot read candidate backup recipient.").decode().strip()
+    recipient = deploy.run_command(["age-keygen", "-y", str(identity_file)], cwd=work)
     prepare_fixture(root, recipient, directory, manifest)
     local_docker = shutil.which("docker")
     release.require(local_docker is not None, "Docker is required for candidate validation.")
@@ -396,7 +394,7 @@ def validate_candidate(directory, identity, inventory, version, manifest_sha):
                               stage="Cannot inspect candidate revision label.")
             release.require(revision == identity["source"]["sha"], "Candidate application image revision mismatch.")
         key = Path(key_path) / "identity"
-        release.run(["age-keygen", "-o", str(key)], stage="Cannot create a disposable backup identity.")
+        deploy.run_command(["age-keygen", "-o", str(key)], cwd=Path(key_path))
         return isolated_transition(
             work, source_dir, source, raw, target_dir, candidate, key, config, inventory,
         )
