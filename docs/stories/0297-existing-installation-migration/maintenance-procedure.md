@@ -41,9 +41,16 @@ recovery network and must not be used as the target.
 
    This creates only an isolated **internal** network and four empty volumes.
    No service starts.
-3. **Read-only inventory and preflight.**
-   - `python3 -I DIR/historical_migration.py inventory --output PRIVATE.json
-     --source-project devlog-ai --retain-from <accepted descriptor>`.
+3. **Read-only inventory and preflight.** The migration tool is not installed
+   at the target root. It is executed from the deployment-manager archive that
+   the installer stored in `DIR/releases/<manifest-sha256>/`, and the tool checks
+   its own identity against that archive's inventory. Extract the archive into a
+   new directory `MANAGER` (outside the source, worktree, `/tmp` and backups) and
+   run the tool from `MANAGER/tools/standalone/`. Never copy the tool from a Git
+   checkout: a modified copy is refused by design.
+   - `python3 -I MANAGER/tools/standalone/historical_migration.py inventory
+     --output PRIVATE.json --source-project devlog-ai --retain-from
+     <accepted descriptor>`.
    - `… preflight --descriptor PRIVATE.json --target DIR
      --target-manifest-sha256 SHA --dispositions
      ~/.config/devlog-ai/historical-migration/dispositions-827e4571437b3149.json`.

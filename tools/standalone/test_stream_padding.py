@@ -127,9 +127,11 @@ class StreamConsumptionContractTest(unittest.TestCase):
 
 
 class CredentialKeyContractTest(unittest.TestCase):
-    def test_only_the_standard_base64_contract_is_representable(self):
+    def test_only_lossless_base64_keys_are_representable(self):
         self.assertTrue(migration.credential_key_representable("A" * 43 + "="))
         self.assertTrue(migration.credential_key_representable("abc+/" * 8 + "abc+/" [:3] + "="))
+        # URL-safe text is representable only when its canonical conversion is
+        # lossless; this one carries non-zero padding bits and is refused.
         self.assertFalse(migration.credential_key_representable("A" * 42 + "_" + "="))
         self.assertFalse(migration.credential_key_representable("A" * 43))
         self.assertFalse(migration.credential_key_representable("A" * 43 + "=\n"))
