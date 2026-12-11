@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 from pathlib import Path
+import stat
 import tempfile
 import unittest
 
@@ -20,11 +22,15 @@ class FakeHost:
         self.writes = []
         self.fail_upload_after = None
         self.download_override = {}
+        self.lag_reads = 0  # reads after creation that do not yet show the new draft
 
     def tag_commit(self, version):
         return self.tag
 
     def release(self, version):
+        if self.lag_reads and self.release_state is not None:
+            self.lag_reads -= 1
+            return None
         if self.release_state is None:
             return None
         return {
@@ -183,6 +189,61 @@ class PublicationTest(unittest.TestCase):
                                  "--archive", str(self.archive), "--bundle", str(self.bundle),
                                  "--record", str(self.record)])
         self.assertEqual(code, 1)
+
+    def test_draft_that_is_not_yet_visible_is_read_back_after_a_lag(self):
+        self.host.lag_reads = 2
+        pauses = []
+        result = publication.publish(VERSION, SOURCE, self.archive, self.bundle, self.record,
+                                     self.host, pause=pauses.append)
+        self.assertEqual(result, "created")
+        self.assertEqual(pauses, [0, 1])
+        self.assertEqual(self.host.writes[-1], ("publish", VERSION))
+
+    def test_persistent_readback_failure_stops_before_any_upload(self):
+        self.host.lag_reads = 1000
+        with self.assertRaisesRegex(publication.PublicationConflict, "could not be read back"):
+            publication.publish(VERSION, SOURCE, self.archive, self.bundle, self.record,
+                                self.host, pause=lambda attempt: None)
+        self.assertEqual([kind for kind, _ in self.host.writes], ["create"])
+
+
+class GhHostTest(unittest.TestCase):
+    """The real GhHost against a fake gh executable that returns recorded CLI output."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.gh = self.root / "gh"
+        self.gh.write_text(
+            "#!/bin/sh\n"
+            "case \"$*\" in\n"
+            "  *'release view ops-1'*) cat \"$FAKE_VIEW\" ;;\n"
+            "  *'release view ops-9'*) echo 'release not found' >&2; exit 1 ;;\n"
+            "  *) echo 'unexpected' >&2; exit 2 ;;\n"
+            "esac\n")
+        self.gh.chmod(self.gh.stat().st_mode | stat.S_IXUSR)
+        self.view = self.root / "view.json"
+        os.environ["FAKE_VIEW"] = str(self.view)
+        self.addCleanup(os.environ.pop, "FAKE_VIEW", None)
+
+    def test_draft_is_parsed_from_a_direct_tag_read(self):
+        self.view.write_text(json.dumps({"tagName": "ops-1", "isDraft": True,
+                                         "targetCommitish": SOURCE, "assets": [{"name": "a.tar.gz"}]}))
+        host = publication.GhHost("o/r", gh=str(self.gh))
+        self.assertEqual(host.release("ops-1"), {"draft": True, "target": SOURCE,
+                                                 "assets": {"a.tar.gz": {"name": "a.tar.gz"}}})
+
+    def test_missing_release_is_none_and_other_failures_are_refused(self):
+        host = publication.GhHost("o/r", gh=str(self.gh))
+        self.assertIsNone(host.release("ops-9"))
+        with self.assertRaises(publication.PublicationConflict):
+            host.release("ops-2")
+
+    def test_a_different_tag_in_the_answer_is_refused(self):
+        self.view.write_text(json.dumps({"tagName": "ops-2", "isDraft": True, "targetCommitish": SOURCE, "assets": []}))
+        with self.assertRaisesRegex(publication.PublicationConflict, "different tag"):
+            publication.GhHost("o/r", gh=str(self.gh)).release("ops-1")
 
 
 if __name__ == "__main__":

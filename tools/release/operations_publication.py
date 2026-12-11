@@ -110,24 +110,20 @@ class GhHost:
         return document["object"]["sha"]
 
     def release(self, version: str) -> dict | None:
-        completed = self._run("api", "--paginate", f"repos/{self.repo}/releases?per_page=100")
-        matches = []
-        decoder = json.JSONDecoder()
-        text = completed.stdout.strip()
-        while text:
-            page, end = decoder.raw_decode(text)
-            text = text[end:].lstrip()
-            matches.extend(item for item in (page if type(page) is list else [page])
-                           if item.get("tag_name") == version)
-        if not matches:
-            return None
-        if len(matches) != 1:
-            raise PublicationConflict("more than one release uses this operations version")
-        release = matches[0]
+        # A direct read by tag. The release list is paginated and can lag a just-created draft.
+        completed = self._run("release", "view", version, "--repo", self.repo,
+                              "--json", "tagName,isDraft,targetCommitish,assets", check=False)
+        if completed.returncode:
+            if "release not found" in completed.stderr.lower():
+                return None
+            raise PublicationConflict("release lookup failed; retry the publication")
+        document = json.loads(completed.stdout)
+        if document.get("tagName") != version:
+            raise PublicationConflict("release lookup returned a different tag")
         return {
-            "draft": bool(release.get("draft")),
-            "target": release.get("target_commitish"),
-            "assets": {asset["name"]: asset for asset in release.get("assets", [])},
+            "draft": bool(document.get("isDraft")),
+            "target": document.get("targetCommitish"),
+            "assets": {asset["name"]: asset for asset in document.get("assets", [])},
         }
 
     def create_draft(self, version: str, source_sha: str) -> None:
@@ -147,8 +143,11 @@ class GhHost:
         self._run("release", "edit", version, "--repo", self.repo, "--draft=false", "--latest=false")
 
 
+READBACK_ATTEMPTS = 6
+
+
 def publish(version: str, source_sha: str, archive: Path, bundle: Path, record: Path,
-            host) -> str:
+            host, pause=None) -> str:
     """Publish the release, or resume or confirm it. Returns created, resumed or unchanged."""
     expected = validate_inputs(version, source_sha, archive, bundle, record)
     paths = dict(zip(asset_names(version), (archive, bundle, record)))
@@ -165,9 +164,15 @@ def publish(version: str, source_sha: str, archive: Path, bundle: Path, record: 
     if current is None:
         host.create_draft(version, source_sha)
         outcome = "created"
-        current = host.release(version)
+        current = None
+        for attempt in range(READBACK_ATTEMPTS):
+            current = host.release(version)
+            if current is not None:
+                break
+            if pause is not None:
+                pause(attempt)
         if current is None:
-            raise PublicationConflict("draft release could not be read back")
+            raise PublicationConflict("draft release could not be read back after creation")
     else:
         outcome = "unchanged" if not current["draft"] else "resumed"
 
