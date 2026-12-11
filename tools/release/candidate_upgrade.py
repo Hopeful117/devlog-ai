@@ -32,7 +32,12 @@ import sys
 
 args = sys.argv[1:]
 docker = os.environ["CANDIDATE_DOCKER"]
+if args[:2] == ["compose", "version"] and "--project-name" not in args:
+    # Read-only host capability query; it touches no project.
+    os.execv(docker, [docker, *args])
 if args and args[0] == "compose":
+    if "--project-name" not in args or "-f" not in args:
+        sys.exit("Candidate Compose invocation is outside its disposable project.")
     project_flag = args.index("--project-name")
     file_flag = args.index("-f")
     root = Path(os.environ["CANDIDATE_ROOT"])

@@ -209,6 +209,11 @@ jobs:
           COMPATIBILITY_SOURCE_VERSION: ${{ inputs.compatibility_source_version }}
           COMPATIBILITY_SOURCE_MANIFEST_SHA256: ${{ inputs.compatibility_source_manifest_sha256 }}
         run: bash tooling/tools/release/stage.sh built >> "$GITHUB_OUTPUT"
+      - name: Discard this run's unpublished reservation after a failed candidate
+        if: ${{ failure() && inputs.compatibility_source_version != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tooling/tools/release/github-release.sh discard
 
   attest:
     name: Attest the staged artifact identities

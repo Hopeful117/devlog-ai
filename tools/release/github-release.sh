@@ -163,6 +163,22 @@ case "$operation" in
         fetch_assets "$draft" "$directory" devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" \
             "$manager" "$compatibility"
         ;;
+    discard)
+        # Failure cleanup for this run only: remove one unpublished placeholder that
+        # has no assets and matches this version and source revision. Anything else
+        # (published, with assets, several matches, another revision) is refused.
+        matches=$(matching_releases)
+        [[ -n "$matches" ]] || exit 0
+        [[ "$(printf '%s\n' "$matches" | wc -l)" == 1 ]] || {
+            echo "Several releases match this version; refusing to discard."; exit 1; }
+        draft=$(gh api "$api/releases/$matches")
+        jq -e --arg version "$RELEASE_VERSION" --arg revision "$SOURCE_SHA" \
+            '.draft == true and .prerelease == true and (.assets | length) == 0 and
+             .tag_name == $version and .target_commitish == $revision' <<< "$draft" >/dev/null \
+            || { echo "The reservation is not this run's empty placeholder; refusing to discard."; exit 1; }
+        gh api --method DELETE "$api/releases/$matches" >/dev/null
+        echo "Discarded this run's unpublished placeholder."
+        ;;
     publish)
         directory=$2
         draft_id=$3
