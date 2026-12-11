@@ -12,6 +12,7 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -200,6 +201,8 @@ class ReconciliationWorkflowTest(unittest.TestCase):
             "rows": mock.patch.object(migration, "_target_service_rows",
                                       return_value=fenced_rows(recovery_files(self.target, self.digest))),
             "data": mock.patch.object(migration, "_postgres_data_state", return_value=dict(CLEAN_DATA)),
+            "window": mock.patch.object(migration, "_volumes_modified_after_validation", return_value=0),
+            "layers": mock.patch.object(migration, "_container_data_path_changes", return_value=[]),
         }
         values.update(overrides)
         return _ContextStack(values)
@@ -286,10 +289,10 @@ class ReconciliationWorkflowTest(unittest.TestCase):
         self.assertEqual(archive.read_bytes(), self.unknown_journal)
         for name, path in migration._TARGET_INSTALLED_TOOLING.items():
             self.assertEqual((self.target / name).read_bytes(), (HERE / name).read_bytes())
-        kept = sorted(self.evidence("").glob("previous-tooling-*.json"))
-        self.assertEqual(len(kept), len(previous))
-        restored = {json.loads(path.read_text())["name"]: base64.b64decode(json.loads(path.read_text())["contentBase64"])
-                    for path in kept}
+        plans = sorted(self.evidence("").glob("tooling-adoption-*.json"))
+        self.assertEqual(len(plans), 1)
+        plan = migration.read_evidence(self.target, self.operation, plans[0].name)
+        restored = {name: base64.b64decode(item["previousBase64"]) for name, item in plan["helpers"].items()}
         self.assertEqual(restored, previous)
         self.assertTrue((self.target / "releases" / self.tooling_sha / "release-manifest.json").is_file())
         self.assertEqual((self.target / ".active-release").read_text().strip(), self.digest)
@@ -345,6 +348,150 @@ class ReconciliationWorkflowTest(unittest.TestCase):
         self.assertFalse(report["retryOrRollbackAuthorized"])
 
 
+    # --- Interruption model: each test interrupts one durable transition and resumes. ---
+
+    def statement(self):
+        with self.docker_state():
+            return self.reconcile()["authorizationStatement"]
+
+    def apply(self, statement, extra=None):
+        with self.docker_state():
+            if extra is None:
+                return self.reconcile(statement)
+            with extra:
+                return self.reconcile(statement)
+
+    def crash_after_replacements(self, allowed):
+        """Interrupt after `allowed` installed-helper replacements (staging writes are not counted)."""
+        real = migration._replace_file_atomically
+        calls = {"n": 0}
+
+        def replace(path, content, mode):
+            if path.parent != self.target:
+                return real(path, content, mode)
+            if calls["n"] >= allowed:
+                raise RuntimeError("simulated interruption")
+            calls["n"] += 1
+            return real(path, content, mode)
+
+        return mock.patch.object(migration, "_replace_file_atomically", side_effect=replace)
+
+    def helper_bytes(self):
+        return {name: (self.target / name).read_bytes() for name in migration._TARGET_INSTALLED_TOOLING}
+
+    def assert_final_state(self, original_previous):
+        for name in migration._TARGET_INSTALLED_TOOLING:
+            self.assertEqual((self.target / name).read_bytes(), (HERE / name).read_bytes())
+        plans = sorted(self.evidence("").glob("tooling-adoption-*.json"))
+        self.assertEqual(len(plans), 1)
+        plan = migration.read_evidence(self.target, self.operation, plans[0].name)
+        self.assertEqual({k: base64.b64decode(v["previousBase64"]) for k, v in plan["helpers"].items()},
+                         original_previous)
+        record = migration.read_operation_record(self.target)
+        self.assertEqual((record["outcome"], record["lastProvenStage"]), ("IN_PROGRESS", "CUTOVER_AUTHORIZED"))
+        self.assertTrue(record["reconciliationSha256"])
+        self.assertEqual(len(list(self.evidence("").glob("reconciliation-*.json"))), 1)
+
+    def test_interruption_after_the_plan_and_before_any_helper_change_is_resumable(self):
+        original = self.helper_bytes()
+        journal = (self.target / migration.OPERATION_RECORD_NAME).read_bytes()
+        statement = self.statement()
+        with self.assertRaisesRegex(RuntimeError, "simulated"):
+            self.apply(statement, self.crash_after_replacements(0))
+        self.assertEqual(self.helper_bytes(), original)
+        self.assertEqual((self.target / migration.OPERATION_RECORD_NAME).read_bytes(), journal)
+        self.assertEqual(len(list(self.evidence("").glob("tooling-adoption-*.json"))), 1)
+        self.apply(statement)
+        self.assert_final_state({name: original[name] for name in original})
+
+    def test_interruption_between_two_helper_replacements_leaves_a_plan_driven_state(self):
+        original = self.helper_bytes()
+        statement = self.statement()
+        with self.assertRaisesRegex(RuntimeError, "simulated"):
+            self.apply(statement, self.crash_after_replacements(1))
+        # maintenance.py is the first helper in sorted order: it is selected, recovery.py is not.
+        self.assertEqual((self.target / "maintenance.py").read_bytes(), (HERE / "maintenance.py").read_bytes())
+        self.assertEqual((self.target / "recovery.py").read_bytes(), original["recovery.py"])
+        # The assessment digest does not depend on installed helpers, so the statement still holds.
+        self.apply(statement)
+        self.assert_final_state(original)
+
+    def test_interruption_after_all_helpers_before_the_evidence_is_resumable(self):
+        original = self.helper_bytes()
+        statement = self.statement()
+        real_write = migration._write_durable_bytes
+
+        def fail_evidence(directory, name, payload):
+            if name.startswith("reconciliation-"):
+                raise RuntimeError("simulated interruption")
+            return real_write(directory, name, payload)
+
+        with self.assertRaisesRegex(RuntimeError, "simulated"):
+            self.apply(statement, mock.patch.object(migration, "_write_durable_bytes", side_effect=fail_evidence))
+        self.assertEqual(self.helper_bytes(), {k: (HERE / k).read_bytes() for k in original})
+        self.assertEqual(list(self.evidence("").glob("reconciliation-*.json")), [])
+        self.assertEqual(migration.read_operation_record(self.target)["outcome"], "UNKNOWN")
+        self.apply(statement)
+        self.assert_final_state(original)
+
+    def test_interruption_after_the_evidence_before_the_journal_reopens_is_resumable(self):
+        original = self.helper_bytes()
+        statement = self.statement()
+        with self.assertRaisesRegex(RuntimeError, "simulated"):
+            self.apply(statement, mock.patch.object(
+                migration, "write_operation_record", side_effect=RuntimeError("simulated interruption")))
+        self.assertEqual(migration.read_operation_record(self.target)["outcome"], "UNKNOWN")
+        self.assertEqual(len(list(self.evidence("").glob("reconciliation-*.json"))), 1)
+        self.apply(statement)
+        self.assert_final_state(original)
+
+    def test_foreign_helper_content_stops_the_resume_without_overwriting_it(self):
+        statement = self.statement()
+        with self.assertRaisesRegex(RuntimeError, "simulated"):
+            self.apply(statement, self.crash_after_replacements(1))
+        foreign = b"# edited by hand after the interruption\n"
+        (self.target / "recovery.py").write_bytes(foreign)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "neither its recorded previous"):
+            self.apply(statement)
+        self.assertEqual((self.target / "recovery.py").read_bytes(), foreign)
+        self.assertEqual((self.target / "maintenance.py").read_bytes(), (HERE / "maintenance.py").read_bytes())
+        self.assertEqual(migration.read_operation_record(self.target)["outcome"], "UNKNOWN")
+
+    def test_tampered_adoption_plan_is_refused(self):
+        statement = self.statement()
+        with self.assertRaisesRegex(RuntimeError, "simulated"):
+            self.apply(statement, self.crash_after_replacements(0))
+        plan = next(self.evidence("").glob("tooling-adoption-*.json"))
+        plan.chmod(0o600)
+        document = json.loads(plan.read_text())
+        document["helpers"]["recovery.py"]["previousBase64"] = base64.b64encode(b"other").decode()
+        plan.write_text(json.dumps(document, sort_keys=True))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "inconsistent|unreadable"):
+            self.apply(statement)
+
+    def test_post_boundary_volume_or_layer_changes_fail_closed(self):
+        with self.docker_state(window=mock.patch.object(
+                migration, "_volumes_modified_after_validation", return_value=3)):
+            result = self.reconcile()
+        self.assertEqual(result["assessment"]["verdict"], "NOT_RECONCILABLE")
+        self.assertIsNone(result["authorizationStatement"])
+        self.assertTrue(any("persistent volumes changed" in b for b in result["assessment"]["blockers"]))
+        with self.docker_state(layers=mock.patch.object(
+                migration, "_container_data_path_changes", return_value=["/data/store.db"])):
+            result = self.reconcile()
+        self.assertEqual(result["assessment"]["verdict"], "NOT_RECONCILABLE")
+        self.assertTrue(any("writable layer" in b for b in result["assessment"]["blockers"]))
+
+    def test_none_evidenced_is_explicitly_non_conclusive(self):
+        with self.docker_state():
+            assessment = self.reconcile()["assessment"]
+        self.assertEqual(assessment["postBoundaryWriteEvidence"], "NONE_EVIDENCED")
+        self.assertFalse(assessment["postBoundaryWriteEvidenceIsConclusive"])
+        self.assertIn("does not prove", assessment["postBoundaryWriteEvidenceMeaning"])
+        self.assertEqual(assessment["persistentVolumeChangesAfterValidation"], 0)
+        self.assertEqual(assessment["containerDataPathChanges"], [])
+
+
 class ResumableTargetTest(unittest.TestCase):
     def test_resume_requires_no_network_and_every_service_stopped(self):
         rows = fenced_rows({"/x"})
@@ -364,3 +511,19 @@ class ResumableTargetTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VolumeWindowTimestampTest(unittest.TestCase):
+    def test_entries_at_or_after_validation_are_counted_and_earlier_ones_are_not(self):
+        output = subprocess.CompletedProcess(args=[], returncode=0, stdout=b"1.0\n2.0\n2.5\n3.0\n")
+        with mock.patch.object(migration.subprocess, "run", return_value=output):
+            count = migration._volumes_modified_after_validation(INSTALLATION, "sha256:" + "a" * 64, 2_000_000_000)
+        self.assertEqual(count, 3)
+
+    def test_failed_or_unreadable_checks_are_not_reported_as_zero(self):
+        failed = subprocess.CompletedProcess(args=[], returncode=1, stdout=b"")
+        with mock.patch.object(migration.subprocess, "run", return_value=failed):
+            self.assertIsNone(migration._volumes_modified_after_validation(
+                INSTALLATION, "sha256:" + "a" * 64, 1))
+        self.assertEqual(migration.classify_volume_window(None),
+                         ["persistent volumes could not be checked for writes after validation"])

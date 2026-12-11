@@ -6531,10 +6531,24 @@ def assess_operation_reconciliation(root: Path, operation_id: str, release: Path
                 .get("com.docker.compose.service") == "postgres"]
     data = None
     writes = "NOT_DETERMINED"
+    window = None
+    layer_changes = None
     if len(postgres) == 1 and not container_blockers:
         data = _postgres_data_state(installation_id, postgres[0])
-        data_blockers, writes = classify_data_state(data, failed_ns)
+        data_blockers, _ = classify_data_state(data, failed_ns)
         blockers.extend(data_blockers)
+        # Every persistent store, not only PostgreSQL, must be unchanged since validation.
+        window = _volumes_modified_after_validation(installation_id, postgres[0]["Image"], validated_ns)
+        blockers.extend(classify_volume_window(window))
+        # Writes into a container's writable layer under a data path are not in a volume.
+        layer_changes = []
+        for row in rows:
+            layer_changes.extend(_container_data_path_changes(row["Id"]))
+        blockers.extend(classify_layer_changes(layer_changes))
+        if not blockers:
+            writes = "NONE_EVIDENCED"
+        elif data.get("shutdownCheckpointBuffers") != 0:
+            writes = "POSSIBLE"
     elif not container_blockers:
         blockers.append("target PostgreSQL service is not uniquely identified")
     journal_bytes = (root / OPERATION_RECORD_NAME).read_bytes()
@@ -6553,12 +6567,88 @@ def assess_operation_reconciliation(root: Path, operation_id: str, release: Path
         "containers": containers,
         "postgres": data,
         "postBoundaryWriteEvidence": writes,
+        "postBoundaryWriteEvidenceIsConclusive": False,
+        "postBoundaryWriteEvidenceMeaning": (
+            "NONE_EVIDENCED means only that the checks in this assessment observed no write. "
+            "It does not prove that no authoritative write occurred. The checks cover the "
+            "persistent volumes, the writable layers under data paths, and the PostgreSQL "
+            "control file. They do not cover external side effects of the services."
+        ),
+        "persistentVolumeChangesAfterValidation": window,
+        "containerDataPathChanges": layer_changes,
         "absenceOfEvidenceIsNotProof": True,
         "blockers": blockers,
         "verdict": "RECONCILABLE" if not blockers else "NOT_RECONCILABLE",
     }
-    assessment["assessmentSha256"] = hashlib.sha256(canonical_bytes(assessment)).hexdigest()
+    # The digest binds the release, the journal, the source, the containers and the
+    # data evidence. It deliberately excludes installed-helper state, which changes
+    # while an adoption is in progress and is governed by the adoption plan instead.
+    bound = json.loads(json.dumps(assessment))
+    bound["tooling"].pop("installedSha256", None)
+    bound["tooling"].pop("toAdopt", None)
+    assessment["assessmentSha256"] = hashlib.sha256(canonical_bytes(bound)).hexdigest()
     return assessment
+
+
+DATA_PATHS = tuple(PERSISTENT_TARGETS.values()) + (KEYCLOAK_DATA,)
+
+
+def classify_volume_window(modified: int | None) -> list[str]:
+    """Fail closed unless every persistent volume is provably unchanged since validation."""
+    if modified is None:
+        return ["persistent volumes could not be checked for writes after validation"]
+    if modified:
+        return [f"persistent volumes changed after target validation ({modified} entries)"]
+    return []
+
+
+def classify_layer_changes(changes: list[str]) -> list[str]:
+    if changes:
+        return [f"container writable layer changed under a data path ({len(changes)} entries)"]
+    return []
+
+
+def _volumes_modified_after_validation(installation_id: str, image: str, validated_ns: int) -> int:
+    """Count entries in the persistent volumes newer than validation (read-only helper)."""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(image)):
+        raise MigrationBlocked("target PostgreSQL image identity cannot be verified")
+    command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+               "--tmpfs", "/tmp", "--label", f"devlog.reconciliation={installation_id}",
+               "--entrypoint", "sh"]
+    for logical in TARGET_PERSISTENT_VOLUMES:
+        command += ["-v", f"{installation_id}_{logical}:/v/{logical}:ro"]
+    command += [image, "-c", 'find /v -mindepth 1 -printf "%T@\\n" 2>/dev/null; exit $?']
+    try:
+        run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=300, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("persistent volumes cannot be checked for writes") from error
+    if run.returncode:
+        return None
+    cutoff = validated_ns / 1_000_000_000
+    times = run.stdout.decode("ascii", errors="strict").split()
+    try:
+        # Conservative: an entry at or after the validation instant counts as a change.
+        return sum(1 for value in times if float(value) >= cutoff)
+    except ValueError as error:
+        raise MigrationBlocked("persistent volume timestamps are unreadable") from error
+
+
+def _container_data_path_changes(container_id: str) -> list[str]:
+    """Writable-layer changes under a data path (names are not kept; only the count matters)."""
+    try:
+        listed = subprocess.run(["docker", "diff", container_id], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("container writable layer cannot be inspected") from error
+    if listed.returncode:
+        raise MigrationBlocked("container writable layer cannot be inspected")
+    changes = []
+    for line in listed.stdout.decode("utf-8", errors="replace").splitlines():
+        _, _, path = line.partition(" ")
+        if any(path == prefix or path.startswith(prefix + "/") for prefix in DATA_PATHS):
+            changes.append(path)
+    return changes
 
 
 def _authorized_reconciliation(root: Path, record: dict) -> dict:
@@ -6619,106 +6709,225 @@ def _stage_tooling_release(root: Path, release: Path, manifest_sha256: str) -> P
     return staged
 
 
-def _adopt_installed_tooling(root: Path, staged: Path, manifest_sha256: str,
-                             operation_id: str, tag: str) -> dict:
-    """Replace target helper copies with the verified release members; keep the old bytes."""
+def _write_durable_bytes(directory: Path, name: str, payload: bytes) -> str:
+    """Write once, durably: temporary file, fsync, link into place (never overwrites)."""
+    final = directory / name
+    temporary = directory / f".{name}.{uuid.uuid4().hex}.partial"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, final)  # FileExistsError if the name already exists
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    directory_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _preserve_unknown_journal(root: Path, tag: str, journal_bytes: bytes) -> str:
+    """The UNKNOWN journal, byte for byte, kept under the assessment tag. Idempotent."""
+    name = f".historical-migration.{_operation_of(root)}.unknown-{tag}.json"
+    path = root / name
+    if path.is_symlink() or (path.exists() and path.read_bytes() != journal_bytes):
+        raise MigrationBlocked("a different journal archive already uses this assessment tag")
+    if not path.exists():
+        _write_durable_bytes(root, name, journal_bytes)
+    return name
+
+
+def _operation_of(root: Path) -> str:
+    record = read_operation_record(root)
+    if record is None:
+        raise MigrationBlocked("no historical operation journal on the target")
+    return record["operationId"]
+
+
+def _tooling_intent_name(tag: str) -> str:
+    return f"tooling-adoption-{tag}.json"
+
+
+def _record_tooling_intent(root: Path, operation_id: str, tag: str, digest: str,
+                          manifest_sha256: str, expected: dict) -> dict:
+    """Durable plan for helper adoption, written before any installed helper changes.
+
+    It records each helper's previous bytes and the selected release's digest. An
+    interrupted adoption is then resumed from this plan alone: every helper must be
+    exactly its recorded previous version or its selected version, or the run stops.
+    """
+    name = _tooling_intent_name(tag)
+    edir = _evidence_directory(root, operation_id)
+    if (edir / name).exists() or (edir / name).is_symlink():
+        return _load_tooling_intent(root, operation_id, tag, digest, manifest_sha256, expected)
+    helpers = {}
+    for helper, path in sorted(_TARGET_INSTALLED_TOOLING.items()):
+        current = root / helper
+        if current.is_symlink() or not current.is_file():
+            raise MigrationBlocked(f"installed helper {helper} is missing or unsafe")
+        data = _read_bounded(current, _MANIFEST_BYTES_LIMIT * 4)
+        helpers[helper] = {
+            "path": path,
+            "previousSha256": hashlib.sha256(data).hexdigest(),
+            "previousBase64": base64.b64encode(data).decode("ascii"),
+            "targetSha256": expected[path],
+        }
+    intent = {
+        "schemaVersion": 1,
+        "operationId": operation_id,
+        "assessmentSha256": digest,
+        "releaseManifestSha256": manifest_sha256,
+        "helpers": helpers,
+    }
+    payload = (json.dumps(intent, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    _write_durable_bytes(edir, name, payload)
+    return _load_tooling_intent(root, operation_id, tag, digest, manifest_sha256, expected)
+
+
+def _load_tooling_intent(root: Path, operation_id: str, tag: str, digest: str,
+                         manifest_sha256: str, expected: dict) -> dict:
+    intent = read_evidence(root, operation_id, _tooling_intent_name(tag))
+    if (type(intent) is not dict or set(intent) != {
+            "schemaVersion", "operationId", "assessmentSha256", "releaseManifestSha256", "helpers"}
+            or intent["schemaVersion"] != 1 or intent["operationId"] != operation_id
+            or intent["assessmentSha256"] != digest or intent["releaseManifestSha256"] != manifest_sha256
+            or set(intent["helpers"]) != set(_TARGET_INSTALLED_TOOLING)):
+        raise MigrationBlocked("tooling adoption plan does not match this assessment")
+    for helper, item in intent["helpers"].items():
+        try:
+            previous = base64.b64decode(item["previousBase64"], validate=True)
+        except (KeyError, TypeError, ValueError) as error:
+            raise MigrationBlocked("tooling adoption plan is unreadable") from error
+        if (item.get("path") != _TARGET_INSTALLED_TOOLING[helper]
+                or hashlib.sha256(previous).hexdigest() != item.get("previousSha256")
+                or item.get("targetSha256") != expected[item["path"]]):
+            raise MigrationBlocked(f"tooling adoption plan for {helper} is inconsistent")
+    return intent
+
+
+def _adopt_from_intent(root: Path, staged: Path, manifest_sha256: str, intent: dict) -> dict:
+    """Move every helper from its recorded previous version to the selected one.
+
+    Idempotent and deterministic: a helper already at its selected bytes is left
+    alone; a helper at its recorded previous bytes is replaced; anything else
+    stops the run before that helper is touched.
+    """
     provenance = release_directory_provenance(staged, manifest_sha256)
     archive = staged / provenance["deploymentManagerAsset"]
     adopted = {}
-    for name, path in sorted(_TARGET_INSTALLED_TOOLING.items()):
-        expected = provenance["expected"][path]
-        current = root / name
-        previous = _sha256_path(current)
-        if previous == expected:
+    for helper in sorted(intent["helpers"]):
+        item = intent["helpers"][helper]
+        current = root / helper
+        now = _sha256_path(current)
+        if now == item["targetSha256"]:
+            adopted[helper] = {"previousSha256": item["previousSha256"],
+                               "adoptedSha256": item["targetSha256"], "changedNow": False}
             continue
-        content = _archive_member_bytes(archive, path, expected)
-        if current.is_symlink() or not current.is_file():
-            raise MigrationBlocked(f"installed helper {name} is missing or unsafe")
-        old = current.read_bytes()
-        write_evidence(root, operation_id, f"previous-tooling-{tag}-{name.replace('.', '-').replace('_', '-')}.json", {
-            "name": name, "sha256": previous,
-            "contentBase64": base64.b64encode(old).decode("ascii"),
-        })
+        if now != item["previousSha256"]:
+            raise MigrationBlocked(
+                f"installed helper {helper} is neither its recorded previous version nor the "
+                "selected release; no further helper was changed; reassess",
+            )
+        content = _archive_member_bytes(archive, item["path"], item["targetSha256"])
         _replace_file_atomically(current, content, stat.S_IMODE(current.stat().st_mode))
-        adopted[name] = {"previousSha256": previous, "adoptedSha256": expected}
+        adopted[helper] = {"previousSha256": item["previousSha256"],
+                           "adoptedSha256": item["targetSha256"], "changedNow": True}
+    for helper, item in intent["helpers"].items():
+        if _sha256_path(root / helper) != item["targetSha256"]:
+            raise MigrationBlocked("installed helpers still differ from the selected release")
     return adopted
 
 
 def reconcile_historical_operation(target_root: Path, operation_id: str, release: Path,
                                    manifest_sha256: str, statement: str | None = None) -> dict:
-    """Assess (no statement), or apply the one supported decision bound to that assessment."""
+    """Assess (no statement), or apply the one supported decision bound to that assessment.
+
+    Interruption model (each step is durable before the next one starts):
+      1. the UNKNOWN journal is archived byte for byte (idempotent);
+      2. the selected release is staged under releases/<digest> (atomic rename);
+      3. the adoption plan is written, recording each helper's previous bytes;
+      4. helpers move from their recorded previous to selected bytes, one atomic
+         replacement each, and anything else stops the run;
+      5. the reconciliation evidence is written once;
+      6. only then is the journal reopened, atomically.
+    A rerun with the same statement resumes at the first step not yet durable.
+    """
     root = target_root.resolve(strict=True)
     release = release.resolve(strict=True)
     lock_fd = _maintenance_lock(root, "devlog_story0297_reconcile_maintenance")
     try:
         assessment = assess_operation_reconciliation(root, operation_id, release, manifest_sha256)
-        expected = (f"{RECONCILE_PREFIX} operation={operation_id} "
-                    f"target={assessment['targetInstallationId']} decision={RECONCILE_DECISION} "
-                    f"assessment={assessment['assessmentSha256']}")
+        digest = assessment["assessmentSha256"]
+        tag = digest[:12]
+        expected_statement = (f"{RECONCILE_PREFIX} operation={operation_id} "
+                              f"target={assessment['targetInstallationId']} decision={RECONCILE_DECISION} "
+                              f"assessment={digest}")
         if statement is None:
             return {
                 "result": "RECONCILIATION_ASSESSED",
                 "mutated": False,
                 "assessment": assessment,
-                "authorizationStatement": expected if assessment["verdict"] == "RECONCILABLE" else None,
+                "authorizationStatement": expected_statement if assessment["verdict"] == "RECONCILABLE" else None,
             }
         if assessment["verdict"] != "RECONCILABLE":
             raise MigrationBlocked("the operation is not reconcilable: " + "; ".join(assessment["blockers"]))
-        if statement != expected:
-            raise MigrationBlocked(
-                "reconciliation was not authorized for this exact assessment; nothing was changed",
-            )
-        tag = assessment["assessmentSha256"][:12]
+        if statement != expected_statement:
+            raise MigrationBlocked("reconciliation was not authorized for this exact assessment; nothing was changed")
         journal_path = root / OPERATION_RECORD_NAME
         journal_bytes = journal_path.read_bytes()
         if hashlib.sha256(journal_bytes).hexdigest() != assessment["journalSha256"]:
             raise MigrationBlocked("journal changed after the assessment; nothing was changed")
-        # 1. Preserve the uncertain journal exactly as it was (idempotent for a retried
-        #    application of the same assessment, never overwriting other bytes).
-        archive = root / f".historical-migration.{operation_id}.unknown-{tag}.json"
-        if archive.exists() or archive.is_symlink():
-            if archive.is_symlink() or archive.read_bytes() != journal_bytes:
-                raise MigrationBlocked("a different journal archive already uses this assessment tag")
-        else:
-            fd = os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(journal_bytes)
-                stream.flush()
-                os.fsync(stream.fileno())
-        if (_evidence_directory(root, operation_id) / f"reconciliation-{tag}.json").exists():
-            raise MigrationBlocked("this assessment was already applied; inspect the operation and reassess")
-        # 2. Adopt the selected release's helpers; the runtime release is unchanged.
+        archive = _preserve_unknown_journal(root, tag, journal_bytes)
         staged = _stage_tooling_release(root, release, manifest_sha256)
-        adopted = _adopt_installed_tooling(root, staged, manifest_sha256, operation_id, tag)
+        expected = release_directory_provenance(staged, manifest_sha256)["expected"]
+        intent = _record_tooling_intent(root, operation_id, tag, digest, manifest_sha256, expected)
+        adopted = _adopt_from_intent(root, staged, manifest_sha256, intent)
         after = reconciliation_tooling(root, staged, manifest_sha256)
         if after["toAdopt"]:
             raise MigrationBlocked("installed helpers still differ from the selected release")
-        # 3. Durable decision, then the journal that points at it.
-        evidence = {
-            "schemaVersion": 1,
-            "operationId": operation_id,
-            "decision": RECONCILE_DECISION,
-            "statement": statement,
-            "recordedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
-            "assessment": assessment,
-            "previousJournalArchive": archive.name,
-            "adoptedTooling": adopted,
-            "toolingAfterAdoption": after,
-            "nonProduction": after["nonProduction"],
-            "writeBoundaryPreserved": "NEW_AUTHORITATIVE_TARGET_WRITE",
-        }
-        digest = write_evidence(root, operation_id, f"reconciliation-{tag}.json", evidence)
+        edir = _evidence_directory(root, operation_id)
+        evidence_name = f"reconciliation-{tag}.json"
+        if (edir / evidence_name).exists():
+            existing = read_evidence(root, operation_id, evidence_name)
+            if existing.get("assessment", {}).get("assessmentSha256") != digest or existing.get(
+                    "decision") != RECONCILE_DECISION:
+                raise MigrationBlocked("reconciliation evidence for this tag does not match; nothing was reopened")
+            evidence_digest = _sha256_path(edir / evidence_name)
+        else:
+            evidence = {
+                "schemaVersion": 1,
+                "operationId": operation_id,
+                "decision": RECONCILE_DECISION,
+                "statement": statement,
+                "recordedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "assessment": assessment,
+                "previousJournalArchive": archive,
+                "intentSha256": _sha256_path(edir / _tooling_intent_name(tag)),
+                "adoptedTooling": adopted,
+                "toolingAfterAdoption": after,
+                "nonProduction": after["nonProduction"],
+                "writeBoundaryPreserved": "NEW_AUTHORITATIVE_TARGET_WRITE",
+            }
+            payload = (json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            evidence_digest = _write_durable_bytes(edir, evidence_name, payload)
         current = read_operation_record(root)
-        if current is None or hashlib.sha256(journal_path.read_bytes()).hexdigest() != assessment["journalSha256"]:
-            raise MigrationBlocked("journal changed during reconciliation; it was left UNKNOWN")
+        if (current is None or hashlib.sha256(journal_path.read_bytes()).hexdigest() != assessment["journalSha256"]):
+            raise MigrationBlocked("journal changed during reconciliation; it was left as found")
         current["outcome"] = "IN_PROGRESS"
-        current["reconciliationSha256"] = digest
+        current["reconciliationSha256"] = evidence_digest
         write_operation_record(root, current)
         return {
             "result": "OPERATION_RECONCILED_FOR_RESUME",
             "operationId": operation_id,
-            "reconciliationSha256": digest,
-            "previousJournalArchive": archive.name,
+            "reconciliationSha256": evidence_digest,
+            "previousJournalArchive": archive,
             "adoptedTooling": sorted(adopted),
             "writeBoundary": current["writeBoundary"],
             "lastProvenStage": current["lastProvenStage"],

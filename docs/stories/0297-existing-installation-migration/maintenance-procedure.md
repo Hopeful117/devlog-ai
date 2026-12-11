@@ -175,7 +175,8 @@ Keycloak holds `0.0.0.0:18084`, so `release-target` refuses. Before
        shutdown with no checkpoint after the failure.
      
      It reports post-boundary write evidence as `NONE_EVIDENCED`, `POSSIBLE` or
-     `NOT_DETERMINED`. Absence of evidence is not proof. The result carries an
+     `NOT_DETERMINED`. `NONE_EVIDENCED` is explicitly non-conclusive; the safety
+     argument is in the recovery record. Absence of evidence is not proof. The result carries an
      assessment digest and the exact authorization statement.
   2. Authorize with
      `RECONCILE-HISTORICAL operation=<id> target=<installation> decision=RESUME_CUTOVER assessment=<digest>`.
@@ -185,10 +186,15 @@ Keycloak holds `0.0.0.0:18084`, so `release-target` refuses. Before
        (`.historical-migration.<id>.unknown-<tag>.json`);
      - stages the selected release manifest and deployment-manager archive under
        `releases/<digest>`;
-     - replaces the installed helpers with the verified members and keeps their
-       previous bytes as evidence;
-     - writes `reconciliation-<tag>.json`;
+     - writes `tooling-adoption-<tag>.json` before any helper changes. It records
+       each installed helper's previous bytes and the selected digest;
+     - moves each helper from its recorded previous bytes to the selected bytes,
+       one atomic replacement at a time. A helper at neither version stops the run;
+     - writes `reconciliation-<tag>.json` once;
      - only then reopens the journal (`IN_PROGRESS`, `reconciliationSha256`).
+
+     An interruption at any point is resumed by running the same statement again.
+     The statement does not depend on installed-helper state, so it stays valid.
      
      The write boundary is never lowered. The active runtime release (images,
      Compose inputs) is unchanged. Nothing is started.
