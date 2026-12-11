@@ -173,6 +173,26 @@ if [[ "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" ]]; then
   done
   compose+=(-f "$root/recovery.override.yaml")
 fi
+if [[ "${1:-}" == recover-project-owner ]]; then
+  # plan:  compose.sh recover-project-owner plan DESTINATION MEMBERSHIP...          (read-only)
+  # apply: compose.sh recover-project-owner apply DESTINATION PLAN_DIGEST MEMBERSHIP...  (token on stdin)
+  if [[ $# -lt 4 || ( "${2:-}" != plan && "${2:-}" != apply ) || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
+    printf 'Usage from an installed standalone: %s recover-project-owner plan DESTINATION MEMBERSHIP...\n' "$0" >&2
+    printf '       %s recover-project-owner apply DESTINATION PLAN_DIGEST MEMBERSHIP...\n' "$0" >&2
+    exit 1
+  fi
+  if [[ "$2" == apply && -t 0 ]]; then
+    if ! read -rs -p 'Fresh DevLog browser ID token of the destination (input hidden): ' identity_proof; then
+      printf '\nOwnership recovery blocked: no identity proof was entered.\n' >&2
+      exit 1
+    fi
+    printf '\n' >&2
+    printf '%s\n' "$identity_proof" | "${compose[@]}" exec -T core \
+      java -jar /app/app.jar recover-project-owner "$2" "$installation_id" "${@:3}"
+    exit
+  fi
+  exec "${compose[@]}" exec -T core java -jar /app/app.jar recover-project-owner "$2" "$installation_id" "${@:3}"
+fi
 if [[ "${1:-}" == provision-first-project ]]; then
   if [[ $# != 3 || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
     printf 'Usage from a fresh standalone installation: %s provision-first-project CONFIRMED_SUBJECT PROJECT_NAME\n' "$0" >&2

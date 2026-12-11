@@ -301,8 +301,9 @@ class HistoricalInventoryTest(unittest.TestCase):
             Path(migration.__file__).resolve().parents[2]
             / "backend/src/main/resources/db/migration",
         )
-        self.assertEqual(len(migrations), 106)
+        self.assertEqual(len(migrations), 107)
         self.assertIn("106", migrations)
+        self.assertIn("107", migrations)
         rows = [
             {"version": version, "checksum": checksum, "type": "SQL", "success": True}
             for version, checksum in migrations.items()
