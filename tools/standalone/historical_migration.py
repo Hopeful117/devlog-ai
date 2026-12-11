@@ -2035,7 +2035,7 @@ def _read_staged_postgres_auth(output_root: Path) -> tuple[str, str]:
     return username, password
 
 
-def _password_psql_script(username: str) -> str:
+def _password_psql_script(username: str, database: str = "postgres") -> str:
     """Bash body for psql over a non-loopback address.
 
     The release image authenticates loopback connections with trust, so a
@@ -2047,7 +2047,7 @@ def _password_psql_script(username: str) -> str:
         'IFS= read -r PGPASSWORD; export PGPASSWORD; '
         'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
         '[ -n "$address" ] || exit 3; '
-        f'exec psql -X -h "$address" -U {shlex.quote(username)} -d postgres '
+        f'exec psql -X -h "$address" -U {shlex.quote(username)} -d {shlex.quote(database)} '
         '-v ON_ERROR_STOP=1 -Atq'
     )
 
@@ -2094,6 +2094,237 @@ def rotate_restored_database_role(root: Path, postgres_container: str,
         raise MigrationBlocked("rotated application database credential does not authenticate")
 
 
+COLLATION_VERIFIED = "VERIFIED_COMPATIBLE"
+COLLATION_KNOWN_MISMATCH = "KNOWN_MISMATCH_NO_DEPENDENT_OBJECTS"
+COLLATION_VERIFICATION_REQUIRED = "VERIFICATION_REQUIRED_POST_RESTORE"
+COLLATION_MATERIAL = "MATERIAL_INCOMPATIBILITY"
+COLLATION_UNKNOWN = "UNKNOWN_INSUFFICIENT_EVIDENCE"
+# Preventive preflight states that do not block. VERIFICATION_REQUIRED never
+# counts as verified: the restored btree indexes must pass the post-restore
+# integrity check before any role or database is created.
+COLLATION_PREFLIGHT_PASSING = frozenset(
+    {COLLATION_VERIFIED, COLLATION_KNOWN_MISMATCH, COLLATION_VERIFICATION_REQUIRED})
+# en_US.utf8 is the migration path's locale. C and POSIX have no versioned
+# collation, so their dependents cannot drift with the OS library.
+SUPPORTED_DATABASE_COLLATIONS = frozenset({"en_US.utf8", "C", "POSIX"})
+_COLLATION_SYSTEM_SCHEMAS = "('pg_catalog', 'information_schema', 'pg_toast')"
+_UNVERIFIABLE_KINDS = frozenset({"unverifiable-index", "partition-key"})
+_DEPENDENT_KINDS = frozenset({
+    "btree-index-key", "btree-expression", "unverifiable-index", "partition-key"})
+
+COLLATION_INVENTORY_SQL = (
+    "SELECT datname, datistemplate, datcollate, coalesce(datcollversion, ''), "
+    "coalesce(pg_database_collation_actual_version(oid), '') "
+    "FROM pg_database WHERE datallowconn ORDER BY datname;"
+)
+# Objects whose stored order or partition placement depends on a collation.
+# Btree objects can be verified by amcheck against the target OS after the
+# restore. Other index access methods and partition keys cannot, so they block.
+# Hash indexes never order by collation and are excluded. Expression indexes
+# are counted without collation analysis, which is conservative.
+COLLATION_DEPENDENTS_SQL = f"""
+SELECT 'btree-index-key', n.nspname || '.' || c.relname, coll.collname
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam AND am.amname = 'btree'
+JOIN pg_attribute a ON a.attrelid = i.indexrelid AND a.attnum > 0 AND a.attnum <= i.indnkeyatts
+JOIN pg_collation coll ON coll.oid = a.attcollation AND coll.collname NOT IN ('C', 'POSIX')
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS}
+UNION ALL
+SELECT 'btree-expression', n.nspname || '.' || c.relname, 'btree'
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam AND am.amname = 'btree'
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS} AND i.indexprs IS NOT NULL
+UNION ALL
+SELECT 'unverifiable-index', n.nspname || '.' || c.relname, am.amname
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam AND am.amname NOT IN ('btree', 'hash')
+JOIN pg_attribute a ON a.attrelid = i.indexrelid AND a.attnum > 0 AND a.attnum <= i.indnkeyatts
+JOIN pg_collation coll ON coll.oid = a.attcollation AND coll.collname NOT IN ('C', 'POSIX')
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS}
+UNION ALL
+SELECT 'unverifiable-index', n.nspname || '.' || c.relname, am.amname
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam AND am.amname NOT IN ('btree', 'hash')
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS} AND i.indexprs IS NOT NULL
+UNION ALL
+SELECT 'partition-key', n.nspname || '.' || c.relname, coll.collname
+FROM pg_partitioned_table p
+JOIN pg_class c ON c.oid = p.partrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL unnest(p.partcollation::oid[]) AS pc(oid)
+JOIN pg_collation coll ON coll.oid = pc.oid AND coll.collname NOT IN ('C', 'POSIX')
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS}
+ORDER BY 1, 2, 3;
+"""
+
+# Run inside a transaction that the caller rolls back. CREATE EXTENSION is
+# transactional, so the extension and every temporary table disappear with the
+# rollback, and the restored data is only read.
+AMCHECK_TRANSACTION_SQL = """
+CREATE EXTENSION IF NOT EXISTS amcheck;
+CREATE TEMP TABLE amcheck_result (name text, error text);
+DO $$
+DECLARE r record;
+BEGIN
+  FOR r IN
+    SELECT n.nspname || '.' || c.relname AS name
+    FROM pg_index i
+    JOIN pg_class c ON c.oid = i.indexrelid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+    JOIN pg_am am ON am.oid = c.relam AND am.amname = 'btree'
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+      AND n.nspname NOT LIKE 'pg_temp%' AND n.nspname NOT LIKE 'pg_toast_temp%'
+    ORDER BY 1
+  LOOP
+    BEGIN
+      PERFORM bt_index_check(r.name::regclass, true);
+      INSERT INTO amcheck_result VALUES (r.name, NULL);
+    EXCEPTION WHEN OTHERS THEN
+      INSERT INTO amcheck_result VALUES (r.name, SQLERRM);
+    END;
+  END LOOP;
+END $$;
+SELECT name, coalesce(error, '') FROM amcheck_result ORDER BY 1;
+"""
+
+
+def parse_collation_inventory(lines: list[str]) -> list[dict]:
+    """Rows from COLLATION_INVENTORY_SQL; any malformed row is a blocker."""
+    rows = []
+    for line in lines:
+        fields = line.split("|")
+        if (len(fields) != 5 or fields[1] not in ("t", "f")
+                or not _INVENTORY_IDENTIFIER.fullmatch(fields[0])):
+            raise MigrationBlocked("target PostgreSQL collation inventory is malformed")
+        rows.append({
+            "name": fields[0], "template": fields[1] == "t", "collate": fields[2],
+            "recorded": fields[3], "actual": fields[4],
+        })
+    return rows
+
+
+def parse_collation_dependents(lines: list[str]) -> list[tuple[str, str, str]]:
+    objects = []
+    for line in lines:
+        fields = line.split("|")
+        if len(fields) != 3 or fields[0] not in _DEPENDENT_KINDS:
+            raise MigrationBlocked("collation dependent-object inventory is malformed")
+        objects.append((fields[0], fields[1], fields[2]))
+    return sorted(objects)
+
+
+def collect_collation_inventory(run_sql) -> tuple[list[dict], dict]:
+    """Shared collector for the preflight and the post-restore check.
+
+    ``run_sql(database, sql)`` returns output lines or raises MigrationBlocked.
+    A database whose dependent objects cannot be read maps to None, which
+    classifies as unknown. A failed cluster-level inventory is a blocker.
+    """
+    rows = parse_collation_inventory(run_sql("postgres", COLLATION_INVENTORY_SQL))
+    dependents: dict[str, list | None] = {}
+    for row in rows:
+        try:
+            dependents[row["name"]] = parse_collation_dependents(
+                run_sql(row["name"], COLLATION_DEPENDENTS_SQL))
+        except MigrationBlocked:
+            dependents[row["name"]] = None
+    return rows, dependents
+
+
+def _collation_database_state(row: dict, objects) -> str:
+    if objects is None or row["collate"] not in SUPPORTED_DATABASE_COLLATIONS:
+        return COLLATION_UNKNOWN
+    kinds = {kind for kind, _, _ in objects}
+    stale = bool(row["recorded"] and row["actual"] and row["recorded"] != row["actual"])
+    if kinds & _UNVERIFIABLE_KINDS:
+        # Ordering that amcheck cannot check. A stale record makes it a known
+        # material incompatibility; otherwise the evidence simply does not exist.
+        return COLLATION_MATERIAL if stale else COLLATION_UNKNOWN
+    if kinds:
+        # Btree-only dependents: amcheck compares stored order with the target
+        # OS collation after the restore, whatever the recorded version says.
+        return COLLATION_VERIFICATION_REQUIRED
+    if not row["recorded"] or row["recorded"] == row["actual"]:
+        return COLLATION_VERIFIED
+    if not row["actual"]:
+        return COLLATION_UNKNOWN  # no OS version to compare the record with
+    return COLLATION_KNOWN_MISMATCH
+
+
+def classify_collation_compatibility(rows: list[dict], dependents: dict) -> dict:
+    """Preventive classification shared by the preflight and the post-restore check."""
+    states = {row["name"]: _collation_database_state(row, dependents.get(row["name"]))
+              for row in rows}
+    blocking = sorted(name for name, state in states.items()
+                      if state not in COLLATION_PREFLIGHT_PASSING)
+    return {
+        "result": "COLLATION_BLOCKED" if blocking else "COLLATION_RECONCILED",
+        "databases": {
+            row["name"]: {
+                "state": states[row["name"]],
+                "recordedVersion": row["recorded"],
+                "osVersion": row["actual"],
+                "dependentObjects": (None if dependents.get(row["name"]) is None
+                                     else len(dependents[row["name"]])),
+            }
+            for row in rows
+        },
+        "blocking": blocking,
+        "postRestoreVerification": sorted(
+            name for name, state in states.items()
+            if state == COLLATION_VERIFICATION_REQUIRED),
+        "requiredIndexes": {
+            name: sorted(obj for kind, obj, _ in dependents[name]
+                         if kind in ("btree-index-key", "btree-expression"))
+            for name, state in states.items()
+            if state == COLLATION_VERIFICATION_REQUIRED
+        },
+    }
+
+
+def assess_collation_compatibility(run_sql) -> dict:
+    rows, dependents = collect_collation_inventory(run_sql)
+    return classify_collation_compatibility(rows, dependents)
+
+
+def parse_amcheck_results(lines: list[str]) -> list[tuple[str, str]]:
+    results = []
+    for line in lines:
+        fields = line.split("|", 1)
+        if len(fields) != 2:
+            raise MigrationBlocked("restored btree index verification output is malformed")
+        results.append((fields[0], fields[1]))
+    return results
+
+
+def verify_restored_btree_indexes(run_in_transaction, database: str, required: set[str]) -> None:
+    """Post-restore integrity: amcheck every btree index of the database, then roll back.
+
+    The run must cover every btree index that the classifier relied on, and no
+    index may report an error. Any gap is a blocker, never a pass.
+    """
+    results = parse_amcheck_results(run_in_transaction(database, AMCHECK_TRANSACTION_SQL))
+    checked = {name for name, _ in results}
+    failed = sorted(name for name, error in results if error)
+    missing = sorted(required - checked)
+    if failed:
+        raise MigrationBlocked(
+            f"restored btree index verification failed in {database}: "
+            + ", ".join(failed[:5]) + (" ..." if len(failed) > 5 else ""))
+    if missing:
+        raise MigrationBlocked(
+            f"restored btree index verification did not cover {database}: "
+            + ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else ""))
+
+
 def _provision_target_keycloak_database(root: Path, postgres_container: str,
                                         source_username: str,
                                         source_password: str) -> None:
@@ -2102,12 +2333,11 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
     if (not re.fullmatch(r"[0-9a-f]{64}", bootstrap_password)
             or not re.fullmatch(r"[0-9a-f]{64}", keycloak_password)):
         raise MigrationBlocked("target database credentials do not match the release secret contract")
-    psql = [
-        "docker", "exec", "-i", postgres_container, "bash", "-ec",
-        _password_psql_script(source_username),
-    ]
-
-    def execute_sql(statement: bytes, *, capture: bool = False):
+    def execute_sql(statement: bytes, *, capture: bool = False, database: str = "postgres"):
+        psql = [
+            "docker", "exec", "-i", postgres_container, "bash", "-ec",
+            _password_psql_script(source_username, database),
+        ]
         try:
             return subprocess.run(
                 psql, input=source_password.encode("utf-8") + b"\n" + statement,
@@ -2142,6 +2372,42 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
         raise MigrationBlocked(
             "target PostgreSQL already contains a Keycloak database; preservation review is required",
         )
+    def run_inventory(database: str, sql: str) -> list[str]:
+        result = execute_sql(
+            ("BEGIN TRANSACTION READ ONLY;\n" + sql + "\nCOMMIT;\n").encode("ascii"),
+            capture=True, database=database,
+        )
+        if result.returncode:
+            raise MigrationBlocked("target PostgreSQL collation inventory failed")
+        try:
+            return [line for line in result.stdout.decode("utf-8").splitlines() if line]
+        except UnicodeError as error:
+            raise MigrationBlocked("target PostgreSQL collation inventory is malformed") from error
+
+    def run_in_rolled_back_transaction(database: str, sql: str) -> list[str]:
+        result = execute_sql(
+            ("BEGIN;\n" + sql + "\nROLLBACK;\n").encode("ascii"),
+            capture=True, database=database,
+        )
+        if result.returncode:
+            raise MigrationBlocked("target PostgreSQL integrity verification failed")
+        try:
+            return [line for line in result.stdout.decode("utf-8").splitlines() if line]
+        except UnicodeError as error:
+            raise MigrationBlocked("target PostgreSQL integrity output is malformed") from error
+
+    # Post-restore protection, run on the restored data before any role or
+    # database is created: the preventive classification first, then amcheck of
+    # every btree index the classifier relied on. The check is read-only and its
+    # transaction is rolled back, so the restored catalog keeps no trace of it.
+    assessment = assess_collation_compatibility(run_inventory)
+    if assessment["blocking"]:
+        raise MigrationBlocked(
+            "restored PostgreSQL collation state is not compatible (blocking databases: "
+            + ", ".join(assessment["blocking"]) + ")")
+    for name in assessment["postRestoreVerification"]:
+        verify_restored_btree_indexes(
+            run_in_rolled_back_transaction, name, set(assessment["requiredIndexes"][name]))
     sql = (
         "DO $$ BEGIN "
         "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='keycloak') THEN "
@@ -2164,7 +2430,10 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
     keycloak_role = execute_sql(sql)
     if keycloak_role.returncode:
         raise MigrationBlocked("target Keycloak database role provisioning failed")
-    database = execute_sql(b"CREATE DATABASE keycloak OWNER keycloak;\n")
+    # template1 can carry a collation version recorded by the historical cluster
+    # that differs from the target OS; PostgreSQL then refuses to copy it.
+    # template0 is the clean template and carries no user objects.
+    database = execute_sql(b"CREATE DATABASE keycloak OWNER keycloak TEMPLATE template0;\n")
     if database.returncode:
         raise MigrationBlocked("target Keycloak database provisioning failed")
     verify = execute_sql(
@@ -4825,6 +5094,41 @@ def target_published_ports(root: Path, values: dict[str, str]) -> dict[str, int]
     return ports
 
 
+def _inspected_container_name(inspected: list[dict], service: str) -> str:
+    matches = [
+        row for row in inspected
+        if (row.get("Config", {}).get("Labels") or {}).get(
+            "com.docker.compose.service") == service
+    ]
+    if len(matches) != 1 or not isinstance(matches[0].get("Name"), str):
+        raise MigrationBlocked(f"historical {service} container is missing or ambiguous")
+    name = matches[0]["Name"].lstrip("/")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name):
+        raise MigrationBlocked(f"historical {service} container name is unsupported")
+    return name
+
+
+def source_collation_assessment(inspected: list[dict]) -> dict:
+    """Read-only preventive collation assessment of the running historical source.
+
+    Nothing is created or refreshed on the source. Its btree indexes are verified
+    after the restore, on the restored data. A failure to inspect is a blocked
+    state, never compatibility.
+    """
+    try:
+        environment = _inspected_service_environment(inspected, "postgres")
+        container = _inspected_container_name(inspected, "postgres")
+        username = environment.get("POSTGRES_USER", "")
+        password = environment.get("POSTGRES_PASSWORD", "")
+        return assess_collation_compatibility(
+            lambda database, sql: _psql(container, username, password, database, sql),
+        )
+    except MigrationBlocked as error:
+        return {"result": "COLLATION_BLOCKED", "blocking": ["inspection"],
+                "detail": _failure_detail(error), "postRestoreVerification": [],
+                "databases": {}}
+
+
 def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha256: str,
                          dispositions_path: Path | None, *, identity: Path | None = None,
                          backup_output: Path | None = None) -> dict:
@@ -4864,6 +5168,7 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     prerequisites = backup_prerequisites_before_shutdown(
         root, descriptor, descriptor_path, inspected, identity, backup_output,
     )
+    collation = source_collation_assessment(inspected)
     try:
         tooling = tooling_identity(root, manifest_sha256)
     except MigrationBlocked as error:
@@ -4884,6 +5189,7 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
             "sourceVersion": keycloak_source, "targetVersion": keycloak_target,
             "semanticProfile": keycloak_semantic_profile(keycloak_source, keycloak_target),
         },
+        "collationCompatibility": collation,
         "secretValuesReported": False,
     }
     host_ports = classify_host_port_overlap(
@@ -4898,7 +5204,8 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
                                 for state in prerequisites["states"].values())
     blocked = (configuration["result"] != "CONFIGURATION_RECONCILED"
                or prerequisites_blocked or not tooling["reconciled"]
-               or host_ports["result"] != "HOST_PORTS_AVAILABLE")
+               or host_ports["result"] != "HOST_PORTS_AVAILABLE"
+               or collation["result"] != "COLLATION_RECONCILED")
     return {
         **report,
         "stoppedSourceChecksPassed": False,
@@ -4906,7 +5213,11 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
         + ([{"check": "tooling", "detail": tooling["blocker"]}] if "blocker" in tooling else [])
         + ([{"check": "host-port-availability",
              "detail": "a target host port is held by a listener that is not the historical source"}]
-           if host_ports["result"] != "HOST_PORTS_AVAILABLE" else []),
+           if host_ports["result"] != "HOST_PORTS_AVAILABLE" else [])
+        + ([{"check": "collation-compatibility",
+             "detail": collation.get("detail") or (
+                 "blocking databases: " + ", ".join(collation["blocking"]))}]
+           if collation["result"] != "COLLATION_RECONCILED" else []),
         "toolingIdentity": tooling,
         "result": "PREFLIGHT_BLOCKED" if blocked else "PREFLIGHT_READY",
         "preflightSha256": digest,

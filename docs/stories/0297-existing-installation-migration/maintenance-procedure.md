@@ -57,6 +57,39 @@ recovery network and must not be used as the target.
 
    Expect `PREFLIGHT_READY` and an `authorizationStatement`. Any drift, or any
    input that the accepted exception does not cover, stops here.
+
+   **PostgreSQL collation gate (read-only, before source shutdown).** The
+   preflight reads the running historical source catalog in read-only
+   transactions with the source superuser already present in its inspected
+   configuration. Nothing is written, refreshed, reindexed or extended. The
+   report field `collationCompatibility` classifies every database that accepts
+   connections:
+
+   | State | Meaning | Preflight |
+   |---|---|---|
+   | `VERIFIED_COMPATIBLE` | Recorded version equals the OS version (or none is recorded), and no collation-dependent object exists. | Passes |
+   | `KNOWN_MISMATCH_NO_DEPENDENT_OBJECTS` | Recorded version differs from the OS, and no collation-dependent object exists. Stale metadata only. | Passes |
+   | `VERIFICATION_REQUIRED_POST_RESTORE` | Only btree dependents exist. amcheck must verify them on the restored data before provisioning. Not treated as verified. | Passes, with a mandatory post-restore check |
+   | `MATERIAL_INCOMPATIBILITY` | A stale record together with a dependent the migration cannot verify. | Blocks |
+   | `UNKNOWN_INSUFFICIENT_EVIDENCE` | Inspection failed, the locale is not `en_US.utf8`, `C` or `POSIX`, the OS provides no version, or an unverifiable dependent exists with a matching record. | Blocks |
+
+   Collation-dependent objects are btree index keys with a non-`C`/`POSIX`
+   collation (explicit or default) and btree expression indexes. Those are
+   verifiable. Index access methods other than btree, and partition keys with
+   such a collation, are not verifiable by this path and block. Hash indexes are
+   excluded. Deterministic collations keep equality byte-exact, so only ordering
+   is affected.
+
+   **Post-restore integrity (mandatory, on the restored data).** After the
+   restore and before any PostgreSQL role or database is created, the
+   classification runs again on the restored catalog. Every database in
+   `VERIFICATION_REQUIRED_POST_RESTORE` must then pass amcheck: every btree index
+   the classifier relied on is checked with `bt_index_check(index, true)`, every
+   relied-on index must be covered, and no error may be reported. The check runs
+   inside a transaction that creates the amcheck extension and is rolled back,
+   so the restored catalog keeps no trace. It reads the restored data and
+   changes nothing. The Keycloak database is then created from `template0`.
+
 4. **Maintenance authorization (operator).** Run `migrate-destination …
    --identity "$HOME/devlog-recovery.agekey" --backup-output
    /separate/path/historical.age --authorize "<statement>"`. In order:
@@ -124,6 +157,13 @@ Keycloak holds `0.0.0.0:18084`, so `release-target` refuses. Before
   migration is not retried. The operator decides the next step from the
   evidence, and a restore is always into a fresh destination from the verified
   backup.
+- **Collation blocks.** A preflight block by the collation gate changes nothing
+  and stops before shutdown. A post-restore block after the source has stopped
+  runs before any PostgreSQL role or database is created, so it leaves the
+  restored catalog unchanged. It is reconciled the same way as any other
+  uncertain stage. Neither path refreshes
+  collation metadata or rebuilds indexes on the historical source or the fenced
+  target; both require a separate, explicitly authorized decision.
 - In every case: no automatic rollback, no in-place restore, no deletion of the
   source or backup.
 
