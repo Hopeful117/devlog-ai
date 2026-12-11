@@ -7,8 +7,16 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import os
+import sys
+import tempfile
+
 import candidate_upgrade
 import release
+
+RELEASE_WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release.yml"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "standalone"))
+import recovery  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "official-v0.4.0-rc.19-release-manifest.json"
 RC19 = "v0.4.0-rc.19"
@@ -77,6 +85,26 @@ class CandidateSourceTest(unittest.TestCase):
         # Accepting a source manifest is not compatibility evidence: the pair
         # contract stays empty for the official rc.19 manifest.
         self.assertEqual(self.manifest["upgradeCompatibility"], {"pairs": [], "schemaVersion": 1})
+
+
+    def test_candidate_age_is_installed_into_a_trusted_root_owned_path(self):
+        # Recovery preflight refuses user-owned executables; the candidate job must
+        # install the pinned age into a trusted system path instead of PATH-prepending.
+        workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("sudo install -o root -g root -m 0755 age/age /usr/local/bin/age", workflow)
+        self.assertIn("sudo install -o root -g root -m 0755 age/age-keygen /usr/local/bin/age-keygen", workflow)
+        self.assertNotIn('>> "$GITHUB_PATH"', workflow)
+
+    def test_recovery_refuses_a_user_owned_age_outside_system_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            copy = Path(directory) / "age"
+            copy.write_bytes(b"#!/bin/sh\n")
+            copy.chmod(0o755)
+            if os.geteuid() == 0:
+                self.skipTest("ownership test needs a non-root owner")
+            with patch.object(recovery, "AGE_SYSTEM_DIRS", (Path(directory),)):
+                with self.assertRaisesRegex(recovery.RecoveryError, "root-owned"):
+                    recovery.persistent_executable("age")
 
 
 if __name__ == "__main__":
