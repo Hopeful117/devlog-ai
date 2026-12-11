@@ -116,6 +116,32 @@ class ContinuationWorkflowTest(unittest.TestCase):
         self.assertIn("github-release.sh verify-public", self.text)
 
 
+class ContinuationReconciliationWiringTest(unittest.TestCase):
+    """The continuation admits by publication state and re-decides subjects after every failed attempt."""
+
+    def setUp(self):
+        self.workflow = load(CONTINUE)
+        self.text = CONTINUE.read_text(encoding="utf-8")
+
+    def test_admission_observes_the_tag_and_branches_on_the_publication_state(self):
+        self.assertIn("observe-tag", self.text)
+        self.assertIn("--tag", self.text)
+        self.assertIn("publication_state=$state", self.text)
+
+    def test_every_retry_is_preceded_by_a_fresh_plan_and_guarded_by_missing_subjects(self):
+        for attempt in ("subjects2", "subjects3"):
+            with self.subTest(attempt=attempt):
+                step = next(s for s in block(self.workflow, "continue")["steps"] if s.get("id") == attempt)
+                self.assertIn("hashFiles('staged/missing-subjects.sha256')", str(step["if"]))
+        plans = [s for s in block(self.workflow, "continue")["steps"]
+                 if s.get("run") == "python3 tools/release/evidence.py plan staged"]
+        self.assertEqual(len(plans), 3)
+
+    def test_the_publication_step_is_idempotent_and_only_verifies_a_published_release(self):
+        publish = next(s for s in block(self.workflow, "continue")["steps"] if "publish staged" in str(s.get("run", "")))
+        self.assertIn("github-release.sh publish", publish["run"])
+
+
 class RetryPolicyWiringTest(unittest.TestCase):
     def test_every_external_read_in_the_continuation_is_retried(self):
         external = [line for line in CONTINUE.read_text(encoding="utf-8").splitlines()

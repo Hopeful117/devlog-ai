@@ -31,7 +31,19 @@ RETENTION_DAYS = 30
 SHA256 = re.compile(r"[0-9a-f]{64}")
 SHA = re.compile(r"[0-9a-f]{40}")
 BOT = "github-actions[bot]"
-STAGE_JOB_PREFIX = "Reserve, validate candidate and stage"
+# Every origin job that must have succeeded, by exact name (see release.yml).
+REQUIRED_JOBS = {
+    "preflight": "Authorize exact source and release version",
+    "fast-validation": "Fast Validation Gate for exact source",
+    "quality": "Shared quality checks for exact source",
+    "mcp-quality": "Test MCP on a read-only runner",
+    "build": "Build executable artifacts without reserving a release",
+    "stage": "Reserve, validate candidate and stage verified bytes",
+}
+ATTEST_JOB = "Attest the staged artifact identities"
+PUBLISH_JOB = "Verify remote artifacts and finalize the public prerelease"
+ATTEST_CONCLUSIONS = {"success", "failure", "cancelled"}
+PUBLISH_CONCLUSIONS = {"success", "failure", "cancelled", "skipped"}
 # A release without a disposable upgrade has no compatibility pair to observe.
 NOT_EVALUATED = {"result": "NOT_EVALUATED", "sourceVersion": None, "sourceManifestSha256": None}
 RECORD_KEYS = {"schemaVersion", "kind", "releaseVersion", "source", "origin", "inventory", "assets", "compatibility"}
@@ -105,11 +117,12 @@ def load_record(path):
     return record
 
 
-def admit(record, run, jobs, draft, image_digests):
-    """Fail closed unless every independent observation agrees with the record.
+def admit(record, run, jobs, draft, image_digests, tag=None):
+    """Fail closed unless every independent observation agrees with the record. Returns the publication state.
 
-    run: GitHub API run object; jobs: its job list; draft: GitHub draft release
-    object; image_digests: {component: digest} observed in GHCR for the staging tag.
+    run: GitHub API run object; jobs: its job list; draft: GitHub release object for the
+    record's tag; image_digests: {component: digest} observed in GHCR; tag: the observed tag
+    reference object, or None when the tag is absent.
     """
     release.require(run.get("name") == ORIGIN_RUN_NAME and run.get("path") == ORIGIN_WORKFLOW,
                     "Origin run is not the release workflow.")
@@ -117,28 +130,66 @@ def admit(record, run, jobs, draft, image_digests):
     release.require(run.get("run_attempt") == 1, "Origin run attempt must be 1.")
     release.require(run.get("head_sha") == record["origin"]["workflow"]["sha"],
                     "Origin run was not dispatched from the recorded workflow revision.")
-    stage = [job for job in jobs if str(job.get("name", "")).startswith(STAGE_JOB_PREFIX)]
-    release.require(len(stage) == 1 and stage[0].get("conclusion") == "success",
-                    "Origin staging did not complete successfully.")
-    release.require(not any(str(job.get("name", "")).startswith("Verify remote artifacts")
-                            and job.get("conclusion") == "success" for job in jobs),
-                    "Origin run already published; continuation is refused.")
-    release.require(draft.get("draft") is True and draft.get("prerelease") is True,
-                    "Draft release is not an unpublished prerelease.")
-    release.require(draft.get("tag_name") == record["releaseVersion"]
-                    and draft.get("target_commitish") == record["source"]["sha"],
-                    "Draft release identity does not match the build evidence.")
-    release.require(((draft.get("author") or {}).get("login")) == BOT,
-                    "Draft release was not created by the release workflow.")
-    observed = {asset.get("name"): asset.get("digest") for asset in draft.get("assets", [])}
-    release.require(set(observed) == set(record["assets"]),
-                    "Draft assets do not match the build evidence.")
-    for name, digest in record["assets"].items():
-        release.require(observed[name] == f"sha256:{digest}", f"Draft asset digest mismatch: {name}.")
+    for name in REQUIRED_JOBS.values():
+        release.require(job_conclusion(record, jobs, name) == "success",
+                        "Origin validation evidence is incomplete, failed or ambiguous.")
+    # The origin's attestation and publication jobs are allowed only in these outcomes.
+    attest = job_conclusion(record, jobs, ATTEST_JOB)
+    release.require(attest in ATTEST_CONCLUSIONS, "Origin attestation evidence is missing or ambiguous.")
+    publish = job_conclusion(record, jobs, PUBLISH_JOB)
+    release.require(publish in PUBLISH_CONCLUSIONS, "Origin publication evidence is missing or ambiguous.")
+    state = publication_state(record, draft, tag)
     expected = {component: reference.split("@sha256:")[1]
                 for component, reference in record["inventory"]["images"].items()}
     release.require(image_digests == expected, "Staged image digests do not match the build evidence.")
-    return True
+    return state
+
+
+def job_conclusion(record, jobs, name):
+    """The single job with this exact name, bound to the origin run and its first attempt."""
+    matches = [job for job in jobs if job.get("name") == name]
+    release.require(len(matches) == 1, "Origin job evidence is missing or ambiguous.")
+    job = matches[0]
+    release.require(job.get("run_id") == record["origin"]["runId"]
+                    and job.get("run_attempt") == 1
+                    and job.get("head_sha") == record["origin"]["workflow"]["sha"],
+                    "Origin job evidence is not bound to the origin run and attempt.")
+    return job.get("conclusion")
+
+
+def publication_state(record, draft, tag):
+    """Where the origin's release record stands. Only states this record can explain are accepted.
+
+    `tag` is the observed tag reference object ({} when absent). The release is identified by its
+    tag, target, author and exact asset digests, so a published copy is continued, never replaced.
+    """
+    release.require(((draft.get("author") or {}).get("login")) == BOT,
+                    "Release was not created by the release workflow.")
+    release.require(draft.get("prerelease") is True
+                    and draft.get("tag_name") == record["releaseVersion"]
+                    and draft.get("target_commitish") == record["source"]["sha"],
+                    "Release identity does not match the build evidence.")
+    names = [asset.get("name") for asset in draft.get("assets", [])]
+    release.require(len(names) == len(set(names)), "Release assets are ambiguous.")
+    observed = {asset["name"]: asset.get("digest") for asset in draft.get("assets", [])}
+    expected = set(record["assets"])
+    release.require(expected <= set(observed) <= expected | {release.MANIFEST},
+                    "Release assets do not match the build evidence.")
+    for name, digest in record["assets"].items():
+        release.require(observed[name] == f"sha256:{digest}", f"Release asset digest mismatch: {name}.")
+    tag_sha = None
+    if tag:
+        obj = tag.get("object") or {}
+        release.require(obj.get("type") == "commit" and obj.get("sha") == record["source"]["sha"],
+                        "Release tag does not point at the build evidence source.")
+        tag_sha = obj["sha"]
+    if draft.get("draft") is True:
+        if tag_sha is not None:
+            return "tag-created"
+        return "manifest-uploaded" if release.MANIFEST in observed else "staged"
+    release.require(tag_sha is not None and set(observed) == expected | {release.MANIFEST},
+                    "Published release is not the complete release of the build evidence.")
+    return "published"
 
 
 def continuation_predicate(record, continuation_run_id, continuation_attempt, continuation_sha):
@@ -174,18 +225,22 @@ def write_record(directory, identity):
 
 
 def plan(directory, identity):
-    """Subjects without a verified origin attestation: only these may be attested by a continuation."""
+    """Subjects that need a new continuation attestation: verified absent or present but unverifiable.
+
+    A subject that is already verified, as origin or as a bound continuation from an earlier
+    attempt, is never attested again. A lookup failure raises, so nothing is attested on guesswork.
+    """
     inventory = release.read_json(directory / "inventory.json")
-    missing = []
+    states = {}
     for name, digest in sorted(release.subjects(inventory).items()):
         if name in draft_files(inventory):
             artifact = directory / name
         else:
             artifact = f"oci://{name}@sha256:{digest}"
-        try:
-            release.verify_attestation(identity, name, digest, artifact)
-        except release.ReleaseError:
-            missing.append((name, digest))
+        states[name] = release.classify_subject(identity, name, digest, artifact)
+    missing = [(name, digest) for name, digest in sorted(release.subjects(inventory).items())
+               if states[name] in (release.ABSENT, release.UNVERIFIED)]
+    release.write_json(directory / "attestation-plan.json", {"subjects": states})
     # An empty file must not exist: a continuation attests only when subjects are missing.
     target = directory / "missing-subjects.sha256"
     if missing:
@@ -218,6 +273,8 @@ def main(argv):
     admit_parser.add_argument("--jobs", required=True, type=Path)
     admit_parser.add_argument("--draft", required=True, type=Path)
     admit_parser.add_argument("--images", required=True, type=Path)
+    admit_parser.add_argument("--tag", required=True, type=Path,
+                              help="Observed tag reference object; {} when the tag is absent.")
     args = parser.parse_args(argv)
     if args.operation == "write":
         identity = release.release_identity()
@@ -239,9 +296,12 @@ def main(argv):
                 release.positive_integer(_env("CONTINUATION_RUN_ATTEMPT")), _env("CONTINUATION_WORKFLOW_SHA"))
         print("Continuation declared.")
         return 0
-    admit(record, release.read_json(args.run), release.read_json(args.jobs)["jobs"],
-          release.read_json(args.draft), release.read_json(args.images))
+    tag = release.read_json(args.tag)
+    state = admit(record, release.read_json(args.run), release.read_json(args.jobs)["jobs"],
+                  release.read_json(args.draft), release.read_json(args.images), tag or None)
     print("Origin admitted for continuation.")
+    # Last line, machine-readable: the workflow branches on the publication state.
+    print(f"state={state}")
     return 0
 
 

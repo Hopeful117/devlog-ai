@@ -554,14 +554,110 @@ def verify_continuation_attestation(repository, continuation, name, digest, arti
             "Verified continuation attestation does not bind the required subject, origin and continuation run.")
 
 
-def verify_subject(identity, name, digest, artifact, continuation=None):
-    """Origin attestation first; a continuation attestation only when the continuation is declared."""
+UNAVAILABLE = "Attestation lookup unavailable; provenance could not be decided, so nothing was accepted."
+ABSENT = "absent"
+ORIGIN = "origin"
+CONTINUATION = "continuation"
+UNVERIFIED = "unverified"
+
+
+def observe_attestations(repository, digest):
+    """Whether GitHub holds any attestation for the digest.
+
+    Only a successful lookup, or a not-found answer for the digest, can establish
+    absence. Every other failure is unavailability and is never read as absence.
+    """
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repository}/attestations/sha256:{digest}"],
+        capture_output=True, text=True, timeout=300, check=False,
+    )
+    if result.returncode != 0:
+        require("(HTTP 404)" in result.stderr, UNAVAILABLE)
+        return ABSENT
+    try:
+        body = json.loads(result.stdout)
+    except ValueError as error:
+        raise ReleaseError(UNAVAILABLE) from error
+    require(type(body) is dict and type(body.get("attestations")) is list, UNAVAILABLE)
+    return "present" if body["attestations"] else ABSENT
+
+
+def binds_origin(predicate, identity):
+    """A continuation predicate must name exactly this origin build, source and release version."""
+    workflow = identity["workflow"]
+    if type(predicate) is not dict:
+        return False
+    continuation = predicate.get("continuation")
+    return (predicate.get("kind") == "release-continuation"
+            and predicate.get("origin") == {"runId": workflow["runId"], "attempt": workflow["attempt"],
+                                            "workflowSha": workflow["sha"]}
+            and predicate.get("source") == identity["source"]
+            and predicate.get("releaseVersion") == identity["releaseVersion"]
+            and type(continuation) is dict and continuation.get("workflow") == CONTINUE_WORKFLOW
+            and type(continuation.get("workflowSha")) is str
+            and re.fullmatch(r"[0-9a-f]{40}", continuation["workflowSha"]) is not None)
+
+
+def discovered_continuations(identity, name, digest, artifact):
+    """Continuation predicates that a verified continuation signer made for this origin.
+
+    This only selects what to pin. Each candidate is verified again with its own signer digest.
+    """
+    repository = identity["source"]["repository"]
+    output = run(
+        ["gh", "attestation", "verify", str(artifact), "--repo", repository,
+         "--signer-workflow", f"{repository}/{CONTINUE_WORKFLOW}", "--source-ref", "refs/heads/main",
+         "--deny-self-hosted-runners", "--predicate-type", CONTINUATION_PREDICATE, "--format", "json"],
+        stage="GitHub continuation attestation discovery failed for a required subject.",
+    )
+    predicates = []
+    for result in json.loads(output):
+        statement = result["verificationResult"]["statement"]
+        if (statement["predicateType"] == CONTINUATION_PREDICATE
+                and {"name": name, "digest": {"sha256": digest}} in statement["subject"]
+                and binds_origin(statement["predicate"], identity)
+                and statement["predicate"] not in predicates):
+            predicates.append(statement["predicate"])
+    return predicates
+
+
+def classify_subject(identity, name, digest, artifact, continuation=None):
+    """Decide provenance for one subject. Each outcome is distinct and none is inferred from errors.
+
+    ABSENT: a successful lookup found no attestation at all.
+    ORIGIN or CONTINUATION: a signer verified the subject against its exact identity.
+    UNVERIFIED: attestations exist, but none verifies. Lookup failures raise instead.
+    """
+    repository = identity["source"]["repository"]
+    if observe_attestations(repository, digest) == ABSENT:
+        return ABSENT
     try:
         verify_attestation(identity, name, digest, artifact)
+        return ORIGIN
     except ReleaseError:
-        if continuation is None:
-            raise
-        verify_continuation_attestation(identity["source"]["repository"], continuation, name, digest, artifact)
+        pass
+    try:
+        if continuation is not None:
+            verify_continuation_attestation(repository, continuation, name, digest, artifact)
+            return CONTINUATION
+    except ReleaseError:
+        pass
+    try:
+        for predicate in discovered_continuations(identity, name, digest, artifact):
+            pinned = {"predicate": predicate, "workflowSha": predicate["continuation"]["workflowSha"]}
+            verify_continuation_attestation(repository, pinned, name, digest, artifact)
+            return CONTINUATION
+    except ReleaseError:
+        pass
+    return UNVERIFIED
+
+
+def verify_subject(identity, name, digest, artifact, continuation=None):
+    """Origin, declared continuation, or a discovered and re-pinned continuation. Anything else refuses."""
+    state = classify_subject(identity, name, digest, artifact, continuation)
+    require(state != ABSENT, f"No attestation exists for a required subject ({name}).")
+    require(state != UNVERIFIED, f"Attestations for a required subject ({name}) do not verify.")
+    return state
 
 
 def verify_artifacts(inventory, directory, identity, infrastructure=None, compatibility=None, continuation=None):

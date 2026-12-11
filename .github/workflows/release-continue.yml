@@ -100,8 +100,13 @@ jobs:
                 --arg ai "$(cut -d: -f2 "$work/origin/ai-engine.digest")" \
                 --arg frontend "$(cut -d: -f2 "$work/origin/frontend.digest")" \
                 '{core: $core, "ai-engine": $ai, frontend: $frontend}' > "$work/origin/images.json"
-          python3 tools/release/evidence.py admit "$record" --run "$work/origin/run.json" \
-            --jobs "$work/origin/jobs.json" --draft "$work/origin/draft.json" --images "$work/origin/images.json"
+          # Observed read-only; a 404 means the tag is absent, any other failure stops the run.
+          env RELEASE_VERSION="$release_version" SOURCE_SHA="$source_sha" \
+            python3 tools/release/retry.py --attempts 3 -- \
+            bash tools/release/github-release.sh observe-tag > "$work/origin/tag.json"
+          state=$(python3 tools/release/evidence.py admit "$record" --run "$work/origin/run.json" \
+            --jobs "$work/origin/jobs.json" --draft "$work/origin/draft.json" --images "$work/origin/images.json" \
+            --tag "$work/origin/tag.json" | tail -n 1 | sed 's/^state=//')
           jq -c .inventory "$record" > "$work/origin/inventory.json"
           {
             echo "work=$work"
@@ -110,8 +115,9 @@ jobs:
             echo "origin_run_id=$origin_run"
             echo "origin_workflow_sha=$origin_workflow"
             echo "visibility=$visibility"
+            echo "publication_state=$state"
           } >> "$GITHUB_OUTPUT"
-          echo "Origin admitted: $release_version from run $origin_run."
+          echo "Origin admitted: $release_version from run $origin_run (publication state: $state)."
 
       - name: Restore the origin's staged draft assets (digests checked on read)
         env:
@@ -166,12 +172,25 @@ jobs:
           predicate-type: ${{ env.CONTINUATION_PREDICATE }}
           predicate-path: continuation/predicate.json
           show-summary: false
-      - name: Jittered backoff before the second subject attestation attempt
+      # A failed attempt may still have created some attestations. Before each retry the
+      # subjects are observed again, so only subjects that are still unverified are attested.
+      - name: Reconcile the missing subjects after a failed attempt
+        id: reconcile1
         if: ${{ steps.subjects1.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+        run: python3 tools/release/evidence.py plan staged
+      - name: Jittered backoff before the second subject attestation attempt
+        if: ${{ steps.subjects1.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
         run: sleep $(( RANDOM % 20 + 20 ))
       - name: Attest the missing subjects as this continuation (attempt 2)
         id: subjects2
-        if: ${{ steps.subjects1.outcome == 'failure' }}
+        if: ${{ steps.subjects1.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
         continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
@@ -179,12 +198,23 @@ jobs:
           predicate-type: ${{ env.CONTINUATION_PREDICATE }}
           predicate-path: continuation/predicate.json
           show-summary: false
+      - name: Reconcile the missing subjects after the second attempt
+        id: reconcile2
+        if: ${{ steps.subjects2.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+        run: python3 tools/release/evidence.py plan staged
       - name: Jittered backoff before the third subject attestation attempt
-        if: ${{ steps.subjects1.outcome == 'failure' && steps.subjects2.outcome == 'failure' }}
+        if: ${{ steps.subjects2.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
         run: sleep $(( RANDOM % 60 + 60 ))
       - name: Attest the missing subjects as this continuation (attempt 3)
         id: subjects3
-        if: ${{ steps.subjects1.outcome == 'failure' && steps.subjects2.outcome == 'failure' }}
+        if: ${{ steps.subjects2.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
         continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:

@@ -317,7 +317,8 @@ class ReleaseContractTest(unittest.TestCase):
                 with self.assertRaises(release.ReleaseError):
                     release.compatibility_from_report(directory, changed, self.identity)
             release.write_json(report_path, report)
-            with patch.object(release, "check_jar"), patch.object(release, "verify_attestation") as attest:
+            with patch.object(release, "check_jar"), patch.object(release, "observe_attestations", return_value="present"), \
+                    patch.object(release, "verify_attestation") as attest:
                 release.verify_artifacts(inventory, directory, self.identity, compatibility=contract)
                 for key in ("standalone", "deploymentManager", "compatibilityReport"):
                     asset = inventory[key]
@@ -795,12 +796,17 @@ class ReleaseContractTest(unittest.TestCase):
             digest = release.file_sha256(directory / release.JAR)
             (directory / release.CHECKSUM).write_text(f"{digest}  {release.JAR}\n")
             inventory = {**self.inventory, "mcp": {"asset": release.JAR, "sha256": digest}}
-            with patch.object(release, "verify_attestation") as verify:
+            with patch.object(release, "observe_attestations", return_value="present"), \
+                    patch.object(release, "verify_attestation") as verify:
                 release.verify_artifacts(inventory, directory, self.identity)
             self.assertEqual(verify.call_count, 4)
-            with patch.object(
+            # A lookup or verification failure is never accepted as provenance.
+            with patch.object(release, "observe_attestations", return_value="present"), patch.object(
                 release, "run", side_effect=release.ReleaseError("Required OCI subject unavailable."),
-            ), self.assertRaisesRegex(release.ReleaseError, "OCI subject unavailable"):
+            ), self.assertRaisesRegex(release.ReleaseError, "do not verify"):
+                release.verify_artifacts(inventory, directory, self.identity)
+            with patch.object(release, "observe_attestations", side_effect=release.ReleaseError(
+                    release.UNAVAILABLE)), self.assertRaisesRegex(release.ReleaseError, "unavailable"):
                 release.verify_artifacts(inventory, directory, self.identity)
 
     def test_duplicate_json_keys_are_rejected(self):
@@ -867,7 +873,7 @@ if endpoint.endswith("/releases?per_page=100"):
             sys.exit(1)
 elif "/git/ref/tags/" in endpoint:
     if behavior == "existing-tag" or "--method POST -f ref=refs/tags/" in history:
-        print(source)
+        print(json.dumps({"object": {"sha": source, "type": "commit"}}))
     else:
         print("gh: Not Found (HTTP 404)", file=sys.stderr)
         sys.exit(1)
