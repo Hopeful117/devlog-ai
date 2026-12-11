@@ -142,6 +142,26 @@ def prepare_fixture(root, recipient, source_dir, source):
         (root / name).chmod(0o700 if name.endswith(".sh") else 0o600)
 
 
+# Manifest schemas whose official standalone releases may serve as a candidate
+# source. Schema v1 is not standalone-installable. Schema v2 and v3 sources pass
+# the same digest, release-identity and full manifest validation; schema support
+# here does not itself establish an upgrade pair (that requires observed evidence).
+SUPPORTED_SOURCE_SCHEMAS = (2, 3)
+
+
+def verify_source_manifest(manifest, raw, version, expected_sha):
+    """Accept an official source manifest only by exact digest, identity and full validation."""
+    release.require(re.fullmatch(release.SHAPE, expected_sha), "Expected an exact source manifest SHA-256.")
+    release.require(hashlib.sha256(raw).hexdigest() == expected_sha, "Official source manifest digest mismatch.")
+    release.require(type(manifest) is dict and type(manifest.get("manifestSchemaVersion")) is int
+                    and manifest["manifestSchemaVersion"] in SUPPORTED_SOURCE_SCHEMAS
+                    and manifest.get("releaseVersion") == version,
+                    "Candidate validation supports only an official schema-v2 or schema-v3 standalone source.")
+    identity = {key: manifest[key] for key in ("releaseVersion", "source", "workflow")}
+    release.validate_manifest(manifest, identity)
+    return manifest
+
+
 def verify_source(directory, version, expected_sha):
     release.validate_request(version, "0" * 40)
     release.require(re.fullmatch(release.SHAPE, expected_sha), "Expected an exact source manifest SHA-256.")
@@ -149,13 +169,8 @@ def verify_source(directory, version, expected_sha):
                 cwd=directory, stage="Official source manifest or bundle verification failed.")
     manifest_path = directory / release.MANIFEST
     raw = manifest_path.read_bytes()
-    release.require(hashlib.sha256(raw).hexdigest() == expected_sha, "Official source manifest digest mismatch.")
     manifest = release.read_json(manifest_path)
-    release.require(manifest["manifestSchemaVersion"] == 2 and manifest["releaseVersion"] == version,
-                    "Candidate validation currently supports an official schema-v2 standalone source.")
-    identity = {key: manifest[key] for key in ("releaseVersion", "source", "workflow")}
-    release.validate_manifest(manifest, identity)
-    return manifest, raw
+    return verify_source_manifest(manifest, raw, version, expected_sha), raw
 
 
 def assert_isolation(project):

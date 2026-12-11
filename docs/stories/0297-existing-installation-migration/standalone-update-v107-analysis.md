@@ -117,7 +117,7 @@ V1, V54, V106, and V107.
 2. Authorize a release candidate from `main` that contains V107. The release
    workflow produces the artifacts, manifest, and provenance attestation.
 3. Run the candidate-upgrade campaign defined in the Story 0296 runbook:
-   pinned schema-v2 source rc.19 (manifest `61eb…`, V106) on a disposable target,
+   pinned official schema-v3 source rc.19 (manifest `61ebfb51…`, V106) on a disposable target,
    upgraded to the candidate. Preserve the checklist above. Bind source and target
    schema fingerprints, the unchanged secret contract, and a digest-bound passing
    test report.
@@ -126,3 +126,18 @@ V1, V54, V106, and V107.
 5. Only then can the deployment manager return `COMPATIBLE` for rc.19 → candidate
    on the production installation, through `deploy.sh preflight` and `update`.
    Production is not touched before that.
+
+## Supported candidate source contract (schema-v3 correction)
+
+- Candidate validation accepts an official **schema-v2 or schema-v3** standalone
+  source (`SUPPORTED_SOURCE_SCHEMAS` in `tools/release/candidate_upgrade.py`).
+  Every source is pinned by the exact SHA-256 of its `release-manifest.json`, and
+  must pass digest, release-identity, bundle, and full manifest validation.
+- Schema support is not upgrade compatibility. A pair is supported only when its
+  declaration is backed by observed passing evidence bound to the exact source
+  and target identities. An empty pair list authorizes no update.
+- Schema v1 and unknown schemas are refused. Legacy v1/v2 installed tooling still
+  rejects v3 manifests.
+- `bootstrap-controls` remains a legacy migration for Story 0293 installations
+  that predate the lock, and accepts only a schema-v2 source. Installations on
+  schema-v3 controls do not run it.

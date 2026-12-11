@@ -16,7 +16,7 @@ on:
         default: false
         type: boolean
       compatibility_source_version:
-        description: "Optional official v2 source release for one disposable upgrade"
+        description: "Optional official schema-v2 or schema-v3 standalone source release for one disposable upgrade"
         required: false
         type: string
       compatibility_source_manifest_sha256:

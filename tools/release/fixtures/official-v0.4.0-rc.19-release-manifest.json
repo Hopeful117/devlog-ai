@@ -1,0 +1,92 @@
+{
+  "artifacts": {
+    "compatibilityReport": {
+      "asset": "devlog-compatibility-v0.4.0-rc.19.json",
+      "sha256": "88c885231bb7011a2e8526d30d0bf12e9bf418fca72edf48d7af560ee1054c09"
+    },
+    "deploymentManager": {
+      "asset": "devlog-deploy-v0.4.0-rc.19.tar.gz",
+      "sha256": "ded38b0fc8097b5ac716651999d5f3fe806cf2d834e55bbeccb4d97d15617575"
+    },
+    "images": {
+      "ai-engine": "ghcr.io/hopeful117/devlog-ai-release-ai-engine@sha256:aecfac1e8af45953ac83f8b81435327b3515112b7d64b44a81a04dd84cc924ec",
+      "core": "ghcr.io/hopeful117/devlog-ai-release-core@sha256:1108a8cd5a2bd683e3c663c67e27b93ed2d1e0e113aad0134b092becde86d295",
+      "frontend": "ghcr.io/hopeful117/devlog-ai-release-frontend@sha256:dc30a3f0dcda02bbebcd9a8540d09a1e279f2994cc451d2c36be10f69b281a00"
+    },
+    "mcp": {
+      "asset": "devlog-mcp.jar",
+      "sha256": "0406eec566da0f8db515980d363d1b72fe5c70982329ee1246f639dc758812cd"
+    },
+    "standalone": {
+      "asset": "devlog-install-v0.4.0-rc.19-linux-amd64.tar.gz",
+      "compatibilityScope": "fresh-install-linux-amd64-v1",
+      "inventorySha256": "b789294d16d51b18c615ed330b7cbf216b4115f1858c38443f662df77067f150",
+      "platform": "linux/amd64",
+      "sha256": "be1eaad5e7ccf2eafad71991fbd5fa24f28fc19e0d8fa60f5766928fb1aee263",
+      "sourceSha": "cc6f78b0b22249f6a2c1e2a46d8aac847eff81a9"
+    }
+  },
+  "contracts": {
+    "configuration": "https://github.com/Hopeful117/devlog-ai/blob/cc6f78b0b22249f6a2c1e2a46d8aac847eff81a9/docs/stories/0291-configuration-surface-reduction-validation/standard-installation-contract.md",
+    "migrations": "https://github.com/Hopeful117/devlog-ai/tree/cc6f78b0b22249f6a2c1e2a46d8aac847eff81a9/backend/src/main/resources/db/migration"
+  },
+  "infrastructure": {
+    "images": {
+      "keycloak": {
+        "image": "quay.io/keycloak/keycloak:26.0@sha256:ecd43971114b0c764f8a3288dddab73f98cb473daccc4feaffe4dc14adeaf866",
+        "indexDigest": "sha256:09a381c715ab0b111835b70f2905955274843a219c6f27efb348e4d9f4086858",
+        "platform": "linux/amd64",
+        "version": "Keycloak 26.0.8"
+      },
+      "postgres": {
+        "image": "pgvector/pgvector:pg17@sha256:0a547a6067fdea4eec4cfb0887c4ddae2e91b1932cecc071541c14ee318312ce",
+        "indexDigest": "sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd",
+        "platform": "linux/amd64",
+        "version": "PostgreSQL 17.12; pgvector 0.8.7"
+      }
+    },
+    "platform": "linux/amd64"
+  },
+  "manifestSchemaVersion": 3,
+  "provenance": {
+    "attestations": {
+      "devlog-compatibility-v0.4.0-rc.19.json": "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:88c885231bb7011a2e8526d30d0bf12e9bf418fca72edf48d7af560ee1054c09",
+      "devlog-deploy-v0.4.0-rc.19.tar.gz": "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:ded38b0fc8097b5ac716651999d5f3fe806cf2d834e55bbeccb4d97d15617575",
+      "devlog-install-v0.4.0-rc.19-linux-amd64.tar.gz": "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:be1eaad5e7ccf2eafad71991fbd5fa24f28fc19e0d8fa60f5766928fb1aee263",
+      "devlog-mcp.jar": "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:0406eec566da0f8db515980d363d1b72fe5c70982329ee1246f639dc758812cd",
+      "ghcr.io/hopeful117/devlog-ai-release-ai-engine": "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:aecfac1e8af45953ac83f8b81435327b3515112b7d64b44a81a04dd84cc924ec",
+      "ghcr.io/hopeful117/devlog-ai-release-core": "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:1108a8cd5a2bd683e3c663c67e27b93ed2d1e0e113aad0134b092becde86d295",
+      "ghcr.io/hopeful117/devlog-ai-release-frontend": "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:dc30a3f0dcda02bbebcd9a8540d09a1e279f2994cc451d2c36be10f69b281a00"
+    },
+    "policy": "github-hosted-release-workflow-v1",
+    "predicateType": "https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1",
+    "run": "https://github.com/Hopeful117/devlog-ai/actions/runs/48703123761/attempts/1"
+  },
+  "releaseVersion": "v0.4.0-rc.19",
+  "source": {
+    "repository": "Hopeful117/devlog-ai",
+    "sha": "cc6f78b0b22249f6a2c1e2a46d8aac847eff81a9"
+  },
+  "upgradeCompatibility": {
+    "pairs": [],
+    "schemaVersion": 1
+  },
+  "validatedPlatforms": [
+    "linux/amd64"
+  ],
+  "validation": {
+    "compatibility": "same-release-components-on-fresh-test-database",
+    "mcpJava": 21,
+    "verified": [
+      "shared-quality",
+      "provider-free-runtime-smoke",
+      "mcp-stdio-smoke"
+    ]
+  },
+  "workflow": {
+    "attempt": 1,
+    "path": ".github/workflows/release.yml",
+    "runId": 48703123761,
+    "sha": "cc6f78b0b22249f6a2c1e2a46d8aac847eff81a9"
+  }
+}
