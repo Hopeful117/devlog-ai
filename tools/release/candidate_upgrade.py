@@ -373,7 +373,7 @@ def sha(data):
 if mode == "install":
     archive, expected = sys.argv[4], sys.argv[5]
 
-    def verify_provenance(archive_path, manifest):
+    def verify_provenance(archive_path, manifest, bundle=None):
         if sha(Path(archive_path).read_bytes()) != expected:
             raise SystemExit("operations archive is not the bytes built in this validation run")
 

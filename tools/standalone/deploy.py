@@ -398,8 +398,12 @@ def assert_no_pending_operation(root: Path) -> None:
         raise DeploymentBlocked("a maintenance operation is pending; run reconcile before changing operations")
 
 
-def verify_operations_provenance(archive: Path, manifest: dict) -> None:
-    """The exact archive bytes must carry an attestation from the operations release workflow."""
+def verify_operations_provenance(archive: Path, manifest: dict, bundle: Path | None = None) -> None:
+    """The exact archive bytes must carry an attestation from the operations release workflow.
+
+    With bundle, verification is offline against the attestation bundle that was downloaded with the
+    release; without it, the attestation is looked up online.
+    """
     command = [
         "gh", "attestation", "verify", str(archive), "--repo", REPOSITORY,
         "--signer-workflow", f"{REPOSITORY}/{OPERATIONS_WORKFLOW}",
@@ -407,6 +411,8 @@ def verify_operations_provenance(archive: Path, manifest: dict) -> None:
         "--source-ref", "refs/heads/main", "--source-digest", manifest["source"]["sha"],
         "--predicate-type", OPERATIONS_PREDICATE, "--deny-self-hosted-runners", "--format", "json",
     ]
+    if bundle is not None:
+        command += ["--bundle", str(bundle)]
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=180, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -421,7 +427,7 @@ def verify_operations_provenance(archive: Path, manifest: dict) -> None:
         raise DeploymentBlocked("operations provenance verification found no attestation")
 
 
-def install_operations(root_value: str, archive_value: str, *,
+def install_operations(root_value: str, archive_value: str, *, bundle_value: str | None = None,
                        verify_provenance=verify_operations_provenance) -> dict:
     """Install an attested operations bundle as a versioned, atomically selected directory."""
     root = maintenance.canonical_root(root_value)
@@ -435,7 +441,10 @@ def install_operations(root_value: str, archive_value: str, *,
             manifest = operations.read_manifest_bytes(manifest_bytes)
         except operations.OperationsError as error:
             raise DeploymentBlocked(str(error)) from error
-        verify_provenance(archive, manifest)
+        bundle = Path(bundle_value).absolute() if bundle_value else None
+        if bundle is not None and (bundle.is_symlink() or not bundle.is_file()):
+            raise DeploymentBlocked("operations attestation bundle is missing or unsafe")
+        verify_provenance(archive, manifest, bundle)
         fd = maintenance.acquire(root, timeout=3.0)
         try:
             maintenance.assert_available(root, fd)
@@ -1295,6 +1304,8 @@ def main() -> None:
     operations_parser = subparsers.add_parser("install-operations")
     operations_parser.add_argument("root")
     operations_parser.add_argument("archive")
+    operations_parser.add_argument("--bundle", default=None,
+                                   help="attestation bundle for offline provenance verification")
     args = parser.parse_args()
     if args.command == "preflight":
         result = preflight(args.root, args.target_directory)
@@ -1310,7 +1321,7 @@ def main() -> None:
     elif args.command == "bootstrap-controls":
         result = bootstrap_controls(args.root, args.source_directory)
     elif args.command == "install-operations":
-        result = install_operations(args.root, args.archive)
+        result = install_operations(args.root, args.archive, bundle_value=args.bundle)
     elif args.command == "restore-restart-policy":
         result = restore_restart_policy(args.root)
     else:

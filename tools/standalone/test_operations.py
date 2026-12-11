@@ -328,7 +328,7 @@ class SelectedOperationsGateTest(unittest.TestCase):
                 deploy.assert_no_pending_operation(self.root)
 
     def test_a_provenance_failure_changes_nothing(self):
-        def refuse(archive, manifest):
+        def refuse(archive, manifest, bundle=None):
             raise deploy.DeploymentBlocked("operations provenance verification failed")
         other_root = self.tmp / "other"
         other_root.mkdir()

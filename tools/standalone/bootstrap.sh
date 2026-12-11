@@ -4,7 +4,7 @@ STORE=""
 
 fail() { printf 'Installation blocked: %s\n' "$1" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "required tool '$1' is missing"; }
-usage() { printf 'Usage: %s fetch VERSION [--store DIR] | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | status INSTALL_DIR\n' "$0"; }
+usage() { printf 'Usage: %s fetch VERSION [--store DIR] | fetch-operations OPS_VERSION NEW_DIR | activate-operations INSTALL_ROOT DIR OPS_VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | status INSTALL_DIR\n' "$0"; }
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 prepare_destination() {
@@ -232,6 +232,83 @@ verify_continuation_attestation() {
   done < <(python3 -I "$SCRIPT_DIR/verify_manifest.py" --continuation-pins "$manifest" \
     "$WORK_DIR/continuation-discovery.json" "$subject" "$digest" 2>/dev/null)
   return 1
+}
+
+# Operations distribution (ADR-090 D18). Anonymous download of a permanent operations release, then
+# verification of the exact archive bytes against the attested predicate before anything is extracted.
+# The release record is never trusted by itself: it must equal the signed predicate, and the predicate
+# must name the archive bytes. Nothing from the archive is executed until both checks pass.
+OPS_PREDICATE=https://github.com/Hopeful117/devlog-ai/attestations/operations-release/v1
+
+verify_operations_release() {
+  local dir=$1 version=$2 archive bundle record workflow_sha source_sha
+  archive="$dir/devlog-operations-$version.tar.gz"
+  bundle="$dir/devlog-operations-$version.sigstore.jsonl"
+  record="$dir/operations-release.json"
+  [[ -f $archive && -f $bundle && -f $record && ! -L $archive && ! -L $bundle && ! -L $record ]] \
+    || fail "operations release is incomplete or unsafe"
+  workflow_sha=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["workflow"]["sha"])' "$record") \
+    || fail "operations release record is invalid"
+  source_sha=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["source"]["sha"])' "$record") \
+    || fail "operations release record is invalid"
+  gh attestation verify "$archive" --repo Hopeful117/devlog-ai --bundle "$bundle" \
+    --signer-workflow Hopeful117/devlog-ai/.github/workflows/operations-release.yml \
+    --signer-digest "$workflow_sha" --source-ref refs/heads/main --source-digest "$source_sha" \
+    --deny-self-hosted-runners --predicate-type "$OPS_PREDICATE" --format json \
+    > "$dir/operations-verification.json" 2>/dev/null \
+    || fail "operations provenance verification failed for $version"
+  python3 -I - "$archive" "$record" "$dir/operations-verification.json" "$OPS_PREDICATE" <<'PY' \
+    || fail "operations attestation does not name this archive and record"
+import hashlib, json, sys
+archive, record_path, verification, predicate_type = sys.argv[1:5]
+record = json.load(open(record_path, encoding="utf-8"))
+digest = hashlib.sha256(open(archive, "rb").read()).hexdigest()
+if digest != record.get("archiveSha256"):
+    raise SystemExit(1)
+for item in json.load(open(verification, encoding="utf-8")):
+    statement = item.get("verificationResult", {}).get("statement", {})
+    if statement.get("predicateType") != predicate_type or statement.get("predicate") != record:
+        continue
+    if any(subject.get("digest", {}).get("sha256") == digest for subject in statement.get("subject", [])):
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+fetch_operations() {
+  local version=$1 dir=$2 name base="https://github.com/Hopeful117/devlog-ai/releases/download"
+  [[ $version =~ ^ops-[1-9][0-9]{0,5}$ ]] || fail "operations version must look like ops-N"
+  [[ ! -e $dir ]] || fail "destination already exists; choose a new directory"
+  mkdir -m 700 "$dir" || fail "destination cannot be created"
+  for name in "devlog-operations-$version.tar.gz" "devlog-operations-$version.sigstore.jsonl" operations-release.json; do
+    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+      -o "$dir/$name" "$base/$version/$name" \
+      || fail "operations release asset is unavailable: $name"
+  done
+  verify_operations_release "$dir" "$version"
+  printf '%s\n' "$dir"
+}
+
+# Extraction happens only after verification, and only for plain files with safe names. The verified
+# deploy.py then installs the archive itself, verifying it again through its own provenance check.
+activate_operations() {
+  local root=$1 dir=$2 version=$3 staged archive status
+  archive="$dir/devlog-operations-$version.tar.gz"
+  verify_operations_release "$dir" "$version"
+  python3 -I - "$archive" <<'PY' || fail "operations archive contains an unsafe member"
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:gz") as tar:
+    for member in tar:
+        if not member.isreg() or member.name.startswith("/") or ".." in member.name.split("/"):
+            raise SystemExit(1)
+PY
+  staged=$(mktemp -d)
+  tar -xzf "$archive" -C "$staged" || { rm -rf "$staged"; fail "operations archive could not be extracted"; }
+  status=0
+  python3 -I -B "$staged/deploy.py" install-operations "$root" "$archive" \
+    --bundle "$dir/devlog-operations-$version.sigstore.jsonl" || status=$?
+  rm -rf "$staged"
+  return "$status"
 }
 
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
@@ -521,6 +598,16 @@ if d.get("issuer") != env.get("KEYCLOAK_ISSUER_URI"): raise SystemExit(1)
 PY
     printf 'Services and fresh database are healthy. Human setup remains pending. Open http://devlog.localhost:%s and create/authorize the requested human identity: %s\n' \
       "$frontend_port" "$initial_identity"
+    ;;
+  fetch-operations)
+    [[ $# == 3 ]] || { usage >&2; exit 2; }
+    need curl; need gh; need python3; need sha256sum
+    fetch_operations "$2" "$3"
+    ;;
+  activate-operations)
+    [[ $# == 4 ]] || { usage >&2; exit 2; }
+    need gh; need python3; need tar
+    activate_operations "$2" "$3" "$4"
     ;;
   status)
     [[ $# == 2 ]] || { usage >&2; exit 2; }

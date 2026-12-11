@@ -51,6 +51,9 @@ OPERATIONS_EXACT = {
     "tools/release/artifact_store.py",
     "tools/release/test_artifact_store.py",
     "tools/release/candidate_upgrade.py",
+    "tools/release/operations_publication.py",
+    "tools/release/test_operations_publication.py",
+    "tools/standalone/test_operations_acquisition.py",
     ".github/workflows/operations-release.yml",
     "docs/decisions/ADR-090.md",
 }
