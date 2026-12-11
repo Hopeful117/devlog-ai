@@ -2206,8 +2206,23 @@ def reconcile_historical_secrets(root: Path, inspected: list[dict]) -> dict:
         raise MigrationBlocked(
             "historical service or database credential does not match the target secret contract",
         )
+    try:
+        key_text = credential_key.decode("ascii")
+    except UnicodeDecodeError as error:
+        raise MigrationBlocked(
+            "historical credential key cannot be converted losslessly to the target contract",
+        ) from error
+    canonical_key = canonical_credential_key(key_text)
+    if canonical_key is None:
+        raise MigrationBlocked(
+            "historical credential key cannot be converted losslessly to the target contract",
+        )
+    if base64.urlsafe_b64decode(key_text.encode("ascii")) != base64.b64decode(canonical_key):
+        raise MigrationBlocked(
+            "historical credential key changed during canonical conversion",
+        )
     mappings = {
-        "devlog-credential-encryption": credential_key,
+        "devlog-credential-encryption": canonical_key,
         "devlog-service-auth": core_auth,
         # The restored role keeps its historical password only until
         # rotate_restored_database_role replaces it with this generated value.
@@ -4284,9 +4299,37 @@ def representable_setting(value: str) -> bool:
 CREDENTIAL_KEY_NAMES = {"DEVLOG_CREDENTIAL_ENCRYPTION_KEY"}
 
 
+def canonical_credential_key(value: str) -> bytes | None:
+    """Return the target's standard-Base64 text of the historical 32-byte key.
+
+    The historical AI Engine decodes its key with urlsafe_b64decode, so a key
+    may be written in the URL-safe alphabet. A conversion is accepted only when
+    it is lossless: exactly 44 characters with one trailing '=', a single
+    alphabet (never mixed), and a canonical re-encoding of the decoded 32 bytes
+    that equals the translated text (which rules out non-zero padding bits and
+    other representations that decode to the same bytes). Returns None otherwise.
+    The value is never included in any error text.
+    """
+    if not value.isascii():
+        return None
+    if re.fullmatch(r"[A-Za-z0-9+/]{43}=", value):
+        standard = value
+    elif re.fullmatch(r"[A-Za-z0-9_-]{43}=", value):
+        standard = value.translate(str.maketrans("-_", "+/"))
+    else:
+        return None
+    try:
+        decoded = base64.b64decode(standard, validate=True)
+    except ValueError:
+        return None
+    if len(decoded) != 32 or base64.b64encode(decoded).decode("ascii") != standard:
+        return None
+    return standard.encode("ascii")
+
+
 def credential_key_representable(value: str) -> bool:
-    """The target contract accepts only standard base64 of 32 bytes (compose.sh rule)."""
-    return re.fullmatch(r"[A-Za-z0-9+/]{43}=", value) is not None
+    """True when the historical key converts losslessly to the target contract form."""
+    return canonical_credential_key(value) is not None
 
 
 def representable_optional_secret(value: str) -> bool:
@@ -4329,9 +4372,14 @@ def classify_historical_configuration(inspected: list[dict], image_environment: 
                     rows[key] = "UNSUPPORTED_REQUIRES_DISPOSITION"
                     blocking.append(f"{service}:{key}")
             elif rule.startswith("secret:"):
-                if key in CREDENTIAL_KEY_NAMES and not credential_key_representable(value):
-                    rows[key] = "NOT_REPRESENTABLE_IN_TARGET"
-                    blocking.append(f"{service}:{key}")
+                if key in CREDENTIAL_KEY_NAMES:
+                    if not credential_key_representable(value):
+                        rows[key] = "NOT_REPRESENTABLE_IN_TARGET"
+                        blocking.append(f"{service}:{key}")
+                    elif value != canonical_credential_key(value).decode("ascii"):
+                        rows[key] = "MAPPED_SECRET_CANONICAL_EQUIVALENT"
+                    else:
+                        rows[key] = "MAPPED_SECRET_EXACT_BYTES"
                 else:
                     rows[key] = "MAPPED_SECRET_EXACT_BYTES"
             elif rule.startswith("optional-secret:"):
