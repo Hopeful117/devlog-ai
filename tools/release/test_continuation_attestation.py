@@ -174,6 +174,19 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(missing, [("core", "1" * 64)])
             self.assertTrue((directory / "missing-subjects.sha256").is_file())
 
+    def test_an_unverified_subject_never_authorizes_a_new_attestation(self):
+        import tempfile
+        from pathlib import Path
+        inventory = {"images": {}, "mcp": {"asset": NAME, "sha256": DIGEST}}
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            release.write_json(directory / "inventory.json", inventory)
+            with patch.object(release, "classify_subject", return_value=release.UNVERIFIED), \
+                    patch.object(release, "subjects", return_value={NAME: DIGEST}):
+                with self.assertRaisesRegex(release.ReleaseError, "do not verify"):
+                    evidence.plan(directory, identity())
+            self.assertFalse((directory / "missing-subjects.sha256").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

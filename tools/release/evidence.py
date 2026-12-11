@@ -238,8 +238,12 @@ def plan(directory, identity):
         else:
             artifact = f"oci://{name}@sha256:{digest}"
         states[name] = release.classify_subject(identity, name, digest, artifact)
+    # Only a verified absence authorizes a new attestation. An UNVERIFIED subject has attestations that
+    # do not verify, which may be invalid, unrelated or merely unverifiable; it blocks the continuation.
+    unverified = sorted(name for name, state in states.items() if state == release.UNVERIFIED)
+    release.require(not unverified, "Existing attestations do not verify; the continuation is refused.")
     missing = [(name, digest) for name, digest in sorted(release.subjects(inventory).items())
-               if states[name] in (release.ABSENT, release.UNVERIFIED)]
+               if states[name] == release.ABSENT]
     release.write_json(directory / "attestation-plan.json", {"subjects": states})
     # An empty file must not exist: a continuation attests only when subjects are missing.
     target = directory / "missing-subjects.sha256"
