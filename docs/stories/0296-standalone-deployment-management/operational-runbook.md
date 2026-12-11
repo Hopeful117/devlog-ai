@@ -36,6 +36,11 @@ candidate source only from the target's signed exact-pair declarations and
 checks the configured and observed runtime identities against that verified
 source manifest.
 
+`bootstrap-controls` is a legacy migration only: it applies to Story 0293
+installations that predate the shared maintenance lock and therefore accepts
+only an official schema-v2 source. Installations already on schema-v3 controls
+do not run it.
+
 Existing Story 0293 installations predate the shared maintenance lock. Before
 an update, obtain the exact official source's v2 `release-manifest.json` and
 standalone bundle in a separate directory. The manager verifies the manifest
@@ -179,8 +184,12 @@ all application/MCP/standalone/infrastructure artifact identities, source and
 target configuration contracts, the unchanged secret contract, source and
 target schema fingerprints, and a digest-bound passing test report. In a
 separately authorized release campaign, the release workflow can use one
-pinned official schema-v2 source to produce evidence from a disposable
-candidate upgrade. The candidate needs no attested target declaration; the
+pinned official source to produce evidence from a disposable candidate upgrade.
+The source may be an official schema-v2 or schema-v3 standalone release, pinned
+by the exact SHA-256 of its `release-manifest.json`. Each source must pass the
+same digest, release-identity, bundle and full manifest validation as any
+verified release; schema support is not itself an upgrade claim. Schema v1 and
+other schemas are refused. The candidate needs no attested target declaration; the
 observations bind source and target before report, artifact, and final manifest
 attestation. The workflow publishes no pair unless that exact evidence exists. Current v3
 releases may carry an empty pair list and remain installable; they do not
