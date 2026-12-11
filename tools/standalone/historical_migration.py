@@ -2164,7 +2164,10 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
     keycloak_role = execute_sql(sql)
     if keycloak_role.returncode:
         raise MigrationBlocked("target Keycloak database role provisioning failed")
-    database = execute_sql(b"CREATE DATABASE keycloak OWNER keycloak;\n")
+    # template1 can carry a collation version recorded by the historical cluster
+    # that differs from the target OS; PostgreSQL then refuses to copy it.
+    # template0 is the clean template and carries no user objects.
+    database = execute_sql(b"CREATE DATABASE keycloak OWNER keycloak TEMPLATE template0;\n")
     if database.returncode:
         raise MigrationBlocked("target Keycloak database provisioning failed")
     verify = execute_sql(
