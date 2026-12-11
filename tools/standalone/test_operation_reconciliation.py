@@ -469,27 +469,63 @@ class ReconciliationWorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(migration.MigrationBlocked, "inconsistent|unreadable"):
             self.apply(statement)
 
-    def test_post_boundary_volume_or_layer_changes_fail_closed(self):
-        with self.docker_state(window=mock.patch.object(
-                migration, "_volumes_modified_after_validation", return_value=3)):
-            result = self.reconcile()
-        self.assertEqual(result["assessment"]["verdict"], "NOT_RECONCILABLE")
-        self.assertIsNone(result["authorizationStatement"])
-        self.assertTrue(any("persistent volumes changed" in b for b in result["assessment"]["blockers"]))
-        with self.docker_state(layers=mock.patch.object(
-                migration, "_container_data_path_changes", return_value=["/data/store.db"])):
-            result = self.reconcile()
-        self.assertEqual(result["assessment"]["verdict"], "NOT_RECONCILABLE")
-        self.assertTrue(any("writable layer" in b for b in result["assessment"]["blockers"]))
+    def test_post_boundary_volume_writes_are_informational_and_preserved(self):
+        # Forward-only: possible or undetermined writes are kept, so they do not block.
+        cases = {
+            "POSSIBLE": {"window": mock.patch.object(
+                migration, "_volumes_modified_after_validation", return_value=458)},
+            "NOT_DETERMINED": {"window": mock.patch.object(
+                migration, "_volumes_modified_after_validation", return_value=None)},
+        }
+        for expected, overrides in cases.items():
+            with self.subTest(expected), self.docker_state(**overrides):
+                result = self.reconcile()
+                assessment = result["assessment"]
+                self.assertEqual(assessment["verdict"], "RECONCILABLE", assessment["blockers"])
+                self.assertEqual(assessment["postBoundaryWriteEvidence"], expected)
+                self.assertTrue(assessment["postBoundaryWriteEvidenceIsInformational"])
+                self.assertIsNotNone(result["authorizationStatement"])
+        statement = result["authorizationStatement"]
+        helpers_before = {name: (self.target / name).read_bytes() for name in migration._TARGET_INSTALLED_TOOLING}
+        with self.docker_state(**cases["NOT_DETERMINED"]):
+            applied = self.reconcile(statement)
+        self.assertEqual(applied["result"], "OPERATION_RECONCILED_FOR_RESUME")
+        self.assertNotEqual(
+            {name: (self.target / name).read_bytes() for name in helpers_before}, helpers_before)
 
-    def test_none_evidenced_is_explicitly_non_conclusive(self):
+    def test_data_that_a_forward_start_would_discard_or_corrupt_still_blocks(self):
+        cases = {
+            "would discard": {"layers": mock.patch.object(
+                migration, "_container_data_path_changes", return_value=["/data/store.db"])},
+            "not cleanly shut down": {"data": mock.patch.object(
+                migration, "_postgres_data_state",
+                return_value={**CLEAN_DATA, "clusterState": "in production"})},
+            "checkpoint after the recorded failure": {"data": mock.patch.object(
+                migration, "_postgres_data_state",
+                return_value={**CLEAN_DATA, "latestCheckpointTime": "Fri Jan  1 00:00:00 2100"})},
+            "historical source": {"verify_stopped": mock.patch.object(
+                migration, "verify_stopped", side_effect=migration.MigrationBlocked("source running"))},
+        }
+        for expected, overrides in cases.items():
+            with self.subTest(expected), self.docker_state(**overrides):
+                result = self.reconcile()
+                self.assertEqual(result["assessment"]["verdict"], "NOT_RECONCILABLE")
+                self.assertIsNone(result["authorizationStatement"])
+                self.assertTrue(any(expected in b for b in result["assessment"]["blockers"]),
+                                result["assessment"]["blockers"])
+
+    def test_forward_only_model_is_declared_and_none_evidenced_is_non_conclusive(self):
         with self.docker_state():
             assessment = self.reconcile()["assessment"]
+        self.assertEqual(assessment["reconciliationModel"], "FORWARD_ONLY")
+        self.assertEqual(set(assessment["forwardOnlyInvariants"]), set(migration.FORWARD_ONLY_INVARIANTS))
         self.assertEqual(assessment["postBoundaryWriteEvidence"], "NONE_EVIDENCED")
         self.assertFalse(assessment["postBoundaryWriteEvidenceIsConclusive"])
         self.assertIn("does not prove", assessment["postBoundaryWriteEvidenceMeaning"])
+        self.assertIn("preserved", assessment["postBoundaryWriteEvidenceMeaning"])
         self.assertEqual(assessment["persistentVolumeChangesAfterValidation"], 0)
         self.assertEqual(assessment["containerDataPathChanges"], [])
+        self.assertTrue(all(row["imageId"].startswith("sha256:") for row in assessment["containers"].values()))
 
 
 class ResumableTargetTest(unittest.TestCase):
@@ -525,5 +561,7 @@ class VolumeWindowTimestampTest(unittest.TestCase):
         with mock.patch.object(migration.subprocess, "run", return_value=failed):
             self.assertIsNone(migration._volumes_modified_after_validation(
                 INSTALLATION, "sha256:" + "a" * 64, 1))
-        self.assertEqual(migration.classify_volume_window(None),
-                         ["persistent volumes could not be checked for writes after validation"])
+        self.assertEqual(migration.classify_post_boundary_writes("NONE_EVIDENCED", None), "NOT_DETERMINED")
+        self.assertEqual(migration.classify_post_boundary_writes("NONE_EVIDENCED", 2), "POSSIBLE")
+        self.assertEqual(migration.classify_post_boundary_writes("POSSIBLE", 0), "POSSIBLE")
+        self.assertEqual(migration.classify_post_boundary_writes("NONE_EVIDENCED", 0), "NONE_EVIDENCED")

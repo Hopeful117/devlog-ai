@@ -174,10 +174,16 @@ Keycloak holds `0.0.0.0:18084`, so `release-target` refuses. Before
        network (the database server is not started): it must show a clean
        shutdown with no checkpoint after the failure.
      
-     It reports post-boundary write evidence as `NONE_EVIDENCED`, `POSSIBLE` or
-     `NOT_DETERMINED`. `NONE_EVIDENCED` is explicitly non-conclusive; the safety
-     argument is in the recovery record. Absence of evidence is not proof. The result carries an
-     assessment digest and the exact authorization statement.
+     - that no container's writable layer holds data-path content that the
+       operational start would discard.
+     
+     Reconciliation is forward-only: the destination is resumed, never restored
+     or rolled back, and any write after the boundary is preserved. It reports
+     post-boundary write evidence as `NONE_EVIDENCED`, `POSSIBLE` or
+     `NOT_DETERMINED`; this is informational and does not block. `NONE_EVIDENCED`
+     is not proof that no write occurred. The invariants and their checks are in
+     the recovery record. The result carries an assessment digest and the exact
+     authorization statement.
   2. Authorize with
      `RECONCILE-HISTORICAL operation=<id> target=<installation> decision=RESUME_CUTOVER assessment=<digest>`.
      The command first repeats the assessment, and any change refuses the

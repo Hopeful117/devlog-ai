@@ -51,7 +51,7 @@ Compose exited with code 1 and the release fenced the target. The journal was le
 
 ## Local validation
 
-- Unit tests: `test_operation_reconciliation.py` (26 tests, covering each interruption point and each fail-closed gate) and new cases in `test_candidate_guard.py`, `test_local_candidate.py` and `test_maintenance.py`.
+- Unit tests: `test_operation_reconciliation.py` (27 tests, covering each interruption point, each forward-only blocker, and informational write classification) and new cases in `test_candidate_guard.py`, `test_local_candidate.py` and `test_maintenance.py`.
 - Local fast gate (`tools/release/fast-validation.sh`): exit 0 in 78 s. 55 release tests and 383 standalone tests passed, and pinned pyflakes found no undefined names.
 - Disposable end-to-end run on real Docker (run before the intent-plan and write-window changes below, which were not re-run end to end; the target has since reached SUCCEEDED and cannot be reused). The target was the existing local-candidate target `rehearsal-B/target41-internal-seed02` (installation `devlog-c97e68c899b9decc`, rc.16 runtime, already migrated and validated, recovery-safe), run directory `rehearsal-B/run-reconcile-0297`:
   1. `authorize-cutover` → `CUTOVER_AUTHORIZED`.
@@ -95,35 +95,35 @@ Limits, stated as is:
 
 Not repeated in any step: backup, restore, Keycloak conversion, Flyway, source shutdown. Not done by any step: historical source restart, MCP activation, deletion of protected resources.
 
-## Post-boundary write classification
+## Forward-only reconciliation safety model
 
-`NONE_EVIDENCED` is not a finding that no write occurred. It means only that the assessment's checks observed none. The assessment marks it `postBoundaryWriteEvidenceIsConclusive: false`. A clean PostgreSQL shutdown with zero shutdown-checkpoint buffers is one observation, not proof: it says nothing about Keycloak data, AI Engine stores, Core workspaces, or writes that were flushed earlier.
+Reconciliation recovers the migrated destination **forward**. It does not roll back to the historical source, restore an earlier state, or discard anything. So it does not need to prove that no write occurred after the boundary. Any write that did occur is legitimate destination state and is preserved. This includes PostgreSQL (`devlog_ai` and `keycloak`), Keycloak identities, credentials, roles, clients and authorization configuration, AI Engine stores, and Core workspaces. Keycloak data is authoritative, not disposable.
 
-The checks behind `NONE_EVIDENCED`, all of which must pass:
+The assessment blocks only on conditions that make a forward start unsafe. Each invariant, and the check that establishes it (`FORWARD_ONLY_INVARIANTS` in the assessment):
 
-1. **Persistent volumes unchanged since validation.** A read-only, network-less helper from the target's own PostgreSQL image counts entries in the four persistent volumes newer than `target-validation.json`. It must return exactly 0, with a successful `find`. Any entry, or any failure to check, blocks.
-2. **No writable-layer change under a data path.** `docker diff` on each fenced container must show no change under the data-bearing paths: the PostgreSQL, AI Engine, Core workspace and Keycloak data directories. Any such change blocks.
-3. **PostgreSQL clean shutdown** from the control file, with the checkpoint no later than the recorded failure. This is an observation about PostgreSQL only.
+| Invariant | Established by |
+|---|---|
+| Historical source stopped and fenced | The retained source descriptor is re-collected; the source must be stopped with a matching identity. |
+| Destination is the sole authoritative candidate | The journal is this operation, `UNKNOWN` after the new-write boundary; no operational topology was recorded. |
+| Destination storage identity preserved | The four persistent volumes carry this installation's Compose ownership labels; the PostgreSQL control data is read read-only. |
+| Destination storage integrity | The PostgreSQL cluster was cleanly shut down. |
+| Runtime images and schema unchanged | Every container is the validated one: created and started before `target-validation.json`, from the recovery-safe Compose files, with a recorded image identity. Runtime release provenance is re-verified. Schema changes come only from Core's Flyway, and Core's image is the validated one. |
+| No conflicting writer or unauthorized transition | Every service is stopped, with restart disabled and no network; no target network exists; no PostgreSQL checkpoint after the recorded failure. |
+| All destination data retained | Volumes are never removed or rewritten. No data-path content sits in a container's writable layer, where container recreation at the operational start would discard it. |
+| No restore, downgrade, overwrite or discard | Reconciliation changes only the installed helpers (under the adoption plan), the journal (archived byte for byte, then reopened) and new evidence files. |
 
-Limits, stated as they are:
+### Post-boundary write classification (informational)
 
-- The volume check uses modification times. A write that keeps an old timestamp, or an in-place change in a way that does not update its time, is not seen.
-- Writes outside the four volumes and the data paths are not checked. The assessment assumes that the target's data lives only in those places; the Compose files and the recovery override are the basis for that assumption.
-- External side effects of the services are not covered, because no client can reach the target. The recovery mode also disables the LLM, embedding, ChatGPT and repository-observation providers (`compose.sh`, recovery branch), so the services have no outbound provider path during recovery.
+The assessment still reports `postBoundaryWriteEvidence` as `NONE_EVIDENCED`, `POSSIBLE` or `NOT_DETERMINED`, with `postBoundaryWriteEvidenceIsInformational: true`. It does not block on its own. It is built from two observations:
 
-Safety argument for the narrow reconciliation. Reconciliation does not decide that no write occurred. It only reopens an operation whose new-write boundary the operator authorized. The argument holds only if all of these are true:
+1. **Persistent volumes since validation.** A read-only, network-less helper from the target's PostgreSQL image counts entries in the four volumes newer than `target-validation.json`. Any entry gives `POSSIBLE`; a failed check gives `NOT_DETERMINED`.
+2. **PostgreSQL shutdown checkpoint buffers.** Zero is one observation, not proof.
 
-- The target was never reachable by a client. `start-target` verified, before it journaled `TARGET_STARTED`, that the frontend publishes no host ports and that the network is internal. `release-target` verified the same network again before the boundary was journaled. The journal's stage sequence records this order.
-- Nothing persistent or in a data path changed after the validated state. Checks 1 to 3 above establish this, within their limits.
-- The operational start resumes the same target installation, the same manifest and the same operation, with the same authorization.
-
-Where this cannot be established, the reconciliation fails closed. Any of these blocks it: a volume or data-path change, an unverifiable volume or layer, an unexpected container, a running service, a shared network, or an operation that is not the exact UNKNOWN cutover state. The fallback is path B.
+`NONE_EVIDENCED` does not prove that no write occurred (`postBoundaryWriteEvidenceIsConclusive: false`). The assessment never claims that no write occurred.
 
 ### Measured on the disposable destination
 
-Check 1 was run against the disposable destination `devlog-c97e68c899b9decc`, between its validation and its failed start. It found 458 entries newer than validation, all in PostgreSQL: 435 relation files under `base/`, 13 under `global/`, and a few files for statistics, WAL, transactions and the postmaster. The helper's count is stable across runs and is 0 for a cutoff in the future, so the mechanism works.
-
-The gate is therefore strict in practice. Modification times cannot separate a background checkpoint that flushes earlier writes from a new logical write, so a benign runtime window blocks reconciliation. The gate fails closed, as required. Separating the two needs a logical comparison of the database contents against the validated inventory. That means starting PostgreSQL on a copy of the volume, which is outside the current authorization and is not implemented. Until it is, a destination with any post-validation PostgreSQL write is `NOT_RECONCILABLE`, and the fallback is path B.
+Check 1 was run against the disposable destination `devlog-c97e68c899b9decc`, between its validation and its failed start. It found 458 entries newer than validation, all in PostgreSQL: 435 relation files under `base/`, 13 under `global/`, and a few files for statistics, WAL, transactions and the postmaster. Modification times cannot separate a checkpoint that flushes earlier writes from a new write. That window is classified `POSSIBLE` and kept as evidence; under the forward-only model it no longer blocks. The `docker diff` check on the same containers found no data-path content in any writable layer (Keycloak's data directory is the `keycloak-data` volume), so the data-retention gate passes.
 
 Production has not been assessed. The first production assessment needs its own authorization (step 3 below).
 
@@ -150,4 +150,4 @@ Tests in `test_operation_reconciliation.py` interrupt steps 3 to 6, check the st
 
 ## Fallback
 
-Use recovery path B (a fresh destination from the verified backup `rc19-candidate-0297`) only if the production assessment is `NOT_RECONCILABLE`, or if the resumed start fails in a way this command cannot reconcile. Path A and path B are not pursued at the same time.
+Use recovery path B (a fresh destination from the verified backup `rc19-candidate-0297`) only if the production assessment is `NOT_RECONCILABLE` (a forward-only invariant fails), or if the resumed start fails in a way this command cannot reconcile. Path A and path B are not pursued at the same time.

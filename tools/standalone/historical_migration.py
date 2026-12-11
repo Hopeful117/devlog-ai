@@ -6255,6 +6255,11 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
 # bound to that exact assessment digest lets it adopt the selected tooling and
 # reopen the operation for one more operational start. The UNKNOWN journal is kept
 # on disk; the boundary is never lowered.
+#
+# The model is forward-only: the migrated destination is resumed as it is, never
+# rolled back or restored. Writes made after the boundary are therefore preserved,
+# and their classification is informational. Blockers are the conditions that would
+# make a forward start unsafe (see FORWARD_ONLY_INVARIANTS).
 
 RECONCILE_PREFIX = "RECONCILE-HISTORICAL"
 RECONCILE_DECISION = "RESUME_CUTOVER"
@@ -6332,8 +6337,11 @@ def classify_reconciliation_containers(rows: list[dict], installation_id: str,
             blockers.append(f"target {name} was created or started after target validation")
         if finished is None or (started is not None and finished < started) or finished > failed_ns:
             blockers.append(f"target {name} stop time is not before the recorded failure")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(row.get("Image"))):
+            blockers.append(f"target {name} runtime image identity cannot be verified")
         summary[name] = {
             "containerId": str(row.get("Id", ""))[:12],
+            "imageId": row.get("Image"),
             "createdAt": row.get("Created"),
             "startedAt": state.get("StartedAt"),
             "finishedAt": state.get("FinishedAt"),
@@ -6535,20 +6543,20 @@ def assess_operation_reconciliation(root: Path, operation_id: str, release: Path
     layer_changes = None
     if len(postgres) == 1 and not container_blockers:
         data = _postgres_data_state(installation_id, postgres[0])
-        data_blockers, _ = classify_data_state(data, failed_ns)
+        # Integrity and writer exclusivity: a clean shutdown, and no checkpoint after
+        # the recorded failure (which would mean a writer ran after the fence).
+        data_blockers, data_writes = classify_data_state(data, failed_ns)
         blockers.extend(data_blockers)
-        # Every persistent store, not only PostgreSQL, must be unchanged since validation.
+        # Forward-only model: changes in the persistent volumes after validation are
+        # retained, never discarded, so they are informational, not blockers.
         window = _volumes_modified_after_validation(installation_id, postgres[0]["Image"], validated_ns)
-        blockers.extend(classify_volume_window(window))
-        # Writes into a container's writable layer under a data path are not in a volume.
+        # Data retention: anything under a data path in a container's writable layer
+        # would be discarded when the operational start recreates that container.
         layer_changes = []
         for row in rows:
             layer_changes.extend(_container_data_path_changes(row["Id"]))
         blockers.extend(classify_layer_changes(layer_changes))
-        if not blockers:
-            writes = "NONE_EVIDENCED"
-        elif data.get("shutdownCheckpointBuffers") != 0:
-            writes = "POSSIBLE"
+        writes = classify_post_boundary_writes(data_writes, window)
     elif not container_blockers:
         blockers.append("target PostgreSQL service is not uniquely identified")
     journal_bytes = (root / OPERATION_RECORD_NAME).read_bytes()
@@ -6566,13 +6574,16 @@ def assess_operation_reconciliation(root: Path, operation_id: str, release: Path
         "targetNetworks": networks,
         "containers": containers,
         "postgres": data,
+        "reconciliationModel": FORWARD_ONLY_MODEL,
+        "forwardOnlyInvariants": FORWARD_ONLY_INVARIANTS,
         "postBoundaryWriteEvidence": writes,
+        "postBoundaryWriteEvidenceIsInformational": True,
         "postBoundaryWriteEvidenceIsConclusive": False,
         "postBoundaryWriteEvidenceMeaning": (
-            "NONE_EVIDENCED means only that the checks in this assessment observed no write. "
-            "It does not prove that no authoritative write occurred. The checks cover the "
-            "persistent volumes, the writable layers under data paths, and the PostgreSQL "
-            "control file. They do not cover external side effects of the services."
+            "Informational only. Reconciliation resumes the migrated destination forward; it "
+            "does not restore, roll back or discard anything, so any write made after the "
+            "boundary is preserved. NONE_EVIDENCED does not prove that no write occurred; "
+            "POSSIBLE or NOT_DETERMINED does not block on its own."
         ),
         "persistentVolumeChangesAfterValidation": window,
         "containerDataPathChanges": layer_changes,
@@ -6593,18 +6604,41 @@ def assess_operation_reconciliation(root: Path, operation_id: str, release: Path
 DATA_PATHS = tuple(PERSISTENT_TARGETS.values()) + (KEYCLOAK_DATA,)
 
 
-def classify_volume_window(modified: int | None) -> list[str]:
-    """Fail closed unless every persistent volume is provably unchanged since validation."""
-    if modified is None:
-        return ["persistent volumes could not be checked for writes after validation"]
-    if modified:
-        return [f"persistent volumes changed after target validation ({modified} entries)"]
-    return []
+FORWARD_ONLY_MODEL = "FORWARD_ONLY"
+# Each safety invariant of forward-only reconciliation and the assessment check that
+# establishes it. A failed check is a blocker; post-boundary writes are not.
+FORWARD_ONLY_INVARIANTS = {
+    "historicalSourceStoppedAndFenced": "historicalSource: retained descriptor, stopped, identity matched",
+    "destinationSoleAuthoritativeCandidate": (
+        "journal: this operation, UNKNOWN after the new-write boundary, no operational topology"),
+    "destinationStorageIdentityPreserved": "persistent volumes owned by this installation; postgres control data",
+    "destinationStorageIntegrity": "postgres cluster cleanly shut down",
+    "runtimeImagesAndSchemaUnchanged": (
+        "containers are the validated ones (created and started before validation, "
+        "recovery-safe Compose files, recorded image identity); runtime release provenance"),
+    "noConflictingWriterOrUnauthorizedTransition": (
+        "every service stopped, restart disabled, no network; no postgres checkpoint after the failure"),
+    "allDestinationDataRetained": (
+        "volumes are never removed or rewritten; no data-path content in container writable layers"),
+    "noRestoreDowngradeOverwriteOrDiscard": (
+        "reconciliation changes only installed helpers, the journal and new evidence"),
+}
+
+
+def classify_post_boundary_writes(data_writes: str, modified: int | None) -> str:
+    """Informational class of writes after the boundary; never a blocker by itself."""
+    if modified is None or data_writes == "NOT_DETERMINED":
+        return "NOT_DETERMINED"
+    if modified or data_writes == "POSSIBLE":
+        return "POSSIBLE"
+    return "NONE_EVIDENCED"
 
 
 def classify_layer_changes(changes: list[str]) -> list[str]:
+    """Content under a data path outside a volume would be lost when containers are recreated."""
     if changes:
-        return [f"container writable layer changed under a data path ({len(changes)} entries)"]
+        return [f"container writable layer holds data-path content that the operational start "
+                f"would discard ({len(changes)} entries)"]
     return []
 
 
