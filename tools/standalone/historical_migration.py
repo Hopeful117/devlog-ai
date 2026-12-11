@@ -698,96 +698,6 @@ def _structure_differences(left: object, right: object, path: str, found: list) 
         found.append(("VALUE", path or "/"))
 
 
-def _keycloak_write_activity(postgres_container: str, keycloak_password: str) -> dict:
-    """Measurement only: cumulative row writes recorded for the keycloak database.
-
-    Read-only: queries pg_stat_user_tables through the keycloak role. The
-    count is not a verdict input; it locates writes between two exports.
-    """
-    script = (
-        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
-        'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
-        '[ -n "$address" ] || exit 3; '
-        'exec psql -X -h "$address" -U keycloak -d keycloak -v ON_ERROR_STOP=1 -Atq'
-    )
-    digest = ("(SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t::text), '')) FROM {} t)")
-    sql = ("SELECT coalesce(sum(n_tup_ins+n_tup_upd+n_tup_del),0) || ' ' || "
-           + " || ' ' || ".join(digest.format(table) for table in
-                                ("realm_attribute", "component_config", "client_attributes"))
-           + " FROM pg_stat_user_tables;\n")
-    try:
-        result = subprocess.run(
-            ["docker", "exec", "-i", postgres_container, "bash", "-ec", script],
-            input=(keycloak_password + "\n" + sql).encode("utf-8"),
-            capture_output=True, timeout=60, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return {"probeError": type(error).__name__}
-    if result.returncode:
-        return {"probeError": f"psql exit {result.returncode}"}
-    try:
-        writes, realm_md5, component_md5, client_md5 = (
-            result.stdout.decode("utf-8", errors="replace").split()[:4])
-        return {"cumulativeRowWrites": int(writes), "realmAttributesMd5": realm_md5,
-                "componentConfigMd5": component_md5, "clientAttributesMd5": client_md5}
-    except ValueError:
-        return {"probeError": "unparseable activity counters"}
-
-
-def _keycloak_settle_probe(image_ref: str, network: str, environment: dict, profile: str | None,
-                           source_inventory: dict, postgres_container: str,
-                           keycloak_password: str,
-                           delays: tuple = (0, 20)) -> list:
-    """Measurement only: re-export the target at fixed delays after a failed comparison.
-
-    Records inventory digests and exit codes, never exported content. Each probe
-    directory is memory-backed and removed immediately. The verdict is unchanged.
-    """
-    source_digest = hashlib.sha256(
-        json.dumps(source_inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    results = []
-    started = time.monotonic()
-    for delay in delays:
-        remaining = delay - (time.monotonic() - started)
-        if remaining > 0:
-            time.sleep(remaining)
-        entry: dict = {"delaySeconds": delay,
-                       "databaseState": _keycloak_write_activity(postgres_container, keycloak_password)}
-        probe = Path(tempfile.mkdtemp(prefix="kc-probe-", dir="/dev/shm"))
-        try:
-            probe.chmod(0o700)
-            log_path = Path("/dev/shm") / f"kc-probe-log-{delay}-{os.getpid()}.txt"
-            log_fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            entry["logFile"] = log_path.name
-            with os.fdopen(log_fd, "wb") as log_stream:
-                exported = subprocess.run(
-                    ["docker", "run", "--pull=never", "--rm", "--network", network,
-                     "--user", f"{os.getuid()}:{os.getgid()}",
-                     "--mount", f"type=bind,source={probe},target=/transfer",
-                     "--env", "KC_DB", "--env", "KC_DB_URL", "--env", "KC_DB_USERNAME",
-                     "--env", "KC_DB_PASSWORD", "--entrypoint", "/opt/keycloak/bin/kc.sh",
-                     image_ref, "export", "--dir", "/transfer", "--users", "different_files",
-                     "--log-level=org.keycloak:debug"],
-                    stdin=subprocess.DEVNULL, stdout=log_stream,
-                    stderr=subprocess.STDOUT, timeout=1800, check=False, env=environment,
-                )
-            entry["exportReturnCode"] = exported.returncode
-            if not exported.returncode:
-                for item in probe.iterdir():
-                    item.chmod(0o600)
-                inventory = keycloak_export_inventory(probe, profile, True)
-                digest = hashlib.sha256(
-                    json.dumps(inventory, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-                entry["inventorySha256"] = digest
-                entry["equalsSourceInventory"] = digest == source_digest
-        except (OSError, MigrationBlocked, subprocess.TimeoutExpired) as error:
-            entry["probeError"] = type(error).__name__
-        finally:
-            shutil.rmtree(probe, ignore_errors=True)
-        results.append(entry)
-    return results
-
-
 def keycloak_structure_shape(source: Path, target: Path, limit: int = 60) -> dict:
     """Non-secret structural diagnostic of two offline Keycloak exports.
 
@@ -3845,6 +3755,8 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         profile = keycloak_semantic_profile(
             source_meta["version"], keycloak_image_version(image_ref),
         )
+        # Fail closed before any compose-up: Compose would reuse a non-internal network.
+        verify_recovery_network(installation_id, _prepared_network_id(root, installation_id))
         advance_operation_record(root, record, "KEYCLOAK_IMPORT_POSSIBLE")
         postgres_ids, services = _target_postgres_containers(installation_id)
         if not postgres_ids:
@@ -3913,7 +3825,6 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         import_output_tail = _bounded_redacted_output(
             imported.stdout, root, environment, limit=3000,
         )
-        writes_after_import = _keycloak_write_activity(postgres_ids[0], password)
         if imported.returncode:
             raise MigrationBlocked(
                 "Keycloak PostgreSQL import failed; target state requires read-only reconciliation"
@@ -3956,14 +3867,6 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
                         "wallSeconds": import_seconds,
                         "outputTail": import_output_tail,
                     }
-                    diagnostic["writeActivity"] = {
-                        "afterKcImport": writes_after_import,
-                        "afterFirstExport": _keycloak_write_activity(postgres_ids[0], password),
-                    }
-                    diagnostic["settleProbe"] = _keycloak_settle_probe(
-                        image_ref, network, environment, profile, source_inventory,
-                        postgres_ids[0], password,
-                    )
                 wrapped = MigrationBlocked(
                     "target Keycloak realm, identity, credential, or membership inventory differs; "
                     f"{error}",
@@ -4009,96 +3912,13 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         os.close(lock_fd)
 
 
-REHEARSAL_RELAY_SCRIPT = r"""
-import asyncio, sys
-PORT, TARGET_HOST, TARGET_PORT = int(sys.argv[1]), "keycloak", 8080
-
-
-async def pipe(reader, writer):
-    try:
-        while chunk := await reader.read(65536):
-            writer.write(chunk)
-            await writer.drain()
-    except Exception:
-        pass
-    finally:
-        writer.close()
-
-
-async def handle(client_reader, client_writer):
-    try:
-        upstream_reader, upstream_writer = await asyncio.open_connection(TARGET_HOST, TARGET_PORT)
-    except Exception:
-        client_writer.close()
-        return
-    await asyncio.gather(pipe(client_reader, upstream_writer), pipe(upstream_reader, client_writer))
-
-
-async def main():
-    server = await asyncio.start_server(handle, "0.0.0.0", PORT)
-    async with server:
-        await server.serve_forever()
-
-
-asyncio.run(main())
-"""
-
-REHEARSAL_RELAY_CHECK = r"""
-import json, sys, urllib.request
-port, issuer = int(sys.argv[1]), sys.argv[2]
-request = urllib.request.Request(
-    f"http://127.0.0.1:{port}/realms/devlog/.well-known/openid-configuration",
-    headers={"Host": f"devlog.localhost:{port}"},
-)
-with urllib.request.urlopen(request, timeout=5) as response:
-    document = json.load(response)
-sys.exit(0 if document.get("issuer") == issuer else 1)
-"""
-
-
-def _start_rehearsal_issuer_relay(root: Path, installation_id: str, ai_image: str,
-                                  issuer_uri: str) -> None:
-    """Expose the verified issuer origin to core inside the disposable rehearsal network.
-
-    Local candidate targets only. The relay is a plain TCP forwarder from the
-    issuer's host and port to the Keycloak service, started with the pinned
-    AI Engine image and carrying no Compose labels, so Compose health and
-    isolation checks never see it. Its discovery document must advertise the
-    exact configured issuer before core is started.
-    """
-    from urllib.parse import urlsplit
-
-    parts = urlsplit(issuer_uri)
-    if parts.scheme != "http" or parts.hostname != "devlog.localhost" or parts.port is None:
-        raise MigrationBlocked("rehearsal issuer relay supports only the verified local issuer origin")
-    port = str(parts.port)
-    name = f"{installation_id}-issuer-relay"
-    network = f"{installation_id}_default"
-    subprocess.run(["docker", "rm", "-f", name], stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False)
-    started = subprocess.run(
-        ["docker", "run", "-d", "--name", name, "--network", network,
-         "--network-alias", parts.hostname, "--pull=never", "--entrypoint", "python",
-         ai_image, "-c", REHEARSAL_RELAY_SCRIPT, port],
-        stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
-    )
-    if started.returncode:
-        raise MigrationBlocked("rehearsal issuer relay could not start")
-    deadline = time.monotonic() + 60
-    while True:
-        probe = subprocess.run(
-            ["docker", "exec", name, "python", "-c", REHEARSAL_RELAY_CHECK, port, issuer_uri],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            timeout=30, check=False,
-        )
-        if probe.returncode == 0:
-            return
-        if time.monotonic() > deadline:
-            subprocess.run(["docker", "rm", "-f", name], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           timeout=60, check=False)
-            raise MigrationBlocked("rehearsal issuer relay does not advertise the verified issuer")
-        time.sleep(2)
+def _target_running_states(installation_id: str) -> dict:
+    """Running state per Compose service of one target installation."""
+    return {
+        (row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service"):
+            row.get("State", {}).get("Running") is True
+        for row in _target_service_rows(installation_id)
+    }
 
 
 def start_historical_target(target_root: Path, operation_id: str) -> dict:
@@ -4170,6 +3990,10 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         require_token_safety(root, record)
         if _memory_available_bytes() < MIN_TARGET_START_MEMORY_BYTES:
             raise MigrationBlocked("insufficient host memory headroom for controlled target startup")
+        verify_recovery_network(
+            record["targetInstallationId"],
+            _prepared_network_id(root, record["targetInstallationId"]),
+        )
         advance_operation_record(
             root, record, "FLYWAY_POSSIBLE", migration="POSSIBLE",
         )
@@ -4190,26 +4014,35 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         failure = (
             "recovery-safe target startup or Flyway execution failed; reconcile before retry"
         )
-        if (root / LOCAL_CANDIDATE_MARKER).is_file():
-            # Rehearsal only: the release has no listener for its issuer origin
-            # inside the network without the frontend, so core is started after
-            # a disposable relay exposes that origin (see _start_rehearsal_issuer_relay).
-            if compose_up(["postgres", "keycloak", "ai-engine"], "--wait"):
-                raise MigrationBlocked(failure)
-            _start_rehearsal_issuer_relay(
-                root, record["targetInstallationId"], target_values["AI_ENGINE_IMAGE"],
-                target_values["KEYCLOAK_ISSUER_URI"],
-            )
-            if compose_up(["core"]):
-                raise MigrationBlocked(failure)
-        elif compose_up(["postgres", "keycloak", "ai-engine", "core"]):
+        # The frontend is started isolated by recovery.override.yaml (no published
+        # ports, internal network). It serves the release issuer origin that core
+        # validates at startup, so it must be running before core is retried.
+        if compose_up(["postgres", "keycloak", "ai-engine"], "--wait"):
             raise MigrationBlocked(failure)
+        if compose_up(["frontend", "core"]):
+            raise MigrationBlocked(failure)
+        deadline = time.monotonic() + 120
+        while True:
+            states = _target_running_states(record["targetInstallationId"])
+            if states.get("frontend") or time.monotonic() > deadline:
+                break
+            time.sleep(2)
+        if not states.get("core") and compose_up(["core"]):
+            raise MigrationBlocked(failure)
+        # Observed, not assumed: the frontend must publish no host ports and the
+        # network must still be the internal recovery topology.
+        frontend_published = verify_recovery_frontend_isolation(record["targetInstallationId"])
+        verify_recovery_network(
+            record["targetInstallationId"],
+            _prepared_network_id(root, record["targetInstallationId"]),
+        )
         advance_operation_record(root, record, "TARGET_STARTED")
         return {
             "result": "RECOVERY_SAFE_TARGET_STARTED",
             "operationId": operation_id,
-            "startedServices": ["postgres", "keycloak", "ai-engine", "core"],
-            "frontendStarted": False,
+            "startedServices": ["postgres", "keycloak", "ai-engine", "frontend", "core"],
+            "frontendStarted": True,
+            "frontendPublishedPorts": frontend_published,
             "recoverySafeMode": True,
             "flyway": "POSSIBLE_REQUIRES_HISTORY_VERIFICATION",
             "writeBoundary": record["writeBoundary"],
@@ -4571,6 +4404,95 @@ def _image_environment(image_id: str) -> set[str]:
     return set(values)
 
 
+def _prepared_network_id(root: Path, installation_id: str) -> str:
+    """Network identity recorded by bootstrap preparation, which must still be verified."""
+    try:
+        record = json.loads(
+            (root / ".target-preparation.json").read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_pairs,
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise MigrationBlocked("target preparation record is unreadable") from error
+    network = record.get("network") if type(record) is dict else None
+    if (type(network) is not dict or record.get("installationId") != installation_id
+            or network.get("name") != f"{installation_id}_default"
+            or network.get("internal") is not True
+            or not isinstance(network.get("id"), str)):
+        raise MigrationBlocked("target preparation record does not describe a recovery network")
+    return network["id"]
+
+
+def verify_recovery_network(installation_id: str, network_id, *,
+                            require_empty: bool = False) -> None:
+    """Fail closed unless the target network has the recovery topology, observed in Docker.
+
+    Recovery topology is an internal bridge network created by bootstrap during
+    preparation. Compose reuses an existing network without applying override
+    changes, so the internal property is verified here, never assumed.
+
+    The normal operational topology is a different lifecycle (non-internal, with
+    published frontend ports). Moving to it is a cutover step that must replace
+    this network only after verified zero containers; this function never
+    deletes or recreates a network.
+    """
+    name = f"{installation_id}_default"
+    try:
+        inspected = subprocess.run(
+            ["docker", "network", "inspect", "--format", "{{json .}}", name],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        row = json.loads(inspected.stdout) if inspected.returncode == 0 else None
+    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("target recovery network cannot be verified") from error
+    labels = (row.get("Labels") or {}) if type(row) is dict else {}
+    if (type(row) is not dict or not isinstance(network_id, str)
+            or row.get("Id") != network_id
+            or row.get("Internal") is not True
+            or row.get("Driver") != "bridge"
+            or labels.get("com.docker.compose.project") != installation_id
+            or labels.get("com.docker.compose.network") != "default"):
+        raise MigrationBlocked(
+            "target network does not match the required internal recovery topology",
+        )
+    if require_empty and row.get("Containers"):
+        raise MigrationBlocked("prepared target network identity changed or is in use")
+
+
+def verify_recovery_frontend_isolation(installation_id: str) -> list:
+    """Fail closed unless the running frontend publishes no host ports.
+
+    Returns the observed host bindings, which must be empty in recovery mode.
+    """
+    try:
+        listed = subprocess.run(
+            ["docker", "container", "ls", "--quiet", "--filter",
+             f"label=com.docker.compose.project={installation_id}",
+             "--filter", "label=com.docker.compose.service=frontend"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        ids = listed.stdout.decode("ascii", "strict").split() if listed.returncode == 0 else None
+        if ids is None or len(ids) != 1:
+            raise MigrationBlocked("target frontend must be exactly one running container")
+        inspected = subprocess.run(
+            ["docker", "container", "inspect", ids[0]],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        rows = json.loads(inspected.stdout) if inspected.returncode == 0 else None
+    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("target frontend isolation cannot be verified") from error
+    if type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict:
+        raise MigrationBlocked("target frontend isolation cannot be verified")
+    row = rows[0]
+    published = []
+    for port, bindings in ((row.get("NetworkSettings") or {}).get("Ports") or {}).items():
+        for binding in bindings or []:
+            published.append({"port": port, "hostPort": binding.get("HostPort")})
+    if (published or (row.get("HostConfig") or {}).get("PortBindings")
+            or row.get("State", {}).get("Running") is not True):
+        raise MigrationBlocked("target frontend publishes host ports or is not running in recovery mode")
+    return published
+
+
 def verify_prepared_target_storage(root: Path, installation_id: str,
                                    manifest_sha256: str, helper_image: str) -> dict:
     """Prove Story 0297 preparation-only storage exists, is labelled and empty."""
@@ -4594,18 +4516,10 @@ def verify_prepared_target_storage(root: Path, installation_id: str,
             or set(record.get("volumes") or {}) != set(TARGET_PERSISTENT_VOLUMES)):
         raise MigrationBlocked("target preparation record does not prove fresh empty storage")
     network = record.get("network") or {}
-    try:
-        inspected = subprocess.run(
-            ["docker", "network", "inspect", "--format", "{{json .}}", network.get("name", "")],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
-        )
-        network_row = json.loads(inspected.stdout) if inspected.returncode == 0 else None
-    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
-        raise MigrationBlocked("prepared target network cannot be verified") from error
-    if (type(network_row) is not dict or network_row.get("Id") != network.get("id")
-            or (network_row.get("Labels") or {}).get("com.docker.compose.project") != installation_id
-            or network_row.get("Containers")):
-        raise MigrationBlocked("prepared target network identity changed or is in use")
+    if (network.get("internal") is not True
+            or network.get("name") != f"{installation_id}_default"):
+        raise MigrationBlocked("prepared target network was not created with the recovery topology")
+    verify_recovery_network(installation_id, network.get("id"), require_empty=True)
     for logical in TARGET_PERSISTENT_VOLUMES:
         volume = record["volumes"][logical]
         name = f"{installation_id}_{logical}"
@@ -5412,7 +5326,7 @@ def wait_for_target_health(installation_id: str, timeout_seconds: int = 900,
                            sleep=None) -> dict:
     import time
     sleep = sleep or time.sleep
-    expected = {"postgres", "keycloak", "ai-engine", "core"}
+    expected = {"postgres", "keycloak", "ai-engine", "core", "frontend"}
     deadline = time.monotonic() + timeout_seconds
     while True:
         rows = _target_service_rows(installation_id)
@@ -5423,7 +5337,7 @@ def wait_for_target_health(installation_id: str, timeout_seconds: int = 900,
                 raise MigrationBlocked("target service identity is ambiguous")
             services[name] = row
         if set(services) - expected:
-            raise MigrationBlocked("an unexpected target service (such as frontend) is present")
+            raise MigrationBlocked("an unexpected target service is present")
         states = {}
         for name, row in services.items():
             state = row.get("State", {})

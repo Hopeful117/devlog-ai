@@ -255,18 +255,32 @@ class HistoricalInventoryTest(unittest.TestCase):
             self.assertEqual(migration.read_operation_record(target)["migration"],
                              "NOT_ATTEMPTED")
         self.assertFalse(any(call[0][0] == str(compose_script) for call in commands))
+        running = {"postgres", "keycloak", "ai-engine", "frontend", "core"}
         with (mock.patch.object(migration.subprocess, "run", side_effect=fake_run),
               source_guards,
-              mock.patch.object(migration, "_memory_available_bytes", return_value=8 * 1024**3)):
+              mock.patch.object(migration, "_memory_available_bytes", return_value=8 * 1024**3),
+              mock.patch.object(migration, "_target_running_states",
+                                return_value={name: name in running for name in running}),
+              mock.patch.object(migration, "_prepared_network_id", return_value="n" * 64),
+              mock.patch.object(migration, "verify_recovery_network") as network_check,
+              mock.patch.object(migration, "verify_recovery_frontend_isolation",
+                                return_value=[]) as frontend_check):
             report = migration.start_historical_target(target, record["operationId"])
+        network_check.assert_called_with(record["targetInstallationId"], "n" * 64)
+        frontend_check.assert_called_once_with(record["targetInstallationId"])
         self.assertEqual(report["result"], "RECOVERY_SAFE_TARGET_STARTED")
-        self.assertFalse(report["frontendStarted"])
+        self.assertTrue(report["frontendStarted"])
+        self.assertEqual(report["frontendPublishedPorts"], [])
         self.assertEqual(migration.read_operation_record(target)["lastProvenStage"],
                          "TARGET_STARTED")
-        compose_call = next(call for call in commands if call[0][0] == str(compose_script))
+        compose_calls = [call for call in commands if call[0][0] == str(compose_script)]
+        self.assertEqual(len(compose_calls), 2)
+        self.assertIn("--wait", compose_calls[0][0])
+        self.assertNotIn("core", compose_calls[0][0])
+        self.assertIn("frontend", compose_calls[1][0])
+        self.assertIn("core", compose_calls[1][0])
+        compose_call = compose_calls[1]
         self.assertIn("--pull", compose_call[0])
-        self.assertIn("core", compose_call[0])
-        self.assertNotIn("frontend", compose_call[0])
         self.assertEqual(compose_call[1]["env"]["DEVLOG_RECOVERY_SAFE_MODE"], "true")
         self.assertEqual(
             compose_call[1]["env"]["DEVLOG_MAINTENANCE_FD"],
@@ -1626,11 +1640,14 @@ class HistoricalInventoryTest(unittest.TestCase):
                 side_effect=lambda *args: captured.append(args) or {"forwardVersions": ["106"]},
             ),
             mock.patch.object(migration, "rotate_restored_database_role") as rotate,
+            mock.patch.object(migration, "_prepared_network_id", return_value="n" * 64),
+            mock.patch.object(migration, "verify_recovery_network") as network_check,
         ):
             result = migration.import_historical_keycloak(
                 source_export, target, record["operationId"], target_export,
             )
         rotate.assert_called_once()
+        network_check.assert_called_once_with(record["targetInstallationId"], "n" * 64)
         self.assertEqual(result["result"], "KEYCLOAK_POSTGRES_IMPORT_VERIFIED")
         self.assertEqual(result["semanticProfile"], migration.KEYCLOAK_SEMANTIC_PROFILE)
         self.assertEqual(len(captured), 1)

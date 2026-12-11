@@ -118,7 +118,7 @@ def build(project: str, root: Path, images_env: Path) -> dict:
 
     run(["run", "--name", names["backend"], *labels(project, "backend", root),
          "-e", f"DEVLOG_SERVICE_AUTH_SECRET={service_auth}",
-         "-e", "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18184/realms/devlog",
+         "-e", "KEYCLOAK_ISSUER_URI=http://devlog.localhost:18084/realms/devlog",
          # Historical backend database settings (present on the live source
          # contract; synthetic values, never a live host or credential).
          "-e", "DB_URL=jdbc:postgresql://postgres:5432/devlog_ai",
