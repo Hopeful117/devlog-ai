@@ -12,14 +12,16 @@ COPY devlog-contracts/pom.xml devlog-contracts/pom.xml
 COPY backend/pom.xml backend/pom.xml
 COPY mcp-server/pom.xml mcp-server/pom.xml
 
-RUN chmod +x mvnw \
+# Maven repository cache: a performance mechanism only. Resolution stays version-pinned
+# and checksum-verified, and nothing from the cache enters the image layers.
+RUN --mount=type=cache,target=/root/.m2 chmod +x mvnw \
     && ./mvnw -pl backend -am dependency:go-offline
 
 # Sources required by the backend reactor build
 COPY devlog-contracts/src/ devlog-contracts/src/
 COPY backend/src/ backend/src/
 
-RUN ./mvnw -pl backend -am package -DskipTests
+RUN --mount=type=cache,target=/root/.m2 ./mvnw -pl backend -am package -DskipTests
 
 
 FROM eclipse-temurin:21-jre-jammy AS runtime

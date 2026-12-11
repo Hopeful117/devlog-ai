@@ -179,6 +179,26 @@ case "$operation" in
         gh api --method DELETE "$api/releases/$matches" >/dev/null
         echo "Discarded this run's unpublished placeholder."
         ;;
+    discard-empty)
+        # Workflow cleanup after a run that stopped before publication. An empty
+        # placeholder for this exact run is removed. A draft that holds assets is
+        # preserved for a continuation, never deleted automatically.
+        matches=$(matching_releases)
+        [[ -n "$matches" ]] || exit 0
+        [[ "$(printf '%s\n' "$matches" | wc -l)" == 1 ]] || {
+            echo "Several releases match this version; refusing to touch them."; exit 1; }
+        draft=$(gh api "$api/releases/$matches")
+        if [[ "$(jq -r '.assets | length' <<< "$draft")" != 0 ]]; then
+            echo "Draft release $matches holds assets and is preserved for continuation."
+            exit 0
+        fi
+        jq -e --arg version "$RELEASE_VERSION" --arg revision "$SOURCE_SHA" \
+            '.draft == true and .prerelease == true and
+             .tag_name == $version and .target_commitish == $revision' <<< "$draft" >/dev/null \
+            || { echo "The empty reservation is not this run's placeholder; refusing to discard."; exit 1; }
+        gh api --method DELETE "$api/releases/$matches" >/dev/null
+        echo "Discarded this run's empty unpublished placeholder."
+        ;;
     publish)
         directory=$2
         draft_id=$3

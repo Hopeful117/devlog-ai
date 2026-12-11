@@ -13,7 +13,7 @@ COPY mcp-server/src/ mcp-server/src/
 
 # MCP tests run on the separate read-only runner. This build has no host
 # mounts, Docker socket, checkout credentials, or publication token.
-RUN bash ./mvnw --version \
+RUN --mount=type=cache,target=/root/.m2 bash ./mvnw --version \
     && bash ./mvnw -pl mcp-server -am package -DskipTests -B \
     && set -- mcp-server/target/mcp-server-*.jar \
     && test "$#" = 1 \

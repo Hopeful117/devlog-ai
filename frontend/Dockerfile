@@ -3,7 +3,7 @@ FROM node:22-alpine AS build
 WORKDIR /workspace
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci
 
 COPY angular.json tsconfig.json tsconfig.app.json tsconfig.spec.json ./
 COPY public/ public/
