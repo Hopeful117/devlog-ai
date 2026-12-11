@@ -2094,34 +2094,210 @@ def rotate_restored_database_role(root: Path, postgres_container: str,
         raise MigrationBlocked("rotated application database credential does not authenticate")
 
 
-def collation_version_mismatches(inventory: str) -> list[str]:
-    """Restored user databases whose recorded collation version is not the OS version.
+COLLATION_VERIFIED = "VERIFIED_COMPATIBLE"
+COLLATION_KNOWN_MISMATCH = "KNOWN_MISMATCH_NO_DEPENDENT_OBJECTS"
+COLLATION_MATERIAL = "MATERIAL_INCOMPATIBILITY"
+COLLATION_UNKNOWN = "UNKNOWN_INSUFFICIENT_EVIDENCE"
+COLLATION_SAFE_STATES = frozenset({COLLATION_VERIFIED, COLLATION_KNOWN_MISMATCH})
+COLLATION_EVIDENCE_SCHEMA = "devlog-collation-amcheck-evidence/v1"
+COLLATION_EVIDENCE_METHOD = "bt_index_check-heapallindexed"
+# en_US.utf8 is the migration path's locale. C and POSIX have no versioned
+# collation, so their dependents cannot drift with the OS library.
+SUPPORTED_DATABASE_COLLATIONS = frozenset({"en_US.utf8", "C", "POSIX"})
+NON_DEPENDENT_COLLATIONS = ("C", "POSIX")
+_COLLATION_SYSTEM_SCHEMAS = "('pg_catalog', 'information_schema', 'pg_toast')"
 
-    Each input line is ``datname|datistemplate|recorded|actual`` as printed by
-    ``psql -Atq``. Template databases are excluded: provisioning copies from
-    template0, which carries no recorded version and no objects. An empty
-    recorded version means no versioned collation was recorded, so there is
-    nothing to compare. A user database that records a different version can
-    hold indexes ordered under the other version, so the migration stops there.
-    """
-    names: list[str] = []
-    for line in inventory.splitlines():
-        if not line.strip():
-            continue
+COLLATION_INVENTORY_SQL = (
+    "SELECT datname, datistemplate, datcollate, coalesce(datcollversion, ''), "
+    "coalesce(pg_database_collation_actual_version(oid), '') "
+    "FROM pg_database WHERE datallowconn ORDER BY datname;"
+)
+# Objects whose stored order or partition placement depends on a collation.
+# Hash indexes never order by collation. Expression indexes are counted
+# without collation analysis, which is conservative.
+COLLATION_DEPENDENTS_SQL = f"""
+SELECT 'index-key', n.nspname || '.' || c.relname, am.amname || ':' || coll.collname
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam AND am.amname <> 'hash'
+JOIN pg_attribute a ON a.attrelid = i.indexrelid AND a.attnum > 0 AND a.attnum <= i.indnkeyatts
+JOIN pg_collation coll ON coll.oid = a.attcollation AND coll.collname NOT IN ('C', 'POSIX')
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS}
+UNION ALL
+SELECT 'expression-index', n.nspname || '.' || c.relname, am.amname
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indexrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = c.relam AND am.amname <> 'hash'
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS} AND i.indexprs IS NOT NULL
+UNION ALL
+SELECT 'partition-key', n.nspname || '.' || c.relname, coll.collname
+FROM pg_partitioned_table p
+JOIN pg_class c ON c.oid = p.partrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL unnest(p.partcollation::oid[]) AS pc(oid)
+JOIN pg_collation coll ON coll.oid = pc.oid AND coll.collname NOT IN ('C', 'POSIX')
+WHERE n.nspname NOT IN {_COLLATION_SYSTEM_SCHEMAS}
+ORDER BY 1, 2, 3;
+"""
+_DEPENDENT_KINDS = frozenset({"index-key", "expression-index", "partition-key"})
+
+
+def parse_collation_inventory(lines: list[str]) -> list[dict]:
+    """Rows from COLLATION_INVENTORY_SQL; any malformed row is a blocker."""
+    rows = []
+    for line in lines:
         fields = line.split("|")
-        if len(fields) != 4 or fields[1] not in ("t", "f"):
+        if (len(fields) != 5 or fields[1] not in ("t", "f")
+                or not _INVENTORY_IDENTIFIER.fullmatch(fields[0])):
             raise MigrationBlocked("target PostgreSQL collation inventory is malformed")
-        name, is_template, recorded, actual = fields
-        if is_template == "t" or not recorded:
+        rows.append({
+            "name": fields[0], "template": fields[1] == "t", "collate": fields[2],
+            "recorded": fields[3], "actual": fields[4],
+        })
+    return rows
+
+
+def parse_collation_dependents(lines: list[str]) -> list[tuple[str, str, str]]:
+    objects = []
+    for line in lines:
+        fields = line.split("|")
+        if len(fields) != 3 or fields[0] not in _DEPENDENT_KINDS:
+            raise MigrationBlocked("collation dependent-object inventory is malformed")
+        objects.append((fields[0], fields[1], fields[2]))
+    return sorted(objects)
+
+
+def collect_collation_inventory(run_sql) -> tuple[list[dict], dict]:
+    """Shared collector for the preflight and the post-restore check.
+
+    ``run_sql(database, sql)`` returns output lines or raises MigrationBlocked.
+    A database whose dependent objects cannot be read maps to None, which
+    classifies as unknown. The cluster-level inventory failing is a blocker.
+    """
+    rows = parse_collation_inventory(run_sql("postgres", COLLATION_INVENTORY_SQL))
+    dependents: dict[str, list | None] = {}
+    for row in rows:
+        try:
+            dependents[row["name"]] = parse_collation_dependents(
+                run_sql(row["name"], COLLATION_DEPENDENTS_SQL))
+        except MigrationBlocked:
+            dependents[row["name"]] = None
+    return rows, dependents
+
+
+def collation_snapshot_sha256(rows: list[dict], dependents: dict) -> str:
+    payload = [
+        [row["name"], row["template"], row["collate"], row["recorded"], row["actual"],
+         None if dependents.get(row["name"]) is None
+         else [list(item) for item in dependents[row["name"]]]]
+        for row in rows
+    ]
+    return hashlib.sha256(json.dumps(
+        payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def load_collation_evidence(path: Path | None) -> dict | None:
+    if path is None:
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise MigrationBlocked("collation evidence is unreadable") from error
+    if not isinstance(data, dict) or data.get("schema") != COLLATION_EVIDENCE_SCHEMA:
+        raise MigrationBlocked("collation evidence schema is unsupported")
+    return data
+
+
+def _physically_verified_databases(evidence: dict | None, *, snapshot: str,
+                                   runtime_image: str, dependents: dict) -> set[str]:
+    """Databases whose dependent btree indexes amcheck verified on this exact snapshot."""
+    if (evidence is None or evidence.get("snapshotSha256") != snapshot
+            or evidence.get("runtimeImage") != runtime_image
+            or evidence.get("method") != COLLATION_EVIDENCE_METHOD):
+        return set()
+    verified = set()
+    databases = evidence.get("databases")
+    if not isinstance(databases, dict):
+        return set()
+    for name, entry in databases.items():
+        objects = dependents.get(name)
+        if objects is None or not isinstance(entry, dict) or entry.get("errors") != 0:
             continue
-        if recorded != actual:
-            names.append(name)
-    return names
+        if any(kind == "partition-key" for kind, _, _ in objects):
+            continue  # amcheck does not verify partition bounds
+        checked = set(entry.get("checkedIndexes") or [])
+        needed = {obj for kind, obj, _ in objects if kind in ("index-key", "expression-index")}
+        if needed <= checked:
+            verified.add(name)
+    return verified
+
+
+def _collation_database_state(row: dict, objects, *, physically_verified: bool) -> str:
+    if objects is None or row["collate"] not in SUPPORTED_DATABASE_COLLATIONS:
+        return COLLATION_UNKNOWN
+    material = bool(objects)
+    if not row["recorded"]:
+        return COLLATION_UNKNOWN if material else COLLATION_VERIFIED
+    if not row["actual"]:
+        return COLLATION_UNKNOWN  # the OS provides no version to compare with
+    if row["recorded"] == row["actual"]:
+        if not material or physically_verified:
+            return COLLATION_VERIFIED
+        return COLLATION_UNKNOWN  # record matches but ordering is unverified
+    return COLLATION_MATERIAL if material else COLLATION_KNOWN_MISMATCH
+
+
+def classify_collation_compatibility(rows: list[dict], dependents: dict, *,
+                                     runtime_image: str,
+                                     evidence: dict | None = None) -> dict:
+    """One classification for the preflight and the post-restore check.
+
+    Only verified and known-without-dependents states are safe. Material
+    incompatibility and unknown or insufficient evidence both block.
+    """
+    snapshot = collation_snapshot_sha256(rows, dependents)
+    physical = _physically_verified_databases(
+        evidence, snapshot=snapshot, runtime_image=runtime_image, dependents=dependents)
+    states = {
+        row["name"]: _collation_database_state(
+            row, dependents.get(row["name"]),
+            physically_verified=row["name"] in physical)
+        for row in rows
+    }
+    blocking = sorted(name for name, state in states.items()
+                      if state not in COLLATION_SAFE_STATES)
+    return {
+        "result": "COLLATION_BLOCKED" if blocking else "COLLATION_RECONCILED",
+        "snapshotSha256": snapshot,
+        "runtimeImage": runtime_image,
+        "databases": {
+            row["name"]: {
+                "state": states[row["name"]],
+                "recordedVersion": row["recorded"],
+                "osVersion": row["actual"],
+                "dependentObjects": (None if dependents.get(row["name"]) is None
+                                     else len(dependents[row["name"]])),
+            }
+            for row in rows
+        },
+        "blocking": blocking,
+    }
+
+
+def assess_collation_compatibility(run_sql, runtime_image: str,
+                                   evidence: dict | None = None) -> dict:
+    rows, dependents = collect_collation_inventory(run_sql)
+    return classify_collation_compatibility(
+        rows, dependents, runtime_image=runtime_image, evidence=evidence)
 
 
 def _provision_target_keycloak_database(root: Path, postgres_container: str,
                                         source_username: str,
-                                        source_password: str) -> None:
+                                        source_password: str, *,
+                                        runtime_image: str | None = None,
+                                        evidence: dict | None = None) -> None:
     bootstrap_password = _read_installation_secret(root, "postgres-bootstrap")
     keycloak_password = _read_installation_secret(root, "keycloak-db")
     if (not re.fullmatch(r"[0-9a-f]{64}", bootstrap_password)
@@ -2166,6 +2342,28 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
         raise MigrationBlocked(
             "target PostgreSQL already contains a Keycloak database; preservation review is required",
         )
+    if runtime_image is None:
+        raise MigrationBlocked("target PostgreSQL runtime image is required for collation assessment")
+
+    def run_inventory(database: str, sql: str) -> list[str]:
+        result = execute_sql(
+            ("BEGIN TRANSACTION READ ONLY;\n" + sql + "\nCOMMIT;\n").encode("ascii"),
+            capture=True, database=database,
+        )
+        if result.returncode:
+            raise MigrationBlocked("target PostgreSQL collation inventory failed")
+        try:
+            return [line for line in result.stdout.decode("utf-8").splitlines() if line]
+        except UnicodeError as error:
+            raise MigrationBlocked("target PostgreSQL collation inventory is malformed") from error
+
+    # Defense in depth: the same classification as the preflight, applied to the
+    # restored catalog. Anything not verified or known-without-dependents blocks.
+    assessment = assess_collation_compatibility(run_inventory, runtime_image, evidence)
+    if assessment["result"] != "COLLATION_RECONCILED":
+        raise MigrationBlocked(
+            "restored PostgreSQL collation state is not compatible (blocking databases: "
+            + ", ".join(assessment["blocking"]) + ")")
     sql = (
         "DO $$ BEGIN "
         "IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='keycloak') THEN "
@@ -2188,34 +2386,6 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
     keycloak_role = execute_sql(sql)
     if keycloak_role.returncode:
         raise MigrationBlocked("target Keycloak database role provisioning failed")
-    collation = execute_sql(
-        b"SELECT datname, datistemplate, coalesce(datcollversion, ''), "
-        b"coalesce(pg_database_collation_actual_version(oid), '') "
-        b"FROM pg_database WHERE datallowconn ORDER BY datname;\n", capture=True,
-    )
-    if collation.returncode:
-        raise MigrationBlocked("target PostgreSQL collation inventory failed")
-    # Only a database whose recorded version is stale can hold ordering the
-    # target OS would change, and only collation-dependent btree keys are
-    # affected. A stale record on a database with none of them is harmless and
-    # is reported, not blocked.
-    for name in collation_version_mismatches(collation.stdout.decode("utf-8", "replace")):
-        risk = execute_sql(
-            b"SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid "
-            b"JOIN pg_am am ON am.oid=c.relam AND am.amname='btree' "
-            b"JOIN pg_attribute a ON a.attrelid=i.indexrelid AND a.attnum=ANY(i.indkey) "
-            b"JOIN pg_collation coll ON coll.oid=a.attcollation "
-            b"WHERE coll.collname NOT IN ('C','POSIX') AND c.relnamespace NOT IN "
-            b"(SELECT oid FROM pg_namespace WHERE nspname IN ('pg_catalog','information_schema'));\n",
-            capture=True, database=name,
-        )
-        if risk.returncode or not risk.stdout.strip().isdigit():
-            raise MigrationBlocked("target PostgreSQL collation object inspection failed")
-        if int(risk.stdout.strip()):
-            raise MigrationBlocked(
-                "restored database with a collation version that differs from the target OS "
-                "holds collation-dependent indexes (index verification required before "
-                f"provisioning): {name}")
     # template1 can carry a collation version recorded by the historical cluster
     # that differs from the target OS; PostgreSQL then refuses to copy it.
     # template0 is the clean template and carries no user objects.
@@ -3734,7 +3904,8 @@ def converge_keycloak_verification_exports(run_export, directory: Path, source_i
 
 
 def import_historical_keycloak(source_export: Path, target_root: Path,
-                               operation_id: str, target_export: Path) -> dict:
+                               operation_id: str, target_export: Path, *,
+                               collation_evidence: Path | None = None) -> dict:
     """Import a private CLI export into the stopped target Keycloak's PostgreSQL DB."""
     recovery = _recovery_module()
     if target_root.is_symlink():
@@ -3867,6 +4038,8 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
         )
         _provision_target_keycloak_database(
             root, postgres_ids[0], source_postgres_username, source_postgres_password,
+            runtime_image=values["POSTGRES_IMAGE"],
+            evidence=load_collation_evidence(collation_evidence),
         )
         rotate_restored_database_role(
             root, postgres_ids[0], source_postgres_username, source_postgres_password,
@@ -4880,9 +5053,50 @@ def target_published_ports(root: Path, values: dict[str, str]) -> dict[str, int]
     return ports
 
 
+def _inspected_container_name(inspected: list[dict], service: str) -> str:
+    matches = [
+        row for row in inspected
+        if (row.get("Config", {}).get("Labels") or {}).get(
+            "com.docker.compose.service") == service
+    ]
+    if len(matches) != 1 or not isinstance(matches[0].get("Name"), str):
+        raise MigrationBlocked(f"historical {service} container is missing or ambiguous")
+    name = matches[0]["Name"].lstrip("/")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name):
+        raise MigrationBlocked(f"historical {service} container name is unsupported")
+    return name
+
+
+def source_collation_assessment(inspected: list[dict], runtime_image: str,
+                                evidence_path: Path | None) -> dict:
+    """Read-only collation assessment of the running historical source.
+
+    A failure to inspect or to read the evidence is reported as a blocked
+    state, never as compatibility.
+    """
+    try:
+        evidence = load_collation_evidence(evidence_path)
+        environment = _inspected_service_environment(inspected, "postgres")
+        container = _inspected_container_name(inspected, "postgres")
+        username = environment.get("POSTGRES_USER", "")
+        password = environment.get("POSTGRES_PASSWORD", "")
+        assessment = assess_collation_compatibility(
+            lambda database, sql: _psql(container, username, password, database, sql),
+            runtime_image, evidence,
+        )
+    except MigrationBlocked as error:
+        return {"result": "COLLATION_BLOCKED", "blocking": ["inspection"],
+                "detail": _failure_detail(error), "snapshotSha256": None,
+                "evidenceSha256": None}
+    evidence_sha256 = (hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+                       if evidence_path is not None else None)
+    return {**assessment, "evidenceSha256": evidence_sha256}
+
+
 def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha256: str,
                          dispositions_path: Path | None, *, identity: Path | None = None,
-                         backup_output: Path | None = None) -> dict:
+                         backup_output: Path | None = None,
+                         collation_evidence: Path | None = None) -> dict:
     """Read-only preflight whose redacted digest the operator must authorize."""
     recovery = _recovery_module()
     recovery.age_binary()
@@ -4919,6 +5133,9 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
     prerequisites = backup_prerequisites_before_shutdown(
         root, descriptor, descriptor_path, inspected, identity, backup_output,
     )
+    collation = source_collation_assessment(
+        inspected, values["POSTGRES_IMAGE"], collation_evidence,
+    )
     try:
         tooling = tooling_identity(root, manifest_sha256)
     except MigrationBlocked as error:
@@ -4939,6 +5156,7 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
             "sourceVersion": keycloak_source, "targetVersion": keycloak_target,
             "semanticProfile": keycloak_semantic_profile(keycloak_source, keycloak_target),
         },
+        "collationCompatibility": collation,
         "secretValuesReported": False,
     }
     host_ports = classify_host_port_overlap(
@@ -4953,7 +5171,8 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
                                 for state in prerequisites["states"].values())
     blocked = (configuration["result"] != "CONFIGURATION_RECONCILED"
                or prerequisites_blocked or not tooling["reconciled"]
-               or host_ports["result"] != "HOST_PORTS_AVAILABLE")
+               or host_ports["result"] != "HOST_PORTS_AVAILABLE"
+               or collation["result"] != "COLLATION_RECONCILED")
     return {
         **report,
         "stoppedSourceChecksPassed": False,
@@ -4961,7 +5180,11 @@ def historical_preflight(descriptor_path: Path, target_root: Path, manifest_sha2
         + ([{"check": "tooling", "detail": tooling["blocker"]}] if "blocker" in tooling else [])
         + ([{"check": "host-port-availability",
              "detail": "a target host port is held by a listener that is not the historical source"}]
-           if host_ports["result"] != "HOST_PORTS_AVAILABLE" else []),
+           if host_ports["result"] != "HOST_PORTS_AVAILABLE" else [])
+        + ([{"check": "collation-compatibility",
+             "detail": collation.get("detail") or (
+                 "blocking databases: " + ", ".join(collation["blocking"]))}]
+           if collation["result"] != "COLLATION_RECONCILED" else []),
         "toolingIdentity": tooling,
         "result": "PREFLIGHT_BLOCKED" if blocked else "PREFLIGHT_READY",
         "preflightSha256": digest,
@@ -5036,11 +5259,13 @@ def _replace_env_value(path: Path, key: str, value: str) -> None:
 def authorize_historical_operation(descriptor_path: Path, target_root: Path,
                                    manifest_sha256: str, dispositions_path: Path | None,
                                    statement: str, *, identity: Path | None = None,
-                                   backup_output: Path | None = None) -> dict:
+                                   backup_output: Path | None = None,
+                                   collation_evidence: Path | None = None) -> dict:
     """Bind source, target, release, reviewed preflight and backup set before mutation."""
     preflight = historical_preflight(
         descriptor_path, target_root, manifest_sha256, dispositions_path,
         identity=identity, backup_output=backup_output,
+        collation_evidence=collation_evidence,
     )
     if preflight["result"] != "PREFLIGHT_READY":
         raise MigrationBlocked(
@@ -6192,10 +6417,12 @@ def persist_failure_evidence(root: Path, operation_id: str, stage: str, error: B
 def migrate_destination(args) -> dict:
     """One operator invocation from authorization through closed target validation."""
     target = args.target.resolve(strict=True)
+    collation_evidence = getattr(args, "collation_evidence", None)
     authorized = authorize_historical_operation(
         args.descriptor, target, args.target_manifest_sha256,
         args.dispositions, args.authorize,
         identity=args.identity, backup_output=args.backup_output,
+        collation_evidence=collation_evidence,
     )
     operation_id = authorized["operationId"]
     tooling = tooling_identity(target, args.target_manifest_sha256)
@@ -6220,6 +6447,7 @@ def migrate_destination(args) -> dict:
         stage = "import-keycloak"
         steps.append(import_historical_keycloak(
             source_work / "export", target, operation_id, target_work,
+            collation_evidence=collation_evidence,
         ))
         shutil.rmtree(source_work, ignore_errors=True)
         shutil.rmtree(target_work, ignore_errors=True)
@@ -6384,6 +6612,7 @@ def main() -> None:
     import_keycloak.add_argument("--source-export", required=True, type=Path)
     import_keycloak.add_argument("--target", required=True, type=Path)
     import_keycloak.add_argument("--operation-id", required=True)
+    import_keycloak.add_argument("--collation-evidence", type=Path)
     import_keycloak.add_argument("--target-export", required=True, type=Path)
     flyway = commands.add_parser(
         "verify-flyway",
@@ -6410,6 +6639,8 @@ def main() -> None:
         command.add_argument("--target", required=True, type=Path)
         command.add_argument("--target-manifest-sha256", required=True)
         command.add_argument("--dispositions", type=Path)
+        command.add_argument("--collation-evidence", type=Path,
+                             help="amcheck evidence bound to the catalog snapshot (optional)")
         if name != "preflight":
             command.add_argument("--authorize", required=True)
         required = name == "migrate-destination"
@@ -6526,6 +6757,7 @@ def main() -> None:
     elif args.command == "import-keycloak":
         result = import_historical_keycloak(
             args.source_export, args.target, args.operation_id, args.target_export,
+            collation_evidence=args.collation_evidence,
         )
         print(json.dumps(result, sort_keys=True))
     elif args.command == "verify-flyway":
@@ -6548,12 +6780,14 @@ def main() -> None:
         print(json.dumps(historical_preflight(
             args.descriptor, args.target, args.target_manifest_sha256, args.dispositions,
             identity=args.identity, backup_output=args.backup_output,
+            collation_evidence=args.collation_evidence,
         ), sort_keys=True))
     elif args.command == "authorize":
         print(json.dumps(authorize_historical_operation(
             args.descriptor, args.target, args.target_manifest_sha256,
             args.dispositions, args.authorize,
             identity=args.identity, backup_output=args.backup_output,
+            collation_evidence=args.collation_evidence,
         ), sort_keys=True))
     elif args.command == "configure-recipient":
         print(json.dumps(configure_backup_recipient(

@@ -57,6 +57,37 @@ recovery network and must not be used as the target.
 
    Expect `PREFLIGHT_READY` and an `authorizationStatement`. Any drift, or any
    input that the accepted exception does not cover, stops here.
+
+   **PostgreSQL collation gate (read-only, before source shutdown).** The
+   preflight reads the running historical source catalog in read-only
+   transactions with the source superuser already present in its inspected
+   configuration. Nothing is written, refreshed or reindexed. Every database
+   that accepts connections is classified (`collationCompatibility` in the
+   report):
+
+   | State | Meaning | Blocks |
+   |---|---|---|
+   | `VERIFIED_COMPATIBLE` | The recorded collation version equals the OS version, and either no collation-dependent object exists or amcheck evidence verified every dependent btree index on this exact snapshot. | No |
+   | `KNOWN_MISMATCH_NO_DEPENDENT_OBJECTS` | The recorded version differs from the OS, and no collation-dependent object exists. Stale metadata only. | No |
+   | `MATERIAL_INCOMPATIBILITY` | The recorded version differs from the OS, and collation-dependent objects exist. | Yes |
+   | `UNKNOWN_INSUFFICIENT_EVIDENCE` | Inspection failed, the locale is not `en_US.utf8`/`C`/`POSIX`, the OS provides no version, or dependent objects exist without evidence. | Yes |
+
+   Collation-dependent objects are btree index keys with a non-`C`/`POSIX`
+   collation (explicit or default), expression indexes (counted without
+   collation analysis, which is conservative), and partition keys with such a
+   collation. Hash indexes are excluded. amcheck evidence never clears a
+   partition key.
+
+   Evidence is optional and is passed as `--collation-evidence PATH` to
+   `preflight`, `authorize`, `migrate-destination` and `import-keycloak`. It is
+   built on a disposable copy of the source data in the pinned runtime with
+   `collation_evidence.py` (which refuses any container not named
+   `devlog-collation-evidence-*`). It is accepted only when its catalog
+   snapshot digest, runtime image and method match exactly, and when every
+   dependent index is listed as checked with zero errors. The same
+   classification runs again after the restore, immediately before the Keycloak
+   database is created, so a restored catalog that differs from the evidence
+   stops provisioning. The Keycloak database is always created from `template0`.
 4. **Maintenance authorization (operator).** Run `migrate-destination …
    --identity "$HOME/devlog-recovery.agekey" --backup-output
    /separate/path/historical.age --authorize "<statement>"`. In order:
@@ -124,6 +155,13 @@ Keycloak holds `0.0.0.0:18084`, so `release-target` refuses. Before
   migration is not retried. The operator decides the next step from the
   evidence, and a restore is always into a fresh destination from the verified
   backup.
+- **Collation blocks.** A preflight block by the collation gate changes nothing
+  and stops before shutdown. A post-restore block after the source has stopped
+  runs before any PostgreSQL role or database is created, so it leaves the
+  restored catalog unchanged. It is reconciled the same way as any other
+  uncertain stage. Neither path refreshes
+  collation metadata or rebuilds indexes on the historical source or the fenced
+  target; both require a separate, explicitly authorized decision.
 - In every case: no automatic rollback, no in-place restore, no deletion of the
   source or backup.
 
