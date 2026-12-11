@@ -1,0 +1,228 @@
+name: Operations release
+
+# Builds, attests and publishes an independently versioned installation operations release (ADR-090).
+# Publication is a permanent GitHub Release (tag ops-N) with the archive, its attestation bundle and the
+# release record as assets. It never builds or publishes application images or application release assets,
+# and no application workflow is triggered by ops tags or releases: release.yml and the other workflows
+# only run on workflow_dispatch.
+#
+# Failure handling: build outputs are workflow artifacts within one run, so a failed attest or publish job
+# is rerun with `gh run rerun <run-id> --failed`, which reuses the built archive instead of rebuilding it.
+# Publication itself is idempotent (tools/release/operations_publication.py).
+
+on:
+  workflow_dispatch:
+    inputs:
+      operations_version:
+        description: "Operations version namespace, for example ops-1 (must not already be published with other bytes)"
+        required: true
+        type: string
+      application_targets:
+        description: "Comma-separated application release manifest SHA-256 values this operations version may serve"
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  OPERATIONS_REPOSITORY: Hopeful117/devlog-ai
+  OPERATIONS_WORKFLOW: .github/workflows/operations-release.yml
+  OPERATIONS_PREDICATE: https://github.com/Hopeful117/devlog-ai/attestations/operations-release/v1
+
+jobs:
+  validate:
+    name: Validate operations integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned workflow linter and the credential-store test dependency
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install --quiet actionlint-py==1.7.12.25 "cryptography>=43,<47"
+          echo "$RUNNER_TEMP/lint/bin" >> "$GITHUB_PATH"
+      - name: Run workflow lint and bundle determinism (Python suites run in the Fast Validation Gate)
+        run: bash tools/operations/integrity.sh
+
+  build:
+    name: Build deterministic operations bundle
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse publication from anything other than main
+        env:
+          GITHUB_REF_VALUE: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_VALUE" == refs/heads/main ]] || {
+            echo "Operations releases are published from main only; installation accepts refs/heads/main attestations." >&2
+            exit 1
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch supported predecessors as verified official releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/operations/fetch_predecessors.py "$RUNNER_TEMP/predecessors"
+      - name: Build the operations archive
+        env:
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+          APPLICATION_TARGETS: ${{ inputs.application_targets }}
+          SOURCE_SHA: ${{ github.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          args=()
+          for directory in "$RUNNER_TEMP"/predecessors/*/; do
+            args+=(--legacy-release "${directory%/}")
+          done
+          IFS=',' read -ra targets <<< "$APPLICATION_TARGETS"
+          for target in "${targets[@]}"; do
+            args+=(--application-target "${target//[[:space:]]/}")
+          done
+          python3 tools/operations/build_operations_bundle.py \
+            --output dist --version "$OPERATIONS_VERSION" \
+            --source-sha "$SOURCE_SHA" --workflow-sha "$WORKFLOW_SHA" \
+            --workflow-path "$OPERATIONS_WORKFLOW" \
+            "${args[@]}" > dist-summary.json
+          mv dist-summary.json dist/
+      - name: Write the attestation predicate from the built bytes
+        env:
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          version = os.environ["OPERATIONS_VERSION"]
+          summary = json.loads(Path("dist/dist-summary.json").read_text())
+          archive = Path("dist") / f"devlog-operations-{version}.tar.gz"
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          if digest != summary["archiveSha256"]:
+              raise SystemExit("operations archive digest differs from the build summary")
+          predicate = {
+              "operationsVersion": version,
+              "archiveSha256": digest,
+              "operationsManifestSha256": summary["operationsManifestSha256"],
+              "controlSetSha256": summary["controlSetSha256"],
+              "source": {"repository": os.environ["GITHUB_REPOSITORY"], "sha": os.environ["GITHUB_SHA"]},
+              "workflow": {"path": os.environ["OPERATIONS_WORKFLOW"], "sha": os.environ["WORKFLOW_SHA"]},
+          }
+          Path("dist/operations-predicate.json").write_text(json.dumps(predicate, indent=2, sort_keys=True) + "\n")
+          PY
+      - name: Upload the operations bundle and predicate
+        uses: actions/upload-artifact@v4
+        with:
+          name: operations-bundle
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  attest:
+    name: Attest the operations archive
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - name: Download the operations bundle and predicate
+        uses: actions/download-artifact@v4
+        with:
+          name: operations-bundle
+          path: dist
+      - name: Sign the exact archive bytes
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/devlog-operations-${{ inputs.operations_version }}.tar.gz
+          predicate-type: ${{ env.OPERATIONS_PREDICATE }}
+          predicate-path: dist/operations-predicate.json
+          show-summary: false
+      - name: Export the attestation bundle that installation verifies offline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+        run: |
+          set -euo pipefail
+          # gh writes sha256:<digest>.jsonl into the current directory; run it in a scratch directory.
+          mkdir -p attestations
+          (cd attestations && gh attestation download "../dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz" \
+            --repo "$OPERATIONS_REPOSITORY")
+          shopt -s nullglob
+          bundles=(attestations/*.jsonl)
+          [[ ${#bundles[@]} == 1 ]] || { echo "expected exactly one attestation bundle" >&2; exit 1; }
+          mv "${bundles[0]}" "dist/devlog-operations-${OPERATIONS_VERSION}.sigstore.jsonl"
+      - name: Verify the attestation offline and online the way installation will
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          archive="dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz"
+          gh attestation verify "$archive" \
+            --repo "$OPERATIONS_REPOSITORY" \
+            --bundle "dist/devlog-operations-${OPERATIONS_VERSION}.sigstore.jsonl" \
+            --signer-workflow "$OPERATIONS_REPOSITORY/$OPERATIONS_WORKFLOW" \
+            --signer-digest "$WORKFLOW_SHA" \
+            --source-ref refs/heads/main --source-digest "$GITHUB_SHA" \
+            --predicate-type "$OPERATIONS_PREDICATE" --deny-self-hosted-runners --format json > /dev/null
+      - name: Upload the attestation bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: operations-attestation
+          path: dist/devlog-operations-${{ inputs.operations_version }}.sigstore.jsonl
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish the permanent operations release
+    needs: attest
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the operations bundle and predicate
+        uses: actions/download-artifact@v4
+        with:
+          name: operations-bundle
+          path: dist
+      - name: Download the attestation bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: operations-attestation
+          path: dist
+      - name: Publish or confirm the permanent release (idempotent, fails closed on conflict)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/operations_publication.py publish \
+            --version "$OPERATIONS_VERSION" \
+            --repo "$OPERATIONS_REPOSITORY" \
+            --source-sha "$SOURCE_SHA" \
+            --archive "dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz" \
+            --bundle "dist/devlog-operations-${OPERATIONS_VERSION}.sigstore.jsonl" \
+            --record dist/operations-predicate.json

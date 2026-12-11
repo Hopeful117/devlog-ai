@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 set +x
-root=$(cd "$(dirname "$0")" && pwd)
+ops=$(cd "$(dirname "$0")" && pwd)
+# The operations shim provides DEVLOG_INSTALL_ROOT. Running a script directly from an
+# installation root remains supported; a versioned operations directory always holds
+# operations-manifest.json, so it can never be mistaken for an installation root.
+root=${DEVLOG_INSTALL_ROOT:-}
+if [[ -z "$root" ]]; then
+  [[ ! -e "$ops/operations-manifest.json" ]] || {
+    printf 'Installation blocked: operations entry point requires DEVLOG_INSTALL_ROOT.\n' >&2
+    exit 1
+  }
+  root=$ops
+fi
 cd "$root"
 
 compose_command=${1:-}
@@ -32,7 +43,7 @@ if [[ -n "$selected_release_digest" ]]; then
     printf 'Installation blocked: staged release selector is malformed.\n' >&2
     exit 1
   }
-  python3 -I "$root/maintenance.py" compose-release-guard "$root" \
+  python3 -I -B "$ops/maintenance.py" compose-release-guard "$root" \
     --fd "${DEVLOG_MAINTENANCE_FD:-}" --compose-command "$selected_release_digest"
 fi
 case "$compose_command" in
@@ -47,11 +58,11 @@ case "$compose_command" in
       esac
     done
     if [[ -z "${DEVLOG_MAINTENANCE_FD:-}" ]]; then
-      exec python3 -I "$root/maintenance.py" run-locked "$root" --compose-command compose.sh -- "$@"
+      exec python3 -I -B "$ops/maintenance.py" run-locked "$root" --compose-command compose.sh -- "$@"
     fi
     ;;
 esac
-python3 -I "$root/maintenance.py" compose-guard "$root" \
+python3 -I -B "$ops/maintenance.py" compose-guard "$root" \
   --fd "${DEVLOG_MAINTENANCE_FD:-}" --compose-command "$compose_command"
 
 read_secret() {
@@ -147,7 +158,7 @@ if [[ -n "$selected_release_digest" || -f "$root/.active-release" ]]; then
     exit 1
   }
   compose_file="$release_dir/compose.yaml"
-  profile=$(python3 -I "$root/maintenance.py" compose-profile "$root" --compose-command "$active_digest")
+  profile=$(python3 -I -B "$ops/maintenance.py" compose-profile "$root" --compose-command "$active_digest")
   if [[ "$profile" == maintenance ]]; then
     [[ -f "$release_dir/compose-maintenance.yaml" && ! -L "$release_dir/compose-maintenance.yaml" ]] || {
       printf 'Installation blocked: migration-safe Compose profile is missing.\n' >&2

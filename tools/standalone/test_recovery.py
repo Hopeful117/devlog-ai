@@ -386,6 +386,7 @@ class RecoveryArchiveTest(unittest.TestCase):
             f"#!{real_python}\n"
             "import os, sys\n"
             "args = sys.argv[1:]\n"
+            "if args[:2] == ['-I', '-B']: args = ['-I'] + args[2:]\n"
             "real = os.environ['REAL_PYTHON']\n"
             "if len(args) >= 2 and args[0] == '-I' and args[1] == '-':\n"
             "    raise SystemExit(0)  # disposable preflight stub\n"
@@ -439,6 +440,7 @@ from pathlib import Path
 import sys
 
 args = sys.argv[1:]
+if args[:2] == ["-I", "-B"]: args = ["-I"] + args[2:]
 if args[:2] == ["-I", "-"]:
     if "os.fsync" in sys.stdin.read():
         assert Path(os.environ["FINAL_PATH"]).read_bytes() == b"encrypted fixture"

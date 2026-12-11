@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+STORE=""
 
 fail() { printf 'Installation blocked: %s\n' "$1" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "required tool '$1' is missing"; }
-usage() { printf 'Usage: %s fetch VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | status INSTALL_DIR\n' "$0"; }
+usage() { printf 'Usage: %s fetch VERSION [--store DIR] | fetch-operations OPS_VERSION NEW_DIR | activate-operations INSTALL_ROOT DIR OPS_VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | status INSTALL_DIR\n' "$0"; }
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 prepare_destination() {
@@ -121,6 +122,38 @@ finally:
 PY
 }
 
+# Optional store export (fetch VERSION --store DIR): only origin-verified bytes and their bundle.
+export_verified_subject() {
+  [[ -n "$STORE" ]] || return 0
+  cp "$1" "$STORE/objects/$2"
+  cp "$WORK_DIR/attestation.bundle.jsonl" "$STORE/attestations/$2.jsonl"
+}
+
+# Anonymous by default: public releases must stay acquirable without credentials. A token, when set,
+# selects the authenticated client, which has its own quota. Either way the bytes are verified below;
+# the lookup only retrieves the attestation, it never decides trust.
+attestation_document() {
+  local digest=$1 subject=$2 headers="$WORK_DIR/attestation.headers"
+  # Presence test only: no "NAME:-" form, which the release credential screen reads as an assignment.
+  if [[ -n "${GH_TOKEN-}" || -n "${GITHUB_TOKEN-}" ]]; then
+    gh api -H 'Accept: application/vnd.github+json' \
+      "repos/Hopeful117/devlog-ai/attestations/sha256:$digest" \
+      > "$WORK_DIR/attestations.json" 2>/dev/null \
+      || fail "attestation retrieval failed for $subject (authenticated lookup; check the token and retry)"
+    return 0
+  fi
+  if ! curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+      --dump-header "$headers" --header 'Accept: application/vnd.github+json' \
+      "https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:$digest" \
+      -o "$WORK_DIR/attestations.json" 2>/dev/null; then
+    if grep -qi '^x-ratelimit-remaining: *0' "$headers" 2>/dev/null; then
+      reset=$(sed -n 's/^[Xx]-[Rr]ate[Ll]imit-[Rr]eset: *//p' "$headers" | tr -d '\r' | head -n 1)
+      fail "attestation retrieval failed for $subject: anonymous GitHub API rate limit reached (resets at epoch ${reset:-unknown}). Retry after the reset, or set GH_TOKEN to use authenticated acquisition; a verified local store needs no lookup."
+    fi
+    fail "attestation retrieval failed for $subject: anonymous lookup unavailable. Retry later, or set GH_TOKEN."
+  fi
+}
+
 verify_subject() {
   local manifest=$1 subject=$2 digest=$3 target=$4 workflow_sha
   local attestation_url
@@ -130,14 +163,14 @@ m=json.load(open(sys.argv[1],encoding="utf-8"))
 print(m["workflow"]["sha"])
 PY
   ) || fail "release identity is invalid"
-  attestation_url="https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:$digest"
-  curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-    --header 'Accept: application/vnd.github+json' "$attestation_url" \
-    -o "$WORK_DIR/attestations.json" || fail "anonymous attestation retrieval failed for $subject"
+  attestation_document "$digest" "$subject"
   jq -er '.attestations | select(type == "array" and length > 0) | .[].bundle' \
     "$WORK_DIR/attestations.json" > "$WORK_DIR/attestation.bundle.jsonl" \
     || fail "attestation response did not contain a bundle for $subject"
-  verify_origin_attestation "$manifest" "$subject" "$digest" "$target" && return 0
+  if verify_origin_attestation "$manifest" "$subject" "$digest" "$target"; then
+    export_verified_subject "$target" "$digest"
+    return 0
+  fi
   verify_continuation_attestation "$manifest" "$subject" "$digest" "$target" \
     || fail "attestation for $subject verifies neither as the origin build nor as a continuation bound to it"
 }
@@ -201,86 +234,139 @@ verify_continuation_attestation() {
   return 1
 }
 
+# Operations distribution (ADR-090 D18). Anonymous download of a permanent operations release, then
+# verification of the exact archive bytes against the attested predicate before anything is extracted.
+# The release record is never trusted by itself: it must equal the signed predicate, and the predicate
+# must name the archive bytes. Nothing from the archive is executed until both checks pass.
+OPS_PREDICATE=https://github.com/Hopeful117/devlog-ai/attestations/operations-release/v1
+
+verify_operations_release() {
+  local dir=$1 version=$2 archive bundle record workflow_sha source_sha
+  archive="$dir/devlog-operations-$version.tar.gz"
+  bundle="$dir/devlog-operations-$version.sigstore.jsonl"
+  record="$dir/operations-release.json"
+  [[ -f $archive && -f $bundle && -f $record && ! -L $archive && ! -L $bundle && ! -L $record ]] \
+    || fail "operations release is incomplete or unsafe"
+  workflow_sha=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["workflow"]["sha"])' "$record") \
+    || fail "operations release record is invalid"
+  source_sha=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["source"]["sha"])' "$record") \
+    || fail "operations release record is invalid"
+  gh attestation verify "$archive" --repo Hopeful117/devlog-ai --bundle "$bundle" \
+    --signer-workflow Hopeful117/devlog-ai/.github/workflows/operations-release.yml \
+    --signer-digest "$workflow_sha" --source-ref refs/heads/main --source-digest "$source_sha" \
+    --deny-self-hosted-runners --predicate-type "$OPS_PREDICATE" --format json \
+    > "$dir/operations-verification.json" 2>/dev/null \
+    || fail "operations provenance verification failed for $version"
+  python3 -I - "$archive" "$record" "$dir/operations-verification.json" "$OPS_PREDICATE" <<'PY' \
+    || fail "operations attestation does not name this archive and record"
+import hashlib, json, sys
+archive, record_path, verification, predicate_type = sys.argv[1:5]
+record = json.load(open(record_path, encoding="utf-8"))
+digest = hashlib.sha256(open(archive, "rb").read()).hexdigest()
+if digest != record.get("archiveSha256"):
+    raise SystemExit(1)
+for item in json.load(open(verification, encoding="utf-8")):
+    statement = item.get("verificationResult", {}).get("statement", {})
+    if statement.get("predicateType") != predicate_type or statement.get("predicate") != record:
+        continue
+    if any(subject.get("digest", {}).get("sha256") == digest for subject in statement.get("subject", [])):
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+fetch_operations() {
+  local version=$1 dir=$2 name base="https://github.com/Hopeful117/devlog-ai/releases/download"
+  [[ $version =~ ^ops-[1-9][0-9]{0,5}$ ]] || fail "operations version must look like ops-N"
+  [[ ! -e $dir ]] || fail "destination already exists; choose a new directory"
+  mkdir -m 700 "$dir" || fail "destination cannot be created"
+  for name in "devlog-operations-$version.tar.gz" "devlog-operations-$version.sigstore.jsonl" operations-release.json; do
+    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+      -o "$dir/$name" "$base/$version/$name" \
+      || fail "operations release asset is unavailable: $name"
+  done
+  verify_operations_release "$dir" "$version"
+  printf '%s\n' "$dir"
+}
+
+# Extraction happens only after verification, and only for plain files with safe names. The verified
+# deploy.py then installs the archive itself, verifying it again through its own provenance check.
+activate_operations() {
+  local root=$1 dir=$2 version=$3 staged archive status
+  archive="$dir/devlog-operations-$version.tar.gz"
+  verify_operations_release "$dir" "$version"
+  python3 -I - "$archive" <<'PY' || fail "operations archive contains an unsafe member"
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:gz") as tar:
+    for member in tar:
+        if not member.isreg() or member.name.startswith("/") or ".." in member.name.split("/"):
+            raise SystemExit(1)
+PY
+  staged=$(mktemp -d)
+  tar -xzf "$archive" -C "$staged" || { rm -rf "$staged"; fail "operations archive could not be extracted"; }
+  status=0
+  python3 -I -B "$staged/deploy.py" install-operations "$root" "$archive" \
+    --bundle "$dir/devlog-operations-$version.sigstore.jsonl" || status=$?
+  rm -rf "$staged"
+  return "$status"
+}
+
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 case "${1:-}" in
   fetch)
-    [[ $# == 2 ]] || { usage >&2; exit 2; }
+    [[ $# == 2 || ($# == 4 && $3 == --store) ]] || { usage >&2; exit 2; }
     need curl; need gh; need python3; need sha256sum; need jq
     gh attestation verify --help 2>&1 | grep -q -- '--bundle string' \
       || fail "GitHub CLI with offline attestation bundle verification is required"
     version=$2
+    STORE=""
+    if [[ $# == 4 ]]; then
+      STORE=$4
+      mkdir -p "$STORE/objects" "$STORE/attestations"
+    fi
     [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]] || fail "invalid release version"
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     base="https://github.com/Hopeful117/devlog-ai/releases/download/$version"
     curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
       "$base/release-manifest.json" -o "$work/release-manifest.json" || fail "manifest download failed"
-    python3 -I "$SCRIPT_DIR/verify_manifest.py" "$work/release-manifest.json" "$version" \
-      > "$work/asset" || fail "release manifest is invalid or unsupported"
-    asset=$(cat "$work/asset")
-    curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-      "$base/$asset" -o "$work/$asset" || fail "bundle download failed"
+    asset=$(python3 -I "$SCRIPT_DIR/verify_manifest.py" "$work/release-manifest.json" "$version") \
+      || fail "release manifest is invalid or unsupported"
     WORK_DIR=$work
     manifest_digest=$(sha256sum "$work/release-manifest.json" | cut -d' ' -f1)
     verify_subject "$work/release-manifest.json" release-manifest.json "$manifest_digest" \
       "$work/release-manifest.json"
-    expected=$(python3 -I - "$work/release-manifest.json" <<'PY'
-import json,sys
-print(json.load(open(sys.argv[1]))["artifacts"]["standalone"]["sha256"])
-PY
-)
-    actual=$(sha256sum "$work/$asset" | cut -d' ' -f1)
-    [[ "$actual" == "$expected" ]] || fail "bundle checksum mismatch"
-    verify_subject "$work/release-manifest.json" "$asset" "$expected" "$work/$asset"
-    manager=""
-    compatibility=""
-    schema=$(python3 -I - "$work/release-manifest.json" <<'PY'
-import json,sys
-print(json.load(open(sys.argv[1],encoding="utf-8"))["manifestSchemaVersion"])
-PY
-)
-    if [[ "$schema" == 3 ]]; then
-      manager=$(python3 -I - "$work/release-manifest.json" <<'PY'
-import json,sys
-print(json.load(open(sys.argv[1],encoding="utf-8"))["artifacts"]["deploymentManager"]["asset"])
-PY
-)
-      compatibility=$(python3 -I - "$work/release-manifest.json" <<'PY'
-import json,sys
-print(json.load(open(sys.argv[1],encoding="utf-8"))["artifacts"]["compatibilityReport"]["asset"])
-PY
-)
-      for subject in "$manager" "$compatibility"; do
-        curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
-          "$base/$subject" -o "$work/$subject" || fail "release subject download failed"
-        digest=$(sha256sum "$work/$subject" | cut -d' ' -f1)
-        expected=$(python3 -I - "$work/release-manifest.json" "$subject" <<'PY'
-import json,sys
-m=json.load(open(sys.argv[1],encoding="utf-8"))
-for value in m["artifacts"].values():
- if isinstance(value,dict) and value.get("asset")==sys.argv[2]:
-  print(value["sha256"]); break
-else: raise SystemExit(1)
-PY
-) || fail "release subject is not declared by the manifest"
-        [[ "$digest" == "$expected" ]] || fail "release subject checksum mismatch"
-        verify_subject "$work/release-manifest.json" "$subject" "$digest" "$work/$subject"
-      done
-    fi
+    # The signed manifest declares every file the operation needs; nothing is hard-coded here.
+    mapfile -t required < <(python3 -I "$SCRIPT_DIR/verify_manifest.py" "$work/release-manifest.json" --required-files) \
+      || fail "release file inventory is invalid"
+    (( ${#required[@]} > 0 )) || fail "release file inventory is empty"
+    for line in "${required[@]}"; do
+      name=${line%%$'\t'*}
+      expected=${line#*$'\t'}
+      [[ -n "$name" && "$name" != */* && "$name" != .* ]] || fail "release file name is unsafe"
+      curl --fail --location --silent --show-error --proto '=https' --tlsv1.2 \
+        "$base/$name" -o "$work/$name" || fail "release file download failed: $name"
+      if [[ "$name" == *.sha256 ]]; then
+        [[ "$(cat "$work/$name")" == "$expected  ${name%.sha256}" ]] \
+          || fail "MCP checksum asset does not match the signed manifest"
+        continue
+      fi
+      actual=$(sha256sum "$work/$name" | cut -d' ' -f1)
+      [[ "$actual" == "$expected" ]] || fail "release file checksum mismatch: $name"
+      verify_subject "$work/release-manifest.json" "$name" "$expected" "$work/$name"
+    done
     python3 -I "$SCRIPT_DIR/verify_manifest.py" "$work/release-manifest.json" \
       --bundle "$work/$asset" >/dev/null || fail "bundle inventory or content verification failed"
-    [[ ! -e ./release-manifest.json && ! -e "./$asset" ]] \
-      || fail "release output already exists in the current directory"
-    if [[ -n "$manager" ]]; then
-      [[ ! -e "./$manager" && ! -e "./$compatibility" ]] \
-        || fail "release output already exists in the current directory"
-    fi
+    for line in "${required[@]}"; do
+      name=${line%%$'\t'*}
+      [[ ! -e "./$name" ]] || fail "release output already exists in the current directory"
+    done
+    [[ ! -e ./release-manifest.json ]] || fail "release output already exists in the current directory"
     cp "$work/release-manifest.json" "./release-manifest.json"
-    cp "$work/$asset" "./$asset"
-    if [[ -n "$manager" ]]; then
-      cp "$work/$manager" "./$manager"
-      cp "$work/$compatibility" "./$compatibility"
-    fi
+    for line in "${required[@]}"; do
+      name=${line%%$'\t'*}
+      cp "$work/$name" "./$name"
+    done
     printf 'Verified release inputs fetched: %s\n' "$version"
     ;;
   install)
@@ -512,6 +598,16 @@ if d.get("issuer") != env.get("KEYCLOAK_ISSUER_URI"): raise SystemExit(1)
 PY
     printf 'Services and fresh database are healthy. Human setup remains pending. Open http://devlog.localhost:%s and create/authorize the requested human identity: %s\n' \
       "$frontend_port" "$initial_identity"
+    ;;
+  fetch-operations)
+    [[ $# == 3 ]] || { usage >&2; exit 2; }
+    need curl; need gh; need python3; need sha256sum
+    fetch_operations "$2" "$3"
+    ;;
+  activate-operations)
+    [[ $# == 4 ]] || { usage >&2; exit 2; }
+    need gh; need python3; need tar
+    activate_operations "$2" "$3" "$4"
     ;;
   status)
     [[ $# == 2 ]] || { usage >&2; exit 2; }

@@ -2,7 +2,9 @@
 
 import argparse
 import base64
+import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -16,13 +18,17 @@ import tarfile
 import tempfile
 from unittest.mock import patch
 
+import artifact_store
 import release
 from smoke import docker
 from build_deployment_manager import FILES as MANAGER_FILES
 
 STANDALONE = Path(__file__).resolve().parents[1] / "standalone"
+OPERATIONS = Path(__file__).resolve().parents[1] / "operations"
 sys.path.insert(0, str(STANDALONE))
+sys.path.insert(0, str(OPERATIONS))
 import deploy
+import build_operations_bundle
 
 
 DOCKER_WRAPPER = """#!/usr/bin/env python3
@@ -117,7 +123,38 @@ def observe_fixture(root):
     return core, keycloak, workspace, credential, deploy.protected_configuration(root)
 
 
-def prepare_fixture(root, recipient, source_dir, source):
+def install_predecessor_controls(root, predecessor_dir):
+    """Observed installation state: the root entry points an official predecessor installed."""
+    manifest = release.read_json(predecessor_dir / "release-manifest.json")
+    release.require(deploy.operations.release_control_set(predecessor_dir) is not None,
+                    "Predecessor is not a verified official release.")
+    package_name = manifest["artifacts"]["deploymentManager"]["asset"]
+    package = predecessor_dir / package_name
+    with tarfile.open(package, "r:gz") as archive:
+        for name in deploy.operations.ENTRY_POINTS:
+            data = archive.extractfile(archive.getmember(f"tools/standalone/{name}")).read()
+            (root / name).write_bytes(data)
+            (root / name).chmod(0o755 if name.endswith(".sh") else 0o600)
+    # Production keeps the predecessor it installed as releases/<digest>/ with its manifest and
+    # deployment package only; the operations classifier recognises the controls from that directory.
+    retained = root / "releases" / predecessor_dir.name
+    retained.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for name in (release.MANIFEST, package_name):
+        shutil.copyfile(predecessor_dir / name, retained / name)
+
+
+def retain_source_release(root, source_dir, source, raw):
+    """What an official installation keeps for its active release, built by the production installer.
+
+    install_release writes the release-scoped Compose inputs and helper files, and activate_release
+    selects it, so the fixture never hand-copies a subset of what production retains.
+    """
+    digest = hashlib.sha256(raw).hexdigest()
+    deploy.install_release(root, source_dir, source, digest)
+    deploy.activate_release(root, digest)
+
+
+def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
     deploy.verified_bundle(source_dir, source, root)
     (root / ".project").write_text(root.name + "\n")
     secret_dir = root / "secrets"
@@ -140,11 +177,10 @@ def prepare_fixture(root, recipient, source_dir, source):
     }
     (root / ".env").touch(mode=0o600, exist_ok=False)
     (root / ".env").write_text("".join(f"{key}={value}\n" for key, value in configuration.items()))
-    for name in deploy.CONTROL_FILES:
-        # Exercise candidate release controls with the official source images.
-        # Legacy control replacement is separately validated by the installer.
-        shutil.copyfile(STANDALONE / name, root / name)
-        (root / name).chmod(0o700 if name.endswith(".sh") else 0o600)
+    # The installation under test keeps the observed control state. The target's controls
+    # are never pre-installed, so the upgrade must install them through the operations path.
+    install_predecessor_controls(root, predecessor_dir)
+    retain_source_release(root, source_dir, source, raw)
 
 
 # Manifest schemas whose official standalone releases may serve as a candidate
@@ -167,14 +203,25 @@ def verify_source_manifest(manifest, raw, version, expected_sha):
     return manifest
 
 
+ACQUISITIONS = []  # Where each official input came from in this run: the store or a verified fetch.
+
+
 def verify_source(directory, version, expected_sha):
     release.validate_request(version, "0" * 40)
     release.require(re.fullmatch(release.SHAPE, expected_sha), "Expected an exact source manifest SHA-256.")
-    deploy.run_command(["bash", str(STANDALONE / "bootstrap.sh"), "fetch", version], cwd=directory)
+    ACQUISITIONS.append({"version": version, "source": artifact_store.materialize(version, expected_sha, directory)})
     manifest_path = directory / release.MANIFEST
     raw = manifest_path.read_bytes()
     manifest = release.read_json(manifest_path)
     return verify_source_manifest(manifest, raw, version, expected_sha), raw
+
+
+def verify_predecessor(parent, version, expected_sha):
+    """Fetch an official predecessor into parent/<manifest digest>, the only directory name operations provenance trusts."""
+    directory = parent / expected_sha
+    directory.mkdir(parents=True)
+    verify_source(directory, version, expected_sha)
+    return directory
 
 
 def assert_isolation(project):
@@ -250,11 +297,11 @@ def verify_candidate_manager(path):
                     "Candidate manager package inventory does not match its files.")
 
 
-def isolated_fixture(work, directory, manifest, identity_file):
+def isolated_fixture(work, directory, manifest, raw, predecessor_dir, identity_file):
     root = work / f"devlog-{secrets.token_hex(8)}"
     assert_isolation(root.name)
     recipient = deploy.run_command(["age-keygen", "-y", str(identity_file)], cwd=work)
-    prepare_fixture(root, recipient, directory, manifest)
+    prepare_fixture(root, recipient, directory, manifest, raw, predecessor_dir)
     local_docker = shutil.which("docker")
     release.require(local_docker is not None, "Docker is required for candidate validation.")
     (work / "isolated.yaml").write_text(ISOLATED_COMPOSE)
@@ -293,9 +340,110 @@ def expected_candidate_fingerprint(work, target_dir, candidate, identity_file):
             cleanup_fixture(root)
 
 
-def isolated_transition(work, source_dir, source, raw, target_dir, candidate, identity_file, config, inventory):
-    expected = expected_candidate_fingerprint(work, target_dir, candidate, identity_file)
-    root, environment = isolated_fixture(work, source_dir, source, identity_file)
+def load_manager(path):
+    """Load a manager from a specific directory: the selected operations version, or a bundle to install."""
+    spec = importlib.util.spec_from_file_location(f"devlog_manager_{secrets.token_hex(4)}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+MANAGER_HARNESS = '''"""Test-only entry for the operational CLI. It runs the real main() of one manager
+in a process named deploy.py, as production does, so the maintenance lock sees a deployment manager.
+Only two things are substituted, and only here: provenance of an unpublished operations archive is
+checked against the digest of the bytes built in this run, and, for the isolated trial, manifests
+that have no published attestation are answered from the trial description. Production code is untouched."""
+import hashlib
+import importlib.util
+import io
+import json
+import sys
+from pathlib import Path
+
+mode, manager, root = sys.argv[1], sys.argv[2], sys.argv[3]
+spec = importlib.util.spec_from_file_location("manager_under_test", manager)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+if mode == "install":
+    archive, expected = sys.argv[4], sys.argv[5]
+
+    def verify_provenance(archive_path, manifest, bundle=None):
+        if sha(Path(archive_path).read_bytes()) != expected:
+            raise SystemExit("operations archive is not the bytes built in this validation run")
+
+    module.install_operations.__kwdefaults__["verify_provenance"] = verify_provenance
+    sys.argv = ["deploy.py", "install-operations", root, archive]
+elif mode == "update":
+    target, backup, identity, fixture_path = sys.argv[4:8]
+    if fixture_path:
+        trial = json.loads(Path(fixture_path).read_text())
+
+        def fixture_manifest(path, *, artifacts):
+            path = Path(path)
+            if str(path) == trial["candidatePath"] and artifacts and sha(path.read_bytes()) == trial["candidateSha256"]:
+                return trial["candidateManifest"]
+            if not artifacts and sha(path.read_bytes()) == trial["sourceRawSha256"]:
+                return trial["sourceManifest"]
+            raise SystemExit("Unexpected manifest in the isolated candidate trial.")
+
+        def fixture_source(version, name, limit):
+            permitted = {"release-manifest.json", trial["standaloneAsset"]}
+            if version != trial["sourceVersion"] or name not in permitted:
+                raise SystemExit("Unexpected source release asset in candidate trial.")
+            data = (Path(trial["sourceDir"]) / name).read_bytes()
+            if len(data) > limit:
+                raise SystemExit("Candidate trial source asset exceeds its bound.")
+            return data
+
+        module.verify_manifest_with_release_tool = fixture_manifest
+        module.source_asset = fixture_source
+    sys.stdin = io.StringIO("yes\\n")
+    sys.argv = ["deploy.py", "update", root, target, backup, identity]
+else:
+    raise SystemExit("unknown harness mode")
+module.main()
+'''
+
+
+def run_manager_command(work, mode, manager, root, *arguments):
+    """Run one CLI command of a manager through the test entry; production code is never imported here."""
+    harness = work / f"{mode}-harness"
+    harness.mkdir(exist_ok=True)
+    (harness / "deploy.py").write_text(MANAGER_HARNESS)
+    completed = subprocess.run(
+        [sys.executable, "-I", "-B", str(harness / "deploy.py"), mode, str(manager), str(root), *map(str, arguments)],
+        capture_output=True, text=True, timeout=900, check=False,
+    )
+    release.require(completed.returncode == 0,
+                    f"Manager {mode} failed: {completed.stderr.strip()[-400:] or completed.returncode}")
+    return json.loads(completed.stdout.splitlines()[-1])
+
+
+def install_staged_operations(root, staged_manager, archive, work):
+    """Install the built operations bundle through its own manager's CLI."""
+    return run_manager_command(work, "install", staged_manager, root, archive, release.file_sha256(archive))
+
+
+def build_operations(work, predecessor_dir, target_bytes, source_sha, workflow_sha):
+    result = build_operations_bundle.build(argparse.Namespace(
+        output=str(work / "operations"), version="ops-1", source_sha=source_sha,
+        workflow_path=".github/workflows/operations-release.yml", workflow_sha=workflow_sha,
+        legacy_release=[str(predecessor_dir)], operations_predecessor=[],
+        application_target=[hashlib.sha256(target_bytes).hexdigest()],
+    ))
+    return Path(result["archive"]), result
+
+
+def isolated_transition(work, source_dir, source, raw, target_dir, target, identity_file, config, inventory,
+                        predecessor_dir, *, trial, source_sha, workflow_sha):
+    expected = expected_candidate_fingerprint(work, target_dir, target, identity_file) if trial else None
+    root, environment = isolated_fixture(work, source_dir, source, raw, predecessor_dir, identity_file)
     source_identity = deploy.identity_from_manifest(source, raw)
     secret_contract = hashlib.sha256(
         json.dumps(deploy.SECRET_CONTRACT, sort_keys=True, separators=(",", ":")).encode(),
@@ -307,57 +455,65 @@ def isolated_transition(work, source_dir, source, raw, target_dir, candidate, id
             deploy.observe_runtime(root, source)
             seed(root)
             before = observe_fixture(root)
-            migration = {"sourceFingerprint": deploy.database_fingerprint(root), "targetFingerprint": expected}
-            pair = {
-                "source": {"manifestSha256": source_identity["manifestSha256"],
-                           "releaseVersion": source["releaseVersion"], "sourceSha": source["source"]["sha"],
-                           "artifacts": source_identity["components"]},
-                "configuration": config, "secretContractSha256": secret_contract, "migration": migration,
-                "evidence": inventory["compatibilityReport"],
-            }
-            target_identity = {key: candidate[key] for key in ("releaseVersion", "source", "workflow")}
-            trial = release.manifest_v3_for(target_identity, inventory, {"schemaVersion": 1, "pairs": [pair]})
-            candidate_path = target_dir / release.MANIFEST
-            release.write_json(candidate_path, trial)
-            trial_bytes = candidate_path.read_bytes()
+            pair = None
+            if trial:
+                migration = {"sourceFingerprint": deploy.database_fingerprint(root), "targetFingerprint": expected}
+                pair = {
+                    "source": {"manifestSha256": source_identity["manifestSha256"],
+                               "releaseVersion": source["releaseVersion"], "sourceSha": source["source"]["sha"],
+                               "artifacts": source_identity["components"]},
+                    "configuration": config, "secretContractSha256": secret_contract, "migration": migration,
+                    "evidence": inventory["compatibilityReport"],
+                }
+                target_identity = {key: target[key] for key in ("releaseVersion", "source", "workflow")}
+                trial_manifest = release.manifest_v3_for(target_identity, inventory,
+                                                         {"schemaVersion": 1, "pairs": [pair]})
+                candidate_path = target_dir / release.MANIFEST
+                release.write_json(candidate_path, trial_manifest)
+                trial_bytes = candidate_path.read_bytes()
 
-            def fixture_manifest(path, *, artifacts):
-                if path == candidate_path and artifacts and path.read_bytes() == trial_bytes:
-                    return trial
-                if not artifacts and path.read_bytes() == raw:
-                    return source  # Exact bytes already verified via the official fetch.
-                raise release.ReleaseError("Unexpected manifest in the isolated candidate trial.")
-
-            def fixture_source(version, name, limit):
-                permitted = {release.MANIFEST, source["artifacts"]["standalone"]["asset"]}
-                release.require(version == source["releaseVersion"] and name in permitted,
-                                "Unexpected source release asset in candidate trial.")
-                data = (source_dir / name).read_bytes()
-                release.require(len(data) <= limit, "Candidate trial source asset exceeds its bound.")
-                return data
-
-            # No production hook, environment switch, or verifier is changed.
-            # This private descriptor references the empty report: it cannot
-            # pass official artifact verification. Exercise the operational
-            # preflight and update end to end before producing any PASS result.
-            with patch.object(deploy, "verify_manifest_with_release_tool", side_effect=fixture_manifest), \
-                    patch.object(deploy, "source_asset", side_effect=fixture_source):
-                result = deploy.update(str(root), str(target_dir), str(work / "candidate.age"), str(identity_file),
-                                       input_stream=io.StringIO("yes\n"), output_stream=io.StringIO())
+                fixture_spec = {
+                    "candidatePath": str(candidate_path), "candidateSha256": hashlib.sha256(trial_bytes).hexdigest(),
+                    "candidateManifest": trial_manifest, "sourceRawSha256": hashlib.sha256(raw).hexdigest(),
+                    "sourceManifest": source, "sourceDir": str(source_dir),
+                    "sourceVersion": source["releaseVersion"],
+                    "standaloneAsset": source["artifacts"]["standalone"]["asset"],
+                }
+            target_bytes = (target_dir / release.MANIFEST).read_bytes()
+            archive, built = build_operations(work, predecessor_dir, target_bytes, source_sha, workflow_sha)
+            staged = work / "operations-staged"
+            manifest_bytes = deploy.operations.extract_archive(archive, staged)
+            # The bundle's own manager performs the installation, under the maintenance lock.
+            install_staged_operations(root, staged / "deploy.py", archive, work)
+            fixture_path = work / "trial-fixture.json"
+            if trial:
+                fixture_path.write_text(json.dumps(fixture_spec, sort_keys=True))
+            result = run_manager_command(
+                work, "update", root / "operations" / built["operationsManifestSha256"] / "deploy.py",
+                root, target_dir, work / "candidate.age", identity_file, fixture_path if trial else "",
+            )
             release.require(result["result"] == "SUCCEEDED" and result["restartPolicy"] == "RESTORED",
                             "Candidate upgrade did not complete successfully.")
             release.require(observe_fixture(root) == before, "Candidate did not preserve the authoritative fixture state.")
-            release.require(deploy.database_fingerprint(root) == expected,
-                            "Candidate migration fingerprint changed after verification.")
-            return {
-                "sourceManifestSha256": source_identity["manifestSha256"],
-                "sourceReleaseVersion": source["releaseVersion"], "sourceSha": source["source"]["sha"],
-                "sourceArtifacts": source_identity["components"], "configuration": config,
-                "secretContractSha256": secret_contract, "migration": migration,
-                "result": "PASS", "checks": list(release.CANDIDATE_CHECKS),
-            }
+            if trial:
+                release.require(deploy.database_fingerprint(root) == expected,
+                                "Candidate migration fingerprint changed after verification.")
+                return {
+                    "sourceManifestSha256": source_identity["manifestSha256"],
+                    "sourceReleaseVersion": source["releaseVersion"], "sourceSha": source["source"]["sha"],
+                    "sourceArtifacts": source_identity["components"], "configuration": config,
+                    "secretContractSha256": secret_contract, "migration": pair["migration"],
+                    "result": "PASS", "checks": list(release.CANDIDATE_CHECKS),
+                }
+            return {"result": "PASS", "operationsManifestSha256": built["operationsManifestSha256"],
+                    "installedRelease": result["installedRelease"], "migration": result["migration"]}
         finally:
             cleanup_fixture(root)
+
+
+# Observed predecessor installation state exercised by the full disposable transition.
+# Other supported predecessors are covered by the fast local preflight and install checks.
+FULL_TRANSITION_PREDECESSOR = ("v0.4.0-rc.20", "1526ce3f0713422bbb10fbb9e953a38cc5b3e493d9648460b7786fcdbfe20998")
 
 
 def validate_candidate(directory, identity, inventory, version, manifest_sha):
@@ -400,8 +556,12 @@ def validate_candidate(directory, identity, inventory, version, manifest_sha):
             release.require(revision == identity["source"]["sha"], "Candidate application image revision mismatch.")
         key = Path(key_path) / "identity"
         deploy.run_command(["age-keygen", "-o", str(key)], cwd=Path(key_path))
+        predecessor_version, predecessor_sha = FULL_TRANSITION_PREDECESSOR
+        predecessor = verify_predecessor(work / "predecessors", predecessor_version, predecessor_sha)
         return isolated_transition(
             work, source_dir, source, raw, target_dir, candidate, key, config, inventory,
+            predecessor, trial=True, source_sha=identity["source"]["sha"],
+            workflow_sha=identity["workflow"]["sha"],
         )
 
 

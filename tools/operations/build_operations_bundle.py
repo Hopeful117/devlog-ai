@@ -1,0 +1,153 @@
+"""Build an independently versioned operations bundle from source files.
+
+The bundle carries only operational tooling: the five root entry points, the
+deployment manager and the release verifier it needs. It never contains or
+rebuilds application images, so it can be produced in seconds from the same
+source the release pipeline attests. Output is deterministic for identical
+inputs: the same bytes, the same manifest digest.
+
+Predecessors are not typed in by hand. Each --legacy-release is an official
+release directory whose control set is recomputed from its own verified
+deployment package, and each --operations-predecessor is an accepted
+operations manifest digest.
+"""
+
+import argparse
+import gzip
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import sys
+import tarfile
+
+STANDALONE = Path(__file__).resolve().parents[1] / "standalone"
+RELEASE = Path(__file__).resolve().parents[1] / "release"
+sys.path.insert(0, str(STANDALONE))
+import operations  # noqa: E402
+
+SOURCES = {
+    **{name: STANDALONE / name for name in operations.ENTRY_POINTS},
+    "deploy.py": STANDALONE / "deploy.py",
+    "operations.py": STANDALONE / "operations.py",
+    "verify_manifest.py": STANDALONE / "verify_manifest.py",
+    "release.py": RELEASE / "release.py",
+    "check_content.py": RELEASE / "check_content.py",
+    "ghcr.py": RELEASE / "ghcr.py",
+    "bootstrap.sh": STANDALONE / "bootstrap.sh",
+}
+REPOSITORY = "Hopeful117/devlog-ai"
+SHA = re.compile(r"[0-9a-f]{40}")
+
+
+SUPPORTED_PREDECESSORS = Path(__file__).with_name("supported-predecessors.json")
+
+
+def load_supported_predecessors() -> list[dict]:
+    """Official releases whose root controls the operations distribution accepts as predecessors."""
+    data = json.loads(SUPPORTED_PREDECESSORS.read_text())
+    if data.get("schemaVersion") != 1 or type(data.get("predecessors")) is not list:
+        raise SystemExit("supported predecessor list is malformed")
+    return data["predecessors"]
+
+
+def build(args) -> dict:
+    if sorted(SOURCES) != sorted(operations.FILES):
+        raise SystemExit("operations source inventory differs from the supported file set")
+    if not SHA.fullmatch(args.source_sha) or not SHA.fullmatch(args.workflow_sha):
+        raise SystemExit("source and workflow identities must be full commit SHAs")
+    if not operations.OPERATIONS_VERSION.fullmatch(args.version):
+        raise SystemExit("operations version must look like ops-N")
+
+    files = {}
+    contents = {}
+    for name in operations.FILES:
+        data = SOURCES[name].read_bytes()
+        contents[name] = data
+        files[name] = hashlib.sha256(data).hexdigest()
+    control = operations.control_set_digest({name: files[name] for name in operations.ENTRY_POINTS})
+
+    supported = {item["manifestSha256"]: item["releaseVersion"] for item in load_supported_predecessors()}
+    predecessors = []
+    for directory in args.legacy_release:
+        path = Path(directory).absolute()
+        found = operations.release_control_set(path)
+        if found is None:
+            raise SystemExit(f"legacy predecessor is not a verified official release: {directory}")
+        if supported.get(path.name) != found[1]:
+            raise SystemExit(f"legacy predecessor is not on the supported list: {found[1]} {path.name}")
+        predecessors.append({"kind": "legacy-root-controls", "releaseVersion": found[1],
+                             "manifestSha256": path.name, "controlSetSha256": found[0]})
+    for digest in args.operations_predecessor:
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise SystemExit("operations predecessor must be a manifest SHA-256")
+        predecessors.append({"kind": "operations", "operationsManifestSha256": digest})
+    targets = sorted(set(args.application_target))
+    if not targets or not all(re.fullmatch(r"[0-9a-f]{64}", value) for value in targets):
+        raise SystemExit("at least one application target manifest SHA-256 is required")
+
+    manifest = {
+        "schemaVersion": operations.SCHEMA_VERSION,
+        "operationsVersion": args.version,
+        "source": {
+            "repository": REPOSITORY,
+            "sha": args.source_sha,
+            "workflow": {"path": args.workflow_path, "sha": args.workflow_sha},
+        },
+        "files": files,
+        "controlSetSha256": control,
+        "predecessors": predecessors,
+        "applicationTargets": targets,
+    }
+    manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    operations.read_manifest_bytes(manifest_bytes)
+
+    output = Path(args.output)
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / f"devlog-operations-{args.version}.tar.gz"
+    write_archive(archive, contents, manifest_bytes)
+    return {
+        "archive": str(archive),
+        "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "operationsManifestSha256": hashlib.sha256(manifest_bytes).hexdigest(),
+        "controlSetSha256": control,
+        "files": len(files),
+    }
+
+
+def write_archive(archive: Path, contents: dict[str, bytes], manifest_bytes: bytes) -> None:
+    """Deterministic tar.gz: sorted members, zero timestamps, root ownership."""
+    members = dict(contents)
+    members[operations.MANIFEST_NAME] = manifest_bytes
+    raw = io.BytesIO()
+    with gzip.GzipFile(fileobj=raw, mode="wb", mtime=0, filename="") as gz:
+        with tarfile.open(fileobj=gz, mode="w", format=tarfile.PAX_FORMAT) as tar:
+            for name in sorted(members):
+                data = members[name]
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mtime = 0
+                info.uid = info.gid = 0
+                info.uname = info.gname = ""
+                info.mode = 0o755 if name.endswith((".sh", ".py")) else 0o644
+                tar.addfile(info, io.BytesIO(data))
+    archive.write_bytes(raw.getvalue())
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--workflow-path", default=".github/workflows/operations-release.yml")
+    parser.add_argument("--workflow-sha", required=True)
+    parser.add_argument("--legacy-release", action="append", default=[])
+    parser.add_argument("--operations-predecessor", action="append", default=[])
+    parser.add_argument("--application-target", action="append", default=[])
+    result = build(parser.parse_args())
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
