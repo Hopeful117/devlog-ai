@@ -50,6 +50,18 @@ class HistoricalManagerProcessTest(unittest.TestCase):
                 child.kill()
                 child.wait()
 
+    def test_release_target_invocation_is_recognised(self):
+        # The authorized cutover release starts the operational profile. Without
+        # this, the profile stays "maintenance" and the operational start is refused
+        # after the write boundary (rc.19 cutover failure, 2026-12-11).
+        with tempfile.TemporaryDirectory() as temporary:
+            child = self.spawn("historical_migration.py", "release-target", temporary)
+            try:
+                self.assertTrue(maintenance.is_historical_manager(child.pid))
+            finally:
+                child.kill()
+                child.wait()
+
     def test_other_scripts_and_non_manager_subcommands_are_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             other = self.spawn("other_tool.py", "migrate-destination", temporary)

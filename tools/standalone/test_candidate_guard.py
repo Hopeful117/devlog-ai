@@ -84,6 +84,23 @@ class CandidateGuardPolicyTest(unittest.TestCase):
         self.assertFalse(self.decide(argv=["/usr/bin/python3", "/x/evil.py", "migrate-destination"]))
         self.assertFalse(self.decide(argv=[]))
 
+    def release_argv(self, operation="0" * 32, confirm=None, root=None):
+        return ["/usr/bin/python3", "/work/local_candidate.py", "release-target",
+                "--target", root or str(self.root), "--operation-id", operation,
+                "--confirm", confirm or f"RELEASE-HISTORICAL-TARGET operation={operation}"]
+
+    def test_candidate_release_is_bound_to_the_journal_operation_and_its_statement(self):
+        journal = {**self.journal, "operationId": "0" * 32}
+        self.assertTrue(self.decide(argv=self.release_argv(), journal=journal))
+        self.assertFalse(self.decide(argv=self.release_argv(operation="1" * 32), journal=journal))
+        self.assertFalse(self.decide(argv=self.release_argv(confirm="RELEASE"), journal=journal))
+        self.assertFalse(self.decide(argv=self.release_argv(root="/elsewhere/root"), journal=journal))
+        self.assertFalse(self.decide(argv=self.release_argv(),
+                                     journal={**journal, "outcome": "UNKNOWN"}))
+        self.assertFalse(self.decide(argv=self.release_argv(), journal=journal,
+                                     descriptor={**self.descriptor, "project": "devlog-ai"}))
+        self.assertFalse(self.decide(argv=self.release_argv(), journal=journal, marker=None))
+
     def test_candidate_guard_routes_every_official_call_and_nothing_else(self):
         official = (Path(candidate.ROOT) / "maintenance.py").read_text()
         compose = local_candidate.candidate_compose_text(
