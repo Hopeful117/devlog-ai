@@ -17,7 +17,7 @@ recovery network and must not be used as the target.
 | Item | State |
 |---|---|
 | Source fingerprint | `827e4571…98522`. Confirmed by retained-evidence inventory (`INVENTORIED`, no secrets read). |
-| Historical Compose inputs | **Exception pending.** 5 inputs `RETAINED_UNVERIFIABLE` and 1 `UNKNOWN_AT_CAPTURE`; see *Historical input exception*. Not accepted. |
+| Historical Compose inputs | **Exception accepted** for this single migration: 5 inputs `RETAINED_UNVERIFIABLE` and 1 `UNKNOWN_AT_CAPTURE`, still unverified; see *Historical input exception*. |
 | D-CONFIG binding | Disposition file `dispositions-827e4571437b3149.json` is the file named below. Its binding depends on the Compose inputs above and is re-checked at preflight. Operator acceptance pending. |
 | D-KEYCLOAK | Target-only key replacement implemented and merged. Operator acceptance pending. |
 | GitHub CLI | **Installed**: `gh` 2.106.1 from the official `cli.github.com` apt repository (system package, `/usr/bin/gh`). A user-local `~/.local/bin/gh` of the same version shadows it in `PATH`. ≥ 2.49 is required by `bootstrap.sh`. |
@@ -127,23 +127,52 @@ Keycloak holds `0.0.0.0:18084`, so `release-target` refuses. Before
 - In every case: no automatic rollback, no in-place restore, no deletion of the
   source or backup.
 
-## Historical input exception (pending, not accepted)
+## Historical input exception (accepted, single migration only)
 
-Five Compose inputs are `RETAINED_UNVERIFIABLE` (content no longer present,
-only the captured digest is retained) and one is `UNKNOWN_AT_CAPTURE` (never
-present at capture). They are the Compose files of the source services
-(`backend`, `ai-engine`, `frontend`, `postgres`). Until an exception is recorded:
+**Status: ACCEPTED by the human architect for the single historical `devlog-ai`
+source with fingerprint `827e4571437b3149230447ff63746881a34eeaf767e8d4515d0b516707a98522`
+and its existing retained evidence. This is acceptance of historical uncertainty,
+not verification of the unavailable files and not validation of the operational
+migration.**
 
-- source identity is confirmed by fingerprint only, and configuration
-  dispositions cannot be fully checked against the Compose inputs;
-- no input may be reported as verified, and no file may be recreated to
-  stand in for a missing one unless its content matches the retained digest.
+The six unavailable inputs keep their original evidence classifications. None is
+reported as verified:
 
-An exception may be accepted only after establishing that these inputs do not
-compromise source identity, complete encrypted backup and recovery, the
-preservation of authoritative data, or a safe historical source restart before
-the new-write boundary. It must list each input with its status and digest,
-and its limitations.
+| # | Service(s) | Original path | Captured SHA-256 (size) | Classification |
+|---|---|---|---|---|
+| 1 | backend, ai-engine | `/tmp/opencode/devlog-story-0286-deploy/docker-compose.yml` | `0042d4fbf6318fb73ab6645d4243b4dd269c582b97b499b2c29c0fdcdf024998` (11229 B) | `RETAINED_UNVERIFIABLE` |
+| 2 | ai-engine (same file as 1) | (as 1) | (as 1) | `RETAINED_UNVERIFIABLE` |
+| 3 | backend, ai-engine | `/tmp/opencode/devlog-story-0286-target-images.yml` | `bdfca5d77139bc0bdadbe132b58c944017eae0901ab118f5b95b4c3925e5a4bf` (242 B) | `RETAINED_UNVERIFIABLE` |
+| 4 | backend, ai-engine (same file as 3) | (as 3) | (as 3) | `RETAINED_UNVERIFIABLE` |
+| 5 | frontend | `/tmp/opencode/devlog-main-4904a20b-images.yml` | `b11d0666664558711618140f8f1bd0db322baf754c23df7478f8788207c7db17` (178 B) | `RETAINED_UNVERIFIABLE` |
+| 6 | postgres | `/tmp/opencode/devlog-ai-story-0227/docker-compose.yml` | none (never present at capture) | `UNKNOWN_AT_CAPTURE` |
+
+A byte-identical copy of the file in rows 1–2 exists at a different path
+(`/home/ludo/.local/share/opencode/worktree/25d67b/deploy-hotfix-aef835b6/docker-compose.yml`).
+It is **not** substituted for the recorded path and is not used to reclassify
+the inputs.
+
+Accepted residual limitations (this migration only):
+
+- historical Compose source definitions are not fully reproducible;
+- the original PostgreSQL Compose definition is unavailable;
+- the historical containers' stored Docker configuration is the available
+  operational reference, not independent proof of the original Compose source;
+- restarting preserved containers is a possible pre-cutover fallback, but a
+  successful restart is not claimed or guaranteed;
+- recreating historical containers from the missing Compose files is not an
+  assured recovery path.
+
+Not weakened by this exception: identity and fingerprint revalidation, exact
+container and image identity checks, complete effective configuration from
+Docker, image defaults and approved D-CONFIG dispositions, preservation of the
+original containers, images, mounts, Keycloak writable layer and source data,
+complete authenticated encrypted backup with representative restore before
+target transformation, age tooling and recovery identity custody, and every
+security, identity, migration, network, authorization and interruption safeguard.
+Unexplained drift, missing authoritative data or unreconciled configuration
+still refuse the migration. No missing file may be reported as verified, and the
+general provenance policy for supported standalone installations is unchanged.
 
 ## Residual risk
 
