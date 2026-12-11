@@ -558,9 +558,16 @@ def require_update_prerequisites() -> str:
     compose = subprocess.run(["docker", "compose", "version", "--short"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                              timeout=30, check=False)
-    if compose.returncode or not re.match(rb"v?2\.\d+\.", compose.stdout.strip() + b"."):
-        fail("Docker Compose v2 is required on the host (docker compose version)")
+    version = compose_version(compose.stdout)
+    if compose.returncode or version is None or version < (2, 0, 0):
+        fail("Docker Compose v2 or later is required on the host (docker compose version)")
     return age
+
+
+def compose_version(output: bytes) -> tuple[int, int, int] | None:
+    """Parse `docker compose version --short` output; any major version 2 or later is accepted."""
+    match = re.match(rb"v?(\d+)\.(\d+)\.(\d+)", output.strip())
+    return tuple(int(part) for part in match.groups()) if match else None
 
 
 def preflight(args):
@@ -1137,11 +1144,11 @@ def restore(args):
     if not destination.parent.is_dir() or not os.access(destination.parent, os.W_OK):
         fail("restore destination parent must exist and be writable")
     assert_isolated_destination(destination)
-    compose_version = subprocess.run(["docker", "compose", "version", "--short"],
-                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     check=False)
-    if (compose_version.returncode or
-            not re.match(rb"v?2\.(?:2[4-9]|[3-9]\d|[1-9]\d{2,})\.", compose_version.stdout.strip() + b".")):
+    compose_output = subprocess.run(["docker", "compose", "version", "--short"],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    check=False)
+    detected = compose_version(compose_output.stdout)
+    if compose_output.returncode or detected is None or detected < (2, 24, 0):
         fail("Docker Compose v2.24 or later is required for isolated restore networking")
     project = "dlrestore-" + uuid.uuid4().hex[:16]
     original_backup = backup_path.resolve(strict=True)

@@ -728,6 +728,15 @@ class VolumeStreamOrderingTest(unittest.TestCase):
                     recovery.validate_volume_stream(self._stream(nested.getvalue()))
 
 
+    def test_compose_version_accepts_v2_and_later_majors_and_refuses_older(self):
+        self.assertEqual(recovery.compose_version(b"2.40.3\n"), (2, 40, 3))
+        self.assertEqual(recovery.compose_version(b"v5.1.3"), (5, 1, 3))
+        self.assertIsNone(recovery.compose_version(b"not a version"))
+        self.assertLess(recovery.compose_version(b"1.29.2"), (2, 0, 0))
+        # Restore keeps its 2.24 minimum for isolated networking; newer majors satisfy it.
+        self.assertLess(recovery.compose_version(b"2.23.9"), (2, 24, 0))
+        self.assertGreaterEqual(recovery.compose_version(b"5.1.3"), (2, 24, 0))
+
     def test_untrusted_system_directory_is_named_in_the_refusal(self):
         # Use the current uid as the expected owner so only the directory's
         # world-writable mode can refuse; the message must name that directory.
