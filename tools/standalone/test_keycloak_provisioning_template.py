@@ -29,17 +29,25 @@ def _docker(*args, check=True, input_bytes=None):
                           timeout=120, check=check)
 
 
+HEALTHY_INVENTORY = b"devlog_ai|f|2.36|2.36\npostgres|f|2.41|2.36\ntemplate1|t|2.41|2.36\n"
+
+
 class ProvisioningStatementTest(unittest.TestCase):
-    def _run_provisioning(self, create_returncode=0):
-        statements = []
+    def _run_provisioning(self, create_returncode=0, inventory=HEALTHY_INVENTORY,
+                          collatable_indexes=b"0\n"):
+        self.statements = []
 
         def fake_run(argv, input=None, stdout=None, stderr=None, timeout=None, check=False):
             payload = input or b""
-            statements.append(payload)
+            self.statements.append(payload)
             if b"rolsuper" in payload:
                 return subprocess.CompletedProcess(argv, 0, stdout=b"true\n", stderr=b"")
             if b"FROM pg_database WHERE datname='keycloak';" in payload:
                 return subprocess.CompletedProcess(argv, 0, stdout=b"0\n", stderr=b"")
+            if b"datcollversion" in payload:
+                return subprocess.CompletedProcess(argv, 0, stdout=inventory, stderr=b"")
+            if b"amname" in payload:
+                return subprocess.CompletedProcess(argv, 0, stdout=collatable_indexes, stderr=b"")
             if b"CREATE DATABASE" in payload:
                 return subprocess.CompletedProcess(argv, create_returncode, stdout=b"", stderr=b"")
             if b"count(*)" in payload:
@@ -51,7 +59,7 @@ class ProvisioningStatementTest(unittest.TestCase):
             with mock.patch.object(migration, "_read_installation_secret", return_value=HEX_SECRET), \
                     mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
                 migration._provision_target_keycloak_database(root, "container", "devlog", "pw")
-        return statements
+        return self.statements
 
     def test_keycloak_database_is_created_from_template0(self):
         statements = self._run_provisioning()
@@ -64,6 +72,36 @@ class ProvisioningStatementTest(unittest.TestCase):
         with self.assertRaises(migration.MigrationBlocked) as context:
             self._run_provisioning(create_returncode=1)
         self.assertEqual(str(context.exception), "target Keycloak database provisioning failed")
+
+    def test_stale_record_without_collatable_indexes_does_not_block(self):
+        # Matches the historical cluster: postgres and template1 record 2.41,
+        # the OS provides 2.36, and postgres holds no collation-dependent keys.
+        statements = self._run_provisioning()
+        self.assertTrue(any(b"TEMPLATE template0" in s for s in statements))
+
+    def test_stale_record_with_collatable_indexes_blocks_before_creation(self):
+        with self.assertRaises(migration.MigrationBlocked) as context:
+            self._run_provisioning(inventory=b"devlog_ai|f|2.41|2.36\ntemplate1|t|2.41|2.36\n",
+                                   collatable_indexes=b"25\n")
+        self.assertIn("devlog_ai", str(context.exception))
+        self.assertFalse(any(b"CREATE DATABASE" in s for s in self.statements))
+
+
+class CollationInventoryTest(unittest.TestCase):
+    def test_healthy_and_template_only_inventories_pass(self):
+        self.assertEqual(migration.collation_version_mismatches(
+            "devlog_ai|f|2.36|2.36\ntemplate0|t||2.36\ntemplate1|t|2.41|2.36\n"), [])
+
+    def test_user_database_mismatch_is_reported_by_name(self):
+        self.assertEqual(migration.collation_version_mismatches(
+            "a|f|2.36|2.36\nb|f|2.41|2.36\nc|f|2.41|2.41\n"), ["b"])
+
+    def test_missing_recorded_version_is_not_a_mismatch(self):
+        self.assertEqual(migration.collation_version_mismatches("c|f||2.36\n"), [])
+
+    def test_malformed_inventory_blocks(self):
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.collation_version_mismatches("devlog_ai|2.36|2.36\n")
 
 
 def _docker_available() -> bool:

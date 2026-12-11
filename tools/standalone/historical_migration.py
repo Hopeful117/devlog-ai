@@ -2035,7 +2035,7 @@ def _read_staged_postgres_auth(output_root: Path) -> tuple[str, str]:
     return username, password
 
 
-def _password_psql_script(username: str) -> str:
+def _password_psql_script(username: str, database: str = "postgres") -> str:
     """Bash body for psql over a non-loopback address.
 
     The release image authenticates loopback connections with trust, so a
@@ -2047,7 +2047,7 @@ def _password_psql_script(username: str) -> str:
         'IFS= read -r PGPASSWORD; export PGPASSWORD; '
         'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
         '[ -n "$address" ] || exit 3; '
-        f'exec psql -X -h "$address" -U {shlex.quote(username)} -d postgres '
+        f'exec psql -X -h "$address" -U {shlex.quote(username)} -d {shlex.quote(database)} '
         '-v ON_ERROR_STOP=1 -Atq'
     )
 
@@ -2094,6 +2094,31 @@ def rotate_restored_database_role(root: Path, postgres_container: str,
         raise MigrationBlocked("rotated application database credential does not authenticate")
 
 
+def collation_version_mismatches(inventory: str) -> list[str]:
+    """Restored user databases whose recorded collation version is not the OS version.
+
+    Each input line is ``datname|datistemplate|recorded|actual`` as printed by
+    ``psql -Atq``. Template databases are excluded: provisioning copies from
+    template0, which carries no recorded version and no objects. An empty
+    recorded version means no versioned collation was recorded, so there is
+    nothing to compare. A user database that records a different version can
+    hold indexes ordered under the other version, so the migration stops there.
+    """
+    names: list[str] = []
+    for line in inventory.splitlines():
+        if not line.strip():
+            continue
+        fields = line.split("|")
+        if len(fields) != 4 or fields[1] not in ("t", "f"):
+            raise MigrationBlocked("target PostgreSQL collation inventory is malformed")
+        name, is_template, recorded, actual = fields
+        if is_template == "t" or not recorded:
+            continue
+        if recorded != actual:
+            names.append(name)
+    return names
+
+
 def _provision_target_keycloak_database(root: Path, postgres_container: str,
                                         source_username: str,
                                         source_password: str) -> None:
@@ -2102,12 +2127,11 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
     if (not re.fullmatch(r"[0-9a-f]{64}", bootstrap_password)
             or not re.fullmatch(r"[0-9a-f]{64}", keycloak_password)):
         raise MigrationBlocked("target database credentials do not match the release secret contract")
-    psql = [
-        "docker", "exec", "-i", postgres_container, "bash", "-ec",
-        _password_psql_script(source_username),
-    ]
-
-    def execute_sql(statement: bytes, *, capture: bool = False):
+    def execute_sql(statement: bytes, *, capture: bool = False, database: str = "postgres"):
+        psql = [
+            "docker", "exec", "-i", postgres_container, "bash", "-ec",
+            _password_psql_script(source_username, database),
+        ]
         try:
             return subprocess.run(
                 psql, input=source_password.encode("utf-8") + b"\n" + statement,
@@ -2164,6 +2188,34 @@ def _provision_target_keycloak_database(root: Path, postgres_container: str,
     keycloak_role = execute_sql(sql)
     if keycloak_role.returncode:
         raise MigrationBlocked("target Keycloak database role provisioning failed")
+    collation = execute_sql(
+        b"SELECT datname, datistemplate, coalesce(datcollversion, ''), "
+        b"coalesce(pg_database_collation_actual_version(oid), '') "
+        b"FROM pg_database WHERE datallowconn ORDER BY datname;\n", capture=True,
+    )
+    if collation.returncode:
+        raise MigrationBlocked("target PostgreSQL collation inventory failed")
+    # Only a database whose recorded version is stale can hold ordering the
+    # target OS would change, and only collation-dependent btree keys are
+    # affected. A stale record on a database with none of them is harmless and
+    # is reported, not blocked.
+    for name in collation_version_mismatches(collation.stdout.decode("utf-8", "replace")):
+        risk = execute_sql(
+            b"SELECT count(*) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid "
+            b"JOIN pg_am am ON am.oid=c.relam AND am.amname='btree' "
+            b"JOIN pg_attribute a ON a.attrelid=i.indexrelid AND a.attnum=ANY(i.indkey) "
+            b"JOIN pg_collation coll ON coll.oid=a.attcollation "
+            b"WHERE coll.collname NOT IN ('C','POSIX') AND c.relnamespace NOT IN "
+            b"(SELECT oid FROM pg_namespace WHERE nspname IN ('pg_catalog','information_schema'));\n",
+            capture=True, database=name,
+        )
+        if risk.returncode or not risk.stdout.strip().isdigit():
+            raise MigrationBlocked("target PostgreSQL collation object inspection failed")
+        if int(risk.stdout.strip()):
+            raise MigrationBlocked(
+                "restored database with a collation version that differs from the target OS "
+                "holds collation-dependent indexes (index verification required before "
+                f"provisioning): {name}")
     # template1 can carry a collation version recorded by the historical cluster
     # that differs from the target OS; PostgreSQL then refuses to copy it.
     # template0 is the clean template and carries no user objects.
