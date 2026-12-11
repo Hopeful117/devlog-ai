@@ -98,6 +98,9 @@ def representation(directory):
 
 
 ROWS_PER_TABLE = 3
+VARIANTS = json.loads(sc.VARIANTS_PATH.read_text(encoding="utf-8"))
+LEGACY_VARIANT = VARIANTS["variants"]["ai-oauth.sqlite3"]["oauth_transactions"][0]
+LEGACY_OAUTH_SQL = LEGACY_VARIANT["sql"]
 
 
 def populate(directory):
@@ -351,17 +354,153 @@ class FailClosedTest(unittest.TestCase):
         with self.assertRaisesRegex(sc.SchemaContractError, "unexpected user_version"):
             representation(self.directory)
 
-    def test_legacy_oauth_transaction_layout_fails_closed_until_a_decision_is_recorded(self):
-        """Production's oauth_transactions column order and client_id default have no provenance in this
-        repository (no commit creates that order). Under the contract rule it is refused, not whitelisted."""
+    def test_a_legacy_oauth_layout_that_is_not_registered_fails_closed(self):
         self.stores()
         self.recreate("ai-oauth.sqlite3", "oauth_transactions",
                       "CREATE TABLE oauth_transactions (state TEXT PRIMARY KEY, session_id TEXT NOT NULL, "
                       "verifier TEXT NOT NULL, nonce TEXT NOT NULL, redirect_uri TEXT NOT NULL, "
                       "scopes TEXT NOT NULL, created_at TEXT NOT NULL, client_id TEXT NOT NULL "
-                      "DEFAULT 'dynamic_agent_client', intent_id TEXT, intent_signature TEXT, "
+                      "DEFAULT 'other_client', intent_id TEXT, intent_signature TEXT, "
                       "intent_principal_id TEXT, consumed_at TEXT)")
         self.assertIncompatible("oauth_transactions")
+
+    def test_registered_legacy_oauth_layout_is_accepted_and_normalized_like_absence(self):
+        self.stores()
+        self.recreate("ai-oauth.sqlite3", "oauth_transactions", LEGACY_OAUTH_SQL)
+        absent = Path(tempfile.mkdtemp(dir=self.directory))
+        create_store(absent, "ai-bindings.sqlite3")
+        create_store(absent, "ai-credentials.sqlite3")
+        create_store(absent, "ai-oauth.sqlite3", lazy=False)
+        self.assertEqual(representation(self.directory), representation(absent))
+
+
+class LegacyOAuthVariantTest(unittest.TestCase):
+    """The registered oauth_transactions variant: exact, evidenced, preserving, and bounded."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+
+    def legacy_database(self, *, with_rows=True, sql=LEGACY_OAUTH_SQL):
+        path = self.directory / "ai-oauth.sqlite3"
+        connection = sqlite3.connect(path)
+        for ddl in STRICT_DDL.get("ai-oauth.sqlite3", {}).values():
+            connection.execute(ddl)
+        for ddl in LAZY_DDL["ai-oauth.sqlite3"].values():
+            if "oauth_transactions" not in ddl:
+                connection.execute(ddl)
+        connection.execute(sql)
+        if with_rows:
+            for i in range(ROWS_PER_TABLE):
+                connection.execute(
+                    "INSERT INTO oauth_transactions (state, session_id, verifier, nonce, redirect_uri, scopes, "
+                    "created_at, client_id, intent_id, intent_signature, intent_principal_id, consumed_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (f"state-{i}", f"session-{i}", f"verifier-{i}", f"nonce-{i}", "https://example.invalid/cb",
+                     "openid", "2026-12-04T00:00:00+00:00", "dynamic_agent_client", None, None, None, None))
+        connection.commit()
+        connection.close()
+        for database in ("ai-bindings.sqlite3", "ai-credentials.sqlite3"):
+            create_store(self.directory, database)
+        return path
+
+    def test_registered_structure_is_the_replay_of_its_recorded_base_and_upgrades(self):
+        connection = sqlite3.connect(":memory:")
+        connection.execute(LEGACY_VARIANT["baseDdl"])
+        for statement in LEGACY_VARIANT["constructorUpgrades"]:
+            connection.execute(statement)
+        self.assertEqual(sc.table_structure(connection, "oauth_transactions"), LEGACY_VARIANT["structure"])
+        self.assertEqual(connection.execute(
+            "SELECT sql FROM sqlite_master WHERE name='oauth_transactions'").fetchone()[0], LEGACY_OAUTH_SQL)
+
+    def test_registered_upgrades_are_the_constructor_upgrades_of_both_releases(self):
+        """The upgrade statements are string constants of the constructor, in the file whose digest the contract
+        records for rc.19 and rc.22. Adjacent literals are merged by the parser, so the comparison is exact."""
+        import ast
+        path = "ai-engine/app/services/chatgpt_oauth.py"
+        self.assertEqual(hashlib.sha256((REPOSITORY / path).read_bytes()).hexdigest(),
+                         CONTRACT["releases"]["v0.4.0-rc.22"]["sources"][path])
+        self.assertEqual(CONTRACT["releases"]["v0.4.0-rc.19"]["sources"][path],
+                         CONTRACT["releases"]["v0.4.0-rc.22"]["sources"][path])
+        constants = {node.value for node in ast.walk(ast.parse((REPOSITORY / path).read_text(encoding="utf-8")))
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        for statement in LEGACY_VARIANT["constructorUpgrades"]:
+            if "intent_id TEXT" in statement or "intent_signature TEXT" in statement:
+                continue  # generated from the f-string template checked below
+            self.assertIn(statement, constants)
+        # intent_id and intent_signature come from one f-string template in the constructor's column loop.
+        self.assertIn('f"ALTER TABLE oauth_transactions ADD COLUMN {column} TEXT"',
+                      (REPOSITORY / path).read_text(encoding="utf-8"))
+        self.assertEqual(
+            sorted(c for c in LEGACY_VARIANT["constructorUpgrades"] if "intent_" in c),
+            ["ALTER TABLE oauth_transactions ADD COLUMN intent_id TEXT",
+             "ALTER TABLE oauth_transactions ADD COLUMN intent_principal_id TEXT",
+             "ALTER TABLE oauth_transactions ADD COLUMN intent_signature TEXT"])
+
+    def test_legacy_rows_are_preserved_by_observation_and_keep_the_representation(self):
+        path = self.legacy_database()
+        before = table_digest(self.directory, "ai-oauth.sqlite3")
+        state = representation(self.directory)
+        self.assertEqual(table_digest(self.directory, "ai-oauth.sqlite3"), before)
+        self.assertEqual(sc.state_digest(flyway_lines(106), state), PUBLISHED_SOURCE)
+        self.assertEqual(sc.state_digest(flyway_lines(107), state), PUBLISHED_TARGET)
+        connection = sqlite3.connect(path)
+        try:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM oauth_transactions").fetchone()[0],
+                             ROWS_PER_TABLE)
+        finally:
+            connection.close()
+
+    def test_pre_upgrade_rows_gain_the_default_and_keep_their_values(self):
+        connection = sqlite3.connect(":memory:")
+        connection.execute(LEGACY_VARIANT["baseDdl"])
+        connection.execute("INSERT INTO oauth_transactions VALUES (?,?,?,?,?,?,?)",
+                           ("s", "sess", "v", "n", "u", "openid", "2026-12-04T00:00:00+00:00"))
+        for statement in LEGACY_VARIANT["constructorUpgrades"]:
+            connection.execute(statement)
+        row = connection.execute("SELECT state, session_id, client_id, consumed_at FROM oauth_transactions").fetchone()
+        self.assertEqual(row, ("s", "sess", "dynamic_agent_client", None))
+
+    def test_a_variant_with_an_extra_index_fails_closed(self):
+        self.legacy_database(with_rows=False)
+        connection = sqlite3.connect(self.directory / "ai-oauth.sqlite3")
+        connection.execute("CREATE INDEX oauth_tx_session ON oauth_transactions (session_id)")
+        connection.commit()
+        connection.close()
+        with self.assertRaisesRegex(sc.SchemaContractError, "oauth_transactions .* incompatible"):
+            representation(self.directory)
+
+    def test_a_variant_with_a_different_default_fails_closed(self):
+        self.legacy_database(with_rows=False, sql=LEGACY_OAUTH_SQL.replace(
+            "DEFAULT 'dynamic_agent_client'", "DEFAULT 'other'"))
+        with self.assertRaisesRegex(sc.SchemaContractError, "oauth_transactions .* incompatible"):
+            representation(self.directory)
+
+    def test_a_variant_with_a_changed_column_type_fails_closed(self):
+        self.legacy_database(with_rows=False, sql=LEGACY_OAUTH_SQL.replace(
+            "consumed_at TEXT", "consumed_at INTEGER"))
+        with self.assertRaisesRegex(sc.SchemaContractError, "oauth_transactions .* incompatible"):
+            representation(self.directory)
+
+    def test_a_variant_with_an_extra_trigger_fails_closed(self):
+        self.legacy_database(with_rows=False)
+        connection = sqlite3.connect(self.directory / "ai-oauth.sqlite3")
+        connection.execute("CREATE TRIGGER tx_audit AFTER INSERT ON oauth_transactions BEGIN SELECT 1; END")
+        connection.commit()
+        connection.close()
+        with self.assertRaisesRegex(sc.SchemaContractError, "oauth_transactions .* incompatible"):
+            representation(self.directory)
+
+    def test_the_registry_refuses_entries_without_evidence(self):
+        contract = sc.load_contract()
+        broken = self.directory / "variants.json"
+        registry = json.loads(sc.VARIANTS_PATH.read_text(encoding="utf-8"))
+        del registry["variants"]["ai-oauth.sqlite3"]["oauth_transactions"][0]["validation"]
+        broken.write_text(json.dumps(registry), encoding="utf-8")
+        with self.assertRaisesRegex(sc.SchemaContractError, "lacks identity or evidence"):
+            sc.load_contract(variants_path=broken)
+        self.assertIn("ai-oauth.sqlite3", contract["variants"])
 
 
 class DeployMechanismTest(unittest.TestCase):
@@ -399,6 +538,18 @@ class DeployMechanismTest(unittest.TestCase):
         create_store(self.stores, "ai-credentials.sqlite3")
         create_store(self.stores, "ai-oauth.sqlite3")
         populate(self.stores)
+        self.assertEqual(deploy.database_fingerprint(self.root), PUBLISHED_SOURCE)
+
+    def test_fingerprint_through_the_real_path_accepts_the_registered_legacy_oauth_layout(self):
+        create_store(self.stores, "ai-bindings.sqlite3")
+        create_store(self.stores, "ai-credentials.sqlite3")
+        connection = sqlite3.connect(self.stores / "ai-oauth.sqlite3")
+        for table, ddl in LAZY_DDL["ai-oauth.sqlite3"].items():
+            if table != "oauth_transactions":
+                connection.execute(ddl)
+        connection.execute(LEGACY_OAUTH_SQL)
+        connection.commit()
+        connection.close()
         self.assertEqual(deploy.database_fingerprint(self.root), PUBLISHED_SOURCE)
 
     def test_fingerprint_through_the_real_path_refuses_an_incompatible_lazy_object(self):

@@ -41,7 +41,8 @@ VERSIONS_DIR = "operations"
 ROLLBACK_DIR = "operations-rollback"
 ENTRY_POINTS = ("maintenance.py", "recovery.py", "recover.sh", "backup.sh", "compose.sh")
 IMPLEMENTATION = ("deploy.py", "operations.py", "verify_manifest.py", "release.py", "check_content.py", "ghcr.py", "bootstrap.sh",
-                  "schema_contract.py", "lazy_schema_contract.json")
+                  "schema_contract.py", "lazy_schema_contract.json",
+                  "lazy_schema_variants.json")
 FILES = ENTRY_POINTS + IMPLEMENTATION
 MAX_DECLARATIONS = 16
 HEX = re.compile(r"[0-9a-f]{64}")

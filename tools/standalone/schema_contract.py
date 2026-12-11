@@ -10,6 +10,8 @@ For each SQLite object in a store:
 * a lazy table that is absent is acceptable (the store has not been used);
 * a lazy table that is present with exactly the derived structure is acceptable, and is normalized away, so
   the compatibility representation is the same as for the absent case;
+* a lazy table that is present with exactly a registered legacy variant (lazy_schema_variants.json: exact
+  structure, evidence and limitations per variant) is acceptable and normalized the same way;
 * a lazy table with any other structure fails closed;
 * any table, view, trigger or index that the contract does not declare fails closed;
 * strict tables keep their exact stored row in the representation, as do Flyway history and user_version.
@@ -25,6 +27,7 @@ import json
 from pathlib import Path
 
 CONTRACT_PATH = Path(__file__).with_name("lazy_schema_contract.json")
+VARIANTS_PATH = Path(__file__).with_name("lazy_schema_variants.json")
 STORE_FILES = ("ai-bindings.sqlite3", "ai-credentials.sqlite3", "ai-oauth.sqlite3")
 
 
@@ -90,10 +93,28 @@ def _observer_source() -> str:
 OBSERVER_SOURCE = _observer_source()
 
 
-def load_contract(path: Path = CONTRACT_PATH) -> dict:
+def load_contract(path: Path = CONTRACT_PATH, variants_path: Path = VARIANTS_PATH) -> dict:
+    """Release contract plus explicitly registered legacy variants (exact structures, each with evidence)."""
     contract = json.loads(Path(path).read_text(encoding="utf-8"))
     if contract.get("schemaVersion") != 1 or sorted(contract.get("stores", {})) != sorted(STORE_FILES):
         raise SchemaContractError("AI Engine lazy schema contract is malformed")
+    registry = json.loads(Path(variants_path).read_text(encoding="utf-8"))
+    if registry.get("schemaVersion") != 1 or not isinstance(registry.get("variants"), dict):
+        raise SchemaContractError("AI Engine lazy schema variant registry is malformed")
+    accepted = {}
+    for database, tables in registry["variants"].items():
+        if database not in contract["stores"]:
+            raise SchemaContractError(f"variant registry names an unknown store {database}")
+        for table, entries in tables.items():
+            if table not in contract["stores"][database]["lazyTables"]:
+                raise SchemaContractError(f"variant registry names a non-lazy table {database}:{table}")
+            structures = []
+            for entry in entries:
+                if not entry.get("id") or not entry.get("structure") or not entry.get("validation"):
+                    raise SchemaContractError(f"variant {database}:{table} lacks identity or evidence")
+                structures.append(entry["structure"])
+            accepted.setdefault(database, {})[table] = structures
+    contract["variants"] = accepted
     return contract
 
 
@@ -110,9 +131,11 @@ def normalize(observed: dict, contract: dict) -> dict:
         strict = store["strictTables"]
         if data["userVersion"] != store["userVersion"]:
             raise SchemaContractError(f"AI Engine store {database} has an unexpected user_version")
+        variants = contract.get("variants", {}).get(database, {})
         for table, structure in data["tables"].items():
             if table in lazy:
-                if structure != lazy[table]["structure"]:
+                accepted = [lazy[table]["structure"], *variants.get(table, [])]
+                if structure not in accepted:
                     raise SchemaContractError(
                         f"lazy AI Engine store object {table} in {database} has an incompatible structure")
             elif table not in strict:

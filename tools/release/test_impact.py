@@ -42,6 +42,24 @@ class ClassifyTest(unittest.TestCase):
         self.assertFalse(result["application_required"])
         self.assertTrue(result["operations_required"])
 
+    def test_operational_lazy_schema_files_are_operations_only(self):
+        for path in ("tools/standalone/schema_contract.py", "tools/standalone/lazy_schema_contract.json",
+                     "tools/standalone/lazy_schema_variants.json"):
+            with self.subTest(path=path):
+                result = impact.classify([path])
+                self.assertFalse(result["application_required"])
+                self.assertTrue(result["operations_required"])
+
+    def test_tools_that_read_application_sources_stay_shared(self):
+        # Their checks read ai-engine sources, a genuine application dependency.
+        for path in ("tools/standalone/test_lazy_schema_contract.py",
+                     "tools/standalone/generate_lazy_schema_contract.py",
+                     "tools/standalone/oauth_variant_harness.py"):
+            with self.subTest(path=path):
+                result = impact.classify([path])
+                self.assertTrue(result["application_required"])
+                self.assertTrue(result["operations_required"])
+
     def test_docs_and_readme_require_nothing(self):
         result = impact.classify(["docs/stories/0297/story.md", "README.md"])
         self.assertFalse(result["application_required"])

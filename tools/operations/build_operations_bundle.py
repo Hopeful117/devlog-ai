@@ -38,6 +38,7 @@ SOURCES = {
     "bootstrap.sh": STANDALONE / "bootstrap.sh",
     "schema_contract.py": STANDALONE / "schema_contract.py",
     "lazy_schema_contract.json": STANDALONE / "lazy_schema_contract.json",
+    "lazy_schema_variants.json": STANDALONE / "lazy_schema_variants.json",
 }
 REPOSITORY = "Hopeful117/devlog-ai"
 SHA = re.compile(r"[0-9a-f]{40}")

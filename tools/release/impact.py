@@ -54,6 +54,10 @@ OPERATIONS_EXACT = {
     "tools/release/operations_publication.py",
     "tools/release/test_operations_publication.py",
     "tools/standalone/test_operations_acquisition.py",
+    # Operations-only data and code: consumed by the operations manager and bundle, never by application code.
+    "tools/standalone/schema_contract.py",
+    "tools/standalone/lazy_schema_contract.json",
+    "tools/standalone/lazy_schema_variants.json",
     ".github/workflows/operations-release.yml",
     "docs/decisions/ADR-090.md",
 }
