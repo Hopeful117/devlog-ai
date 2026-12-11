@@ -48,7 +48,7 @@ class HistoricalV105ToV106FlywayIntegrationTest {
             UUID membershipId = UUID.fromString("02970000-0000-4000-8000-000000000002");
             insertRepresentativeCoreData(postgres, existingProjectId, membershipId);
 
-            Flyway throughV106 = flyway(postgres, null);
+            Flyway throughV106 = flyway(postgres, "106");
             throughV106.migrate();
             throughV106.validate();
 
