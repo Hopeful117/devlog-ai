@@ -91,8 +91,8 @@ class CandidateSourceTest(unittest.TestCase):
         # Recovery preflight refuses user-owned executables; the candidate job must
         # install the pinned age into a trusted system path instead of PATH-prepending.
         workflow = RELEASE_WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("sudo install -o root -g root -m 0755 age/age /usr/local/bin/age", workflow)
-        self.assertIn("sudo install -o root -g root -m 0755 age/age-keygen /usr/local/bin/age-keygen", workflow)
+        self.assertIn("sudo install -o root -g root -m 0755 age/age /usr/bin/age", workflow)
+        self.assertIn("sudo install -o root -g root -m 0755 age/age-keygen /usr/bin/age-keygen", workflow)
         self.assertNotIn('>> "$GITHUB_PATH"', workflow)
 
     def test_recovery_refuses_a_user_owned_age_outside_system_paths(self):

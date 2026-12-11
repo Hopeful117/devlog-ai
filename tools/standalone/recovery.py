@@ -70,12 +70,14 @@ def persistent_executable(name: str, search_dirs=None, expected_uid=0) -> str:
             info = executable.stat()
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != expected_uid
                     or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
-                fail(f"persistent {name} must be a root-owned, non-writable executable")
+                fail(f"persistent {name} must be a root-owned, non-writable executable: {executable}")
             parent = executable.parent
             while True:
                 parent_info = parent.stat()
                 if parent_info.st_uid != expected_uid or parent_info.st_mode & 0o022:
-                    fail(f"persistent {name} is inside an untrusted system directory")
+                    fail(f"persistent {name} is inside an untrusted system directory: {parent} "
+                         f"(owner uid {parent_info.st_uid}, mode {oct(parent_info.st_mode & 0o777)}); "
+                         "it must be root-owned and not group- or world-writable")
                 if parent == root:
                     break
                 parent = parent.parent

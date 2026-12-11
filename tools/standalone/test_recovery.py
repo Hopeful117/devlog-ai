@@ -728,6 +728,21 @@ class VolumeStreamOrderingTest(unittest.TestCase):
                     recovery.validate_volume_stream(self._stream(nested.getvalue()))
 
 
+    def test_untrusted_system_directory_is_named_in_the_refusal(self):
+        # Use the current uid as the expected owner so only the directory's
+        # world-writable mode can refuse; the message must name that directory.
+        import re
+        with tempfile.TemporaryDirectory() as directory:
+            executable = Path(directory) / "age"
+            executable.write_bytes(b"#!/bin/sh\n")
+            executable.chmod(0o755)
+            Path(directory).chmod(0o777)
+            with self.assertRaisesRegex(recovery.RecoveryError,
+                                        "untrusted system directory: " + re.escape(directory)):
+                recovery.persistent_executable("age", search_dirs=(Path(directory),),
+                                               expected_uid=os.getuid())
+            Path(directory).chmod(0o755)
+
 if __name__ == "__main__":
     unittest.main()
 

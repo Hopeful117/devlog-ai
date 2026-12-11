@@ -93,8 +93,8 @@ jobs:
           # The recovery tooling accepts only root-owned, non-writable executables
           # in trusted system paths. Install the verified pinned binaries there
           # rather than relaxing that check for the candidate.
-          sudo install -o root -g root -m 0755 age/age /usr/local/bin/age
-          sudo install -o root -g root -m 0755 age/age-keygen /usr/local/bin/age-keygen
+          sudo install -o root -g root -m 0755 age/age /usr/bin/age
+          sudo install -o root -g root -m 0755 age/age-keygen /usr/bin/age-keygen
           age --version
       - name: Verify candidate prerequisites before any build
         if: ${{ inputs.compatibility_source_version != '' }}
@@ -197,8 +197,8 @@ jobs:
           # The recovery tooling accepts only root-owned, non-writable executables
           # in trusted system paths. Install the verified pinned binaries there
           # rather than relaxing that check for the candidate.
-          sudo install -o root -g root -m 0755 age/age /usr/local/bin/age
-          sudo install -o root -g root -m 0755 age/age-keygen /usr/local/bin/age-keygen
+          sudo install -o root -g root -m 0755 age/age /usr/bin/age
+          sudo install -o root -g root -m 0755 age/age-keygen /usr/bin/age-keygen
           age --version
       - name: Screen candidate bytes and validate the optional disposable upgrade before attestation
         id: stage
