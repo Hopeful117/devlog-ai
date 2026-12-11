@@ -1,19 +1,23 @@
 """PostgreSQL collation compatibility for the historical physical restore.
 
-Three controls share one classification (historical_migration.classify_collation_compatibility):
+Two controls share one preventive classification (historical_migration
+.classify_collation_compatibility):
 
-* the read-only preflight, before the historical source is stopped;
-* the post-restore check, immediately before the Keycloak database is created;
-* the Keycloak database itself is created from template0, never template1,
-  because a restored template1 can record a collation version the target OS
-  does not provide.
+* the read-only preflight, run against the running historical source before
+  shutdown;
+* the post-restore check, run on the restored data before any PostgreSQL role
+  or database is created. It verifies every btree index the classifier relied
+  on with amcheck, inside a transaction that is rolled back.
 
-The unit tests exercise the contract with fake PostgreSQL answers. The gated
-tests run the real catalog SQL on disposable PostgreSQL resources built from
-the pinned target image digest. They never touch a real installation.
+The Keycloak database is created from template0, never template1, because a
+restored template1 can record a collation version the target OS does not
+provide.
+
+The unit tests use fake PostgreSQL answers. The gated tests run the real
+catalog SQL and the real amcheck transaction on disposable PostgreSQL resources
+built from the pinned target image digest. They never touch a real installation.
 """
 
-import json
 import subprocess
 import tempfile
 import time
@@ -25,7 +29,6 @@ import historical_migration as migration
 
 PINNED_IMAGE = "pgvector/pgvector@sha256:0a547a6067fdea4eec4cfb0887c4ddae2e91b1932cecc071541c14ee318312ce"
 HEX_SECRET = "ab" * 32
-OS_VERSION = "2.36"
 
 HEALTHY_INVENTORY = (
     "devlog_ai|f|en_US.utf8|2.36|2.36\n"
@@ -42,29 +45,58 @@ def _docker(*args, check=True, input_bytes=None):
 def _database_of(argv) -> str:
     # _password_psql_script renders "-d <database> -v ON_ERROR_STOP=1".
     script = argv[-1] if argv else ""
-    marker = " -d "
-    start = script.index(marker) + len(marker)
+    start = script.index(" -d ") + len(" -d ")
     return script[start:script.index(" -v ON_ERROR_STOP", start)].strip("'\"")
 
 
-class ProvisioningStatementTest(unittest.TestCase):
-    def _run_provisioning(self, *, create_returncode=0, inventory=HEALTHY_INVENTORY,
-                          dependents=None, failing=(), evidence=None,
-                          runtime_image=PINNED_IMAGE):
+def _wait_for_postgres(name: str, database: str = "postgres") -> None:
+    """Return once two consecutive queries succeed.
+
+    pg_isready can answer during the image's initialization server, which then
+    restarts; a single successful probe is not a stable server.
+    """
+    stable = 0
+    for _ in range(120):
+        probe = _docker("exec", name, "psql", "-U", "postgres", "-d", database, "-Atq",
+                        "-c", "SELECT 1", check=False)
+        stable = stable + 1 if probe.returncode == 0 else 0
+        if stable == 2:
+            return
+        time.sleep(1)
+    raise unittest.SkipTest("disposable PostgreSQL did not become ready")
+
+
+class ProvisioningGateTest(unittest.TestCase):
+    """Fake PostgreSQL answers exercise the real provisioning control flow."""
+
+    def _run(self, *, inventory=HEALTHY_INVENTORY, dependents=None, failing=(),
+             amcheck=None, create_returncode=0):
         self.statements = []
         dependents = dependents or {}
+
+        def amcheck_default(database):
+            names = sorted({obj for kind, obj, _ in migration.parse_collation_dependents(
+                dependents.get(database, "").splitlines())
+                if kind in ("btree-index-key", "btree-expression")})
+            return [f"{name}|" for name in names]
 
         def fake_run(argv, input=None, stdout=None, stderr=None, timeout=None, check=False):
             payload = input or b""
             self.statements.append(payload)
+            database = _database_of(argv)
             if b"rolsuper" in payload:
                 return subprocess.CompletedProcess(argv, 0, stdout=b"true\n", stderr=b"")
             if b"FROM pg_database WHERE datname='keycloak';" in payload:
                 return subprocess.CompletedProcess(argv, 0, stdout=b"0\n", stderr=b"")
             if b"datcollversion" in payload:
                 return subprocess.CompletedProcess(argv, 0, stdout=inventory.encode(), stderr=b"")
+            if b"bt_index_check" in payload:
+                if database in failing:
+                    return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"boom")
+                lines = (amcheck or {}).get(database, amcheck_default(database))
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout="\n".join(lines).encode() + b"\n", stderr=b"")
             if b"pg_index" in payload:
-                database = _database_of(argv)
                 if database in failing:
                     return subprocess.CompletedProcess(argv, 1, stdout=b"", stderr=b"boom")
                 return subprocess.CompletedProcess(
@@ -79,164 +111,129 @@ class ProvisioningStatementTest(unittest.TestCase):
             root = Path(temporary)
             with mock.patch.object(migration, "_read_installation_secret", return_value=HEX_SECRET), \
                     mock.patch.object(migration.subprocess, "run", side_effect=fake_run):
-                migration._provision_target_keycloak_database(
-                    root, "container", "devlog", "pw",
-                    runtime_image=runtime_image, evidence=evidence)
+                migration._provision_target_keycloak_database(root, "container", "devlog", "pw")
         return self.statements
 
-    def _created_from(self, statements):
-        return [s.split(b"\n", 1)[1] for s in statements if b"CREATE DATABASE" in s]
+    def _sent(self, fragment: bytes):
+        return [s for s in self.statements if fragment in s]
+
+    def _mutations(self):
+        return (self._sent(b"CREATE ROLE") + self._sent(b"ALTER ROLE")
+                + self._sent(b"CREATE DATABASE"))
 
     def test_keycloak_database_is_created_from_template0(self):
-        statements = self._run_provisioning()
-        self.assertEqual(self._created_from(statements),
-                         [b"CREATE DATABASE keycloak OWNER keycloak TEMPLATE template0;\n"])
+        statements = self._run()
+        created = [s.split(b"\n", 1)[1] for s in statements if b"CREATE DATABASE" in s]
+        self.assertEqual(created, [b"CREATE DATABASE keycloak OWNER keycloak TEMPLATE template0;\n"])
         self.assertNotIn(b"TEMPLATE template1", b"".join(statements))
 
     def test_refused_creation_still_blocks_without_echoing_database_output(self):
         with self.assertRaises(migration.MigrationBlocked) as context:
-            self._run_provisioning(create_returncode=1)
+            self._run(create_returncode=1)
         self.assertEqual(str(context.exception), "target Keycloak database provisioning failed")
 
-    def test_historical_maintenance_database_without_dependents_does_not_block(self):
-        statements = self._run_provisioning()
-        self.assertTrue(self._created_from(statements))
+    def test_btree_dependents_are_verified_then_rolled_back_before_creation(self):
+        statements = self._run(dependents={"devlog_ai": "btree-index-key|public.idx_a|default\n"})
+        self.assertTrue(self._sent(b"CREATE DATABASE"))
+        amcheck = self._sent(b"bt_index_check")
+        self.assertEqual(len(amcheck), 1)
+        self.assertIn(b"ROLLBACK;", amcheck[0])
+        self.assertIn(b"CREATE EXTENSION IF NOT EXISTS amcheck", amcheck[0])
+        self.assertLess(statements.index(amcheck[0]),
+                        statements.index(self._sent(b"CREATE DATABASE")[0]))
 
-    def test_user_database_with_dependents_and_matching_record_blocks_without_evidence(self):
+    def test_failed_btree_verification_blocks_before_any_role_or_database(self):
         with self.assertRaises(migration.MigrationBlocked) as context:
-            self._run_provisioning(dependents={"devlog_ai": "index-key|public.idx_a|btree:default\n"})
+            self._run(dependents={"devlog_ai": "btree-index-key|public.idx_a|default\n"},
+                      amcheck={"devlog_ai": ["public.idx_a|index is corrupt"]})
         self.assertIn("devlog_ai", str(context.exception))
-        self.assertFalse(self._created_from(self.statements))
+        self.assertFalse(self._mutations())
 
-    def test_material_mismatch_blocks_before_creation(self):
+    def test_uncovered_btree_index_blocks_before_any_role_or_database(self):
         with self.assertRaises(migration.MigrationBlocked) as context:
-            self._run_provisioning(
-                inventory="devlog_ai|f|en_US.utf8|2.41|2.36\n",
-                dependents={"devlog_ai": "index-key|public.idx_a|btree:default\n"})
+            self._run(dependents={"devlog_ai": "btree-index-key|public.idx_a|default\n"},
+                      amcheck={"devlog_ai": ["public.other|"]})
+        self.assertIn("did not cover", str(context.exception))
+        self.assertFalse(self._mutations())
+
+    def test_partition_key_dependent_blocks_before_any_role_or_database(self):
+        with self.assertRaises(migration.MigrationBlocked) as context:
+            self._run(dependents={"devlog_ai": "partition-key|public.pt|en_US.utf8\n"})
         self.assertIn("devlog_ai", str(context.exception))
-        self.assertFalse(self._created_from(self.statements))
-        joined = b"".join(self.statements)
-        self.assertNotIn(b"CREATE ROLE", joined)
-        self.assertNotIn(b"ALTER ROLE", joined)
+        self.assertFalse(self._mutations())
+
+    def test_stale_record_with_unverifiable_index_blocks(self):
+        with self.assertRaises(migration.MigrationBlocked):
+            self._run(inventory="devlog_ai|f|en_US.utf8|2.41|2.36\n",
+                      dependents={"devlog_ai": "unverifiable-index|public.g|gist\n"})
+        self.assertFalse(self._mutations())
 
     def test_unreadable_dependents_block_provisioning(self):
         with self.assertRaises(migration.MigrationBlocked) as context:
-            self._run_provisioning(failing=("postgres",))
+            self._run(failing=("postgres",))
         self.assertIn("postgres", str(context.exception))
-
-    def test_runtime_image_is_required(self):
-        with self.assertRaises(migration.MigrationBlocked):
-            self._run_provisioning(runtime_image=None)
+        self.assertFalse(self._mutations())
 
 
 class CollationClassificationTest(unittest.TestCase):
-    """Pure classification: verified, known mismatch, material, unknown."""
-
-    OS = "2.36"
-
-    def row(self, name="db", recorded="2.36", actual="2.36", collate="en_US.utf8", template=False):
-        return {"name": name, "template": template, "collate": collate,
+    def row(self, name="db", recorded="2.36", actual="2.36", collate="en_US.utf8"):
+        return {"name": name, "template": False, "collate": collate,
                 "recorded": recorded, "actual": actual}
 
-    def states(self, rows, dependents, evidence=None):
-        result = migration.classify_collation_compatibility(
-            rows, dependents, runtime_image=PINNED_IMAGE, evidence=evidence)
-        return {name: value["state"] for name, value in result["databases"].items()}, result
+    def classify(self, rows, dependents):
+        return migration.classify_collation_compatibility(rows, dependents)
+
+    def state(self, row, objects):
+        return self.classify([row], {row["name"]: objects})["databases"][row["name"]]["state"]
+
+    BTREE = [("btree-index-key", "public.i", "default")]
+    UNVERIFIABLE = [("unverifiable-index", "public.g", "gist")]
+    PARTITION = [("partition-key", "public.p", "en_US.utf8")]
 
     def test_matching_record_without_dependents_is_verified(self):
-        states, result = self.states([self.row()], {"db": []})
-        self.assertEqual(states["db"], migration.COLLATION_VERIFIED)
-        self.assertEqual(result["result"], "COLLATION_RECONCILED")
+        self.assertEqual(self.state(self.row(), []), migration.COLLATION_VERIFIED)
 
     def test_stale_record_without_dependents_is_known_mismatch(self):
-        states, result = self.states([self.row(recorded="2.41")], {"db": []})
-        self.assertEqual(states["db"], migration.COLLATION_KNOWN_MISMATCH)
+        self.assertEqual(self.state(self.row(recorded="2.41"), []),
+                         migration.COLLATION_KNOWN_MISMATCH)
+
+    def test_btree_dependents_require_post_restore_verification_for_any_record(self):
+        for recorded in ("2.36", "2.41"):
+            with self.subTest(recorded=recorded):
+                self.assertEqual(self.state(self.row(recorded=recorded), self.BTREE),
+                                 migration.COLLATION_VERIFICATION_REQUIRED)
+
+    def test_unverifiable_dependents_are_unknown_or_material(self):
+        self.assertEqual(self.state(self.row(), self.UNVERIFIABLE), migration.COLLATION_UNKNOWN)
+        self.assertEqual(self.state(self.row(recorded="2.41"), self.UNVERIFIABLE),
+                         migration.COLLATION_MATERIAL)
+        self.assertEqual(self.state(self.row(), self.PARTITION), migration.COLLATION_UNKNOWN)
+        self.assertEqual(self.state(self.row(recorded="2.41"), self.PARTITION),
+                         migration.COLLATION_MATERIAL)
+
+    def test_inspection_failure_and_unsupported_locale_are_unknown(self):
+        self.assertEqual(self.state(self.row(), None), migration.COLLATION_UNKNOWN)
+        self.assertEqual(self.state(self.row(collate="fr_FR.utf8"), []),
+                         migration.COLLATION_UNKNOWN)
+
+    def test_missing_os_version_with_a_record_is_unknown(self):
+        self.assertEqual(self.state(self.row(actual=""), []), migration.COLLATION_UNKNOWN)
+
+    def test_no_recorded_version_is_verified_without_dependents(self):
+        self.assertEqual(self.state(self.row(recorded=""), []), migration.COLLATION_VERIFIED)
+
+    def test_verification_required_leaves_the_preflight_reconciled(self):
+        rows = [self.row("devlog_ai"), self.row("postgres", recorded="2.41")]
+        result = self.classify(rows, {"devlog_ai": self.BTREE, "postgres": []})
         self.assertEqual(result["result"], "COLLATION_RECONCILED")
+        self.assertEqual(result["postRestoreVerification"], ["devlog_ai"])
+        self.assertEqual(result["requiredIndexes"], {"devlog_ai": ["public.i"]})
 
-    def test_stale_record_with_dependents_is_material(self):
-        objects = [("index-key", "public.i", "btree:default")]
-        states, result = self.states([self.row(recorded="2.41")], {"db": objects})
-        self.assertEqual(states["db"], migration.COLLATION_MATERIAL)
-        self.assertEqual(result["blocking"], ["db"])
-
-    def test_inspection_failure_is_unknown_not_safe(self):
-        states, result = self.states([self.row()], {"db": None})
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
+    def test_any_unknown_or_material_database_blocks_the_preflight(self):
+        rows = [self.row("devlog_ai"), self.row("other", recorded="2.41")]
+        result = self.classify(rows, {"devlog_ai": [], "other": self.UNVERIFIABLE})
         self.assertEqual(result["result"], "COLLATION_BLOCKED")
-
-    def test_unsupported_database_locale_is_unknown(self):
-        states, _ = self.states([self.row(collate="fr_FR.utf8")], {"db": []})
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
-
-    def test_missing_os_version_is_unknown(self):
-        states, _ = self.states([self.row(actual="")], {"db": []})
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
-
-    def test_no_recorded_version_is_verified_only_without_dependents(self):
-        states, _ = self.states([self.row(recorded="")], {"db": []})
-        self.assertEqual(states["db"], migration.COLLATION_VERIFIED)
-        states, _ = self.states([self.row(recorded="")],
-                                {"db": [("index-key", "public.i", "btree:default")]})
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
-
-    def evidence_for(self, rows, dependents, *, indexes=("public.i",), errors=0,
-                     image=PINNED_IMAGE):
-        snapshot = migration.collation_snapshot_sha256(rows, dependents)
-        return {
-            "schema": migration.COLLATION_EVIDENCE_SCHEMA,
-            "method": migration.COLLATION_EVIDENCE_METHOD,
-            "snapshotSha256": snapshot,
-            "runtimeImage": image,
-            "databases": {"db": {"errors": errors, "checkedIndexes": list(indexes)}},
-        }
-
-    def test_amcheck_evidence_verifies_matching_record_with_dependents(self):
-        rows = [self.row()]
-        dependents = {"db": [("index-key", "public.i", "btree:default")]}
-        evidence = self.evidence_for(rows, dependents)
-        states, result = self.states(rows, dependents, evidence)
-        self.assertEqual(states["db"], migration.COLLATION_VERIFIED)
-        self.assertEqual(result["result"], "COLLATION_RECONCILED")
-
-    def test_evidence_is_rejected_when_snapshot_changes(self):
-        rows = [self.row()]
-        dependents = {"db": [("index-key", "public.i", "btree:default")]}
-        evidence = self.evidence_for(rows, dependents)
-        changed = {"db": [("index-key", "public.j", "btree:default")]}
-        states, _ = self.states(rows, changed, evidence)
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
-
-    def test_evidence_is_rejected_for_another_runtime_image(self):
-        rows = [self.row()]
-        dependents = {"db": [("index-key", "public.i", "btree:default")]}
-        evidence = self.evidence_for(rows, dependents, image="postgres:17")
-        states, _ = self.states(rows, dependents, evidence)
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
-
-    def test_evidence_with_errors_or_missing_index_is_rejected(self):
-        rows = [self.row()]
-        dependents = {"db": [("index-key", "public.i", "btree:default")]}
-        for kwargs in ({"errors": 1}, {"indexes": ("public.other",)}):
-            with self.subTest(kwargs=kwargs):
-                evidence = self.evidence_for(rows, dependents, **kwargs)
-                states, _ = self.states(rows, dependents, evidence)
-                self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
-
-    def test_partition_keys_are_never_cleared_by_index_evidence(self):
-        rows = [self.row()]
-        dependents = {"db": [("index-key", "public.i", "btree:default"),
-                             ("partition-key", "public.p", "en_US.utf8")]}
-        evidence = self.evidence_for(rows, dependents)
-        states, _ = self.states(rows, dependents, evidence)
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
-
-    def test_evidence_with_wrong_method_is_ignored(self):
-        rows = [self.row()]
-        dependents = {"db": [("index-key", "public.i", "btree:default")]}
-        evidence = self.evidence_for(rows, dependents)
-        evidence["method"] = "pg_amcheck"
-        states, _ = self.states(rows, dependents, evidence)
-        self.assertEqual(states["db"], migration.COLLATION_UNKNOWN)
+        self.assertEqual(result["blocking"], ["other"])
 
 
 class CollationParsingTest(unittest.TestCase):
@@ -248,9 +245,9 @@ class CollationParsingTest(unittest.TestCase):
         with self.assertRaises(migration.MigrationBlocked):
             migration.parse_collation_inventory(["bad name|f|en_US.utf8|2.36|2.36"])
 
-    def test_malformed_dependents_block_and_unknown_kind_is_rejected(self):
+    def test_malformed_and_unknown_dependents_block(self):
         with self.assertRaises(migration.MigrationBlocked):
-            migration.parse_collation_dependents(["index-key|only-two"])
+            migration.parse_collation_dependents(["btree-index-key|only-two"])
         with self.assertRaises(migration.MigrationBlocked):
             migration.parse_collation_dependents(["mystery|public.i|default"])
 
@@ -266,15 +263,92 @@ class CollationParsingTest(unittest.TestCase):
         self.assertEqual([row["name"] for row in rows], ["broken"])
         self.assertIsNone(dependents["broken"])
 
-    def test_evidence_loader_rejects_unknown_schema(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "evidence.json"
-            path.write_text(json.dumps({"schema": "other"}), encoding="utf-8")
-            with self.assertRaises(migration.MigrationBlocked):
-                migration.load_collation_evidence(path)
+    def test_verification_passes_only_with_full_coverage_and_no_errors(self):
+        migration.verify_restored_btree_indexes(
+            lambda db, sql: ["public.i|", "public.j|"], "db", {"public.i", "public.j"})
+
+    def test_verification_rejects_errors_and_gaps(self):
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.verify_restored_btree_indexes(
+                lambda db, sql: ["public.i|bad"], "db", {"public.i"})
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.verify_restored_btree_indexes(
+                lambda db, sql: ["public.j|"], "db", {"public.i"})
+
+    def test_malformed_amcheck_output_blocks(self):
+        with self.assertRaises(migration.MigrationBlocked):
+            migration.verify_restored_btree_indexes(lambda db, sql: ["no-separator"], "db", set())
 
 
-class DisposableCollationReproductionTest(unittest.TestCase):
+class DisposableCatalogTest(unittest.TestCase):
+    """Real catalog SQL and the real amcheck transaction on a disposable PostgreSQL."""
+
+    SETUP = """
+CREATE TABLE t1 (a text, b text, c text COLLATE "C", n int);
+CREATE INDEX idx_a ON t1 (a);
+CREATE INDEX idx_b ON t1 (b COLLATE "en_US.utf8");
+CREATE INDEX idx_c_c ON t1 (c);
+CREATE INDEX idx_n ON t1 (n);
+CREATE INDEX idx_expr ON t1 (lower(a));
+CREATE INDEX idx_hash ON t1 USING hash (a);
+CREATE INDEX idx_multi ON t1 (n, b);
+CREATE TABLE pt (k text COLLATE "en_US.utf8", v int) PARTITION BY RANGE (k);
+CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM ('a') TO ('m');
+CREATE TABLE pc (k text COLLATE "C", v int) PARTITION BY RANGE (k);
+CREATE TABLE pc1 PARTITION OF pc FOR VALUES FROM ('a') TO ('m');
+INSERT INTO t1 SELECT md5(i::text), md5(i::text), md5(i::text), i FROM generate_series(1, 500) i;
+"""
+
+    EXPECTED = sorted([
+        ("btree-expression", "public.idx_expr", "btree"),
+        ("btree-index-key", "public.idx_a", "default"),
+        ("btree-index-key", "public.idx_b", "en_US.utf8"),
+        ("btree-index-key", "public.idx_expr", "default"),
+        ("btree-index-key", "public.idx_multi", "default"),
+        ("partition-key", "public.pt", "en_US.utf8"),
+    ])
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            _docker("version", "--format", "{{.Server.Version}}")
+            _docker("image", "inspect", PINNED_IMAGE)
+        except (OSError, subprocess.SubprocessError):
+            raise unittest.SkipTest("docker and the pinned target image are required")
+
+    def setUp(self):
+        self.name = f"devlog-coverage-fixture-{int(time.time())}"
+        _docker("run", "-d", "--name", self.name, "--pull", "never",
+                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", PINNED_IMAGE)
+        _wait_for_postgres(self.name)
+        _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "postgres", "-q",
+                "-v", "ON_ERROR_STOP=1", input_bytes=b"CREATE DATABASE probe;\n")
+        _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "probe", "-q",
+                "-v", "ON_ERROR_STOP=1", input_bytes=self.SETUP.encode("ascii"))
+
+    def tearDown(self):
+        _docker("rm", "-f", self.name, check=False)
+
+    def _psql(self, sql: bytes):
+        return _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "probe",
+                       "-Atq", "-F", "|", "-v", "ON_ERROR_STOP=1", input_bytes=sql)
+
+    def test_dependent_objects_match_the_expected_set(self):
+        result = self._psql(migration.COLLATION_DEPENDENTS_SQL.encode())
+        objects = migration.parse_collation_dependents(result.stdout.decode().splitlines())
+        self.assertEqual(objects, self.EXPECTED)
+
+    def test_amcheck_transaction_covers_every_btree_index_and_leaves_no_trace(self):
+        script = ("BEGIN;\n" + migration.AMCHECK_TRANSACTION_SQL + "ROLLBACK;\n").encode()
+        results = migration.parse_amcheck_results(self._psql(script).stdout.decode().splitlines())
+        names = {name for name, _ in results}
+        self.assertTrue({"public.idx_a", "public.idx_b", "public.idx_multi"} <= names)
+        self.assertEqual([error for _, error in results if error], [])
+        leftover = self._psql(b"SELECT count(*) FROM pg_extension WHERE extname = 'amcheck';\n")
+        self.assertEqual(leftover.stdout.decode().strip(), "0")
+
+
+class DisposableReproductionTest(unittest.TestCase):
     """Reproduces the production refusal and proves the template0 statement avoids it."""
 
     @classmethod
@@ -289,10 +363,7 @@ class DisposableCollationReproductionTest(unittest.TestCase):
         self.name = f"devlog-collation-fixture-{int(time.time())}"
         _docker("run", "-d", "--name", self.name, "--pull", "never",
                 "-e", "POSTGRES_HOST_AUTH_METHOD=trust", PINNED_IMAGE)
-        for _ in range(60):
-            if _docker("exec", self.name, "pg_isready", "-U", "postgres", check=False).returncode == 0:
-                break
-            time.sleep(1)
+        _wait_for_postgres(self.name)
 
     def tearDown(self):
         _docker("rm", "-f", self.name, check=False)
@@ -320,64 +391,6 @@ class DisposableCollationReproductionTest(unittest.TestCase):
             "SELECT pg_encoding_to_char(encoding) || ' ' || datcollate FROM pg_database "
             "WHERE datname='keycloak';\n")
         self.assertEqual(encoding.stdout.strip(), b"UTF8 en_US.utf8")
-
-
-class DisposableDependentObjectCoverageTest(unittest.TestCase):
-    """The real catalog SQL must see every material object and nothing else."""
-
-    EXPECTED = [
-        ("expression-index", "public.idx_expr", "btree"),
-        ("index-key", "public.idx_a", "btree:default"),
-        ("index-key", "public.idx_b", "btree:en_US.utf8"),
-        ("index-key", "public.idx_expr", "btree:default"),
-        ("index-key", "public.idx_multi", "btree:default"),
-        ("partition-key", "public.pt", "en_US.utf8"),
-    ]
-
-    SETUP = """
-CREATE TABLE t1 (a text, b text, c text COLLATE "C", n int);
-CREATE INDEX idx_a ON t1 (a);
-CREATE INDEX idx_b ON t1 (b COLLATE "en_US.utf8");
-CREATE INDEX idx_c_c ON t1 (c);
-CREATE INDEX idx_n ON t1 (n);
-CREATE INDEX idx_expr ON t1 (lower(a));
-CREATE INDEX idx_hash ON t1 USING hash (a);
-CREATE INDEX idx_multi ON t1 (n, b);
-CREATE TABLE pt (k text COLLATE "en_US.utf8", v int) PARTITION BY RANGE (k);
-CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM ('a') TO ('m');
-CREATE TABLE pc (k text COLLATE "C", v int) PARTITION BY RANGE (k);
-CREATE TABLE pc1 PARTITION OF pc FOR VALUES FROM ('a') TO ('m');
-"""
-
-    @classmethod
-    def setUpClass(cls):
-        try:
-            _docker("version", "--format", "{{.Server.Version}}")
-            _docker("image", "inspect", PINNED_IMAGE)
-        except (OSError, subprocess.SubprocessError):
-            raise unittest.SkipTest("docker and the pinned target image are required")
-
-    def setUp(self):
-        self.name = f"devlog-coverage-fixture-{int(time.time())}"
-        _docker("run", "-d", "--name", self.name, "--pull", "never",
-                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", PINNED_IMAGE)
-        for _ in range(60):
-            if _docker("exec", self.name, "pg_isready", "-U", "postgres", check=False).returncode == 0:
-                break
-            time.sleep(1)
-        _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "postgres", "-q",
-                "-v", "ON_ERROR_STOP=1", input_bytes=b"CREATE DATABASE probe;\n")
-        _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "probe", "-q",
-                "-v", "ON_ERROR_STOP=1", input_bytes=self.SETUP.encode("ascii"))
-
-    def tearDown(self):
-        _docker("rm", "-f", self.name, check=False)
-
-    def test_dependent_objects_match_the_expected_set(self):
-        result = _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "probe",
-                         "-Atq", "-F", "|", input_bytes=migration.COLLATION_DEPENDENTS_SQL.encode())
-        objects = migration.parse_collation_dependents(result.stdout.decode().splitlines())
-        self.assertEqual(objects, sorted(self.EXPECTED))
 
 
 if __name__ == "__main__":

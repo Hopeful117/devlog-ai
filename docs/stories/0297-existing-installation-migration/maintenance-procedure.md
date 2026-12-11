@@ -61,33 +61,35 @@ recovery network and must not be used as the target.
    **PostgreSQL collation gate (read-only, before source shutdown).** The
    preflight reads the running historical source catalog in read-only
    transactions with the source superuser already present in its inspected
-   configuration. Nothing is written, refreshed or reindexed. Every database
-   that accepts connections is classified (`collationCompatibility` in the
-   report):
+   configuration. Nothing is written, refreshed, reindexed or extended. The
+   report field `collationCompatibility` classifies every database that accepts
+   connections:
 
-   | State | Meaning | Blocks |
+   | State | Meaning | Preflight |
    |---|---|---|
-   | `VERIFIED_COMPATIBLE` | The recorded collation version equals the OS version, and either no collation-dependent object exists or amcheck evidence verified every dependent btree index on this exact snapshot. | No |
-   | `KNOWN_MISMATCH_NO_DEPENDENT_OBJECTS` | The recorded version differs from the OS, and no collation-dependent object exists. Stale metadata only. | No |
-   | `MATERIAL_INCOMPATIBILITY` | The recorded version differs from the OS, and collation-dependent objects exist. | Yes |
-   | `UNKNOWN_INSUFFICIENT_EVIDENCE` | Inspection failed, the locale is not `en_US.utf8`/`C`/`POSIX`, the OS provides no version, or dependent objects exist without evidence. | Yes |
+   | `VERIFIED_COMPATIBLE` | Recorded version equals the OS version (or none is recorded), and no collation-dependent object exists. | Passes |
+   | `KNOWN_MISMATCH_NO_DEPENDENT_OBJECTS` | Recorded version differs from the OS, and no collation-dependent object exists. Stale metadata only. | Passes |
+   | `VERIFICATION_REQUIRED_POST_RESTORE` | Only btree dependents exist. amcheck must verify them on the restored data before provisioning. Not treated as verified. | Passes, with a mandatory post-restore check |
+   | `MATERIAL_INCOMPATIBILITY` | A stale record together with a dependent the migration cannot verify. | Blocks |
+   | `UNKNOWN_INSUFFICIENT_EVIDENCE` | Inspection failed, the locale is not `en_US.utf8`, `C` or `POSIX`, the OS provides no version, or an unverifiable dependent exists with a matching record. | Blocks |
 
    Collation-dependent objects are btree index keys with a non-`C`/`POSIX`
-   collation (explicit or default), expression indexes (counted without
-   collation analysis, which is conservative), and partition keys with such a
-   collation. Hash indexes are excluded. amcheck evidence never clears a
-   partition key.
+   collation (explicit or default) and btree expression indexes. Those are
+   verifiable. Index access methods other than btree, and partition keys with
+   such a collation, are not verifiable by this path and block. Hash indexes are
+   excluded. Deterministic collations keep equality byte-exact, so only ordering
+   is affected.
 
-   Evidence is optional and is passed as `--collation-evidence PATH` to
-   `preflight`, `authorize`, `migrate-destination` and `import-keycloak`. It is
-   built on a disposable copy of the source data in the pinned runtime with
-   `collation_evidence.py` (which refuses any container not named
-   `devlog-collation-evidence-*`). It is accepted only when its catalog
-   snapshot digest, runtime image and method match exactly, and when every
-   dependent index is listed as checked with zero errors. The same
-   classification runs again after the restore, immediately before the Keycloak
-   database is created, so a restored catalog that differs from the evidence
-   stops provisioning. The Keycloak database is always created from `template0`.
+   **Post-restore integrity (mandatory, on the restored data).** After the
+   restore and before any PostgreSQL role or database is created, the
+   classification runs again on the restored catalog. Every database in
+   `VERIFICATION_REQUIRED_POST_RESTORE` must then pass amcheck: every btree index
+   the classifier relied on is checked with `bt_index_check(index, true)`, every
+   relied-on index must be covered, and no error may be reported. The check runs
+   inside a transaction that creates the amcheck extension and is rolled back,
+   so the restored catalog keeps no trace. It reads the restored data and
+   changes nothing. The Keycloak database is then created from `template0`.
+
 4. **Maintenance authorization (operator).** Run `migrate-destination …
    --identity "$HOME/devlog-recovery.agekey" --backup-output
    /separate/path/historical.age --authorize "<statement>"`. In order:
