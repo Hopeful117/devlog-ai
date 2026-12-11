@@ -75,7 +75,7 @@ public final class FirstProjectCommand {
         return 1;
     }
 
-    private static void verifyIdentity(String issuer, String subject, InputStream input, Clock clock,
+    static void verifyIdentity(String issuer, String subject, InputStream input, Clock clock,
                                        BiFunction<String, String, Jwt> decode) {
         Jwt jwt;
         try {
