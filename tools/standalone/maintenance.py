@@ -520,7 +520,20 @@ def main() -> None:
                     )
                 )
             )
-            if not historical_start_allowed:
+            # Story 0297 operational transition: only after the authorized release
+            # journaled the new-write boundary, and only from the historical manager.
+            historical_cutover_allowed = (
+                command in {"create", "up"}
+                and historical["outcome"] == "IN_PROGRESS"
+                and os.environ.get("DEVLOG_RECOVERY_SAFE_MODE") != "true"
+                and historical["lastProvenStage"] == "CUTOVER_AUTHORIZED"
+                and historical["writeBoundary"] == "NEW_AUTHORITATIVE_TARGET_WRITE"
+                and historical["migration"] == "SUCCEEDED"
+                and fd is not None
+                and is_historical_manager(lock_owner_pid(fd, installation_identity(root)))
+                and is_ancestor(lock_owner_pid(fd, installation_identity(root)), os.getppid())
+            )
+            if not (historical_start_allowed or historical_cutover_allowed):
                 raise MaintenanceError(
                     f"unresolved historical migration {historical.get('operationId', 'UNKNOWN')} "
                     "blocks Compose changes"
@@ -579,6 +592,14 @@ def main() -> None:
             if (historical["lastProvenStage"] == "TARGET_START_POSSIBLE"
                     and historical["migration"] == "SUCCEEDED"
                     and has_historical_manager_ancestor(os.getppid())):
+                print("steady")
+            elif (historical["outcome"] == "IN_PROGRESS"
+                    and historical["lastProvenStage"] == "CUTOVER_AUTHORIZED"
+                    and historical["writeBoundary"] == "NEW_AUTHORITATIVE_TARGET_WRITE"
+                    and historical["migration"] == "SUCCEEDED"
+                    and has_historical_manager_ancestor(os.getppid())):
+                # Story 0297: the authorized release crossed the new-write boundary;
+                # the operational (non-maintenance) profile applies from here on.
                 print("steady")
             else:
                 print("maintenance")

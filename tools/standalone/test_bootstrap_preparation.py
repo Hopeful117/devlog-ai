@@ -233,6 +233,9 @@ with open(output,"w",encoding="utf-8") as stream:
             self.assertFalse(preparation["flywayExecuted"])
             self.assertNotIn("compose up", docker_log.read_text())
             self.assertNotIn("compose run", docker_log.read_text())
+            # The recovery topology is fixed at creation: Compose cannot make it internal later.
+            self.assertIn("network create --internal ", docker_log.read_text())
+            self.assertTrue(preparation["network"]["internal"])
 
 
 class ReleaseProfileTest(unittest.TestCase):

@@ -58,7 +58,7 @@ record={
     "installationId":sys.argv[2],
     "manifestSha256":sys.argv[3],
     "state":sys.argv[5],
-    "network":{"name":sys.argv[4],"id":None},
+    "network":{"name":sys.argv[4],"id":None,"internal":True},
     "volumes":{
         name:{"name":f"{sys.argv[2]}_{name}","state":"NOT_CREATED"}
         for name in ("postgres-data","keycloak-data","ai-data","core-workspaces")
@@ -77,7 +77,10 @@ try: os.fsync(directory)
 finally: os.close(directory)
 PY
 
-  network_id=$(docker network create \
+  # Recovery topology is fixed at creation: Compose reuses an existing network
+  # without applying later override changes, so the target network is created
+  # internal here and verified before any target container can start.
+  network_id=$(docker network create --internal \
     --label "com.docker.compose.project=$installation_id" \
     --label "com.docker.compose.network=default" "$network_name") \
     || fail "could not provision the isolated target network; inspect the target before retrying"

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
@@ -61,7 +62,7 @@ def write_preparation(target: Path, digest: str) -> None:
     record = {
         "recordVersion": 1, "installationId": INSTALLATION, "manifestSha256": digest,
         "state": "EMPTY_STORAGE_PREPARED",
-        "network": {"name": f"{INSTALLATION}_default", "id": "n" * 64},
+        "network": {"name": f"{INSTALLATION}_default", "id": "n" * 64, "internal": True},
         "volumes": {name: {"name": f"{INSTALLATION}_{name}", "state": "EMPTY_CREATED"}
                     for name in migration.TARGET_PERSISTENT_VOLUMES},
         "applicationServicesStarted": False, "flywayExecuted": False,
@@ -71,13 +72,22 @@ def write_preparation(target: Path, digest: str) -> None:
     path.chmod(0o600)
 
 
-def storage_docker(nonempty: str | None = None, label_project: str = INSTALLATION):
+def recovery_network_row(**overrides) -> dict:
+    row = {
+        "Id": "n" * 64, "Driver": "bridge", "Internal": True, "Containers": {},
+        "Labels": {"com.docker.compose.project": INSTALLATION,
+                   "com.docker.compose.network": "default"},
+    }
+    row.update(overrides)
+    return row
+
+
+def storage_docker(nonempty: str | None = None, label_project: str = INSTALLATION,
+                   network: dict | None = None):
     def run(command, **kwargs):
         if command[:3] == ["docker", "network", "inspect"]:
-            return SimpleNamespace(returncode=0, stdout=json.dumps({
-                "Id": "n" * 64, "Labels": {"com.docker.compose.project": INSTALLATION},
-                "Containers": {},
-            }).encode())
+            return SimpleNamespace(returncode=0, stdout=json.dumps(
+                recovery_network_row(**(network or {}))).encode())
         if command[:3] == ["docker", "volume", "inspect"]:
             logical = command[-1].split("_", 1)[1]
             return SimpleNamespace(returncode=0, stdout=json.dumps({
@@ -249,6 +259,109 @@ class PreparedStorageTest(unittest.TestCase):
         write_preparation(target, "0" * 64)
         with self.assertRaisesRegex(migration.MigrationBlocked, "does not prove"):
             migration.verify_prepared_target_storage(target, INSTALLATION, digest, "img")
+
+
+class RecoveryTopologyTest(unittest.TestCase):
+    """The recovery network is internal from preparation; startup verifies it in Docker."""
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def test_preparation_record_without_internal_network_is_refused(self):
+        target, digest = make_target(self)
+        write_preparation(target, digest)
+        record = json.loads((target / ".target-preparation.json").read_text())
+        del record["network"]["internal"]
+        (target / ".target-preparation.json").write_text(json.dumps(record))
+        with mock.patch.object(migration.subprocess, "run", side_effect=storage_docker()):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "recovery topology"):
+                migration.verify_prepared_target_storage(target, INSTALLATION, digest, "img")
+
+    def test_observed_non_internal_network_is_refused_before_any_startup(self):
+        with mock.patch.object(migration.subprocess, "run",
+                               side_effect=storage_docker(network={"Internal": False})):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "recovery topology"):
+                migration.verify_recovery_network(INSTALLATION, "n" * 64)
+
+    def test_network_identity_and_compose_labels_are_verified(self):
+        for network in ({"Id": "m" * 64}, {"Driver": "overlay"},
+                        {"Labels": {"com.docker.compose.project": "other"}},
+                        {"Labels": {"com.docker.compose.project": INSTALLATION,
+                                    "com.docker.compose.network": "other"}}):
+            with self.subTest(network=network), mock.patch.object(
+                    migration.subprocess, "run", side_effect=storage_docker(network=network)):
+                with self.assertRaisesRegex(migration.MigrationBlocked, "recovery topology"):
+                    migration.verify_recovery_network(INSTALLATION, "n" * 64)
+
+    def test_internal_network_with_matching_identity_is_accepted(self):
+        with mock.patch.object(migration.subprocess, "run", side_effect=storage_docker()):
+            migration.verify_recovery_network(INSTALLATION, "n" * 64)
+            migration.verify_recovery_network(INSTALLATION, "n" * 64, require_empty=True)
+
+    def test_occupied_network_is_refused_only_when_empty_is_required(self):
+        occupied = {"Containers": {"abc": {"Name": "postgres"}}}
+        with mock.patch.object(migration.subprocess, "run",
+                               side_effect=storage_docker(network=occupied)):
+            migration.verify_recovery_network(INSTALLATION, "n" * 64)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "in use"):
+                migration.verify_recovery_network(INSTALLATION, "n" * 64, require_empty=True)
+
+    def test_network_inspection_failure_fails_closed(self):
+        failing = SimpleNamespace(returncode=1, stdout=b"")
+        with mock.patch.object(migration.subprocess, "run", return_value=failing):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "cannot be verified|recovery"):
+                migration.verify_recovery_network(INSTALLATION, "n" * 64)
+
+    def frontend_docker(self, row: dict):
+        def run(command, **kwargs):
+            if command[:3] == ["docker", "container", "ls"]:
+                return SimpleNamespace(returncode=0, stdout=b"fid\n")
+            if command[:3] == ["docker", "container", "inspect"]:
+                return SimpleNamespace(returncode=0, stdout=json.dumps([row]).encode())
+            return SimpleNamespace(returncode=1, stdout=b"")
+        return run
+
+    def test_isolated_frontend_publishes_no_host_ports(self):
+        isolated = {
+            "State": {"Running": True},
+            "HostConfig": {"PortBindings": {}},
+            "NetworkSettings": {"Ports": {"8080/tcp": None}},
+        }
+        with mock.patch.object(migration.subprocess, "run",
+                               side_effect=self.frontend_docker(isolated)):
+            self.assertEqual(migration.verify_recovery_frontend_isolation(INSTALLATION), [])
+
+    def test_frontend_host_port_publication_is_refused(self):
+        published = {
+            "State": {"Running": True},
+            "HostConfig": {"PortBindings": {"18084/tcp": [{"HostPort": "18084"}]}},
+            "NetworkSettings": {"Ports": {"18084/tcp": [
+                {"HostIp": "127.0.0.1", "HostPort": "18084"}]}},
+        }
+        with mock.patch.object(migration.subprocess, "run",
+                               side_effect=self.frontend_docker(published)):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "publishes host ports"):
+                migration.verify_recovery_frontend_isolation(INSTALLATION)
+
+    def test_stopped_frontend_is_refused(self):
+        stopped = {"State": {"Running": False}, "HostConfig": {"PortBindings": {}},
+                   "NetworkSettings": {"Ports": {}}}
+        with mock.patch.object(migration.subprocess, "run",
+                               side_effect=self.frontend_docker(stopped)):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "publishes host ports"):
+                migration.verify_recovery_frontend_isolation(INSTALLATION)
+
+    def test_prepared_network_id_is_read_from_the_preparation_record(self):
+        target, digest = make_target(self)
+        write_preparation(target, digest)
+        self.assertEqual(migration._prepared_network_id(target, INSTALLATION), "n" * 64)
+        record = json.loads((target / ".target-preparation.json").read_text())
+        record["network"]["internal"] = False
+        (target / ".target-preparation.json").write_text(json.dumps(record))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "recovery network"):
+            migration._prepared_network_id(target, INSTALLATION)
 
 
 class AuthorizationTest(unittest.TestCase):
@@ -489,6 +602,26 @@ class LogicalPreservationTest(unittest.TestCase):
         self.assertEqual(commands[-1][:2], ["docker", "rm"])
 
 
+class _ContextStack:
+    """Starts several patchers, yields their mocks by name, and stops them all."""
+
+    def __init__(self, patchers):
+        self.patchers = patchers
+        self.started = []
+
+    def __enter__(self):
+        mocks = {}
+        for name, patcher in self.patchers.items():
+            mocks[name] = patcher.start()
+            self.started.append(patcher)
+        return mocks
+
+    def __exit__(self, *exc):
+        for patcher in reversed(self.started):
+            patcher.stop()
+        return False
+
+
 class HealthAndCutoverTest(unittest.TestCase):
     def rows(self, services, safe=True, health="healthy"):
         return [{"Config": {"Labels": {"com.docker.compose.service": name},
@@ -496,12 +629,12 @@ class HealthAndCutoverTest(unittest.TestCase):
                  "State": {"Running": True, "Health": {"Status": health}}} for name in services]
 
     def test_health_requires_exact_closed_service_set_in_recovery_safe_mode(self):
-        services = ["postgres", "keycloak", "ai-engine", "core"]
+        services = ["postgres", "keycloak", "ai-engine", "core", "frontend"]
         with mock.patch.object(migration, "_target_service_rows", return_value=self.rows(services)):
             self.assertTrue(migration.wait_for_target_health(INSTALLATION)["recoverySafeMode"])
         with mock.patch.object(migration, "_target_service_rows",
-                               return_value=self.rows(services + ["frontend"])):
-            with self.assertRaisesRegex(migration.MigrationBlocked, "frontend"):
+                               return_value=self.rows(services + ["mcp"])):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "unexpected target service"):
                 migration.wait_for_target_health(INSTALLATION)
         with mock.patch.object(migration, "_target_service_rows",
                                return_value=self.rows(services, safe=False)):
@@ -533,17 +666,356 @@ class HealthAndCutoverTest(unittest.TestCase):
         result = migration.authorize_historical_cutover(
             target, operation, f"{migration.CUTOVER_PREFIX} operation={operation} target={INSTALLATION}")
         self.assertFalse(result["entryPointsChanged"])
-        with (mock.patch.object(migration, "validate_descriptor", side_effect=lambda d: d),
-              mock.patch.object(migration, "collect_descriptor", return_value={}),
-              mock.patch.object(migration, "verify_stopped")):
+        with self.release_mocks() as mocks:
             released = migration.release_historical_target(
                 target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        mocks["ports"].assert_called_once_with(
+            [("127.0.0.1", 18209), ("127.0.0.1", migration.OPERATIONAL_ISSUER_PORT)])
+        mocks["reconcile"].assert_called_once()
         final = migration.read_operation_record(target)
         self.assertEqual(released["writeBoundary"], "NEW_AUTHORITATIVE_TARGET_WRITE")
+        self.assertTrue(released["operationalTopologyVerified"])
         self.assertEqual((final["lastProvenStage"], final["outcome"]),
                          ("CUTOVER_COMPLETE", "SUCCEEDED"))
-        self.assertFalse(released["entryPointsChangedByHelper"])
+        self.assertTrue(released["entryPointsChangedByHelper"])
         self.assertFalse(released["mcpReconnectedByHelper"])
+        self.assertTrue((target / migration.EVIDENCE_DIRECTORY / operation
+                         / "operational-topology.json").is_file())
+
+    def authorized_for_release(self):
+        target, digest = make_target(self)
+        record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
+        for stage in migration.OPERATION_STAGES[1:migration.OPERATION_STAGES.index("CUTOVER_AUTHORIZED") + 1]:
+            kwargs = {"migration": "POSSIBLE"} if stage == "FLYWAY_POSSIBLE" else {}
+            if stage == "FLYWAY_VERIFIED":
+                kwargs = {"migration": "SUCCEEDED"}
+            if stage == "CUTOVER_AUTHORIZED":
+                migration.write_evidence(target, record["operationId"], "target-validation.json", {})
+                migration.write_evidence(target, record["operationId"], "source-descriptor.json", {})
+            migration.advance_operation_record(target, record, stage, **kwargs)
+        return target, record["operationId"]
+
+    def release_mocks(self, **overrides):
+        """Docker-dependent release steps; each is observable and can be overridden."""
+        values = {
+            "validate_descriptor": mock.patch.object(
+                migration, "validate_descriptor", side_effect=lambda d: d),
+            "collect_descriptor": mock.patch.object(migration, "collect_descriptor", return_value={}),
+            "verify_stopped": mock.patch.object(migration, "verify_stopped"),
+            "target": mock.patch.object(
+                migration, "_target_installation", return_value=(INSTALLATION, {})),
+            "prepared": mock.patch.object(
+                migration, "_prepared_network_id", return_value="n" * 64),
+            "network": mock.patch.object(migration, "verify_recovery_network"),
+            "volumes": mock.patch.object(migration, "_verify_target_volume_ownership"),
+            "network_inspect": mock.patch.object(migration, "_inspect_network", return_value={}),
+            "membership": mock.patch.object(migration, "_verify_target_membership", return_value=[]),
+            "fence": mock.patch.object(
+                migration, "_fence_target_services",
+                return_value={"containers": 5, "stopped": True, "restartDisabled": True}),
+            "env": mock.patch.object(migration, "_recovery_module", return_value=SimpleNamespace(
+                env_values=lambda path: {"FRONTEND_PORT": "18209"})),
+            "ports": mock.patch.object(migration, "_host_ports_available"),
+            "reconcile": mock.patch.object(migration, "_reconcile_operational_network"),
+            "health": mock.patch.object(migration, "wait_for_target_health", return_value={}),
+            "topology": mock.patch.object(
+                migration, "verify_operational_topology",
+                return_value={"networkId": "x" * 64, "internal": False}),
+        }
+        values.update(overrides)
+        return _ContextStack(values)
+
+    def test_release_blocked_port_is_refused_before_any_mutation(self):
+        target, operation = self.authorized_for_release()
+        with self.release_mocks(ports=mock.patch.object(
+                migration, "_host_ports_available",
+                side_effect=migration.MigrationBlocked("operational host port 18084 is not available"))) as mocks:
+            with self.assertRaisesRegex(migration.MigrationBlocked, "not available"):
+                migration.release_historical_target(
+                    target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        mocks["reconcile"].assert_not_called()
+        record = migration.read_operation_record(target)
+        self.assertEqual((record["lastProvenStage"], record["outcome"], record["writeBoundary"]),
+                         ("CUTOVER_AUTHORIZED", "IN_PROGRESS", "NONE"))
+
+    def test_foreign_container_on_recovery_network_refuses_before_boundary(self):
+        target, operation = self.authorized_for_release()
+        with self.release_mocks(membership=mock.patch.object(
+                migration, "_verify_target_membership",
+                side_effect=migration.MigrationBlocked(
+                    "recovery network has containers outside the exact target set"))) as mocks:
+            with self.assertRaisesRegex(migration.MigrationBlocked, "outside the exact target set"):
+                migration.release_historical_target(
+                    target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        mocks["reconcile"].assert_not_called()
+        mocks["fence"].assert_not_called()
+        record = migration.read_operation_record(target)
+        self.assertEqual((record["lastProvenStage"], record["outcome"], record["writeBoundary"]),
+                         ("CUTOVER_AUTHORIZED", "IN_PROGRESS", "NONE"))
+
+    def test_failure_after_boundary_fences_target_and_records_the_fence(self):
+        target, operation = self.authorized_for_release()
+        with self.release_mocks(reconcile=mock.patch.object(
+                migration, "_reconcile_operational_network",
+                side_effect=migration.MigrationBlocked("operational target startup failed"))) as mocks:
+            with self.assertRaises(migration.MigrationBlocked):
+                migration.release_historical_target(
+                    target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        mocks["fence"].assert_called_once_with(INSTALLATION)
+        failure = migration.read_evidence(target, operation, "operational-transition-failure.json")
+        self.assertEqual(failure["fence"], {"containers": 5, "stopped": True, "restartDisabled": True})
+        record = migration.read_operation_record(target)
+        self.assertEqual(record["outcome"], "UNKNOWN")
+        self.assertNotIn(record["lastProvenStage"], {"CUTOVER_COMPLETE"})
+
+    def test_failed_fence_is_recorded_and_the_original_failure_still_propagates(self):
+        target, operation = self.authorized_for_release()
+        with self.release_mocks(
+                reconcile=mock.patch.object(migration, "_reconcile_operational_network",
+                                            side_effect=migration.MigrationBlocked("startup failed")),
+                fence=mock.patch.object(migration, "_fence_target_services",
+                                        side_effect=RuntimeError("docker unavailable"))):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "startup failed"):
+                migration.release_historical_target(
+                    target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        failure = migration.read_evidence(target, operation, "operational-transition-failure.json")
+        self.assertEqual(failure["fence"], {"error": "RuntimeError"})
+        self.assertEqual(migration.read_operation_record(target)["outcome"], "UNKNOWN")
+
+    def test_failure_after_new_write_boundary_is_journaled_unknown_with_evidence(self):
+        target, operation = self.authorized_for_release()
+        with self.release_mocks(reconcile=mock.patch.object(
+                migration, "_reconcile_operational_network",
+                side_effect=migration.MigrationBlocked("target services could not be stopped"))):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "could not be stopped"):
+                migration.release_historical_target(
+                    target, operation, f"{migration.RELEASE_PREFIX} operation={operation}")
+        record = migration.read_operation_record(target)
+        self.assertEqual((record["lastProvenStage"], record["outcome"], record["writeBoundary"]),
+                         ("CUTOVER_AUTHORIZED", "UNKNOWN", "NEW_AUTHORITATIVE_TARGET_WRITE"))
+        failure = migration.read_evidence(target, operation, "operational-transition-failure.json")
+        self.assertEqual(failure["failureClass"], "MigrationBlocked")
+        self.assertFalse((target / migration.EVIDENCE_DIRECTORY / operation
+                          / "operational-topology.json").exists())
+
+
+OPERATIONAL_NETWORK = f"{INSTALLATION}_default"
+FRONTEND_PORT_VALUE = 18209
+
+
+def operational_rows(frontend_ports=None, extra_ports=None, running=True):
+    ports = frontend_ports if frontend_ports is not None else {
+        "8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(FRONTEND_PORT_VALUE)}],
+        "18084/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18084"}],
+    }
+    rows = []
+    for index, service in enumerate(sorted(migration.OPERATIONAL_SERVICES)):
+        published = ports if service == "frontend" else (extra_ports if service == "postgres" else {})
+        rows.append({
+            "Id": f"{index:064x}",
+            "Config": {"Labels": {"com.docker.compose.service": service,
+                                  "com.docker.compose.project": INSTALLATION}, "Env": []},
+            "State": {"Running": running, "Health": {"Status": "healthy"}},
+            "NetworkSettings": {"Networks": {OPERATIONAL_NETWORK: {}}, "Ports": published or {}},
+        })
+    return rows
+
+
+def operational_network(**overrides):
+    rows = operational_rows()
+    network = {
+        "Id": "a" * 64, "Internal": False, "Driver": "bridge",
+        "Labels": {"com.docker.compose.project": INSTALLATION,
+                   "com.docker.compose.network": "default"},
+        "Containers": {row["Id"]: {} for row in rows},
+    }
+    network.update(overrides)
+    return network
+
+
+class OperationalTopologyTest(unittest.TestCase):
+    def verify(self, rows=None, network=None):
+        with (mock.patch.object(migration, "_target_service_rows",
+                                return_value=rows if rows is not None else operational_rows()),
+              mock.patch.object(migration, "_inspect_network",
+                                return_value=network or operational_network())):
+            return migration.verify_operational_topology(INSTALLATION, "b" * 64, FRONTEND_PORT_VALUE)
+
+    def test_conforming_operational_topology_is_accepted(self):
+        result = self.verify()
+        self.assertEqual(result["networkId"], "a" * 64)
+        self.assertFalse(result["internal"])
+        self.assertEqual(len(result["frontendPublishedPorts"]), 2)
+
+    def test_internal_or_previous_network_is_refused(self):
+        with self.assertRaisesRegex(migration.MigrationBlocked, "operational network"):
+            self.verify(network=operational_network(Internal=True))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "operational network"):
+            self.verify(network=operational_network(Id="b" * 64))
+
+    def test_extra_or_missing_frontend_ports_are_refused(self):
+        extra = {"8080/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(FRONTEND_PORT_VALUE)}],
+                 "18084/tcp": [{"HostIp": "127.0.0.1", "HostPort": "18084"}],
+                 "9000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "19000"}]}
+        with self.assertRaisesRegex(migration.MigrationBlocked, "published ports differ"):
+            self.verify(rows=operational_rows(frontend_ports=extra))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "published ports differ"):
+            self.verify(rows=operational_rows(frontend_ports={}))
+
+    def test_non_frontend_host_port_publication_is_refused(self):
+        published = {"5432/tcp": [{"HostIp": "0.0.0.0", "HostPort": "5432"}]}
+        with self.assertRaisesRegex(migration.MigrationBlocked, "unexpected host ports"):
+            self.verify(rows=operational_rows(extra_ports=published))
+
+    def test_membership_and_service_set_must_match(self):
+        network = operational_network()
+        network["Containers"].pop(next(iter(network["Containers"])))
+        with self.assertRaisesRegex(migration.MigrationBlocked, "membership"):
+            self.verify(network=network)
+        rows = operational_rows()
+        rows.pop()
+        with self.assertRaisesRegex(migration.MigrationBlocked, "closed set"):
+            self.verify(rows=rows)
+
+    def test_stopped_service_is_refused(self):
+        with self.assertRaisesRegex(migration.MigrationBlocked, "not running"):
+            self.verify(rows=operational_rows(running=False))
+
+    def test_taken_operational_host_port_is_detected_without_mutation(self):
+        holder = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        holder.bind(("127.0.0.1", 0))
+        holder.listen()
+        taken = holder.getsockname()[1]
+        try:
+            with self.assertRaisesRegex(migration.MigrationBlocked, "not available"):
+                migration._host_ports_available([("127.0.0.1", taken)])
+        finally:
+            holder.close()
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+        probe.close()
+        migration._host_ports_available([("127.0.0.1", free)])
+
+
+class OwnershipAndFenceTest(unittest.TestCase):
+    def network(self, containers):
+        return {"Id": "c" * 64, "Internal": True, "Containers": {cid: {} for cid in containers}}
+
+    def test_exact_target_membership_is_accepted(self):
+        rows = operational_rows()
+        with mock.patch.object(migration, "_target_service_rows", return_value=rows):
+            result = migration._verify_target_membership(
+                INSTALLATION, self.network([row["Id"] for row in rows]))
+        self.assertEqual(len(result), len(rows))
+
+    def test_foreign_attached_container_is_refused_not_disconnected(self):
+        rows = operational_rows()
+        with (mock.patch.object(migration, "_target_service_rows", return_value=rows),
+              mock.patch.object(migration.subprocess, "run") as run):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "outside the exact target set"):
+                migration._verify_target_membership(
+                    INSTALLATION, self.network([row["Id"] for row in rows] + ["f" * 64]))
+        run.assert_not_called()
+
+    def test_duplicate_or_missing_service_identity_is_refused(self):
+        rows = operational_rows()
+        duplicate = rows + [dict(rows[0], Id="e" * 64)]
+        with mock.patch.object(migration, "_target_service_rows", return_value=duplicate):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "ambiguous"):
+                migration._verify_target_membership(INSTALLATION, self.network([]))
+        with mock.patch.object(migration, "_target_service_rows", return_value=rows[:-1]):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "closed set"):
+                migration._verify_target_membership(INSTALLATION, self.network([]))
+
+    def test_foreign_project_label_is_refused(self):
+        rows = operational_rows()
+        rows[0]["Config"]["Labels"]["com.docker.compose.project"] = "devlog-other"
+        with mock.patch.object(migration, "_target_service_rows", return_value=rows):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "ownership"):
+                migration._verify_target_membership(INSTALLATION, self.network([]))
+
+    def test_fence_stops_and_disables_restart_only_for_target_containers(self):
+        rows = operational_rows()
+        commands = []
+
+        def fake_run(command, **kwargs):
+            commands.append(command)
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        with (mock.patch.object(migration, "_target_service_rows", return_value=rows),
+              mock.patch.object(migration.subprocess, "run", side_effect=fake_run)):
+            outcome = migration._fence_target_services(INSTALLATION)
+        ids = sorted(row["Id"] for row in rows)
+        self.assertEqual(outcome, {"containers": 5, "stopped": True, "restartDisabled": True})
+        self.assertEqual(sorted(commands[0][4:]), ids)
+        self.assertEqual(commands[1][:4], ["docker", "update", "--restart", "no"])
+        self.assertEqual(sorted(commands[1][4:]), ids)
+        flat = [part for command in commands for part in command]
+        self.assertNotIn("rm", flat)
+        self.assertNotIn("volume", flat)
+        self.assertNotIn("-v", flat)
+
+    def test_health_report_states_whether_frontend_is_running(self):
+        rows = operational_rows()
+        for row in rows:
+            row["Config"]["Env"] = ["DEVLOG_RECOVERY_SAFE_MODE=true"] if row["Config"]["Labels"][
+                "com.docker.compose.service"] == "core" else []
+        with mock.patch.object(migration, "_target_service_rows", return_value=rows):
+            report = migration.wait_for_target_health(INSTALLATION, timeout_seconds=0,
+                                                      sleep=lambda _: None)
+        self.assertTrue(report["frontendRunning"])
+        self.assertTrue(report["recoverySafeMode"])
+
+
+class OperationalReconcileTest(unittest.TestCase):
+    def test_only_identified_services_are_stopped_and_volumes_are_never_touched(self):
+        rows = operational_rows()
+        for row in rows:
+            row["NetworkSettings"]["Networks"] = {f"{INSTALLATION}_default": {}}
+            row["State"]["Running"] = True
+        recovery = operational_network(Id="c" * 64, Internal=True,
+                                       Containers={row["Id"]: {} for row in rows})
+        empty = dict(recovery, Containers={})
+        commands = []
+
+        def fake_run(command, **kwargs):
+            commands.append((command, kwargs))
+            return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            compose = root / "compose.sh"
+            compose.write_text("#!/bin/sh\nexit 0\n")
+            compose.chmod(0o700)
+            lock_fd = os.open(os.devnull, os.O_RDONLY)
+            self.addCleanup(os.close, lock_fd)
+            with (mock.patch.object(migration, "_target_service_rows", return_value=rows),
+                  mock.patch.object(migration, "_inspect_network", side_effect=[recovery, empty]),
+                  mock.patch.object(migration.subprocess, "run", side_effect=fake_run)):
+                migration._reconcile_operational_network(root, INSTALLATION, "c" * 64, lock_fd)
+
+        docker = [command for command, _ in commands if command[0] == "docker"]
+        stop = [command for command in docker if command[:2] == ["docker", "stop"]]
+        self.assertEqual(len(stop), 1)
+        self.assertEqual(sorted(stop[0][4:]), sorted(row["Id"] for row in rows))
+        disconnects = [command for command in docker if command[:3] == ["docker", "network", "disconnect"]]
+        self.assertEqual(len(disconnects), len(rows))
+        self.assertEqual([command[:3] for command in docker if command[:3] == ["docker", "network", "rm"]],
+                         [["docker", "network", "rm"]])
+        destructive = [command for command in docker
+                       if command[:2] in (["docker", "volume"], ["docker", "rm"])
+                       or "-v" in command or "--volumes" in command]
+        self.assertEqual(destructive, [])
+        compose_calls = [(command, kwargs) for command, kwargs in commands if command[0] == str(root / "compose.sh")]
+        self.assertEqual(len(compose_calls), 2)
+        for command, kwargs in compose_calls:
+            self.assertEqual(kwargs["env"]["DEVLOG_RECOVERY_SAFE_MODE"], "false")
+            self.assertEqual(kwargs["env"]["DEVLOG_MAINTENANCE_FD"], str(lock_fd))
+            self.assertNotIn("-f", command)
+        self.assertIn("--wait", compose_calls[0][0])
+        self.assertEqual(compose_calls[0][0][-3:], ["postgres", "keycloak", "ai-engine"])
+        self.assertEqual(compose_calls[1][0][-2:], ["frontend", "core"])
 
 
 class MigrateDestinationTest(unittest.TestCase):

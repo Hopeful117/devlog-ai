@@ -337,5 +337,81 @@ signal.pause()
             os.close(fd)
 
 
+    def test_cutover_boundary_allows_only_the_manager_to_start_the_operational_profile(self):
+        import contextlib
+        import io
+
+        (self.root / ".project").write_text("devlog-0123456789abcdef\n")
+        record = {
+            "recordVersion": 1,
+            "operationId": "2" * 32,
+            "targetInstallationId": "devlog-0123456789abcdef",
+            "sourceFingerprint": "a" * 64,
+            "backupSetId": "12345678-1234-4234-8234-123456789abc",
+            "targetManifestSha256": "b" * 64,
+            "lastProvenStage": "CUTOVER_AUTHORIZED",
+            "migration": "SUCCEEDED",
+            "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
+            "outcome": "IN_PROGRESS",
+        }
+        path = self.root / maintenance.HISTORICAL_RECORD_NAME
+        path.write_text(json.dumps(record))
+        path.chmod(0o600)
+        fd = maintenance.acquire(self.root)
+        try:
+            argv = ["maintenance.py", "compose-guard", str(self.root),
+                    "--fd", str(fd), "--compose-command", "up"]
+
+            def guard(manager=True, ancestor=True, env=None, boundary=None, stage=None):
+                record["writeBoundary"] = boundary or "NEW_AUTHORITATIVE_TARGET_WRITE"
+                record["lastProvenStage"] = stage or "CUTOVER_AUTHORIZED"
+                path.write_text(json.dumps(record))
+                path.chmod(0o600)
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(maintenance, "lock_owner_pid", return_value=os.getpid()),
+                    mock.patch.object(maintenance, "is_historical_manager", return_value=manager),
+                    mock.patch.object(maintenance, "is_ancestor", return_value=ancestor),
+                    mock.patch.dict(os.environ, env or {}, clear=False),
+                ):
+                    if env and env.get("DEVLOG_RECOVERY_SAFE_MODE") == "true":
+                        os.environ["DEVLOG_RECOVERY_SAFE_MODE"] = "true"
+                    else:
+                        os.environ.pop("DEVLOG_RECOVERY_SAFE_MODE", None)
+                    maintenance.main()
+
+            guard()  # the authorized release crossed the boundary: accepted
+            for kwargs in (
+                {"manager": False},
+                {"ancestor": False},
+                {"boundary": "NONE"},
+                {"stage": "TARGET_VALIDATED"},
+                {"env": {"DEVLOG_RECOVERY_SAFE_MODE": "true"}},
+            ):
+                with self.subTest(**kwargs), self.assertRaisesRegex(
+                        maintenance.MaintenanceError, "blocks Compose changes"):
+                    guard(**kwargs)
+
+            def profile(ancestor):
+                output = io.StringIO()
+                record["lastProvenStage"] = "CUTOVER_AUTHORIZED"
+                record["writeBoundary"] = "NEW_AUTHORITATIVE_TARGET_WRITE"
+                path.write_text(json.dumps(record))
+                path.chmod(0o600)
+                with (
+                    mock.patch.object(sys, "argv",
+                                      ["maintenance.py", "compose-profile", str(self.root)]),
+                    mock.patch.object(maintenance, "has_historical_manager_ancestor",
+                                      return_value=ancestor),
+                    contextlib.redirect_stdout(output),
+                ):
+                    maintenance.main()
+                return output.getvalue().strip()
+
+            self.assertEqual(profile(ancestor=True), "steady")
+            self.assertEqual(profile(ancestor=False), "maintenance")
+        finally:
+            os.close(fd)
+
 if __name__ == "__main__":
     unittest.main()
