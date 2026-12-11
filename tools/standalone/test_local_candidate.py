@@ -64,9 +64,13 @@ class LocalCandidateBoundaryTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "local candidate entry point"):
                 migration.main()
 
-    def test_candidate_entry_refuses_denied_commands_and_non_rehearsal_sources(self):
-        with self.assertRaisesRegex(SystemExit, "never available"):
-            local_candidate.main(["authorize-cutover"])
+    def test_candidate_entry_refuses_unbound_cutover_commands_and_non_rehearsal_sources(self):
+        for command in ("authorize-cutover", "release-target", "reconcile-operation"):
+            with self.assertRaisesRegex(SystemExit, "only with a marked --target"):
+                local_candidate.main([command])
+        root = prepared_target(self.base)
+        with self.assertRaisesRegex(SystemExit, "not marked"):
+            local_candidate.main(["release-target", "--target", str(root)])
         descriptor = self.base / "descriptor.json"
         descriptor.write_text(json.dumps({"project": "devlog-ai"}), encoding="utf-8")
         with self.assertRaisesRegex(SystemExit, "rehearsal projects"):

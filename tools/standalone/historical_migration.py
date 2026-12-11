@@ -60,6 +60,10 @@ OPTIONAL_RECORD_FIELDS = {
     "tokenSafetyDeadline": int,           # epoch s, earliest token-serving start
     "tokenSafetyEvidenceSha256": r"[0-9a-f]{64}",
     "keycloakKeyReplacementSha256": r"[0-9a-f]{64}",  # imported realm keys disabled
+    # Story 0297 recovery: digest of the authorized reconciliation evidence. Written
+    # only by reconcile-operation, never by a stage advance; a later reconciliation
+    # archives the journal first, so every prior value stays on disk.
+    "reconciliationSha256": r"[0-9a-f]{64}",
 }
 RECORD_FIELD_STAGES = {
     "sourceStoppedAt": "SOURCE_STOPPED",
@@ -186,7 +190,10 @@ def _validate_operation_record(root: Path, record: dict) -> None:
                 and record["lastProvenStage"] != "CUTOVER_COMPLETE")
             or (record["outcome"] == "FAILED_PRE_MUTATION"
                 and record["writeBoundary"] != "NONE"
-                and record["lastProvenStage"] == "AUTHORIZED")):
+                and record["lastProvenStage"] == "AUTHORIZED")
+            or ("reconciliationSha256" in record
+                and (record["lastProvenStage"] not in {"CUTOVER_AUTHORIZED", "CUTOVER_COMPLETE"}
+                     or record["writeBoundary"] != "NEW_AUTHORITATIVE_TARGET_WRITE"))):
         raise MigrationBlocked("historical operation record stage contradicts its outcome")
 
 
@@ -340,7 +347,10 @@ def inspect_operation(root: Path) -> dict:
     if record is None:
         return {"result": "NO_HISTORICAL_OPERATION"}
     resolved = record["outcome"] in {"SUCCEEDED", "FAILED_PRE_MUTATION"}
+    supported = all(record[key] == value for key, value in RECONCILABLE_JOURNAL.items())
     return {
+        "supportedReconciliation": "reconcile-operation" if supported else None,
+        "reconciliationSha256": record.get("reconciliationSha256"),
         "result": "OPERATION_TERMINAL" if resolved else "OPERATOR_RECONCILIATION_REQUIRED",
         "operationId": record["operationId"],
         "backupSetId": record["backupSetId"],
@@ -4507,6 +4517,36 @@ def write_evidence(root: Path, operation_id: str, name: str, value) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def write_new_evidence(root: Path, operation_id: str, name: str, value) -> tuple[str, str]:
+    """Write-once evidence that never collides with an earlier attempt's record.
+
+    The first attempt keeps the plain name; a later attempt (after an authorized
+    reconciliation) gets a numbered name, so no earlier evidence is replaced.
+    """
+    if not re.fullmatch(r"[a-z0-9-]+\.json", name):
+        raise MigrationBlocked("evidence name is invalid")
+    directory = _evidence_directory(root, operation_id)
+    stem = name[:-len(".json")]
+    for attempt in range(1, 100):
+        candidate = name if attempt == 1 else f"{stem}-{attempt}.json"
+        if (directory / candidate).exists() or (directory / candidate).is_symlink():
+            continue
+        return candidate, write_evidence(root, operation_id, candidate, value)
+    raise MigrationBlocked(f"too many {stem} evidence records; reconcile manually")
+
+
+def evidence_attempts(root: Path, operation_id: str, name: str) -> list[str]:
+    """Names written by write_new_evidence for one record kind, in attempt order."""
+    directory = _evidence_directory(root, operation_id)
+    stem = name[:-len(".json")]
+    found = []
+    for attempt in range(1, 100):
+        candidate = name if attempt == 1 else f"{stem}-{attempt}.json"
+        if (directory / candidate).exists() or (directory / candidate).is_symlink():
+            found.append(candidate)
+    return found
+
+
 def read_evidence(root: Path, operation_id: str, name: str):
     path = _evidence_directory(root, operation_id) / name
     info = path.stat(follow_symlinks=False) if path.exists() or path.is_symlink() else None
@@ -6002,15 +6042,8 @@ def _fence_target_services(installation_id: str) -> dict:
     return outcome
 
 
-def _reconcile_operational_network(root: Path, installation_id: str, previous_network_id: str,
-                                   lock_fd: int) -> None:
-    """Stop only identified target services, replace the recovery network, restart normally.
-
-    Volumes and installation configuration are never removed or rewritten. Compose
-    is invoked through the installation's own wrapper, which selects the steady
-    profile only after the authorized new-write boundary is journaled.
-    """
-    network_name = f"{installation_id}_default"
+def _replace_recovery_network(installation_id: str, previous_network_id: str,
+                              network_name: str) -> None:
     network = _inspect_network(network_name)
     if network.get("Id") != previous_network_id or network.get("Internal") is not True:
         raise MigrationBlocked("recovery network identity changed before reconciliation")
@@ -6038,6 +6071,60 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
     )
     if removed.returncode:
         raise MigrationBlocked("recovery network could not be replaced; reconcile before retry")
+
+
+def _target_networks(installation_id: str) -> list[str]:
+    """Every network owned by, or named for, this installation (read-only)."""
+    try:
+        listed = subprocess.run(
+            ["docker", "network", "ls", "--format", "{{json .}}"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        if listed.returncode:
+            raise MigrationBlocked("target networks cannot be listed")
+        rows = [json.loads(line) for line in listed.stdout.decode("utf-8").splitlines() if line.strip()]
+    except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("target networks cannot be listed") from error
+    found = []
+    for row in rows:
+        name = row.get("Name") if type(row) is dict else None
+        labels = str(row.get("Labels") or "") if type(row) is dict else ""
+        if (name == f"{installation_id}_default"
+                or f"com.docker.compose.project={installation_id}" in labels.split(",")):
+            found.append(name)
+    return sorted(found)
+
+
+def _verify_resumable_target(installation_id: str) -> list:
+    """Reconciled resume: no target network, exact closed service set, nothing running."""
+    if _target_networks(installation_id):
+        raise MigrationBlocked("a target network exists; the reconciled state changed, reassess")
+    rows = _target_service_rows(installation_id)
+    names = [(row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service")
+             for row in rows]
+    if len(names) != len(set(names)) or set(names) != OPERATIONAL_SERVICES:
+        raise MigrationBlocked("target services are not the exact closed set; reassess")
+    if any((row.get("State") or {}).get("Running") is True for row in rows):
+        raise MigrationBlocked("a target service is running; the reconciled state changed, reassess")
+    return rows
+
+
+def _reconcile_operational_network(root: Path, installation_id: str, previous_network_id: str,
+                                   lock_fd: int, *, resume: bool = False) -> None:
+    """Stop only identified target services, replace the recovery network, restart normally.
+
+    Volumes and installation configuration are never removed or rewritten. Compose
+    is invoked through the installation's own wrapper, which selects the steady
+    profile only after the authorized new-write boundary is journaled.
+
+    resume: an authorized reconciliation already proved the recovery network is
+    gone and every target service is stopped; only the operational start remains.
+    """
+    network_name = f"{installation_id}_default"
+    if resume:
+        _verify_resumable_target(installation_id)
+    else:
+        _replace_recovery_network(installation_id, previous_network_id, network_name)
     compose_script = root / compose_entry_name(root)
     if (compose_script.is_symlink() or not compose_script.is_file()
             or not os.access(compose_script, os.X_OK)):
@@ -6057,9 +6144,21 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
             timeout=900, check=False, pass_fds=(lock_fd,),
         )
         if started.returncode:
+            # The compose output is the only record of why the start was refused.
+            # Keep its bounded, secret-redacted tail as operation evidence; the
+            # failure detail itself is length-capped, so it cannot carry the tail.
+            record = read_operation_record(root)
+            name = "operational-compose-output.json"
+            if record is not None and record.get("operationId"):
+                tail = _bounded_redacted_output(started.stdout, root, environment, limit=4000)
+                name = write_new_evidence(root, record["operationId"], name, {
+                    "args": [*services, *extra],
+                    "composeExit": started.returncode,
+                    "outputTail": tail,
+                })[0]
             raise MigrationBlocked(
                 f"operational target startup failed (compose exit {started.returncode}); "
-                "operation requires reconciliation",
+                f"operation requires reconciliation; compose output in {name}",
             )
 
     compose_up(["postgres", "keycloak", "ai-engine"], "--wait")
@@ -6082,45 +6181,60 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
         if record["targetInstallationId"] != installation_id:
             raise MigrationBlocked("target identity differs from the authorized operation")
         previous_network_id = _prepared_network_id(root, installation_id)
-        verify_recovery_network(installation_id, previous_network_id)
-        _verify_target_volume_ownership(installation_id)
-        _verify_target_membership(installation_id, _inspect_network(f"{installation_id}_default"))
+        # A reconciled operation resumes only the operational start: the recovery
+        # network is already gone and the boundary was already journaled.
+        resume = "reconciliationSha256" in record
+        if resume:
+            _authorized_reconciliation(root, record)
+            _verify_target_volume_ownership(installation_id)
+            _verify_resumable_target(installation_id)
+        else:
+            verify_recovery_network(installation_id, previous_network_id)
+            _verify_target_volume_ownership(installation_id)
+            _verify_target_membership(installation_id, _inspect_network(f"{installation_id}_default"))
         env = _recovery_module().env_values(root / ".env")
         frontend_port = env.get("FRONTEND_PORT", "")
         if not re.fullmatch(r"[1-9][0-9]{3,4}", frontend_port) or not 1024 <= int(frontend_port) <= 65535:
             raise MigrationBlocked("installation frontend port is invalid for operational publishing")
         # No mutation has happened yet: a taken port leaves the operation resumable.
         _host_ports_available([("127.0.0.1", int(frontend_port)), ("127.0.0.1", OPERATIONAL_ISSUER_PORT)])
-        record["writeBoundary"] = "NEW_AUTHORITATIVE_TARGET_WRITE"
-        write_operation_record(root, record)
+        if not resume:
+            record["writeBoundary"] = "NEW_AUTHORITATIVE_TARGET_WRITE"
+            write_operation_record(root, record)
         try:
-            _reconcile_operational_network(root, installation_id, previous_network_id, lock_fd)
+            _reconcile_operational_network(root, installation_id, previous_network_id, lock_fd,
+                                           resume=resume)
             health = wait_for_target_health(installation_id, operational=True)
             topology = verify_operational_topology(
                 installation_id, previous_network_id, int(frontend_port),
             )
-            write_evidence(root, operation_id, "operational-topology.json",
-                           {"health": health, "topology": topology})
+            write_new_evidence(root, operation_id, "operational-topology.json",
+                               {"health": health, "topology": topology, "resumed": resume})
             advance_operation_record(root, record, "CUTOVER_COMPLETE")
             complete_operation_record(root, record)
         except Exception as error:
-            failure = str(error)[:_FAILURE_DETAIL_LIMIT] if isinstance(error, MigrationBlocked) else "unexpected"
-            # Fence before recording: the target must not accept writes while UNKNOWN.
+            failure = (redact_diagnostic(error) if isinstance(error, MigrationBlocked)
+                       else "unexpected")
             try:
-                fence = _fence_target_services(installation_id)
-            except Exception as fence_error:
-                fence = {"error": type(fence_error).__name__}
-            write_evidence(root, operation_id, "operational-transition-failure.json",
-                           {"failureClass": type(error).__name__, "detail": failure,
-                            "fence": fence})
-            current = read_operation_record(root)
-            if (current is not None and current["operationId"] == operation_id
-                    and current["outcome"] == "IN_PROGRESS"):
-                mark_operation_uncertain(root, current, "UNKNOWN")
+                # Fence before recording: the target must not accept writes while UNKNOWN.
+                try:
+                    fence = _fence_target_services(installation_id)
+                except Exception as fence_error:
+                    fence = {"error": type(fence_error).__name__}
+                write_new_evidence(root, operation_id, "operational-transition-failure.json",
+                                   {"failureClass": type(error).__name__, "detail": failure,
+                                    "fence": fence, "resumed": resume})
+            finally:
+                # The journal must say UNKNOWN even when evidence could not be written.
+                current = read_operation_record(root)
+                if (current is not None and current["operationId"] == operation_id
+                        and current["outcome"] == "IN_PROGRESS"):
+                    mark_operation_uncertain(root, current, "UNKNOWN")
             raise
         return {
             "result": "TARGET_RELEASED_FOR_OPERATOR_CUTOVER",
             "operationId": operation_id,
+            "resumedAfterReconciliation": resume,
             "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
             "operationalTopologyVerified": True,
             "topology": topology,
@@ -6128,6 +6242,731 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
             "historicalSourceRetained": True,
             "entryPointsChangedByHelper": True,
             "mcpReconnectedByHelper": False,
+        }
+    finally:
+        os.close(lock_fd)
+
+
+# --- Story 0297 recovery: supported reconciliation of an uncertain cutover -------------
+#
+# Scope is deliberately one state: the release crossed the new-write boundary and
+# then failed, leaving the journal UNKNOWN. Reconciliation never resets that state
+# by itself. It assesses the installation read-only, and only an explicit statement
+# bound to that exact assessment digest lets it adopt the selected tooling and
+# reopen the operation for one more operational start. The UNKNOWN journal is kept
+# on disk; the boundary is never lowered.
+#
+# The model is forward-only: the migrated destination is resumed as it is, never
+# rolled back or restored. Writes made after the boundary are therefore preserved,
+# and their classification is informational. Blockers are the conditions that would
+# make a forward start unsafe (see FORWARD_ONLY_INVARIANTS).
+
+RECONCILE_PREFIX = "RECONCILE-HISTORICAL"
+RECONCILE_DECISION = "RESUME_CUTOVER"
+RECONCILABLE_JOURNAL = {
+    "outcome": "UNKNOWN",
+    "lastProvenStage": "CUTOVER_AUTHORIZED",
+    "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
+    "migration": "SUCCEEDED",
+}
+_RECONCILIATION_EVIDENCE = re.compile(r"reconciliation-[0-9a-f]{12}\.json")
+_CONTROLDATA_SCRIPT = (
+    'set -eu; for tool in /usr/lib/postgresql/*/bin/pg_controldata; do '
+    'exec "$tool" "$1"; done; exit 127'
+)
+
+
+def _docker_time_ns(value) -> int | None:
+    """Docker's RFC 3339 UTC timestamp in nanoseconds; None for unset or malformed."""
+    if not isinstance(value, str) or value.startswith("0001-"):
+        return None
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z", value)
+    if match is None:
+        return None
+    base = dt.datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    return int(base.timestamp()) * 1_000_000_000 + int((match.group(2) or "0").ljust(9, "0"))
+
+
+def _evidence_time_ns(root: Path, operation_id: str, name: str) -> int:
+    read_evidence(root, operation_id, name)  # ownership, mode and shape checks
+    return (_evidence_directory(root, operation_id) / name).stat(follow_symlinks=False).st_mtime_ns
+
+
+def classify_reconciliation_containers(rows: list[dict], installation_id: str,
+                                       recovery_config_files: set[str],
+                                       validated_ns: int, failed_ns: int) -> tuple[list, dict]:
+    """Pure check that the fenced containers are exactly the ones that were validated.
+
+    An operational start would have recreated containers from the operational
+    Compose files, or restarted them after validation; either is a blocker.
+    """
+    blockers = []
+    services = {}
+    for row in rows:
+        labels = (row.get("Config") or {}).get("Labels") or {}
+        name = labels.get("com.docker.compose.service")
+        if labels.get("com.docker.compose.project") != installation_id:
+            blockers.append("a container with foreign ownership is listed for the target")
+            continue
+        if name in services:
+            blockers.append(f"target service {name} is ambiguous")
+            continue
+        services[name] = row
+    if set(services) != OPERATIONAL_SERVICES:
+        blockers.append("target services are not exactly the closed set")
+    summary = {}
+    for name in sorted(services):
+        row = services[name]
+        state = row.get("State") or {}
+        labels = (row.get("Config") or {}).get("Labels") or {}
+        created = _docker_time_ns(row.get("Created"))
+        started = _docker_time_ns(state.get("StartedAt"))
+        finished = _docker_time_ns(state.get("FinishedAt"))
+        config_files = set(filter(None, str(labels.get("com.docker.compose.project.config_files", "")).split(",")))
+        restart = ((row.get("HostConfig") or {}).get("RestartPolicy") or {}).get("Name")
+        networks = (row.get("NetworkSettings") or {}).get("Networks") or {}
+        if state.get("Running") is not False or state.get("Restarting") is True:
+            blockers.append(f"target {name} is not stopped")
+        if restart != "no":
+            blockers.append(f"target {name} automatic restart is not disabled")
+        if networks:
+            blockers.append(f"target {name} is still attached to a network")
+        if config_files != recovery_config_files:
+            blockers.append(f"target {name} was not created from the recovery-safe Compose files")
+        if created is None or started is None or created > validated_ns or started > validated_ns:
+            blockers.append(f"target {name} was created or started after target validation")
+        if finished is None or (started is not None and finished < started) or finished > failed_ns:
+            blockers.append(f"target {name} stop time is not before the recorded failure")
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(row.get("Image"))):
+            blockers.append(f"target {name} runtime image identity cannot be verified")
+        summary[name] = {
+            "containerId": str(row.get("Id", ""))[:12],
+            "imageId": row.get("Image"),
+            "createdAt": row.get("Created"),
+            "startedAt": state.get("StartedAt"),
+            "finishedAt": state.get("FinishedAt"),
+            "exitCode": state.get("ExitCode"),
+        }
+    return blockers, summary
+
+
+def parse_controldata(text: str) -> dict:
+    values = {}
+    for line in text.splitlines():
+        key, separator, value = line.partition(":")
+        if separator:
+            values[key.strip()] = value.strip()
+    return {
+        "clusterState": values.get("Database cluster state"),
+        "latestCheckpointLocation": values.get("Latest checkpoint location"),
+        "latestCheckpointRedoLocation": values.get("Latest checkpoint's REDO location"),
+        "latestCheckpointTime": values.get("Time of latest checkpoint"),
+        "systemIdentifier": values.get("Database system identifier"),
+    }
+
+
+def _controldata_time_ns(value) -> int | None:
+    try:
+        parsed = dt.datetime.strptime(str(value), "%a %b %d %H:%M:%S %Y")
+    except ValueError:
+        return None
+    return int(parsed.replace(tzinfo=dt.timezone.utc).timestamp()) * 1_000_000_000
+
+
+def shutdown_checkpoint_buffers(log_text: str) -> int | None:
+    """Buffers written by the last shutdown checkpoint, or None when not logged."""
+    start = log_text.rfind("shutting down")
+    if start < 0:
+        return None
+    match = re.search(r"checkpoint complete: wrote (\d+) buffers", log_text[start:])
+    return int(match.group(1)) if match else None
+
+
+def _postgres_data_state(installation_id: str, row: dict) -> dict:
+    """Read-only control-file state of the stopped target database.
+
+    A disposable helper from the target's own PostgreSQL image mounts the data
+    volume read-only, with no network; the database server is never started.
+    """
+    volume = f"{installation_id}_postgres-data"
+    mounts = [mount for mount in row.get("Mounts") or []
+              if mount.get("Type") == "volume" and mount.get("Name") == volume]
+    image = row.get("Image")
+    if len(mounts) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(image)):
+        raise MigrationBlocked("target PostgreSQL volume or image identity cannot be verified")
+    destination = mounts[0]["Destination"]
+    try:
+        control = subprocess.run(
+            ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+             "--label", f"devlog.reconciliation={installation_id}",
+             "-e", "LC_ALL=C", "-e", "TZ=UTC",
+             "-v", f"{volume}:{destination}:ro", "--entrypoint", "sh", image,
+             "-c", _CONTROLDATA_SCRIPT, "sh", destination],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
+        )
+        logs = subprocess.run(
+            ["docker", "logs", "--tail", "400", row["Id"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            timeout=60, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("target PostgreSQL state cannot be read") from error
+    if control.returncode:
+        raise MigrationBlocked("target PostgreSQL control data cannot be read")
+    state = parse_controldata(control.stdout.decode("utf-8", errors="replace"))
+    # Only the numeric checkpoint statistic is kept; log text is never stored.
+    state["shutdownCheckpointBuffers"] = (
+        shutdown_checkpoint_buffers(logs.stdout.decode("utf-8", errors="replace"))
+        if logs.returncode == 0 else None
+    )
+    return state
+
+
+def classify_data_state(state: dict, failed_ns: int) -> tuple[list, str]:
+    """Blockers for the database state, and the post-boundary write evidence class."""
+    blockers = []
+    if state.get("clusterState") != "shut down":
+        blockers.append("target database was not cleanly shut down")
+    checkpoint = _controldata_time_ns(state.get("latestCheckpointTime"))
+    # Control-file time has one-second resolution.
+    if checkpoint is None or checkpoint > failed_ns + 1_000_000_000:
+        blockers.append("target database has a checkpoint after the recorded failure")
+    buffers = state.get("shutdownCheckpointBuffers")
+    if buffers is None:
+        writes = "NOT_DETERMINED"
+    elif buffers == 0:
+        writes = "NONE_EVIDENCED"
+    else:
+        writes = "POSSIBLE"
+    return blockers, writes
+
+
+def _archive_member_bytes(archive_path: Path, member_path: str, expected_sha256: str) -> bytes:
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as archive:
+            for member in archive:
+                name = member.name[2:] if member.name.startswith("./") else member.name
+                if name != member_path:
+                    continue
+                if not member.isfile() or member.size > _ARCHIVE_MEMBER_BYTES:
+                    break
+                stream = archive.extractfile(member)
+                content = stream.read() if stream is not None else b""
+                if hashlib.sha256(content).hexdigest() != expected_sha256:
+                    break
+                return content
+    except (tarfile.TarError, OSError, EOFError) as error:
+        raise MigrationBlocked("deployment-manager archive is unreadable") from error
+    raise MigrationBlocked(f"deployment-manager archive does not carry the verified {member_path}")
+
+
+def reconciliation_tooling(root: Path, release: Path, manifest_sha256: str) -> dict:
+    """The executing tooling must be the selected release's; report helpers to adopt.
+
+    The manifest digest is the operator's trust anchor (verified against the
+    release attestation). Executing helpers that differ are refused outright.
+    """
+    provenance = release_directory_provenance(release, manifest_sha256)
+    expected = provenance["expected"]
+    base = Path(__file__).resolve().parent
+    executing = {path: _sha256_path(base / name) for path, name in _EXECUTING_TOOLING.items()}
+    mismatched = sorted(name for path, name in _EXECUTING_TOOLING.items()
+                        if executing[path] != expected[path])
+    if mismatched:
+        raise MigrationBlocked("executing tooling is not the selected release: " + ", ".join(mismatched))
+    installed = {name: _sha256_path(root / name) for name in _TARGET_INSTALLED_TOOLING}
+    return {
+        "selectedReleaseManifestSha256": manifest_sha256,
+        "deploymentManagerSha256": provenance["deploymentManagerSha256"],
+        "inventorySha256": provenance["inventorySha256"],
+        "executingSha256": executing,
+        "installedSha256": installed,
+        "toAdopt": sorted(name for name, path in _TARGET_INSTALLED_TOOLING.items()
+                          if installed[name] != expected[path]),
+        "nonProduction": (root / LOCAL_CANDIDATE_MARKER).exists(),
+    }
+
+
+def assess_operation_reconciliation(root: Path, operation_id: str, release: Path,
+                                    manifest_sha256: str) -> dict:
+    """Read-only assessment. It writes nothing; its digest binds any later decision."""
+    record = read_operation_record(root)
+    if record is None or record["operationId"] != operation_id:
+        raise MigrationBlocked("no historical operation with this identity on the target")
+    state = {key: record[key] for key in RECONCILABLE_JOURNAL}
+    if state != RECONCILABLE_JOURNAL:
+        raise MigrationBlocked(
+            "reconcile-operation supports only an UNKNOWN cutover after the new-write boundary; "
+            f"journal is {json.dumps(state, sort_keys=True)}",
+        )
+    blockers = []
+    installation_id, _values = _target_installation(root, record["targetManifestSha256"])
+    if record["targetInstallationId"] != installation_id:
+        raise MigrationBlocked("target identity differs from the operation")
+    runtime = verified_release_provenance(root, record["targetManifestSha256"])
+    tooling = reconciliation_tooling(root, release, manifest_sha256)
+    failures = evidence_attempts(root, operation_id, "operational-transition-failure.json")
+    if not failures:
+        raise MigrationBlocked("no recorded operational transition failure for this operation")
+    latest_failure = failures[-1]
+    failure = read_evidence(root, operation_id, latest_failure)
+    fence = failure.get("fence") if type(failure) is dict else None
+    if type(fence) is not dict or fence.get("stopped") is not True or fence.get("restartDisabled") is not True:
+        blockers.append("the recorded fence did not stop and disable every target service")
+    if evidence_attempts(root, operation_id, "operational-topology.json"):
+        blockers.append("an operational topology was already recorded for this operation")
+    validated_ns = _evidence_time_ns(root, operation_id, "target-validation.json")
+    failed_ns = _evidence_time_ns(root, operation_id, latest_failure)
+    try:
+        descriptor = validate_descriptor(read_evidence(root, operation_id, "source-descriptor.json"))
+        verify_stopped(descriptor, collect_descriptor(retained=descriptor))
+        source = "STOPPED_IDENTITY_MATCHED"
+    except MigrationBlocked as error:
+        source = "NOT_VERIFIED"
+        blockers.append(f"historical source: {redact_diagnostic(error)}")
+    networks = _target_networks(installation_id)
+    if networks:
+        blockers.append("a target network exists after the failure: " + ", ".join(networks))
+    _verify_target_volume_ownership(installation_id)
+    rows = _target_service_rows(installation_id)
+    release_dir = root / "releases" / record["targetManifestSha256"]
+    recovery_files = {str(release_dir / "compose-maintenance.yaml"), str(root / "recovery.override.yaml")}
+    container_blockers, containers = classify_reconciliation_containers(
+        rows, installation_id, recovery_files, validated_ns, failed_ns,
+    )
+    blockers.extend(container_blockers)
+    postgres = [row for row in rows if ((row.get("Config") or {}).get("Labels") or {})
+                .get("com.docker.compose.service") == "postgres"]
+    data = None
+    writes = "NOT_DETERMINED"
+    window = None
+    layer_changes = None
+    if len(postgres) == 1 and not container_blockers:
+        data = _postgres_data_state(installation_id, postgres[0])
+        # Integrity and writer exclusivity: a clean shutdown, and no checkpoint after
+        # the recorded failure (which would mean a writer ran after the fence).
+        data_blockers, data_writes = classify_data_state(data, failed_ns)
+        blockers.extend(data_blockers)
+        # Forward-only model: changes in the persistent volumes after validation are
+        # retained, never discarded, so they are informational, not blockers.
+        window = _volumes_modified_after_validation(installation_id, postgres[0]["Image"], validated_ns)
+        # Data retention: anything under a data path in a container's writable layer
+        # would be discarded when the operational start recreates that container.
+        layer_changes = []
+        for row in rows:
+            layer_changes.extend(_container_data_path_changes(row["Id"]))
+        blockers.extend(classify_layer_changes(layer_changes))
+        writes = classify_post_boundary_writes(data_writes, window)
+    elif not container_blockers:
+        blockers.append("target PostgreSQL service is not uniquely identified")
+    journal_bytes = (root / OPERATION_RECORD_NAME).read_bytes()
+    assessment = {
+        "schemaVersion": 1,
+        "operationId": operation_id,
+        "targetInstallationId": installation_id,
+        "journal": state,
+        "journalSha256": hashlib.sha256(journal_bytes).hexdigest(),
+        "priorReconciliationSha256": record.get("reconciliationSha256"),
+        "runtimeReleaseManifestSha256": runtime["selectedReleaseManifestSha256"],
+        "tooling": tooling,
+        "latestFailureEvidence": latest_failure,
+        "historicalSource": source,
+        "targetNetworks": networks,
+        "containers": containers,
+        "postgres": data,
+        "reconciliationModel": FORWARD_ONLY_MODEL,
+        "forwardOnlyInvariants": FORWARD_ONLY_INVARIANTS,
+        "postBoundaryWriteEvidence": writes,
+        "postBoundaryWriteEvidenceIsInformational": True,
+        "postBoundaryWriteEvidenceIsConclusive": False,
+        "postBoundaryWriteEvidenceMeaning": (
+            "Informational only. Reconciliation resumes the migrated destination forward; it "
+            "does not restore, roll back or discard anything, so any write made after the "
+            "boundary is preserved. NONE_EVIDENCED does not prove that no write occurred; "
+            "POSSIBLE or NOT_DETERMINED does not block on its own."
+        ),
+        "persistentVolumeChangesAfterValidation": window,
+        "containerDataPathChanges": layer_changes,
+        "absenceOfEvidenceIsNotProof": True,
+        "blockers": blockers,
+        "verdict": "RECONCILABLE" if not blockers else "NOT_RECONCILABLE",
+    }
+    # The digest binds the release, the journal, the source, the containers and the
+    # data evidence. It deliberately excludes installed-helper state, which changes
+    # while an adoption is in progress and is governed by the adoption plan instead.
+    bound = json.loads(json.dumps(assessment))
+    bound["tooling"].pop("installedSha256", None)
+    bound["tooling"].pop("toAdopt", None)
+    assessment["assessmentSha256"] = hashlib.sha256(canonical_bytes(bound)).hexdigest()
+    return assessment
+
+
+DATA_PATHS = tuple(PERSISTENT_TARGETS.values()) + (KEYCLOAK_DATA,)
+
+
+FORWARD_ONLY_MODEL = "FORWARD_ONLY"
+# Each safety invariant of forward-only reconciliation and the assessment check that
+# establishes it. A failed check is a blocker; post-boundary writes are not.
+FORWARD_ONLY_INVARIANTS = {
+    "historicalSourceStoppedAndFenced": "historicalSource: retained descriptor, stopped, identity matched",
+    "destinationSoleAuthoritativeCandidate": (
+        "journal: this operation, UNKNOWN after the new-write boundary, no operational topology"),
+    "destinationStorageIdentityPreserved": "persistent volumes owned by this installation; postgres control data",
+    "destinationStorageIntegrity": "postgres cluster cleanly shut down",
+    "runtimeImagesAndSchemaUnchanged": (
+        "containers are the validated ones (created and started before validation, "
+        "recovery-safe Compose files, recorded image identity); runtime release provenance"),
+    "noConflictingWriterOrUnauthorizedTransition": (
+        "every service stopped, restart disabled, no network; no postgres checkpoint after the failure"),
+    "allDestinationDataRetained": (
+        "volumes are never removed or rewritten; no data-path content in container writable layers"),
+    "noRestoreDowngradeOverwriteOrDiscard": (
+        "reconciliation changes only installed helpers, the journal and new evidence"),
+}
+
+
+def classify_post_boundary_writes(data_writes: str, modified: int | None) -> str:
+    """Informational class of writes after the boundary; never a blocker by itself."""
+    if modified is None or data_writes == "NOT_DETERMINED":
+        return "NOT_DETERMINED"
+    if modified or data_writes == "POSSIBLE":
+        return "POSSIBLE"
+    return "NONE_EVIDENCED"
+
+
+def classify_layer_changes(changes: list[str]) -> list[str]:
+    """Content under a data path outside a volume would be lost when containers are recreated."""
+    if changes:
+        return [f"container writable layer holds data-path content that the operational start "
+                f"would discard ({len(changes)} entries)"]
+    return []
+
+
+def _volumes_modified_after_validation(installation_id: str, image: str, validated_ns: int) -> int:
+    """Count entries in the persistent volumes newer than validation (read-only helper)."""
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", str(image)):
+        raise MigrationBlocked("target PostgreSQL image identity cannot be verified")
+    command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+               "--tmpfs", "/tmp", "--label", f"devlog.reconciliation={installation_id}",
+               "--entrypoint", "sh"]
+    for logical in TARGET_PERSISTENT_VOLUMES:
+        command += ["-v", f"{installation_id}_{logical}:/v/{logical}:ro"]
+    command += [image, "-c", 'find /v -mindepth 1 -printf "%T@\\n" 2>/dev/null; exit $?']
+    try:
+        run = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
+                             timeout=300, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("persistent volumes cannot be checked for writes") from error
+    if run.returncode:
+        return None
+    cutoff = validated_ns / 1_000_000_000
+    times = run.stdout.decode("ascii", errors="strict").split()
+    try:
+        # Conservative: an entry at or after the validation instant counts as a change.
+        return sum(1 for value in times if float(value) >= cutoff)
+    except ValueError as error:
+        raise MigrationBlocked("persistent volume timestamps are unreadable") from error
+
+
+def _container_data_path_changes(container_id: str) -> list[str]:
+    """Writable-layer changes under a data path (names are not kept; only the count matters)."""
+    try:
+        listed = subprocess.run(["docker", "diff", container_id], stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise MigrationBlocked("container writable layer cannot be inspected") from error
+    if listed.returncode:
+        raise MigrationBlocked("container writable layer cannot be inspected")
+    changes = []
+    for line in listed.stdout.decode("utf-8", errors="replace").splitlines():
+        _, _, path = line.partition(" ")
+        if any(path == prefix or path.startswith(prefix + "/") for prefix in DATA_PATHS):
+            changes.append(path)
+    return changes
+
+
+def _authorized_reconciliation(root: Path, record: dict) -> dict:
+    """The evidence a journal's reconciliationSha256 names, re-verified by digest."""
+    directory = _evidence_directory(root, record["operationId"])
+    for entry in sorted(directory.iterdir()):
+        if not _RECONCILIATION_EVIDENCE.fullmatch(entry.name):
+            continue
+        if _sha256_path(entry) == record["reconciliationSha256"]:
+            value = read_evidence(root, record["operationId"], entry.name)
+            if value.get("decision") != RECONCILE_DECISION:
+                break
+            return value
+    raise MigrationBlocked("authorized reconciliation evidence is missing or altered")
+
+
+def _replace_file_atomically(path: Path, content: bytes, mode: int) -> None:
+    if path.is_symlink():
+        raise MigrationBlocked(f"{path.name} is a symlink")
+    temporary = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _stage_tooling_release(root: Path, release: Path, manifest_sha256: str) -> Path:
+    """Copy only the verified manifest and deployment-manager archive into releases/<digest>.
+
+    The active runtime release (.active-release, compose inputs, images) is unchanged.
+    """
+    staged = root / "releases" / manifest_sha256
+    if staged.exists() or staged.is_symlink():
+        release_directory_provenance(staged, manifest_sha256)
+        return staged
+    provenance = release_directory_provenance(release, manifest_sha256)
+    temporary = root / "releases" / f".staging-{uuid.uuid4().hex}"
+    temporary.mkdir(mode=0o700)
+    try:
+        for name in ("release-manifest.json", provenance["deploymentManagerAsset"]):
+            _replace_file_atomically(temporary / name, (release / name).read_bytes(), 0o600)
+        release_directory_provenance(temporary, manifest_sha256)
+        os.rename(temporary, staged)
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+    return staged
+
+
+def _write_durable_bytes(directory: Path, name: str, payload: bytes) -> str:
+    """Write once, durably: temporary file, fsync, link into place (never overwrites)."""
+    final = directory / name
+    temporary = directory / f".{name}.{uuid.uuid4().hex}.partial"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, final)  # FileExistsError if the name already exists
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+    directory_fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _preserve_unknown_journal(root: Path, tag: str, journal_bytes: bytes) -> str:
+    """The UNKNOWN journal, byte for byte, kept under the assessment tag. Idempotent."""
+    name = f".historical-migration.{_operation_of(root)}.unknown-{tag}.json"
+    path = root / name
+    if path.is_symlink() or (path.exists() and path.read_bytes() != journal_bytes):
+        raise MigrationBlocked("a different journal archive already uses this assessment tag")
+    if not path.exists():
+        _write_durable_bytes(root, name, journal_bytes)
+    return name
+
+
+def _operation_of(root: Path) -> str:
+    record = read_operation_record(root)
+    if record is None:
+        raise MigrationBlocked("no historical operation journal on the target")
+    return record["operationId"]
+
+
+def _tooling_intent_name(tag: str) -> str:
+    return f"tooling-adoption-{tag}.json"
+
+
+def _record_tooling_intent(root: Path, operation_id: str, tag: str, digest: str,
+                          manifest_sha256: str, expected: dict) -> dict:
+    """Durable plan for helper adoption, written before any installed helper changes.
+
+    It records each helper's previous bytes and the selected release's digest. An
+    interrupted adoption is then resumed from this plan alone: every helper must be
+    exactly its recorded previous version or its selected version, or the run stops.
+    """
+    name = _tooling_intent_name(tag)
+    edir = _evidence_directory(root, operation_id)
+    if (edir / name).exists() or (edir / name).is_symlink():
+        return _load_tooling_intent(root, operation_id, tag, digest, manifest_sha256, expected)
+    helpers = {}
+    for helper, path in sorted(_TARGET_INSTALLED_TOOLING.items()):
+        current = root / helper
+        if current.is_symlink() or not current.is_file():
+            raise MigrationBlocked(f"installed helper {helper} is missing or unsafe")
+        data = _read_bounded(current, _MANIFEST_BYTES_LIMIT * 4)
+        helpers[helper] = {
+            "path": path,
+            "previousSha256": hashlib.sha256(data).hexdigest(),
+            "previousBase64": base64.b64encode(data).decode("ascii"),
+            "targetSha256": expected[path],
+        }
+    intent = {
+        "schemaVersion": 1,
+        "operationId": operation_id,
+        "assessmentSha256": digest,
+        "releaseManifestSha256": manifest_sha256,
+        "helpers": helpers,
+    }
+    payload = (json.dumps(intent, sort_keys=True, separators=(",", ":")) + "\n").encode()
+    _write_durable_bytes(edir, name, payload)
+    return _load_tooling_intent(root, operation_id, tag, digest, manifest_sha256, expected)
+
+
+def _load_tooling_intent(root: Path, operation_id: str, tag: str, digest: str,
+                         manifest_sha256: str, expected: dict) -> dict:
+    intent = read_evidence(root, operation_id, _tooling_intent_name(tag))
+    if (type(intent) is not dict or set(intent) != {
+            "schemaVersion", "operationId", "assessmentSha256", "releaseManifestSha256", "helpers"}
+            or intent["schemaVersion"] != 1 or intent["operationId"] != operation_id
+            or intent["assessmentSha256"] != digest or intent["releaseManifestSha256"] != manifest_sha256
+            or set(intent["helpers"]) != set(_TARGET_INSTALLED_TOOLING)):
+        raise MigrationBlocked("tooling adoption plan does not match this assessment")
+    for helper, item in intent["helpers"].items():
+        try:
+            previous = base64.b64decode(item["previousBase64"], validate=True)
+        except (KeyError, TypeError, ValueError) as error:
+            raise MigrationBlocked("tooling adoption plan is unreadable") from error
+        if (item.get("path") != _TARGET_INSTALLED_TOOLING[helper]
+                or hashlib.sha256(previous).hexdigest() != item.get("previousSha256")
+                or item.get("targetSha256") != expected[item["path"]]):
+            raise MigrationBlocked(f"tooling adoption plan for {helper} is inconsistent")
+    return intent
+
+
+def _adopt_from_intent(root: Path, staged: Path, manifest_sha256: str, intent: dict) -> dict:
+    """Move every helper from its recorded previous version to the selected one.
+
+    Idempotent and deterministic: a helper already at its selected bytes is left
+    alone; a helper at its recorded previous bytes is replaced; anything else
+    stops the run before that helper is touched.
+    """
+    provenance = release_directory_provenance(staged, manifest_sha256)
+    archive = staged / provenance["deploymentManagerAsset"]
+    adopted = {}
+    for helper in sorted(intent["helpers"]):
+        item = intent["helpers"][helper]
+        current = root / helper
+        now = _sha256_path(current)
+        if now == item["targetSha256"]:
+            adopted[helper] = {"previousSha256": item["previousSha256"],
+                               "adoptedSha256": item["targetSha256"], "changedNow": False}
+            continue
+        if now != item["previousSha256"]:
+            raise MigrationBlocked(
+                f"installed helper {helper} is neither its recorded previous version nor the "
+                "selected release; no further helper was changed; reassess",
+            )
+        content = _archive_member_bytes(archive, item["path"], item["targetSha256"])
+        _replace_file_atomically(current, content, stat.S_IMODE(current.stat().st_mode))
+        adopted[helper] = {"previousSha256": item["previousSha256"],
+                           "adoptedSha256": item["targetSha256"], "changedNow": True}
+    for helper, item in intent["helpers"].items():
+        if _sha256_path(root / helper) != item["targetSha256"]:
+            raise MigrationBlocked("installed helpers still differ from the selected release")
+    return adopted
+
+
+def reconcile_historical_operation(target_root: Path, operation_id: str, release: Path,
+                                   manifest_sha256: str, statement: str | None = None) -> dict:
+    """Assess (no statement), or apply the one supported decision bound to that assessment.
+
+    Interruption model (each step is durable before the next one starts):
+      1. the UNKNOWN journal is archived byte for byte (idempotent);
+      2. the selected release is staged under releases/<digest> (atomic rename);
+      3. the adoption plan is written, recording each helper's previous bytes;
+      4. helpers move from their recorded previous to selected bytes, one atomic
+         replacement each, and anything else stops the run;
+      5. the reconciliation evidence is written once;
+      6. only then is the journal reopened, atomically.
+    A rerun with the same statement resumes at the first step not yet durable.
+    """
+    root = target_root.resolve(strict=True)
+    release = release.resolve(strict=True)
+    lock_fd = _maintenance_lock(root, "devlog_story0297_reconcile_maintenance")
+    try:
+        assessment = assess_operation_reconciliation(root, operation_id, release, manifest_sha256)
+        digest = assessment["assessmentSha256"]
+        tag = digest[:12]
+        expected_statement = (f"{RECONCILE_PREFIX} operation={operation_id} "
+                              f"target={assessment['targetInstallationId']} decision={RECONCILE_DECISION} "
+                              f"assessment={digest}")
+        if statement is None:
+            return {
+                "result": "RECONCILIATION_ASSESSED",
+                "mutated": False,
+                "assessment": assessment,
+                "authorizationStatement": expected_statement if assessment["verdict"] == "RECONCILABLE" else None,
+            }
+        if assessment["verdict"] != "RECONCILABLE":
+            raise MigrationBlocked("the operation is not reconcilable: " + "; ".join(assessment["blockers"]))
+        if statement != expected_statement:
+            raise MigrationBlocked("reconciliation was not authorized for this exact assessment; nothing was changed")
+        journal_path = root / OPERATION_RECORD_NAME
+        journal_bytes = journal_path.read_bytes()
+        if hashlib.sha256(journal_bytes).hexdigest() != assessment["journalSha256"]:
+            raise MigrationBlocked("journal changed after the assessment; nothing was changed")
+        archive = _preserve_unknown_journal(root, tag, journal_bytes)
+        staged = _stage_tooling_release(root, release, manifest_sha256)
+        expected = release_directory_provenance(staged, manifest_sha256)["expected"]
+        intent = _record_tooling_intent(root, operation_id, tag, digest, manifest_sha256, expected)
+        adopted = _adopt_from_intent(root, staged, manifest_sha256, intent)
+        after = reconciliation_tooling(root, staged, manifest_sha256)
+        if after["toAdopt"]:
+            raise MigrationBlocked("installed helpers still differ from the selected release")
+        edir = _evidence_directory(root, operation_id)
+        evidence_name = f"reconciliation-{tag}.json"
+        if (edir / evidence_name).exists():
+            existing = read_evidence(root, operation_id, evidence_name)
+            if existing.get("assessment", {}).get("assessmentSha256") != digest or existing.get(
+                    "decision") != RECONCILE_DECISION:
+                raise MigrationBlocked("reconciliation evidence for this tag does not match; nothing was reopened")
+            evidence_digest = _sha256_path(edir / evidence_name)
+        else:
+            evidence = {
+                "schemaVersion": 1,
+                "operationId": operation_id,
+                "decision": RECONCILE_DECISION,
+                "statement": statement,
+                "recordedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "assessment": assessment,
+                "previousJournalArchive": archive,
+                "intentSha256": _sha256_path(edir / _tooling_intent_name(tag)),
+                "adoptedTooling": adopted,
+                "toolingAfterAdoption": after,
+                "nonProduction": after["nonProduction"],
+                "writeBoundaryPreserved": "NEW_AUTHORITATIVE_TARGET_WRITE",
+            }
+            payload = (json.dumps(evidence, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            evidence_digest = _write_durable_bytes(edir, evidence_name, payload)
+        current = read_operation_record(root)
+        if (current is None or hashlib.sha256(journal_path.read_bytes()).hexdigest() != assessment["journalSha256"]):
+            raise MigrationBlocked("journal changed during reconciliation; it was left as found")
+        current["outcome"] = "IN_PROGRESS"
+        current["reconciliationSha256"] = evidence_digest
+        write_operation_record(root, current)
+        return {
+            "result": "OPERATION_RECONCILED_FOR_RESUME",
+            "operationId": operation_id,
+            "reconciliationSha256": evidence_digest,
+            "previousJournalArchive": archive,
+            "adoptedTooling": sorted(adopted),
+            "writeBoundary": current["writeBoundary"],
+            "lastProvenStage": current["lastProvenStage"],
+            "targetStarted": False,
+            "nextOperatorAction": f"release-target with: {RELEASE_PREFIX} operation={operation_id}",
         }
     finally:
         os.close(lock_fd)
@@ -6295,7 +7134,17 @@ def verified_release_provenance(root: Path, manifest_sha256: str) -> dict:
     """
     if not _HEX64.fullmatch(manifest_sha256 or ""):
         raise MigrationBlocked("selected release manifest identity is malformed")
-    release = root / "releases" / manifest_sha256
+    return release_directory_provenance(root / "releases" / manifest_sha256, manifest_sha256)
+
+
+def release_directory_provenance(release: Path, manifest_sha256: str) -> dict:
+    """Manifest, deployment-manager archive and inventory read from one release directory.
+
+    The manifest digest is the trust anchor: the operator obtains it from the
+    attested official release, and every other file is bound to it by digest.
+    """
+    if not _HEX64.fullmatch(manifest_sha256 or ""):
+        raise MigrationBlocked("selected release manifest identity is malformed")
     if release.is_symlink() or not release.is_dir():
         raise MigrationBlocked("installed release directory for the selected manifest is missing")
     raw_manifest = _read_bounded(release / "release-manifest.json", _MANIFEST_BYTES_LIMIT)
@@ -6318,6 +7167,7 @@ def verified_release_provenance(root: Path, manifest_sha256: str) -> dict:
     return {
         "selectedReleaseManifestSha256": manifest_sha256,
         "deploymentManagerSha256": expected_sha,
+        "deploymentManagerAsset": asset,
         "inventorySha256": hashlib.sha256(raw_inventory).hexdigest(),
         "expected": inventory,
     }
@@ -6715,6 +7565,18 @@ def main() -> None:
         help="read the durable migration stage without retrying or resolving it",
     )
     reconcile.add_argument("--target", required=True, type=Path)
+    reconcile_operation = commands.add_parser(
+        "reconcile-operation",
+        help="assess an UNKNOWN cutover read-only; with --authorize, adopt the selected "
+             "tooling and reopen the operation for one operational start",
+    )
+    reconcile_operation.add_argument("--target", required=True, type=Path)
+    reconcile_operation.add_argument("--operation-id", required=True)
+    reconcile_operation.add_argument("--tooling-release", required=True, type=Path,
+                                     help="directory holding the selected release manifest and "
+                                          "deployment-manager archive")
+    reconcile_operation.add_argument("--tooling-manifest-sha256", required=True)
+    reconcile_operation.add_argument("--authorize")
     args = parser.parse_args()
     if TOOLING_IDENTITY_PROVIDER is None and getattr(args, "target", None) is not None:
         marked = Path(args.target).resolve() / LOCAL_CANDIDATE_MARKER
@@ -6836,6 +7698,11 @@ def main() -> None:
     elif args.command == "close-pre-mutation":
         print(json.dumps(record_pre_mutation_failure(
             args.target, args.operation_id, args.confirm,
+        ), sort_keys=True))
+    elif args.command == "reconcile-operation":
+        print(json.dumps(reconcile_historical_operation(
+            args.target, args.operation_id, args.tooling_release,
+            args.tooling_manifest_sha256, args.authorize,
         ), sort_keys=True))
     elif args.command == "inspect-operation":
         print(json.dumps(inspect_operation(args.target.resolve(strict=True)), sort_keys=True))

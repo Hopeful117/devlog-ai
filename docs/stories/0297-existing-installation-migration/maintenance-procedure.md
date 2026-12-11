@@ -151,12 +151,66 @@ Keycloak holds `0.0.0.0:18084`, so `release-target` refuses. Before
   journaled `UNKNOWN`. The release **fences** the target before recording the
   failure evidence: it stops this installation's services and sets
   `restart: no` on them, so no automatic restart can accept writes. The fence
-  outcome is recorded in `operational-transition-failure.json`.
+  outcome is recorded in `operational-transition-failure.json`. A refused
+  Compose start also keeps its bounded, redacted output in
+  `operational-compose-output.json`.
 - **Reconciliation of UNKNOWN.** Inspect read-only. Nothing is restored
   automatically, the source is not restarted automatically, and an uncertain
   migration is not retried. The operator decides the next step from the
   evidence, and a restore is always into a fresh destination from the verified
   backup.
+- **Supported reconciliation of an UNKNOWN cutover** (`reconcile-operation`).
+  This covers one state only: `UNKNOWN`, `CUTOVER_AUTHORIZED`,
+  `NEW_AUTHORITATIVE_TARGET_WRITE`, migration `SUCCEEDED`. Every other state is
+  refused.
+  1. Assess (read-only; no `--authorize`). The command checks:
+     - the executing tooling against the selected release manifest digest;
+     - that the historical source is still stopped;
+     - that no target network exists;
+     - that every fenced container is the one that was validated: created from
+       the recovery-safe Compose files, started before `target-validation.json`,
+       stopped before the recorded failure, `restart: no`, and detached;
+     - the PostgreSQL control file, read through a read-only mount with no
+       network (the database server is not started): it must show a clean
+       shutdown with no checkpoint after the failure.
+     
+     - that no container's writable layer holds data-path content that the
+       operational start would discard.
+     
+     Reconciliation is forward-only: the destination is resumed, never restored
+     or rolled back, and any write after the boundary is preserved. It reports
+     post-boundary write evidence as `NONE_EVIDENCED`, `POSSIBLE` or
+     `NOT_DETERMINED`; this is informational and does not block. `NONE_EVIDENCED`
+     is not proof that no write occurred. The invariants and their checks are in
+     the recovery record. The result carries an assessment digest and the exact
+     authorization statement.
+  2. Authorize with
+     `RECONCILE-HISTORICAL operation=<id> target=<installation> decision=RESUME_CUTOVER assessment=<digest>`.
+     The command first repeats the assessment, and any change refuses the
+     statement. It then:
+     - keeps the `UNKNOWN` journal byte for byte
+       (`.historical-migration.<id>.unknown-<tag>.json`);
+     - stages the selected release manifest and deployment-manager archive under
+       `releases/<digest>`;
+     - writes `tooling-adoption-<tag>.json` before any helper changes. It records
+       each installed helper's previous bytes and the selected digest;
+     - moves each helper from its recorded previous bytes to the selected bytes,
+       one atomic replacement at a time. A helper at neither version stops the run;
+     - writes `reconciliation-<tag>.json` once;
+     - only then reopens the journal (`IN_PROGRESS`, `reconciliationSha256`).
+
+     An interruption at any point is resumed by running the same statement again.
+     The statement does not depend on installed-helper state, so it stays valid.
+     
+     The write boundary is never lowered. The active runtime release (images,
+     Compose inputs) is unchanged. Nothing is started.
+  3. `release-target` with its usual statement resumes only the operational
+     start, after it re-verifies the reconciliation evidence by digest, that no
+     target network exists, and that every service is stopped. A second failure
+     is journaled `UNKNOWN` again, with numbered evidence. If the operational
+     Compose files had already recreated or restarted a container, that failure
+     is not reconcilable by this command, because the containers are no longer
+     the validated ones.
 - **Collation blocks.** A preflight block by the collation gate changes nothing
   and stops before shutdown. A post-restore block after the source has stopped
   runs before any PostgreSQL role or database is created, so it leaves the

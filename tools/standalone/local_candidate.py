@@ -11,7 +11,10 @@ come from the selected release. The boundary is explicit on both sides:
   release gate as its only tooling identity.
 
 Candidate evidence is labelled non-production and carries no production
-authorization. Cutover and release-target commands are never available here.
+authorization. Cutover commands (authorize-cutover, release-target,
+reconcile-operation) run here only against a marked disposable target, so the
+full recovery-safe to operational transition can be rehearsed; their evidence is
+non-production like every other candidate result.
 """
 
 import argparse
@@ -26,7 +29,8 @@ import historical_migration as migration
 
 HERE = Path(__file__).resolve().parent
 REHEARSAL_SOURCE_PREFIX = "devlog-rehearsal-"
-DENIED_COMMANDS = {"authorize-cutover", "release-target"}
+# Commands that change the target topology need an explicit marked --target.
+TARGET_BOUND_COMMANDS = {"authorize-cutover", "release-target", "reconcile-operation"}
 CANDIDATE_GUARD = "maintenance_candidate.py"
 CANDIDATE_COMPOSE = "compose-candidate.sh"
 OFFICIAL_COMPOSE_GUARD_CALL = '"$root/maintenance.py"'
@@ -173,8 +177,8 @@ def _require_marked_target(argv: list[str]) -> None:
 def main(argv: list[str]) -> int:
     if not argv:
         raise SystemExit("usage: local_candidate.py mark-target|<historical_migration command> ...")
-    if argv[0] in DENIED_COMMANDS:
-        raise SystemExit(f"{argv[0]} is never available to the local candidate boundary")
+    if argv[0] in TARGET_BOUND_COMMANDS and "--target" not in argv:
+        raise SystemExit(f"{argv[0]} is available to the local candidate boundary only with a marked --target")
     if argv[0] == "mark-target":
         parser = argparse.ArgumentParser(prog="local_candidate.py mark-target")
         parser.add_argument("--target", required=True, type=Path)

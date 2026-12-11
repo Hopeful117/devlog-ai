@@ -124,6 +124,29 @@ Ownership is by Compose labels: `com.docker.compose.project=<installationId>` on
 
 Local candidate evidence is never production authorization and never official provenance. Enforced by: the marker refusal in `verified_tooling_identity` (historical_migration.py), and the separate `local_candidate.py` identity. Any report must label a local-candidate result as local.
 
+## Cutover failure requirements (rc.19 operational startup, 0297)
+
+Observed: `release-target` was missing from the `is_historical_manager` allowlist in `maintenance.py`. The compose profile therefore stayed `maintenance`, and the cutover guard refused the operational `up` after the write boundary had been recorded. The journal was left `UNKNOWN`, and no supported command could reconcile it. The compose output was discarded, so the cause was only found by reproduction. Correction (recovery path A, see [rc19-cutover-recovery.md](rc19-cutover-recovery.md)): the allowlist entry with a regression test, redacted compose output written to `operational-compose-output.json`, and a supported `reconcile-operation` command.
+
+Status of each requirement after recovery path A:
+
+- 1 is implemented for the operational start.
+- 3 is implemented for `release-target` only. A general check is still open.
+- 4 was exercised once on a disposable local-candidate target, on a release that has no cutover support. It is not part of any automated suite yet.
+- 5 is implemented for one state only: an `UNKNOWN` cutover after the write boundary. Fence-and-abandon and the other uncertain stages are still open.
+- 6 is implemented for that same state only.
+- 2 and 7 are open.
+
+Requirements for Phase 10 acceptance:
+
+1. Durable, secret-safe Compose failure diagnostics. Every operational start persists a bounded, redacted output tail to the operation evidence directory. The failure detail is too short (300 characters) to carry it.
+2. Operational configuration validation before any irreversible transition. The profile, guard, and service set are checked before the write boundary is recorded.
+3. Subcommand coverage. Every subcommand that starts operational services must be recognised by the manager allowlist, and a test must fail when one is missing.
+4. Disposable validation of the full cutover path (authorize, release, operational start, validation) before any publication.
+5. Supported reconciliation of `UNKNOWN` and interrupted operations. This is a read-only inspection plus a journaled, agent-drivable decision (resume or fence-and-abandon). The journal is never edited by hand.
+6. Recovery without unnecessary repetition. A verified target resumes from its last proven stage. Backup, restore, Keycloak conversion, and Flyway are not repeated.
+7. Dedicated post-restore evidence for PostgreSQL collation and `template0` provisioning. Indirect evidence was accepted for 0297, and this gap is recorded here.
+
 ## Not done in this document
 
 - No workflow was edited.
