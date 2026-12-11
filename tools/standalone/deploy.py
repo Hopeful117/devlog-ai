@@ -530,20 +530,63 @@ def preflight(root_value: str, target_dir_value: str,
     }
 
 
+DIAGNOSTIC_LIMIT = 1500
+# Secret-shaped values never reach an error message, whatever the child printed.
+SECRET_SHAPES = (
+    re.compile(r"AGE-SECRET-KEY-1[0-9A-Z]+"),
+    re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+    re.compile(r"(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]+"),
+    re.compile(r"(?i)(?:password|passwd|secret|token|authorization|api[_-]?key)\s*[=:]\s*\S+"),
+    re.compile(r"://[^\s/@:]+:[^\s/@]+@"),
+)
+
+
+def operation_name(argv: list[str]) -> str:
+    """Name the failed operation without its arguments, which may carry sensitive values."""
+    name = Path(argv[0]).name
+    words = [argument for argument in argv[1:] if not argument.startswith("-")]
+    if name in {"compose.sh", "docker"} and words:
+        return f"{name} {words[0]}"
+    if name.startswith("python") and words and re.fullmatch(r"[\w./-]+\.py", words[0]):
+        # Only a named script is reported; inline code (python -c) may carry sensitive text.
+        script = Path(words[0]).name
+        subcommand = words[1] if len(words) > 1 and re.fullmatch(r"[a-z][a-z-]*", words[1]) else ""
+        return f"{name} {script} {subcommand}".rstrip()
+    return name
+
+
+def redacted_tail(output: bytes | None, environment: dict | None = None) -> str:
+    """Bounded last lines of a child's stderr with secret-shaped and secret-named values removed."""
+    text = (output or b"").decode("utf-8", errors="replace")
+    values = {value for key, value in (environment or os.environ).items()
+              if re.search(r"PASSWORD|SECRET|KEY|TOKEN", key) and len(value) >= 8}
+    for value in sorted(values, key=len, reverse=True):
+        text = text.replace(value, "<redacted>")
+    for shape in SECRET_SHAPES:
+        text = shape.sub("<redacted>", text)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return " | ".join(lines)[-DIAGNOSTIC_LIMIT:] or "no diagnostic output"
+
+
 def run_command(argv: list[str], *, cwd: Path, env: dict | None = None,
                 pass_fds: tuple[int, ...] = (), timeout: int = 300) -> str:
-    operation = Path(argv[0]).name
-    if operation in {"compose.sh", "docker"}:
-        operation += f" {argv[1]}"
+    operation = operation_name(argv)
     try:
         result = subprocess.run(
             argv, cwd=cwd, env=env, pass_fds=pass_fds,
             stdin=subprocess.DEVNULL, capture_output=True, timeout=timeout, check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise DeploymentBlocked(f"required operation failed or timed out: {operation}") from error
+    except subprocess.TimeoutExpired as error:
+        raise DeploymentBlocked(f"required operation timed out: {operation} (limit {timeout}s)") from error
+    except OSError as error:
+        raise DeploymentBlocked(
+            f"required operation could not start: {operation} ({error.strerror or type(error).__name__})"
+        ) from error
     if result.returncode:
-        raise DeploymentBlocked(f"required operation failed: {operation}")
+        raise DeploymentBlocked(
+            f"required operation failed: {operation} exited with status {result.returncode}; "
+            f"diagnostic: {redacted_tail(result.stderr or result.stdout, env)}"
+        )
     return result.stdout.decode("utf-8", errors="strict").strip()
 
 

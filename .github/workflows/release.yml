@@ -79,6 +79,33 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/release/ghcr.py check
+      - name: Install pinned candidate backup tooling
+        if: ${{ inputs.compatibility_source_version != '' }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz \
+            -o age.tar.gz
+          printf '%s  %s\n' 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50 age.tar.gz | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          # The recovery tooling accepts only root-owned, non-writable executables
+          # in trusted system paths. Install the verified pinned binaries there
+          # rather than relaxing that check for the candidate.
+          sudo install -o root -g root -m 0755 age/age /usr/local/bin/age
+          sudo install -o root -g root -m 0755 age/age-keygen /usr/local/bin/age-keygen
+          age --version
+      - name: Verify candidate prerequisites before any build
+        if: ${{ inputs.compatibility_source_version != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPATIBILITY_SOURCE_VERSION: ${{ inputs.compatibility_source_version }}
+          COMPATIBILITY_SOURCE_MANIFEST_SHA256: ${{ inputs.compatibility_source_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/candidate_prerequisites.py \
+            "$COMPATIBILITY_SOURCE_VERSION" "$COMPATIBILITY_SOURCE_MANIFEST_SHA256"
 
   fast-validation:
     name: Fast Validation Gate for exact source
