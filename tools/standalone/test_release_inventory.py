@@ -98,7 +98,7 @@ class ReleaseInventoryTest(unittest.TestCase):
 
     def test_attestation_lookup_is_anonymous_unless_a_token_is_set(self):
         text = BOOTSTRAP.read_text(encoding="utf-8")
-        self.assertIn('if [[ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then', text)
+        self.assertIn('if [[ -n "${GH_TOKEN-}" || -n "${GITHUB_TOKEN-}" ]]; then', text)
         self.assertIn("https://api.github.com/repos/Hopeful117/devlog-ai/attestations/sha256:", text)
 
     def test_anonymous_lookup_uses_curl_without_credentials_and_reports_rate_limit(self):

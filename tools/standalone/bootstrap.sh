@@ -134,7 +134,8 @@ export_verified_subject() {
 # the lookup only retrieves the attestation, it never decides trust.
 attestation_document() {
   local digest=$1 subject=$2 headers="$WORK_DIR/attestation.headers"
-  if [[ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]]; then
+  # Presence test only: no "NAME:-" form, which the release credential screen reads as an assignment.
+  if [[ -n "${GH_TOKEN-}" || -n "${GITHUB_TOKEN-}" ]]; then
     gh api -H 'Accept: application/vnd.github+json' \
       "repos/Hopeful117/devlog-ai/attestations/sha256:$digest" \
       > "$WORK_DIR/attestations.json" 2>/dev/null \

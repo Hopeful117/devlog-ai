@@ -15,12 +15,15 @@ echo "== standalone suite (includes operations layout, manager and shims)"
 echo "== candidate harness wiring (fixture, operations install, installed manager update)"
 (cd "$repo/tools/release" && python3 -m unittest test_candidate_source test_discard_and_wrapper test_candidate_prerequisites test_artifact_store)
 
+echo "== CI impact classification and gate behaviour"
+(cd "$repo/tools/release" && python3 -m unittest test_impact test_ci_gate)
+
 echo "== workflow lint (fail closed: a missing linter is not a pass)"
 command -v actionlint >/dev/null || {
-  echo "actionlint is required: install a pinned release, for example python3 -m venv /tmp/lint && /tmp/lint/bin/pip install actionlint-py==1.7.12" >&2
+  echo "actionlint is required: install a pinned release, for example python3 -m venv /tmp/lint && /tmp/lint/bin/pip install actionlint-py==1.7.12.25" >&2
   exit 1
 }
-actionlint "$repo/.github/workflows/operations-release.yml" "$repo/.github/workflows/operations-validation.yml"
+(cd "$repo" && actionlint)  # every workflow under .github/workflows
 
 echo "== deterministic operations bundle"
 sha=$(git -C "$repo" rev-parse HEAD)

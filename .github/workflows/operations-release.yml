@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/lint"
-          "$RUNNER_TEMP/lint/bin/pip" install --quiet actionlint-py==1.7.12 "cryptography>=43,<47"
+          "$RUNNER_TEMP/lint/bin/pip" install --quiet actionlint-py==1.7.12.25 "cryptography>=43,<47"
           echo "$RUNNER_TEMP/lint/bin" >> "$GITHUB_PATH"
       - name: Run operations validation entry point
         run: bash tools/operations/validate.sh
