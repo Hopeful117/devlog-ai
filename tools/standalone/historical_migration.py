@@ -5354,7 +5354,11 @@ def wait_for_target_health(installation_id: str, timeout_seconds: int = 900,
                 raise MigrationBlocked("target Core is still in recovery-safe mode")
             if not operational and not safe:
                 raise MigrationBlocked("target Core is not running in recovery-safe mode")
-            return {"services": states, "frontendRunning": False, "recoverySafeMode": safe}
+            return {
+                "services": states,
+                "frontendRunning": services["frontend"].get("State", {}).get("Running") is True,
+                "recoverySafeMode": safe,
+            }
         if any(value == "unhealthy" for value in states.values()) or time.monotonic() > deadline:
             raise MigrationBlocked("target services did not become healthy; reconcile before retry")
         sleep(5)
@@ -5591,6 +5595,54 @@ def verify_operational_topology(installation_id: str, previous_network_id: str,
     }
 
 
+def _verify_target_membership(installation_id: str, network: dict) -> list:
+    """Exactly this installation's closed service set is attached, and nothing else.
+
+    Foreign or ambiguous containers are refused, never disconnected.
+    """
+    rows = _target_service_rows(installation_id)
+    names = []
+    for row in rows:
+        labels = (row.get("Config", {}).get("Labels") or {})
+        if labels.get("com.docker.compose.project") != installation_id:
+            raise MigrationBlocked("target container ownership cannot be verified")
+        names.append(labels.get("com.docker.compose.service"))
+    if len(set(names)) != len(names):
+        raise MigrationBlocked("ambiguous target service identity; refusing reconciliation")
+    if set(names) != OPERATIONAL_SERVICES:
+        raise MigrationBlocked("target services are not the exact closed set; refusing reconciliation")
+    attached = set((network.get("Containers") or {}).keys())
+    if attached != {row["Id"] for row in rows}:
+        raise MigrationBlocked(
+            "recovery network has containers outside the exact target set; "
+            "refusing without disconnecting them",
+        )
+    return rows
+
+
+def _fence_target_services(installation_id: str) -> dict:
+    """After an uncertain transition: stop this target's services and disable auto-restart.
+
+    Only identified target containers are touched. No data is restored, no source
+    is restarted and no migration is retried.
+    """
+    rows = _target_service_rows(installation_id)
+    ids = [row["Id"] for row in rows]
+    outcome = {"containers": len(ids), "stopped": False, "restartDisabled": False}
+    if ids:
+        stopped = subprocess.run(
+            ["docker", "stop", "--time", "60", *ids],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=900, check=False,
+        )
+        outcome["stopped"] = stopped.returncode == 0
+        updated = subprocess.run(
+            ["docker", "update", "--restart", "no", *ids],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=120, check=False,
+        )
+        outcome["restartDisabled"] = updated.returncode == 0
+    return outcome
+
+
 def _reconcile_operational_network(root: Path, installation_id: str, previous_network_id: str,
                                    lock_fd: int) -> None:
     """Stop only identified target services, replace the recovery network, restart normally.
@@ -5599,15 +5651,11 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
     is invoked through the installation's own wrapper, which selects the steady
     profile only after the authorized new-write boundary is journaled.
     """
-    rows = _target_service_rows(installation_id)
-    names = {(row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service")
-             for row in rows}
-    if not names <= OPERATIONAL_SERVICES:
-        raise MigrationBlocked("unexpected target service blocks operational reconciliation")
     network_name = f"{installation_id}_default"
     network = _inspect_network(network_name)
     if network.get("Id") != previous_network_id or network.get("Internal") is not True:
         raise MigrationBlocked("recovery network identity changed before reconciliation")
+    rows = _verify_target_membership(installation_id, network)
     running = [row["Id"] for row in rows if (row.get("State") or {}).get("Running") is True]
     if running:
         stopped = subprocess.run(
@@ -5677,6 +5725,7 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
         previous_network_id = _prepared_network_id(root, installation_id)
         verify_recovery_network(installation_id, previous_network_id)
         _verify_target_volume_ownership(installation_id)
+        _verify_target_membership(installation_id, _inspect_network(f"{installation_id}_default"))
         env = _recovery_module().env_values(root / ".env")
         frontend_port = env.get("FRONTEND_PORT", "")
         if not re.fullmatch(r"[1-9][0-9]{3,4}", frontend_port) or not 1024 <= int(frontend_port) <= 65535:
@@ -5697,8 +5746,14 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
             complete_operation_record(root, record)
         except Exception as error:
             failure = str(error)[:_FAILURE_DETAIL_LIMIT] if isinstance(error, MigrationBlocked) else "unexpected"
+            # Fence before recording: the target must not accept writes while UNKNOWN.
+            try:
+                fence = _fence_target_services(installation_id)
+            except Exception as fence_error:
+                fence = {"error": type(fence_error).__name__}
             write_evidence(root, operation_id, "operational-transition-failure.json",
-                           {"failureClass": type(error).__name__, "detail": failure})
+                           {"failureClass": type(error).__name__, "detail": failure,
+                            "fence": fence})
             current = read_operation_record(root)
             if (current is not None and current["operationId"] == operation_id
                     and current["outcome"] == "IN_PROGRESS"):
