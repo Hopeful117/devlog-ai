@@ -2,7 +2,18 @@
 set -euo pipefail
 set +x
 
-root=$(cd "$(dirname "$0")" && pwd)
+ops=$(cd "$(dirname "$0")" && pwd)
+# The operations shim provides DEVLOG_INSTALL_ROOT. Running a script directly from an
+# installation root remains supported; a versioned operations directory always holds
+# operations-manifest.json, so it can never be mistaken for an installation root.
+root=${DEVLOG_INSTALL_ROOT:-}
+if [[ -z "$root" ]]; then
+  [[ ! -e "$ops/operations-manifest.json" ]] || {
+    printf 'Installation blocked: operations entry point requires DEVLOG_INSTALL_ROOT.\n' >&2
+    exit 1
+  }
+  root=$ops
+fi
 cd "$root"
 
 if [[ $# != 3 ]]; then
@@ -17,5 +28,5 @@ fi
   printf 'Restore blocked: destination must not exist; no files were changed.\n' >&2
   exit 2
 }
-python3 -I "$root/recovery.py" restore \
+python3 -I -B "$ops/recovery.py" restore \
   --backup "$1" --identity "$2" --destination "$3"

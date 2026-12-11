@@ -513,15 +513,31 @@ def matches_attestation(results, predicate, name, digest):
     return False
 
 
-def verify_attestation(identity, name, digest, artifact):
+def bundled_attestation(artifact, digest):
+    """An attestation bundle stored beside a file artifact (attestations/<digest>.jsonl), or None.
+
+    The bundle is verified cryptographically by gh with the same policy as a fetched attestation, so
+    using it removes the online lookup without trusting the file's location or name.
+    """
+    if not isinstance(artifact, Path):
+        return None
+    candidate = artifact.parent / "attestations" / f"{digest}.jsonl"
+    if candidate.is_symlink() or not candidate.is_file():
+        return None
+    return candidate
+
+
+def verify_attestation(identity, name, digest, artifact, bundle=None):
     workflow = identity["workflow"]
     repository = identity["source"]["repository"]
+    source = [str(bundle)] if bundle is not None else []
     output = run(
         [
             "gh", "attestation", "verify", str(artifact), "--repo", repository,
             "--signer-workflow", f"{repository}/{WORKFLOW}", "--signer-digest", workflow["sha"],
             "--source-ref", "refs/heads/main", "--source-digest", workflow["sha"],
             "--deny-self-hosted-runners", "--predicate-type", PREDICATE_TYPE, "--format", "json",
+            *(["--bundle", source[0]] if source else []),
         ],
         stage="GitHub attestation verification unavailable or failed for a required subject.",
     )
@@ -629,6 +645,13 @@ def classify_subject(identity, name, digest, artifact, continuation=None):
     UNVERIFIED: attestations exist, but none verifies. Lookup failures raise instead.
     """
     repository = identity["source"]["repository"]
+    bundle = bundled_attestation(artifact, digest)
+    if bundle is not None:
+        try:
+            verify_attestation(identity, name, digest, artifact, bundle=bundle)
+            return ORIGIN
+        except ReleaseError:
+            pass  # Fall through to the online lookup; a bundle that does not verify is never accepted.
     if observe_attestations(repository, digest) == ABSENT:
         return ABSENT
     try:

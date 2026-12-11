@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "predecessors": [
+    {
+      "releaseVersion": "v0.4.0-rc.19",
+      "manifestSha256": "61ebfb51547370718e75cf1415a6be70cfd6360dc9a89774c2691f9ba19bc881"
+    },
+    {
+      "releaseVersion": "v0.4.0-rc.20",
+      "manifestSha256": "1526ce3f0713422bbb10fbb9e953a38cc5b3e493d9648460b7786fcdbfe20998"
+    }
+  ]
+}

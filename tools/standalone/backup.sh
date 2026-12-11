@@ -2,7 +2,18 @@
 set -euo pipefail
 set +x
 
-root=$(cd "$(dirname "$0")" && pwd)
+ops=$(cd "$(dirname "$0")" && pwd)
+# The operations shim provides DEVLOG_INSTALL_ROOT. Running a script directly from an
+# installation root remains supported; a versioned operations directory always holds
+# operations-manifest.json, so it can never be mistaken for an installation root.
+root=${DEVLOG_INSTALL_ROOT:-}
+if [[ -z "$root" ]]; then
+  [[ ! -e "$ops/operations-manifest.json" ]] || {
+    printf 'Installation blocked: operations entry point requires DEVLOG_INSTALL_ROOT.\n' >&2
+    exit 1
+  }
+  root=$ops
+fi
 
 if [[ $# != 2 ]]; then
   printf 'Usage: %s BACKUP_SET.age AGE_IDENTITY_FILE\n' "$0" >&2
@@ -17,9 +28,9 @@ identity_file=$(realpath "$2")
 cd "$root"
 
 if [[ -z "${DEVLOG_MAINTENANCE_FD:-}" ]]; then
-  exec python3 -I "$root/maintenance.py" run-locked "$root" --compose-command backup.sh -- "$@"
+  exec python3 -I -B "$ops/maintenance.py" run-locked "$root" --compose-command backup.sh -- "$@"
 fi
-backup_mode=$(python3 -I "$root/maintenance.py" backup-guard "$root" \
+backup_mode=$(python3 -I -B "$ops/maintenance.py" backup-guard "$root" \
   --fd "${DEVLOG_MAINTENANCE_FD:-}")
 if [[ "${DEVLOG_COMPOSE_PROJECT:-$(<"$root/.project")}" != "$(<"$root/.project")" \
       || "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" ]]; then
@@ -27,7 +38,7 @@ if [[ "${DEVLOG_COMPOSE_PROJECT:-$(<"$root/.project")}" != "$(<"$root/.project")
   exit 2
 fi
 
-python3 -I - "$root/recovery.py" "$root" "$backup_output" "$identity_file" <<'PY'
+python3 -I -B - "$ops/recovery.py" "$root" "$backup_output" "$identity_file" <<'PY'
 import importlib.util
 import sys
 from argparse import Namespace
@@ -46,7 +57,7 @@ candidate="$(dirname "$backup_output")/.$(basename "$backup_output").candidate.$
   printf 'Backup blocked: candidate path already exists.\n' >&2
   exit 2
 }
-running=$("$root/compose.sh" ps --format json | python3 -c '
+running=$("$ops/compose.sh" ps --format json | python3 -c '
 import json,sys
 for line in sys.stdin:
     if not line.strip(): continue
@@ -80,7 +91,7 @@ restore_services() {
   local service
   for service in "${services[@]}"; do
     if [[ " ${was_running[*]} " == *" $service "* ]]; then
-      "$root/compose.sh" start "$service" >/dev/null 2>&1 || {
+      "$ops/compose.sh" start "$service" >/dev/null 2>&1 || {
         printf 'Backup cleanup warning: could not restore service state for %s; run diagnose.sh.\n' "$service" >&2
         status=1
       }
@@ -99,11 +110,11 @@ trap 'exit 129' HUP
 
 for service in frontend core ai-engine keycloak postgres; do
   if [[ " ${was_running[*]} " == *" $service "* ]]; then
-    "$root/compose.sh" stop "$service" >/dev/null
+    "$ops/compose.sh" stop "$service" >/dev/null
   fi
 done
 
-remaining=$("$root/compose.sh" ps --format json | python3 -c '
+remaining=$("$ops/compose.sh" ps --format json | python3 -c '
 import json,sys
 for line in sys.stdin:
     if line.strip():
@@ -115,14 +126,14 @@ if [[ -n "$remaining" ]]; then
   exit 2
 fi
 
-python3 -I "$root/recovery.py" backup \
+python3 -I -B "$ops/recovery.py" backup \
   --installation "$root" --output "$candidate" --identity "$identity_file" >/dev/null
 
 # Do not publish a verified candidate unless the original service state has
 # also been restored successfully.
 for service in "${services[@]}"; do
   if [[ " ${was_running[*]} " == *" $service "* ]]; then
-    "$root/compose.sh" start "$service" >/dev/null
+    "$ops/compose.sh" start "$service" >/dev/null
   fi
 done
 was_running=()

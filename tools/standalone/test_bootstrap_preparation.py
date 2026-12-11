@@ -169,6 +169,9 @@ import hashlib,json,os,sys
 if "--help" in sys.argv:
     print("--bundle string")
     raise SystemExit(0)
+if sys.argv[1:2]==["api"]:
+    print(json.dumps({"attestations":[{"bundle":"offline-test-bundle"}]}))
+    raise SystemExit(0)
 target=sys.argv[3]
 manifest=json.load(open(os.environ["MOCK_MANIFEST"],encoding="utf-8"))
 predicate={key:manifest[key] for key in ("releaseVersion","source","workflow")}

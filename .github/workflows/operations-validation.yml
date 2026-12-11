@@ -1,0 +1,57 @@
+name: Operations validation
+
+# Operations-only changes (ADR-090) are validated here without building or retesting application
+# components. quality.yml excludes exactly these paths for pull requests, so a change that touches
+# only them runs this job; any mixed change still runs the full application gate.
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - ".github/workflows/operations-release.yml"
+      - ".github/workflows/operations-validation.yml"
+      - "tools/operations/**"
+      - "tools/standalone/bootstrap.sh"
+      - "tools/standalone/compose.sh"
+      - "tools/standalone/backup.sh"
+      - "tools/standalone/recover.sh"
+      - "tools/standalone/deploy.py"
+      - "tools/standalone/operations.py"
+      - "tools/standalone/recovery.py"
+      - "tools/standalone/maintenance.py"
+      - "tools/standalone/verify_manifest.py"
+      - "tools/standalone/test_operations.py"
+      - "tools/standalone/test_release_inventory.py"
+      - "tools/standalone/test_bootstrap_preparation.py"
+      - "tools/standalone/test_continuation_consumer.py"
+      - "tools/standalone/test_recovery.py"
+      - "tools/standalone/test_deploy.py"
+      - "tools/standalone/test_owner_recovery_wrapper.py"
+      - "tools/release/artifact_store.py"
+      - "tools/release/test_artifact_store.py"
+      - "tools/release/candidate_upgrade.py"
+      - "tools/release/release.py"
+      - "tools/release/check_content.py"
+      - "tools/release/ghcr.py"
+      - "docs/decisions/ADR-090.md"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate operations tooling
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned workflow linter and the credential-store test dependency
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/lint"
+          "$RUNNER_TEMP/lint/bin/pip" install --quiet actionlint-py==1.7.12 "cryptography>=43,<47"
+          echo "$RUNNER_TEMP/lint/bin" >> "$GITHUB_PATH"
+      - name: Run operations validation entry point
+        run: bash tools/operations/validate.sh

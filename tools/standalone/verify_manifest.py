@@ -399,9 +399,32 @@ def continuation_operation(arguments):
     raise ValueError("unsupported continuation operation")
 
 
+def required_file_digests(manifest):
+    """Every release file artifact verification needs locally, derived once from the signed artifacts.
+
+    Bootstrap acquisition and the deployment preflight both use this list. Each name is a declared
+    asset, so a missing file is a verification failure, never an optional download.
+    """
+    artifacts = manifest["artifacts"]
+    pairs = [(artifacts["standalone"]["asset"], artifacts["standalone"]["sha256"])]
+    for key in ("deploymentManager", "compatibilityReport"):
+        if key in artifacts:
+            pairs.append((artifacts[key]["asset"], artifacts[key]["sha256"]))
+    jar = artifacts["mcp"]
+    pairs.append((jar["asset"], jar["sha256"]))
+    # The checksum file carries the jar digest; its content is checked against the signed value.
+    pairs.append((jar["asset"] + ".sha256", jar["sha256"]))
+    return pairs
+
+
 if __name__ == "__main__":
     try:
         arguments = sys.argv[1:]
+        if len(arguments) == 2 and arguments[1] == "--required-files":
+            asset = validate(arguments[0])
+            for name, digest in required_file_digests(json.load(open(arguments[0], encoding="utf-8"))):
+                print(f"{name}\t{digest}")
+            sys.exit(0)
         if arguments and arguments[0].startswith("--continuation-"):
             for line in continuation_operation(arguments):
                 print(line)

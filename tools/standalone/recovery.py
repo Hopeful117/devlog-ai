@@ -1361,7 +1361,7 @@ def main():
             if not fd.isdecimal():
                 fail("backup requires a held installation lock; use backup.sh")
             check = subprocess.run(
-                [sys.executable, "-I", str(root / "maintenance.py"), "backup-guard",
+                [sys.executable, "-I", "-B", str(root / "maintenance.py"), "backup-guard",
                  str(root), "--fd", fd],
                 pass_fds=(int(fd),), stdout=subprocess.DEVNULL, check=False,
             )

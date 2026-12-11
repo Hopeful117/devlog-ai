@@ -290,8 +290,9 @@ class PreflightRefusalTest(Fixture):
 
     def test_empty_compatibility_contract_does_not_read_or_mutate_runtime(self):
         self.enter("check_installation", return_value={})
-        self.enter("assert_controls")
+        self.enter("require_selected_operations", return_value={})
         self.enter("component_refs", return_value={})
+        (self.root / "release-manifest.json").write_text("{}\n")
         command = self.enter("run_command")
         self.enter("verify_manifest_with_release_tool", return_value={
             "manifestSchemaVersion": 3, "upgradeCompatibility": {"schemaVersion": 1, "pairs": []},

@@ -30,6 +30,13 @@ _bundle_spec = importlib.util.spec_from_file_location(
 )
 bundle_validator = importlib.util.module_from_spec(_bundle_spec)
 _bundle_spec.loader.exec_module(bundle_validator)
+_operations_spec = importlib.util.spec_from_file_location(
+    "devlog_operations", Path(__file__).with_name("operations.py"),
+)
+if _operations_spec is None or _operations_spec.loader is None:
+    raise RuntimeError("verified operations layout is unavailable")
+operations = importlib.util.module_from_spec(_operations_spec)
+_operations_spec.loader.exec_module(operations)
 
 
 REPOSITORY = "Hopeful117/devlog-ai"
@@ -148,6 +155,12 @@ def verify_manifest_with_release_tool(path: Path, *, artifacts: bool) -> dict:
         raise DeploymentBlocked("release manifest is missing or unsafe")
     raw = path.read_bytes()
     manifest = json_file(path)
+    if artifacts:
+        # Same inventory the bootstrap fetch downloads: a missing declared file is refused before any tool runs.
+        for name, _digest in bundle_validator.required_file_digests(manifest):
+            declared = path.parent / name
+            if declared.is_symlink() or not declared.is_file():
+                raise DeploymentBlocked(f"target release file is missing or unsafe: {name}")
     workflow = manifest.get("workflow", {})
     source = manifest.get("source", {})
     env = {
@@ -159,12 +172,16 @@ def verify_manifest_with_release_tool(path: Path, *, artifacts: bool) -> dict:
         "GITHUB_RUN_ID": str(workflow.get("runId", "")),
         "GITHUB_RUN_ATTEMPT": str(workflow.get("attempt", "")),
     }
-    release_tool = Path(__file__).resolve().parents[1] / "release" / "release.py"
+    # An operations bundle ships the release verifier beside the manager; the source
+    # tree keeps it under tools/release.
+    release_tool = Path(__file__).with_name("release.py")
+    if not release_tool.is_file():
+        release_tool = Path(__file__).resolve().parents[1] / "release" / "release.py"
     operation = "verify-artifacts" if artifacts else "verify-manifest-only"
     try:
         result = subprocess.run(
             [
-                sys.executable, "-I", "-c",
+                sys.executable, "-I", "-B", "-c",
                 "import runpy,sys; sys.path.insert(0,sys.argv[1]); "
                 "script=sys.argv[2]; sys.argv=sys.argv[2:]; "
                 "runpy.run_path(script,run_name='__main__')",
@@ -350,6 +367,89 @@ def assert_controls(root: Path, *, legacy_bundle: Path | None = None) -> None:
             raise DeploymentBlocked("installation controls are unknown; use the independently verified manager")
 
 
+OPERATIONS_WORKFLOW = ".github/workflows/operations-release.yml"
+OPERATIONS_PREDICATE = f"https://github.com/{REPOSITORY}/attestations/operations-release/v1"
+
+
+def require_selected_operations(root: Path, target_manifest_sha256: str | None = None) -> dict:
+    """The running manager must be the selected operations version that declares the target."""
+    try:
+        state = operations.classify(root)
+    except operations.OperationsError as error:
+        raise DeploymentBlocked(str(error)) from error
+    if state.state != "SELECTED":
+        raise DeploymentBlocked(
+            "operations distribution is not installed; install a verified operations bundle first",
+        )
+    selected = (root / operations.VERSIONS_DIR / state.digest).resolve(strict=True)
+    if Path(__file__).resolve().parent != selected:
+        raise DeploymentBlocked("run the selected operations version, not another copy of the manager")
+    if target_manifest_sha256 is not None and target_manifest_sha256 not in state.manifest["applicationTargets"]:
+        raise DeploymentBlocked("selected operations version does not declare this application release")
+    return state.as_dict()
+
+
+def assert_no_pending_operation(root: Path) -> None:
+    record = maintenance.read_record(root)
+    if record is None:
+        return
+    finished = record.get("outcome") in {"SUCCEEDED", "FAILED_PRE_MIGRATION"}
+    if not finished or record.get("lastProvenStage") == "DEPLOYMENT_VERIFIED":
+        raise DeploymentBlocked("a maintenance operation is pending; run reconcile before changing operations")
+
+
+def verify_operations_provenance(archive: Path, manifest: dict) -> None:
+    """The exact archive bytes must carry an attestation from the operations release workflow."""
+    command = [
+        "gh", "attestation", "verify", str(archive), "--repo", REPOSITORY,
+        "--signer-workflow", f"{REPOSITORY}/{OPERATIONS_WORKFLOW}",
+        "--signer-digest", manifest["source"]["workflow"]["sha"],
+        "--source-ref", "refs/heads/main", "--source-digest", manifest["source"]["sha"],
+        "--predicate-type", OPERATIONS_PREDICATE, "--deny-self-hosted-runners", "--format", "json",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=180, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("operations provenance verification is unavailable") from error
+    if result.returncode:
+        raise DeploymentBlocked("operations provenance verification failed")
+    try:
+        statements = json.loads(result.stdout)
+    except ValueError as error:
+        raise DeploymentBlocked("operations provenance verification returned malformed evidence") from error
+    if type(statements) is not list or not statements:
+        raise DeploymentBlocked("operations provenance verification found no attestation")
+
+
+def install_operations(root_value: str, archive_value: str, *,
+                       verify_provenance=verify_operations_provenance) -> dict:
+    """Install an attested operations bundle as a versioned, atomically selected directory."""
+    root = maintenance.canonical_root(root_value)
+    archive = Path(archive_value).absolute()
+    if archive.is_symlink() or not archive.is_file():
+        raise DeploymentBlocked("operations archive is missing or unsafe")
+    with tempfile.TemporaryDirectory(prefix="devlog-operations-") as temporary:
+        staged = Path(temporary) / "bundle"
+        try:
+            manifest_bytes = operations.extract_archive(archive, staged)
+            manifest = operations.read_manifest_bytes(manifest_bytes)
+        except operations.OperationsError as error:
+            raise DeploymentBlocked(str(error)) from error
+        verify_provenance(archive, manifest)
+        fd = maintenance.acquire(root, timeout=3.0)
+        try:
+            maintenance.assert_available(root, fd)
+            assert_no_pending_operation(root)
+            try:
+                result = operations.install(root, staged, manifest_bytes, manifest)
+            except operations.OperationsError as error:
+                raise DeploymentBlocked(str(error)) from error
+        finally:
+            os.close(fd)
+    result["installationId"] = maintenance.installation_identity(root)
+    return result
+
+
 def protected_configuration(root: Path) -> dict[str, str]:
     names = (".env", ".project", "keycloak/devlog-realm.json",
              *(f"secrets/{name}" for name in SECRET_CONTRACT["secrets"]))
@@ -419,10 +519,15 @@ def preflight(root_value: str, target_dir_value: str,
     maintenance.assert_available(root, maintenance_fd)
     installation_id = maintenance.installation_identity(root)
     values = check_installation(root)
-    assert_controls(root)
-
+    # Fail fast, before any Docker or network work: the selected operations
+    # version must be this manager and must declare the target release.
     target_dir = Path(target_dir_value).resolve(strict=True)
     target_path = target_dir / "release-manifest.json"
+    if target_path.is_symlink() or not target_path.is_file():
+        raise DeploymentBlocked("target release manifest is missing or unsafe")
+    selected_operations = require_selected_operations(
+        root, operations.sha256_bytes(target_path.read_bytes()),
+    )
     target = verify_manifest_with_release_tool(target_path, artifacts=True)
     if target.get("manifestSchemaVersion") != 3:
         raise DeploymentBlocked("target release does not provide the strict v3 compatibility contract")
@@ -512,6 +617,7 @@ def preflight(root_value: str, target_dir_value: str,
     return {
         "result": "COMPATIBLE",
         "installationId": installation_id,
+        "operations": selected_operations,
         "source": source_identity,
         "target": target_identity,
         "installedSource": source_identity,
@@ -760,7 +866,7 @@ def restore_verified_restart_policy(root: Path, target: dict, fd: int, *, health
 def restore_restart_policy(root_value: str) -> dict:
     root = maintenance.canonical_root(root_value)
     check_installation(root)
-    assert_controls(root)
+    require_selected_operations(root)
     fd = maintenance.acquire(root)
     try:
         record = maintenance.read_record(root)
@@ -818,7 +924,7 @@ def retain_source_manifest(root: Path, plan: dict) -> None:
 def validate_backup_prerequisites(root: Path, backup: Path, identity: Path) -> None:
     recovery = root / "recovery.py"
     run_command(
-        [sys.executable, "-I", str(recovery), "preflight",
+        [sys.executable, "-I", "-B", str(recovery), "preflight",
          "--installation", str(root), "--output", str(backup), "--identity", str(identity)],
         cwd=root,
     )
@@ -846,6 +952,8 @@ def check_legacy_installation(root: Path, manifest: dict, bundle: Path) -> None:
     values = check_installation(root)
     if (root / ".active-release").exists() or (root / ".active-release").is_symlink():
         raise DeploymentBlocked("control bootstrap is only for legacy installations")
+    if (root / operations.SELECTOR).exists() or (root / operations.SELECTOR).is_symlink():
+        raise DeploymentBlocked("control bootstrap is only for installations without operations distribution")
     if any(values.get(f"{service.upper().replace('-', '_')}_IMAGE") != image
            for service, image in release_images(manifest).items()):
         raise DeploymentBlocked("configured legacy images differ from the verified source release")
@@ -954,7 +1062,7 @@ def verify_backup(root: Path, backup: Path, identity: Path, plan: dict, fd: int)
         pass_fds=(fd,), timeout=1800,
     )
     verified = json.loads(run_command(
-        [sys.executable, "-I", str(root / "recovery.py"), "verify",
+        [sys.executable, "-I", "-B", str(root / "recovery.py"), "verify",
          "--backup", str(backup), "--identity", str(identity)],
         cwd=root, timeout=1800,
     ))
@@ -1109,7 +1217,10 @@ def reconcile(root_value: str) -> dict:
         record = maintenance.read_record(root)
         if record is None:
             return {"result": "NO_PENDING_OPERATION", "installationId": installation}
-        assert_controls(root)
+        try:
+            observed_operations = operations.classify(root).as_dict()
+        except operations.OperationsError as error:
+            observed_operations = {"state": "UNKNOWN", "reason": str(error)}
         try:
             runtime = compose_status(root)
             observed = {
@@ -1155,6 +1266,7 @@ def reconcile(root_value: str) -> dict:
             "observedServices": observed,
             "observedSelectedManifestSha256": selected_digest,
             "observedMigrationFingerprint": migration_fingerprint,
+            "observedOperations": observed_operations,
         }
     finally:
         os.close(fd)
@@ -1180,6 +1292,9 @@ def main() -> None:
     bootstrap_parser = subparsers.add_parser("bootstrap-controls")
     bootstrap_parser.add_argument("root")
     bootstrap_parser.add_argument("source_directory")
+    operations_parser = subparsers.add_parser("install-operations")
+    operations_parser.add_argument("root")
+    operations_parser.add_argument("archive")
     args = parser.parse_args()
     if args.command == "preflight":
         result = preflight(args.root, args.target_directory)
@@ -1194,6 +1309,8 @@ def main() -> None:
         result = update(args.root, args.target_directory, args.backup_path, args.recovery_identity)
     elif args.command == "bootstrap-controls":
         result = bootstrap_controls(args.root, args.source_directory)
+    elif args.command == "install-operations":
+        result = install_operations(args.root, args.archive)
     elif args.command == "restore-restart-policy":
         result = restore_restart_policy(args.root)
     else:

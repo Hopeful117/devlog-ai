@@ -30,6 +30,12 @@ from pathlib import Path
 args = sys.argv[1:]
 with Path(os.environ["FAKE_LOG"]).open("a") as handle:
     handle.write(" ".join(args) + "\n")
+if args[:1] == ["api"]:
+    # The attestation lookup goes through the authenticated client; the fixture answers it.
+    if os.environ.get("FAKE_LOOKUP_FAILS") == "1":
+        sys.exit(1)
+    sys.stdout.write(Path(os.environ["FAKE_ATTESTATIONS"]).read_text())
+    sys.exit(0)
 if args[:2] != ["attestation", "verify"]:
     sys.exit(2)
 signer = args[args.index("--signer-workflow") + 1]
@@ -159,7 +165,7 @@ class ContinuationConsumerTest(unittest.TestCase):
     def test_an_unavailable_attestation_service_is_refused_rather_than_trusted(self):
         result = self.verify(FAKE_LOOKUP_FAILS="1")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("anonymous attestation retrieval failed", result.stderr)
+        self.assertIn("attestation retrieval failed", result.stderr)
 
     def test_the_continuation_pins_only_statements_that_bind_the_origin(self):
         manifest_value = manifest()
