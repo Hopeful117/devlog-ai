@@ -14,16 +14,33 @@ matching_releases() {
               end end"
 }
 
-check_tag_absent() {
+# Prints the tag reference as JSON, or {} when it is absent. Any other failure is an error.
+tag_object() {
     local response
     if response=$(gh api "$api/git/ref/tags/$RELEASE_VERSION" 2>&1); then
-        echo "The release tag already exists."
-        return 1
+        printf '%s\n' "$response"
+        return 0
     fi
-    if ! grep -Eq '\(HTTP 404\)$' <<< "$response"; then
-        echo "Cannot verify release tag availability."
-        return 1
+    if grep -Eq '\(HTTP 404\)$' <<< "$response"; then
+        echo '{}'
+        return 0
     fi
+    echo "Cannot observe the release tag." >&2
+    return 1
+}
+
+# absent | source (a commit at exactly this source) | other. Anything else refuses the caller.
+tag_state() {
+    local object
+    object=$(tag_object) || return 1
+    jq -r --arg sha "$SOURCE_SHA" '
+        if . == {} then "absent"
+        elif (.object.type == "commit" and .object.sha == $sha) then "source"
+        else "other" end' <<< "$object"
+}
+
+check_tag_absent() {
+    [[ "$(tag_state)" == absent ]] || { echo "The release tag already exists."; return 1; }
 }
 
 check_available() {
@@ -40,6 +57,18 @@ check_visibility() {
     local visibility
     visibility=$(gh api "$api" --jq .visibility)
     [[ "$visibility" == "$REPOSITORY_VISIBILITY" ]] || { echo "Repository visibility changed."; return 1; }
+}
+
+# The single release record for this version, whether still a draft or already published.
+# Several records, or a record that is not this exact identity, refuse.
+read_release() {
+    local matches release
+    matches=$(matching_releases) || return 1
+    [[ "$matches" == "$draft_id" ]] || { echo "Release is not the sole record for this version." >&2; return 1; }
+    release=$(gh api "$api/releases/$draft_id") || return 1
+    jq -ce --argjson id "$draft_id" --arg version "$RELEASE_VERSION" --arg revision "$SOURCE_SHA" \
+        'select(.id == $id and .prerelease == true and .tag_name == $version and .target_commitish == $revision)' \
+        <<< "$release"
 }
 
 read_draft() {
@@ -99,20 +128,42 @@ upload_asset() {
         --method POST -H 'Content-Type: application/octet-stream' --input "$path" --silent
 }
 
+# Downloads the named assets of a release record. Callers check the asset set first.
 fetch_assets() {
-    local draft=$1 destination=$2
+    local release=$1 destination=$2
     shift 2
-    local asset asset_id expected
-    expected=$(printf '%s\n' "$@" | jq -Rsc 'split("\n")[:-1] | sort')
-    jq -e --argjson expected "$expected" '([.assets[].name] | sort) == $expected' <<< "$draft" >/dev/null
+    local asset asset_id
     for asset in "$@"; do
-        asset_id=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded") | .id' <<< "$draft")
+        asset_id=$(jq -er --arg name "$asset" '.assets[] | select(.name == $name and .state == "uploaded") | .id' <<< "$release")
         gh api "$api/releases/assets/$asset_id" -H 'Accept: application/octet-stream' > "$destination/$asset"
     done
 }
 
+# The asset names must be unique, must include every required name, and may hold nothing else.
+assert_asset_names() {
+    local release=$1 required=$2 allowed=$3
+    jq -e --argjson required "$required" --argjson allowed "$allowed" '
+        [.assets[].name] as $names
+        | ($names | length) == ($names | unique | length)
+          and (($required - $names) | length) == 0
+          and (($names - $allowed) | length) == 0' <<< "$release" >/dev/null
+}
+
 asset_snapshot() {
     jq -c '[.assets[] | {name, id, digest, size, state}] | sort_by(.name)' <<< "$1"
+}
+
+# Reads every asset back and compares it with the verified local bytes.
+verify_bytes() {
+    local directory=$1 release=$2
+    shift 2
+    local readback name
+    readback=$(mktemp -d)
+    trap 'rm -rf "$readback"' RETURN
+    fetch_assets "$release" "$readback" "$@"
+    for name in "$@"; do
+        cmp -s "$directory/$name" "$readback/$name" || { echo "Draft asset bytes differ: $name"; return 1; }
+    done
 }
 
 public_get() {
@@ -151,16 +202,25 @@ case "$operation" in
         upload_asset "$directory/$(jq -er '.deploymentManager.asset' "$directory/inventory.json")"
         upload_asset "$directory/$(jq -er '.compatibilityReport.asset' "$directory/inventory.json")"
         ;;
+    observe-tag)
+        # Read-only observation used by the continuation before it decides the publication state.
+        tag_object
+        ;;
     fetch)
         directory=$2
         draft_id=$3
         [[ "$draft_id" =~ ^[0-9]+$ ]]
-        draft=$(read_draft)
-        mkdir -p "$directory"
+        release=$(read_release)
         bundle="devlog-install-${RELEASE_VERSION}-linux-amd64.tar.gz"
         manager="devlog-deploy-${RELEASE_VERSION}.tar.gz"
         compatibility="devlog-compatibility-${RELEASE_VERSION}.json"
-        fetch_assets "$draft" "$directory" devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" \
+        required=$(printf '%s\n' devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" "$manager" "$compatibility" \
+            | jq -Rsc 'split("\n")[:-1]')
+        allowed=$(jq -c '. + ["release-manifest.json"]' <<< "$required")
+        assert_asset_names "$release" "$required" "$allowed" \
+            || { echo "Release assets do not match this version's identity."; exit 1; }
+        mkdir -p "$directory"
+        fetch_assets "$release" "$directory" devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" \
             "$manager" "$compatibility"
         ;;
     discard)
@@ -179,39 +239,83 @@ case "$operation" in
         gh api --method DELETE "$api/releases/$matches" >/dev/null
         echo "Discarded this run's unpublished placeholder."
         ;;
+    discard-empty)
+        # Workflow cleanup after a run that stopped before publication. An empty
+        # placeholder for this exact run is removed. A draft that holds assets is
+        # preserved for a continuation, never deleted automatically.
+        matches=$(matching_releases)
+        [[ -n "$matches" ]] || exit 0
+        [[ "$(printf '%s\n' "$matches" | wc -l)" == 1 ]] || {
+            echo "Several releases match this version; refusing to touch them."; exit 1; }
+        draft=$(gh api "$api/releases/$matches")
+        if [[ "$(jq -r '.assets | length' <<< "$draft")" != 0 ]]; then
+            echo "Draft release $matches holds assets and is preserved for continuation."
+            exit 0
+        fi
+        jq -e --arg version "$RELEASE_VERSION" --arg revision "$SOURCE_SHA" \
+            '.draft == true and .prerelease == true and
+             .tag_name == $version and .target_commitish == $revision' <<< "$draft" >/dev/null \
+            || { echo "The empty reservation is not this run's placeholder; refusing to discard."; exit 1; }
+        gh api --method DELETE "$api/releases/$matches" >/dev/null
+        echo "Discarded this run's empty unpublished placeholder."
+        ;;
     publish)
+        # Idempotent reconciliation. A draft is finalized step by step (manifest, tag, publication).
+        # A release that is already published is only verified, never changed.
         directory=$2
         draft_id=$3
         [[ "$draft_id" =~ ^[0-9]+$ ]]
         check_visibility
-        check_tag_absent
-        draft=$(read_draft)
+        release=$(read_release)
         bundle=$(jq -er '.standalone.asset' "$directory/inventory.json")
         manager=$(jq -er '.deploymentManager.asset' "$directory/inventory.json")
         compatibility=$(jq -er '.compatibilityReport.asset' "$directory/inventory.json")
-        jq -e --arg bundle "$bundle" \
-            --arg manager "$manager" --arg compatibility "$compatibility" \
-            '([.assets[].name] | sort) ==
-             (["devlog-mcp.jar","devlog-mcp.jar.sha256",$bundle,$manager,$compatibility] | sort)' <<< "$draft" >/dev/null
-        upload_asset "$directory/release-manifest.json"
+        required=$(printf '%s\n' devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" "$manager" "$compatibility" \
+            | jq -Rsc 'split("\n")[:-1]')
+        allowed=$(jq -c '. + ["release-manifest.json"]' <<< "$required")
+        assert_asset_names "$release" "$required" "$allowed" \
+            || { echo "Release assets do not match this version's identity."; exit 1; }
+        manifest_digest="sha256:$(sha256sum "$directory/release-manifest.json" | cut -d' ' -f1)"
+        names_to_check=(devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" "$manager" "$compatibility")
 
-        draft=$(read_draft)
-        expected_assets=$(asset_snapshot "$draft")
-        readback=$(mktemp -d)
-        trap 'rm -f "$readback/devlog-mcp.jar" "$readback/devlog-mcp.jar.sha256" "$readback/$bundle" "$readback/$manager" "$readback/$compatibility" "$readback/release-manifest.json"; rmdir "$readback"' EXIT
-        fetch_assets "$draft" "$readback" devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" \
-            "$manager" "$compatibility" release-manifest.json
-        for asset in devlog-mcp.jar devlog-mcp.jar.sha256 "$bundle" "$manager" "$compatibility" release-manifest.json; do
-            cmp -s "$directory/$asset" "$readback/$asset" || { echo "Draft asset bytes differ: $asset"; exit 1; }
-        done
+        if [[ "$(jq -r .draft <<< "$release")" == false ]]; then
+            [[ "$(tag_state)" == source ]] || { echo "Published release does not own the exact tag."; exit 1; }
+            jq -e --arg digest "$manifest_digest" \
+                '[.assets[] | select(.name == "release-manifest.json" and .digest == $digest)] | length == 1' \
+                <<< "$release" >/dev/null \
+                || { echo "Published manifest differs from the verified manifest; refusing to change it."; exit 1; }
+            verify_bytes "$directory" "$release" "${names_to_check[@]}" release-manifest.json
+            echo "Release already published with identical verified assets; nothing changed."
+            exit 0
+        fi
+
+        jq -e '.draft == true' <<< "$release" >/dev/null \
+            || { echo "Release is neither a draft nor a published record of this identity."; exit 1; }
+        case "$(tag_state)" in
+            absent|source) ;;
+            *) echo "The release tag does not point at the verified source; refusing to publish."; exit 1 ;;
+        esac
+        if jq -e '[.assets[].name] | index("release-manifest.json")' <<< "$release" >/dev/null; then
+            # An earlier attempt uploaded the manifest. Only identical bytes may continue.
+            jq -e --arg digest "$manifest_digest" \
+                '[.assets[] | select(.name == "release-manifest.json" and .digest == $digest)] | length == 1' \
+                <<< "$release" >/dev/null \
+                || { echo "Uploaded manifest differs from the verified manifest; refusing to publish."; exit 1; }
+        else
+            upload_asset "$directory/release-manifest.json"
+            release=$(read_release)
+        fi
+        expected_assets=$(asset_snapshot "$release")
+        verify_bytes "$directory" "$release" "${names_to_check[@]}" release-manifest.json
 
         check_visibility
-        check_tag_absent
-        # Create-only Git ref: an intervening tag creation is an error, even at the same SHA.
-        gh api "$api/git/refs" --method POST -f ref="refs/tags/$RELEASE_VERSION" -f sha="$SOURCE_SHA" --silent
-        [[ "$(gh api "$api/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" == "$SOURCE_SHA" ]]
-        draft=$(read_draft)
-        [[ "$(asset_snapshot "$draft")" == "$expected_assets" ]] || { echo "Draft assets changed during finalization."; exit 1; }
+        if [[ "$(tag_state)" == absent ]]; then
+            # Create-only Git ref: an intervening tag creation is an error, even at the same SHA.
+            gh api "$api/git/refs" --method POST -f ref="refs/tags/$RELEASE_VERSION" -f sha="$SOURCE_SHA" --silent
+        fi
+        [[ "$(tag_state)" == source ]] || { echo "The release tag does not point at the verified source."; exit 1; }
+        release=$(read_release)
+        [[ "$(asset_snapshot "$release")" == "$expected_assets" ]] || { echo "Draft assets changed during finalization."; exit 1; }
         gh api "$api/releases/$draft_id" --method PATCH -F draft=false -F prerelease=true -f make_latest=false \
             -f body="Verified Linux/amd64 release candidate. See release-manifest.json for exact artifacts and scope." \
             --silent
@@ -219,7 +323,7 @@ case "$operation" in
         [[ "$(asset_snapshot "$published")" == "$expected_assets" ]]
         jq -er --arg version "$RELEASE_VERSION" \
             'select(.draft == false and .prerelease == true and .tag_name == $version) | .html_url' <<< "$published"
-        [[ "$(gh api "$api/git/ref/tags/$RELEASE_VERSION" --jq .object.sha)" == "$SOURCE_SHA" ]]
+        [[ "$(tag_state)" == source ]]
         ;;
     verify-public)
         directory=$2

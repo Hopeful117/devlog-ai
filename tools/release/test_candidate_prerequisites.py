@@ -48,9 +48,12 @@ class CandidatePrerequisitesTest(unittest.TestCase):
         self.assertIn("python3 tools/release/candidate_prerequisites.py", preflight)
         self.assertLess(preflight.index("Install pinned candidate backup tooling"),
                         preflight.index("candidate_prerequisites.py"))
+        # The early gate (preflight) still precedes every build and every candidate step.
         build = job_block(text, "build")
-        self.assertIn("needs: [preflight, fast-validation, quality, mcp-quality]", build)
-        self.assertIn("Screen candidate bytes and validate the optional disposable upgrade", build)
+        self.assertIn("needs: [preflight, fast-validation]", build)
+        stage = job_block(text, "stage")
+        self.assertIn("needs: [preflight, build, quality, mcp-quality]", stage)
+        self.assertIn("Screen candidate bytes and validate the optional disposable upgrade", stage)
 
     def test_artifact_dependent_validation_is_not_in_the_early_gate(self):
         source = Path(gate.__file__).read_text(encoding="utf-8")

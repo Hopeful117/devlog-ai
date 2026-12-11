@@ -137,15 +137,25 @@ PY
   jq -er '.attestations | select(type == "array" and length > 0) | .[].bundle' \
     "$WORK_DIR/attestations.json" > "$WORK_DIR/attestation.bundle.jsonl" \
     || fail "attestation response did not contain a bundle for $subject"
+  verify_origin_attestation "$manifest" "$subject" "$digest" "$target" && return 0
+  verify_continuation_attestation "$manifest" "$subject" "$digest" "$target" \
+    || fail "attestation for $subject verifies neither as the origin build nor as a continuation bound to it"
+}
+
+# The origin signer and its predicate are both exact. Returns non-zero, never accepts, on any mismatch.
+verify_origin_attestation() {
+  local manifest=$1 subject=$2 digest=$3 target=$4 workflow_sha
+  workflow_sha=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["workflow"]["sha"])' "$manifest") \
+    || return 1
   gh attestation verify "$target" --repo Hopeful117/devlog-ai \
     --bundle "$WORK_DIR/attestation.bundle.jsonl" \
     --signer-workflow Hopeful117/devlog-ai/.github/workflows/release.yml \
     --signer-digest "$workflow_sha" --source-ref refs/heads/main \
     --source-digest "$workflow_sha" --deny-self-hosted-runners \
     --predicate-type https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1 \
-    --format json > "$WORK_DIR/verification.json" || fail "attestation verification failed for $subject"
-  python3 -I - "$manifest" "$WORK_DIR/verification.json" "$subject" "$digest" <<'PY' \
-    || fail "attestation subject, source, workflow, or predicate does not match the manifest"
+    --format json > "$WORK_DIR/verification.json" 2>/dev/null || return 1
+  python3 -I - "$manifest" "$WORK_DIR/verification.json" "$subject" "$digest" <<'PY' >/dev/null 2>&1 \
+    || return 1
 import copy,json,sys
 m=json.load(open(sys.argv[1],encoding="utf-8"))
 expected={k:copy.deepcopy(m[k]) for k in ("releaseVersion","source","workflow")}
@@ -161,6 +171,34 @@ for item in r:
         ok=True
 if not ok: raise SystemExit(1)
 PY
+}
+
+# The continuation signer is accepted only when gh discovers it, the predicate binds this exact origin,
+# and a second verification pins the signer to the digest that the verified predicate names.
+verify_continuation_attestation() {
+  local manifest=$1 subject=$2 digest=$3 target=$4 pin
+  local base=https://github.com/Hopeful117/devlog-ai/attestations/release-continuation/v1
+  local signer=Hopeful117/devlog-ai/.github/workflows/release-continue.yml
+  gh attestation verify "$target" --repo Hopeful117/devlog-ai \
+    --bundle "$WORK_DIR/attestation.bundle.jsonl" \
+    --signer-workflow "$signer" --source-ref refs/heads/main \
+    --deny-self-hosted-runners --predicate-type "$base" --format json \
+    > "$WORK_DIR/continuation-discovery.json" 2>/dev/null || return 1
+  while IFS= read -r pin; do
+    [[ -n "$pin" ]] || continue
+    gh attestation verify "$target" --repo Hopeful117/devlog-ai \
+      --bundle "$WORK_DIR/attestation.bundle.jsonl" \
+      --signer-workflow "$signer" --signer-digest "$pin" \
+      --source-ref refs/heads/main --source-digest "$pin" \
+      --deny-self-hosted-runners --predicate-type "$base" --format json \
+      > "$WORK_DIR/continuation.json" 2>/dev/null || continue
+    if python3 -I "$SCRIPT_DIR/verify_manifest.py" --continuation-match "$manifest" \
+        "$WORK_DIR/continuation.json" "$subject" "$digest" "$pin" >/dev/null 2>&1; then
+      return 0
+    fi
+  done < <(python3 -I "$SCRIPT_DIR/verify_manifest.py" --continuation-pins "$manifest" \
+    "$WORK_DIR/continuation-discovery.json" "$subject" "$digest" 2>/dev/null)
+  return 1
 }
 
 [[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0

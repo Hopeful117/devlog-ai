@@ -16,6 +16,9 @@ from ghcr import COMPONENTS, REPOSITORY, image_name
 
 
 WORKFLOW = ".github/workflows/release.yml"
+# A continuation attests with its own workflow identity; it never claims the origin signer.
+CONTINUE_WORKFLOW = ".github/workflows/release-continue.yml"
+CONTINUATION_PREDICATE = "https://github.com/Hopeful117/devlog-ai/attestations/release-continuation/v1"
 PREDICATE_TYPE = "https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1"
 JAR = "devlog-mcp.jar"
 CHECKSUM = JAR + ".sha256"
@@ -93,15 +96,22 @@ def authorize_source(directory, source_sha, workflow_sha):
 
 
 def release_identity():
+    """Identity of the ORIGINAL build. A continuation names that build explicitly and never its own run."""
     version = os.environ["RELEASE_VERSION"]
     source_sha = os.environ["SOURCE_SHA"]
     validate_request(version, source_sha)
     repository = os.environ["GITHUB_REPOSITORY"]
     require(repository == REPOSITORY, "Invalid release repository identity.")
-    workflow_sha = os.environ["GITHUB_WORKFLOW_SHA"]
+    if "RELEASE_ORIGIN_RUN_ID" in os.environ:
+        workflow_sha = os.environ["RELEASE_ORIGIN_WORKFLOW_SHA"]
+        run_id = positive_integer(os.environ["RELEASE_ORIGIN_RUN_ID"])
+        attempt = positive_integer(os.environ["RELEASE_ORIGIN_ATTEMPT"])
+        require(attempt == 1, "Only the first attempt of an origin run can be a release origin.")
+    else:
+        workflow_sha = os.environ["GITHUB_WORKFLOW_SHA"]
+        run_id = positive_integer(os.environ["GITHUB_RUN_ID"])
+        attempt = positive_integer(os.environ["GITHUB_RUN_ATTEMPT"])
     require(re.fullmatch(r"[0-9a-f]{40}", workflow_sha), "Invalid signing workflow SHA.")
-    run_id = positive_integer(os.environ["GITHUB_RUN_ID"])
-    attempt = positive_integer(os.environ["GITHUB_RUN_ATTEMPT"])
     return {
         "releaseVersion": version,
         "source": {"repository": repository, "sha": source_sha},
@@ -519,7 +529,138 @@ def verify_attestation(identity, name, digest, artifact):
             "Verified attestation does not bind the required subject, source SHA and run.")
 
 
-def verify_artifacts(inventory, directory, identity, infrastructure=None, compatibility=None):
+def matches_continuation(results, predicate, name, digest):
+    for result in results:
+        statement = result["verificationResult"]["statement"]
+        if statement["predicateType"] == CONTINUATION_PREDICATE and statement["predicate"] == predicate:
+            if {"name": name, "digest": {"sha256": digest}} in statement["subject"]:
+                return True
+    return False
+
+
+def verify_continuation_attestation(repository, continuation, name, digest, artifact):
+    """Continuation signer and predicate are both exact; the origin signer is never accepted here."""
+    output = run(
+        [
+            "gh", "attestation", "verify", str(artifact), "--repo", repository,
+            "--signer-workflow", f"{repository}/{CONTINUE_WORKFLOW}",
+            "--signer-digest", continuation["workflowSha"],
+            "--source-ref", "refs/heads/main", "--source-digest", continuation["workflowSha"],
+            "--deny-self-hosted-runners", "--predicate-type", CONTINUATION_PREDICATE, "--format", "json",
+        ],
+        stage="GitHub continuation attestation verification unavailable or failed for a required subject.",
+    )
+    require(matches_continuation(json.loads(output), continuation["predicate"], name, digest),
+            "Verified continuation attestation does not bind the required subject, origin and continuation run.")
+
+
+UNAVAILABLE = "Attestation lookup unavailable; provenance could not be decided, so nothing was accepted."
+ABSENT = "absent"
+ORIGIN = "origin"
+CONTINUATION = "continuation"
+UNVERIFIED = "unverified"
+
+
+def observe_attestations(repository, digest):
+    """Whether GitHub holds any attestation for the digest.
+
+    Only a successful lookup, or a not-found answer for the digest, can establish
+    absence. Every other failure is unavailability and is never read as absence.
+    """
+    result = subprocess.run(
+        ["gh", "api", f"repos/{repository}/attestations/sha256:{digest}"],
+        capture_output=True, text=True, timeout=300, check=False,
+    )
+    if result.returncode != 0:
+        require("(HTTP 404)" in result.stderr, UNAVAILABLE)
+        return ABSENT
+    try:
+        body = json.loads(result.stdout)
+    except ValueError as error:
+        raise ReleaseError(UNAVAILABLE) from error
+    require(type(body) is dict and type(body.get("attestations")) is list, UNAVAILABLE)
+    return "present" if body["attestations"] else ABSENT
+
+
+def binds_origin(predicate, identity):
+    """A continuation predicate must name exactly this origin build, source and release version."""
+    workflow = identity["workflow"]
+    if type(predicate) is not dict:
+        return False
+    continuation = predicate.get("continuation")
+    return (predicate.get("kind") == "release-continuation"
+            and predicate.get("origin") == {"runId": workflow["runId"], "attempt": workflow["attempt"],
+                                            "workflowSha": workflow["sha"]}
+            and predicate.get("source") == identity["source"]
+            and predicate.get("releaseVersion") == identity["releaseVersion"]
+            and type(continuation) is dict and continuation.get("workflow") == CONTINUE_WORKFLOW
+            and type(continuation.get("workflowSha")) is str
+            and re.fullmatch(r"[0-9a-f]{40}", continuation["workflowSha"]) is not None)
+
+
+def discovered_continuations(identity, name, digest, artifact):
+    """Continuation predicates that a verified continuation signer made for this origin.
+
+    This only selects what to pin. Each candidate is verified again with its own signer digest.
+    """
+    repository = identity["source"]["repository"]
+    output = run(
+        ["gh", "attestation", "verify", str(artifact), "--repo", repository,
+         "--signer-workflow", f"{repository}/{CONTINUE_WORKFLOW}", "--source-ref", "refs/heads/main",
+         "--deny-self-hosted-runners", "--predicate-type", CONTINUATION_PREDICATE, "--format", "json"],
+        stage="GitHub continuation attestation discovery failed for a required subject.",
+    )
+    predicates = []
+    for result in json.loads(output):
+        statement = result["verificationResult"]["statement"]
+        if (statement["predicateType"] == CONTINUATION_PREDICATE
+                and {"name": name, "digest": {"sha256": digest}} in statement["subject"]
+                and binds_origin(statement["predicate"], identity)
+                and statement["predicate"] not in predicates):
+            predicates.append(statement["predicate"])
+    return predicates
+
+
+def classify_subject(identity, name, digest, artifact, continuation=None):
+    """Decide provenance for one subject. Each outcome is distinct and none is inferred from errors.
+
+    ABSENT: a successful lookup found no attestation at all.
+    ORIGIN or CONTINUATION: a signer verified the subject against its exact identity.
+    UNVERIFIED: attestations exist, but none verifies. Lookup failures raise instead.
+    """
+    repository = identity["source"]["repository"]
+    if observe_attestations(repository, digest) == ABSENT:
+        return ABSENT
+    try:
+        verify_attestation(identity, name, digest, artifact)
+        return ORIGIN
+    except ReleaseError:
+        pass
+    try:
+        if continuation is not None:
+            verify_continuation_attestation(repository, continuation, name, digest, artifact)
+            return CONTINUATION
+    except ReleaseError:
+        pass
+    try:
+        for predicate in discovered_continuations(identity, name, digest, artifact):
+            pinned = {"predicate": predicate, "workflowSha": predicate["continuation"]["workflowSha"]}
+            verify_continuation_attestation(repository, pinned, name, digest, artifact)
+            return CONTINUATION
+    except ReleaseError:
+        pass
+    return UNVERIFIED
+
+
+def verify_subject(identity, name, digest, artifact, continuation=None):
+    """Origin, declared continuation, or a discovered and re-pinned continuation. Anything else refuses."""
+    state = classify_subject(identity, name, digest, artifact, continuation)
+    require(state != ABSENT, f"No attestation exists for a required subject ({name}).")
+    require(state != UNVERIFIED, f"Attestations for a required subject ({name}) do not verify.")
+    return state
+
+
+def verify_artifacts(inventory, directory, identity, infrastructure=None, compatibility=None, continuation=None):
     if "deploymentManager" in inventory:
         if infrastructure is not None:
             inventory = {**inventory, "infrastructure": infrastructure}
@@ -552,7 +693,7 @@ def verify_artifacts(inventory, directory, identity, infrastructure=None, compat
             artifact = directory / name
         else:
             artifact = f"oci://{name}@sha256:{digest}"
-        verify_attestation(identity, name, digest, artifact)
+        verify_subject(identity, name, digest, artifact, continuation)
 
 
 def manifest_for(identity, inventory):
@@ -637,11 +778,11 @@ def validate_manifest(manifest, identity):
             "Manifest does not match the exact release identity, schema, contracts and validation scope.")
 
 
-def read_verified_manifest(directory, identity):
+def read_verified_manifest(directory, identity, continuation=None):
     manifest_path = directory / MANIFEST
     manifest = read_json(manifest_path)
     validate_manifest(manifest, identity)
-    verify_attestation(identity, MANIFEST, file_sha256(manifest_path), manifest_path)
+    verify_subject(identity, MANIFEST, file_sha256(manifest_path), manifest_path, continuation)
     return manifest
 
 
@@ -652,9 +793,18 @@ def main():
         "manifest", "verify-manifest", "verify-manifest-only",
     ))
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--continuation", type=Path,
+                        help="Declared continuation (predicate and signer digest) for origin attestations that are missing.")
     args = parser.parse_args()
     directory = args.directory
     identity = release_identity()
+    continuation = None
+    if args.continuation:
+        continuation = read_json(args.continuation)
+        require(type(continuation) is dict and set(continuation) == {"predicate", "workflowSha"}
+                and re.fullmatch(r"[0-9a-f]{40}", continuation["workflowSha"] or "")
+                and continuation["predicate"].get("kind") == "release-continuation",
+                "Continuation declaration is malformed.")
 
     if args.operation == "preflight":
         require(os.environ["GITHUB_REF"] == "refs/heads/main", "Dispatch the workflow on main.")
@@ -674,21 +824,21 @@ def main():
     elif args.operation == "attestation-inputs":
         write_attestation_inputs(directory, read_json(directory / "inventory.json"), identity)
     elif args.operation == "verify-artifacts":
-        manifest = read_verified_manifest(directory, identity)
+        manifest = read_verified_manifest(directory, identity, continuation)
         verify_artifacts(
             manifest["artifacts"], directory, identity, manifest.get("infrastructure"),
-            manifest.get("upgradeCompatibility"),
+            manifest.get("upgradeCompatibility"), continuation,
         )
     elif args.operation == "verify-staged":
-        verify_artifacts(read_json(directory / "inventory.json"), directory, identity)
+        verify_artifacts(read_json(directory / "inventory.json"), directory, identity, continuation=continuation)
     elif args.operation == "verify-manifest-only":
-        read_verified_manifest(directory, identity)
+        read_verified_manifest(directory, identity, continuation)
     elif args.operation == "manifest":
         inventory = read_json(directory / "inventory.json")
         compatibility = compatibility_from_report(directory, inventory, identity)
         write_json(directory / MANIFEST, manifest_v3_for(identity, inventory, compatibility))
     else:
-        manifest = read_verified_manifest(directory, identity)
+        manifest = read_verified_manifest(directory, identity, continuation)
         check_jar({"mcp": manifest["artifacts"]["mcp"]}, directory)
         if manifest["manifestSchemaVersion"] == MANIFEST_V2:
             bundle = manifest["artifacts"]["standalone"]

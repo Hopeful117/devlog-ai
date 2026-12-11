@@ -152,8 +152,40 @@ jobs:
           compgen -G 'mcp-server/target/surefire-reports/TEST-*.xml' >/dev/null
 
   build:
-    name: Build, screen and stage seven attested subjects
-    needs: [preflight, fast-validation, quality, mcp-quality]
+    name: Build executable artifacts without reserving a release
+    needs: [preflight, fast-validation]
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build executable MCP JAR and OCI archives in BuildKit sandboxes
+        env:
+          RELEASE_BUILD_CACHE: gha
+        run: bash tooling/tools/release/build.sh source built
+      - name: Persist the built bytes for the staging job
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-build-outputs
+          path: built
+          if-no-files-found: error
+          retention-days: 30
+
+  stage:
+    name: Reserve, validate candidate and stage verified bytes
+    needs: [preflight, build, quality, mcp-quality]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 80
@@ -169,20 +201,17 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: tooling
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Restore the built bytes from the build job
+        uses: actions/download-artifact@v4
         with:
-          ref: ${{ needs.preflight.outputs.sha }}
-          path: source
-          persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+          name: release-build-outputs
+          path: built
       - name: Install OCI copy tool
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends skopeo
           skopeo --version
-      - name: Build executable MCP JAR and OCI archives in BuildKit sandboxes
-        run: bash tooling/tools/release/build.sh source built
       - name: Install pinned candidate backup tooling
         if: ${{ inputs.compatibility_source_version != '' }}
         run: |
@@ -209,7 +238,18 @@ jobs:
           COMPATIBILITY_SOURCE_VERSION: ${{ inputs.compatibility_source_version }}
           COMPATIBILITY_SOURCE_MANIFEST_SHA256: ${{ inputs.compatibility_source_manifest_sha256 }}
         run: bash tooling/tools/release/stage.sh built >> "$GITHUB_OUTPUT"
-      - name: Discard this run's unpublished reservation after a failed candidate
+      - name: Write the immutable build evidence for this origin run
+        env:
+          GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: python3 tooling/tools/release/evidence.py write built
+      - name: Persist the build evidence with explicit retention
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-build-evidence
+          path: built/build-evidence.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Discard this run's empty reservation after a failed candidate
         if: ${{ failure() && inputs.compatibility_source_version != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -217,10 +257,10 @@ jobs:
 
   attest:
     name: Attest the staged artifact identities
-    needs: build
+    needs: [preflight, stage]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       # GitHub lists and reads draft releases only for tokens with push access;
       # the job re-reads the staged draft before signing and never mutates it.
@@ -234,8 +274,8 @@ jobs:
           persist-credentials: false
       - name: Validate exact subjects from this build
         env:
-          INVENTORY: ${{ needs.build.outputs.inventory }}
-          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+          INVENTORY: ${{ needs.stage.outputs.inventory }}
+          DRAFT_ID: ${{ needs.stage.outputs.draft_id }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -243,17 +283,60 @@ jobs:
           bash tools/release/github-release.sh fetch staged "$DRAFT_ID"
           printf '%s\n' "$INVENTORY" > staged/inventory.json
           python3 tools/release/release.py attestation-inputs staged
+      # Bounded retries for transient Sigstore or GitHub failures only. A failed
+      # attempt creates no attestation, so a retry never duplicates one. The draft
+      # is preserved on failure and a continuation can attest it later.
       - name: Sign release build identity and exact subjects
+        id: attest1
+        continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-checksums: staged/subjects.sha256
           predicate-type: ${{ env.RELEASE_PREDICATE }}
           predicate-path: staged/predicate.json
           show-summary: false
+      - name: Jittered backoff before the second attestation attempt
+        if: ${{ steps.attest1.outcome == 'failure' }}
+        run: sleep $(( RANDOM % 20 + 20 ))
+      - name: Sign release build identity and exact subjects (attempt 2)
+        id: attest2
+        if: ${{ steps.attest1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: staged/subjects.sha256
+          predicate-type: ${{ env.RELEASE_PREDICATE }}
+          predicate-path: staged/predicate.json
+          show-summary: false
+      - name: Jittered backoff before the third attestation attempt
+        if: ${{ steps.attest1.outcome == 'failure' && steps.attest2.outcome == 'failure' }}
+        run: sleep $(( RANDOM % 60 + 60 ))
+      - name: Sign release build identity and exact subjects (attempt 3)
+        id: attest3
+        if: ${{ steps.attest1.outcome == 'failure' && steps.attest2.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: staged/subjects.sha256
+          predicate-type: ${{ env.RELEASE_PREDICATE }}
+          predicate-path: staged/predicate.json
+          show-summary: false
+      - name: Require a successful attestation within the bounded attempts
+        if: ${{ always() }}
+        env:
+          OUTCOMES: ${{ steps.attest1.outcome }} ${{ steps.attest2.outcome }} ${{ steps.attest3.outcome }}
+        run: |
+          set -euo pipefail
+          if grep -qw success <<< "$OUTCOMES"; then
+            echo "Attestation succeeded; outcomes: $OUTCOMES"
+          else
+            echo "Attestation failed after bounded attempts; outcomes: $OUTCOMES. The draft is preserved; continue it with release-continue."
+            exit 1
+          fi
 
   publish:
     name: Verify remote artifacts and finalize the public prerelease
-    needs: [preflight, build, attest]
+    needs: [preflight, stage, attest]
     if: ${{ github.run_attempt == '1' }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -269,8 +352,8 @@ jobs:
       - name: Verify access, provenance and runtime without rebuilding
         env:
           GH_TOKEN: ${{ github.token }}
-          INVENTORY: ${{ needs.build.outputs.inventory }}
-          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+          INVENTORY: ${{ needs.stage.outputs.inventory }}
+          DRAFT_ID: ${{ needs.stage.outputs.draft_id }}
         run: |
           set -euo pipefail
           gh --version
@@ -296,12 +379,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY_VISIBILITY: ${{ needs.preflight.outputs.visibility }}
-          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+          DRAFT_ID: ${{ needs.stage.outputs.draft_id }}
         run: |
           set -euo pipefail
           python3 tools/release/release.py verify-manifest staged
           bash tools/release/github-release.sh publish staged "$DRAFT_ID"
       - name: Verify the published tag and anonymous Release downloads
         env:
-          DRAFT_ID: ${{ needs.build.outputs.draft_id }}
+          DRAFT_ID: ${{ needs.stage.outputs.draft_id }}
         run: bash tools/release/github-release.sh verify-public staged "$DRAFT_ID"
+
+  cleanup:
+    name: Discard an empty reservation from an interrupted run
+    needs: [preflight, stage, publish]
+    if: ${{ always() && needs.stage.result == 'success' && needs.publish.result != 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Remove only an empty placeholder; preserve drafts that hold assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/release/github-release.sh discard-empty

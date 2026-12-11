@@ -341,9 +341,71 @@ def validate(path, expected_version=None):
     return bundle["asset"]
 
 
+CONTINUATION_PREDICATE = "https://github.com/Hopeful117/devlog-ai/attestations/release-continuation/v1"
+CONTINUE_WORKFLOW = ".github/workflows/release-continue.yml"
+
+
+def continuation_binds(predicate, manifest):
+    """A continuation predicate must name exactly this origin build, source and release version."""
+    if not isinstance(predicate, dict):
+        return False
+    workflow = manifest["workflow"]
+    continuation = predicate.get("continuation")
+    return (predicate.get("kind") == "release-continuation"
+            and predicate.get("origin") == {"runId": workflow["runId"], "attempt": workflow["attempt"],
+                                            "workflowSha": workflow["sha"]}
+            and predicate.get("source") == manifest["source"]
+            and predicate.get("releaseVersion") == manifest["releaseVersion"]
+            and isinstance(continuation, dict)
+            and continuation.get("workflow") == CONTINUE_WORKFLOW
+            and isinstance(continuation.get("workflowSha"), str)
+            and re.fullmatch(SHA, continuation["workflowSha"]) is not None)
+
+
+def subject_statements(results, name, digest):
+    for result in results:
+        statement = result["verificationResult"]["statement"]
+        if {"name": name, "digest": {"sha256": digest}} in statement.get("subject", []):
+            yield statement
+
+
+def continuation_operation(arguments):
+    """Pure helpers for bootstrap's continuation path. They only read gh's verification output.
+
+    --continuation-pins MANIFEST DISCOVERY SUBJECT DIGEST: the continuation workflow digests that
+    the discovered, subject-bound statements name. Each is verified again by the caller.
+    --continuation-match MANIFEST VERIFICATION SUBJECT DIGEST PIN: succeeds only when the pinned
+    verification contains a statement that binds the origin and names exactly that pin.
+    """
+    operation = arguments[0]
+    manifest = json.load(open(arguments[1], encoding="utf-8"))
+    results = json.load(open(arguments[2], encoding="utf-8"))
+    if operation == "--continuation-pins" and len(arguments) == 5:
+        pins = []
+        for statement in subject_statements(results, arguments[3], arguments[4]):
+            if statement.get("predicateType") == CONTINUATION_PREDICATE and continuation_binds(
+                    statement.get("predicate"), manifest):
+                pin = statement["predicate"]["continuation"]["workflowSha"]
+                if pin not in pins:
+                    pins.append(pin)
+        return pins
+    if operation == "--continuation-match" and len(arguments) == 6:
+        for statement in subject_statements(results, arguments[3], arguments[4]):
+            if (statement.get("predicateType") == CONTINUATION_PREDICATE
+                    and continuation_binds(statement.get("predicate"), manifest)
+                    and statement["predicate"]["continuation"]["workflowSha"] == arguments[5]):
+                return []
+        raise ValueError("no pinned continuation statement binds this subject")
+    raise ValueError("unsupported continuation operation")
+
+
 if __name__ == "__main__":
     try:
         arguments = sys.argv[1:]
+        if arguments and arguments[0].startswith("--continuation-"):
+            for line in continuation_operation(arguments):
+                print(line)
+            sys.exit(0)
         manifest_path = arguments[0]
         version = arguments[1] if len(arguments) > 1 and arguments[1] != "--bundle" else None
         bundle_index = arguments.index("--bundle") if "--bundle" in arguments else None

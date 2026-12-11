@@ -1,0 +1,325 @@
+name: DevLog Release Continuation
+
+# Completes one origin release from its verified evidence. It never rebuilds,
+# never re-validates the candidate, and never claims to be the origin builder.
+# Its own attestations name this workflow as signer and the origin build as the
+# subject of the declared continuation, so consumers can tell the two apart.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Exact release version of the origin build (for example v0.4.0-rc.21)"
+        required: true
+        type: string
+      origin_run_id:
+        description: "Run ID of the original DevLog Release Candidate run"
+        required: true
+        type: string
+      draft_id:
+        description: "Draft release ID that the origin run staged"
+        required: true
+        type: string
+      confirm_public_release_assets:
+        description: "Explicitly approve publishing the public GitHub Release assets"
+        default: false
+        type: boolean
+
+permissions: {}
+
+# Shared with release.yml: one release operation at a time, per repository.
+concurrency:
+  group: devlog-release
+  cancel-in-progress: false
+
+env:
+  GH_NO_UPDATE_NOTIFIER: '1'
+  GH_PROMPT_DISABLED: '1'
+  CONTINUATION_PREDICATE: https://github.com/Hopeful117/devlog-ai/attestations/release-continuation/v1
+
+jobs:
+  continue:
+    name: Continue one origin release from verified evidence
+    # A failed continuation is retried by dispatching a new continuation, never by a rerun:
+    # the first attempt is the only one whose identity and evidence are admitted.
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      packages: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Install skopeo for read-only GHCR digest observation
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+      - name: Admit the origin only from verified, independent observations
+        id: origin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION_INPUT: ${{ inputs.release_version }}
+          ORIGIN_RUN_ID: ${{ inputs.origin_run_id }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+          CONFIRM_PUBLIC_ASSETS: ${{ inputs.confirm_public_release_assets }}
+        run: |
+          set -euo pipefail
+          retry() { python3 tools/release/retry.py --attempts 3 -- "$@"; }
+          test "$GITHUB_REPOSITORY" = Hopeful117/devlog-ai
+          test "$CONFIRM_PUBLIC_ASSETS" = true
+          [[ "$ORIGIN_RUN_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          [[ "$DRAFT_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          visibility=$(retry gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          test "$visibility" = public
+          work=$(mktemp -d)
+          mkdir "$work/origin"
+          retry gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGIN_RUN_ID" > "$work/origin/run.json"
+          retry gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGIN_RUN_ID/jobs?per_page=100" > "$work/origin/jobs.json"
+          retry gh run download "$ORIGIN_RUN_ID" -R "$GITHUB_REPOSITORY" -n release-build-evidence -D "$work/origin"
+          python3 tools/release/evidence.py validate "$work/origin/build-evidence.json"
+          record="$work/origin/build-evidence.json"
+          release_version=$(jq -er .releaseVersion "$record")
+          source_sha=$(jq -er .source.sha "$record")
+          origin_run=$(jq -er .origin.runId "$record")
+          origin_workflow=$(jq -er .origin.workflow.sha "$record")
+          test "$release_version" = "$RELEASE_VERSION_INPUT"
+          test "$origin_run" = "$ORIGIN_RUN_ID"
+          retry gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" > "$work/origin/draft.json"
+          for component in core ai-engine frontend; do
+            reference="docker://ghcr.io/hopeful117/devlog-ai-release-$component:run-$ORIGIN_RUN_ID-1"
+            digest=$(retry skopeo inspect --format '{{.Digest}}' "$reference")
+            printf '%s\n' "$digest" > "$work/origin/$component.digest"
+          done
+          jq -n --arg core "$(cut -d: -f2 "$work/origin/core.digest")" \
+                --arg ai "$(cut -d: -f2 "$work/origin/ai-engine.digest")" \
+                --arg frontend "$(cut -d: -f2 "$work/origin/frontend.digest")" \
+                '{core: $core, "ai-engine": $ai, frontend: $frontend}' > "$work/origin/images.json"
+          # Observed read-only; a 404 means the tag is absent, any other failure stops the run.
+          env RELEASE_VERSION="$release_version" SOURCE_SHA="$source_sha" \
+            python3 tools/release/retry.py --attempts 3 -- \
+            bash tools/release/github-release.sh observe-tag > "$work/origin/tag.json"
+          state=$(python3 tools/release/evidence.py admit "$record" --run "$work/origin/run.json" \
+            --jobs "$work/origin/jobs.json" --draft "$work/origin/draft.json" --images "$work/origin/images.json" \
+            --tag "$work/origin/tag.json" | tail -n 1 | sed 's/^state=//')
+          jq -c .inventory "$record" > "$work/origin/inventory.json"
+          {
+            echo "work=$work"
+            echo "release_version=$release_version"
+            echo "source_sha=$source_sha"
+            echo "origin_run_id=$origin_run"
+            echo "origin_workflow_sha=$origin_workflow"
+            echo "visibility=$visibility"
+            echo "publication_state=$state"
+          } >> "$GITHUB_OUTPUT"
+          echo "Origin admitted: $release_version from run $origin_run (publication state: $state)."
+
+      - name: Restore the origin's staged draft assets (digests checked on read)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: |
+          set -euo pipefail
+          work=${{ steps.origin.outputs.work }}
+          mkdir staged
+          bash tools/release/github-release.sh fetch staged "$DRAFT_ID"
+          cp "$work/origin/inventory.json" staged/inventory.json
+          python3 tools/release/release.py attestation-inputs staged
+
+      - name: Plan which subjects lack a verified origin attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+        run: python3 tools/release/evidence.py plan staged
+
+      - name: Declare this continuation's own identity
+        env:
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+          CONTINUATION_RUN_ID: ${{ github.run_id }}
+          CONTINUATION_RUN_ATTEMPT: ${{ github.run_attempt }}
+          CONTINUATION_WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          mkdir continuation
+          python3 tools/release/evidence.py declare "${{ steps.origin.outputs.work }}/origin/build-evidence.json" continuation
+
+      # Bounded retries, as in release.yml: a failed attempt creates no attestation.
+      - name: Attest the missing subjects as this continuation
+        id: subjects1
+        if: ${{ hashFiles('staged/missing-subjects.sha256') != '' }}
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: staged/missing-subjects.sha256
+          predicate-type: ${{ env.CONTINUATION_PREDICATE }}
+          predicate-path: continuation/predicate.json
+          show-summary: false
+      # A failed attempt may still have created some attestations. Before each retry the
+      # subjects are observed again, so only subjects that are still unverified are attested.
+      - name: Reconcile the missing subjects after a failed attempt
+        id: reconcile1
+        if: ${{ steps.subjects1.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+        run: python3 tools/release/evidence.py plan staged
+      - name: Jittered backoff before the second subject attestation attempt
+        if: ${{ steps.subjects1.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
+        run: sleep $(( RANDOM % 20 + 20 ))
+      - name: Attest the missing subjects as this continuation (attempt 2)
+        id: subjects2
+        if: ${{ steps.subjects1.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: staged/missing-subjects.sha256
+          predicate-type: ${{ env.CONTINUATION_PREDICATE }}
+          predicate-path: continuation/predicate.json
+          show-summary: false
+      - name: Reconcile the missing subjects after the second attempt
+        id: reconcile2
+        if: ${{ steps.subjects2.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+        run: python3 tools/release/evidence.py plan staged
+      - name: Jittered backoff before the third subject attestation attempt
+        if: ${{ steps.subjects2.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
+        run: sleep $(( RANDOM % 60 + 60 ))
+      - name: Attest the missing subjects as this continuation (attempt 3)
+        id: subjects3
+        if: ${{ steps.subjects2.outcome == 'failure' && hashFiles('staged/missing-subjects.sha256') != '' }}
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-checksums: staged/missing-subjects.sha256
+          predicate-type: ${{ env.CONTINUATION_PREDICATE }}
+          predicate-path: continuation/predicate.json
+          show-summary: false
+      - name: Require the missing subjects to be attested within the bounded attempts
+        if: ${{ always() && hashFiles('staged/missing-subjects.sha256') != '' }}
+        env:
+          OUTCOMES: ${{ steps.subjects1.outcome }} ${{ steps.subjects2.outcome }} ${{ steps.subjects3.outcome }}
+        run: |
+          set -euo pipefail
+          if grep -qw success <<< "$OUTCOMES"; then
+            echo "Missing subjects attested; outcomes: $OUTCOMES"
+          else
+            echo "Continuation attestation failed within bounded attempts; outcomes: $OUTCOMES. Nothing was published."
+            exit 1
+          fi
+
+      - name: Verify every subject against its origin or declared continuation attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$DOCKER_CONFIG/config.json"
+          unset REGISTRY_AUTH_FILE
+          python3 tools/release/release.py verify-staged staged --continuation continuation/declaration.json
+
+      - name: Run the runtime smoke on the verified bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d)
+          printf '{"auths":{"ghcr.io":{}}}\n' > "$DOCKER_CONFIG/config.json"
+          unset GH_TOKEN
+          python3 tools/release/smoke.py staged
+          python3 tools/release/release.py manifest staged
+
+      - name: Attest the validated manifest as this continuation
+        id: manifest1
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: staged/release-manifest.json
+          predicate-type: ${{ env.CONTINUATION_PREDICATE }}
+          predicate-path: continuation/predicate.json
+          show-summary: false
+      - name: Jittered backoff before the manifest attestation retry
+        if: ${{ steps.manifest1.outcome == 'failure' }}
+        run: sleep $(( RANDOM % 30 + 30 ))
+      - name: Attest the validated manifest as this continuation (attempt 2)
+        id: manifest2
+        if: ${{ steps.manifest1.outcome == 'failure' }}
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: staged/release-manifest.json
+          predicate-type: ${{ env.CONTINUATION_PREDICATE }}
+          predicate-path: continuation/predicate.json
+          show-summary: false
+      - name: Require the manifest attestation
+        if: ${{ always() }}
+        env:
+          OUTCOMES: ${{ steps.manifest1.outcome }} ${{ steps.manifest2.outcome }}
+        run: |
+          set -euo pipefail
+          if grep -qw success <<< "$OUTCOMES"; then
+            echo "Manifest attested; outcomes: $OUTCOMES"
+          else
+            echo "Manifest attestation failed; nothing was published."
+            exit 1
+          fi
+
+      - name: Verify the manifest against its continuation attestation, then publish once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          SOURCE_SHA: ${{ steps.origin.outputs.source_sha }}
+          RELEASE_ORIGIN_RUN_ID: ${{ steps.origin.outputs.origin_run_id }}
+          RELEASE_ORIGIN_ATTEMPT: '1'
+          RELEASE_ORIGIN_WORKFLOW_SHA: ${{ steps.origin.outputs.origin_workflow_sha }}
+          REPOSITORY_VISIBILITY: ${{ steps.origin.outputs.visibility }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/release.py verify-manifest staged --continuation continuation/declaration.json
+          bash tools/release/github-release.sh publish staged "$DRAFT_ID"
+
+      - name: Verify the published tag and anonymous Release downloads
+        env:
+          RELEASE_VERSION: ${{ steps.origin.outputs.release_version }}
+          DRAFT_ID: ${{ inputs.draft_id }}
+        run: bash tools/release/github-release.sh verify-public staged "$DRAFT_ID"
