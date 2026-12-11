@@ -5,9 +5,18 @@ produced. Story 0297 remains IN_PROGRESS.
 
 ## Current state
 
-- The rc.19 installation runs with rc.20 tooling adopted (historical migration
-  journal `SUCCEEDED / CUTOVER_COMPLETE`, operation
+- The **active runtime release is rc.19** (`target-rc19-0297/.active-release` =
+  manifest `61ebfb51547370718e75cf1415a6be70cfd6360dc9a89774c2691f9ba19bc881`,
+  `releaseVersion` v0.4.0-rc.19, schema V106).
+- rc.20 (manifest `1526ce3f0713422bbb10fbb9e953a38cc5b3e493d9648460b7786fcdbfe20998`)
+  was adopted as **reconciliation tooling only**. It did not replace the active
+  application release.
+- The historical migration journal is `SUCCEEDED / CUTOVER_COMPLETE` (operation
   `26fa1aefc936401096c44452cfd60c96`).
+- The required compatibility transition is therefore **rc.19 (V106) → new release
+  containing V107**.
+- Both shipped manifests declare `upgradeCompatibility.pairs: []`. No published
+  pair covers any upgrade, including rc.19 → V107.
 - The production-like target `target-rc19-0297` is not modified by this work.
 - V107 (`project_owner_recoveries`, `project_owner_recovery_changes`, append-only
   triggers) exists on `main` (merge commit `8ffbf207`) but is **not in any
@@ -28,8 +37,8 @@ produced. Story 0297 remains IN_PROGRESS.
    incompatible, and that a fresh-database test or semver ordering is not
    upgrade evidence.
 3. **Schema-changing forward transitions are unproven** for this installation
-   line. The rc.20 tooling adoption on rc.19 is not a supported source pair for a
-   V107 target and must not be reused as one without evidence.
+   line. The rc.20 tooling adoption is not an application release and is not a
+   source for a V107 target; the source is rc.19 and must be proven as such.
 
 Do not invent an upgrade pair. The manager refusing an unproven pair is the
 intended behaviour.
@@ -38,8 +47,8 @@ intended behaviour.
 
 Per Story 0296 (AC03 / AC05 / AC14 style):
 
-- A disposable standalone installation on the **exact source release** (rc.20
-  source), populated with synthetic data.
+- A disposable standalone installation on the **exact source release rc.19**
+  (manifest `61eb…`, schema V106), populated with synthetic data.
 - An upgrade of that disposable installation to the **candidate V107 release**
   through the Story 0296 manager (`deploy.sh preflight` then `update`).
 - A digest-bound passing test report and schema fingerprints for source and
@@ -74,8 +83,8 @@ Per Story 0296 (AC03 / AC05 / AC14 style):
 ## Decisions needed from the operator
 
 1. Authorize release publication of a V107-containing release, or keep the
-   project on rc.20 and defer recovery.
-2. Authorize the disposable compatibility-evidence campaign on the rc.20 source.
+   installation on rc.19 and defer recovery.
+2. Authorize the disposable compatibility-evidence campaign on the rc.19 source.
 3. Decide whether to stop the disposable rehearsal stack
    `devlog-83496eda407d2733`, which is still running and which this work has not
    touched.
@@ -83,3 +92,37 @@ Per Story 0296 (AC03 / AC05 / AC14 style):
 Until (1) and (2) are authorized, the owner recovery command can be run against
 the **current** installation only if its schema already includes V107, which it
 does not. The recovery therefore waits on the update.
+
+## Focused validation completed (local, disposable data)
+
+| Check | Result |
+|---|---|
+| `ProjectOwnerRecoveryMigrationPostgresTest`: V1, V54, V106 data, then V107; existing project, membership, and receipt unchanged; audit tables empty; append-only enforced | Passed |
+| `ProjectOwnerRecoveryCommandPostgresTest` (new): `plan` then `apply` through `ProjectOwnerRecoveryCommand.invoke` on a real database; only the selected membership moves; re-apply reports `Already applied` | Passed |
+| `ProjectOwnerRecoveryCommandTest`: identity refused before database access; digest and membership required; installation and issuer mismatch refused | Passed (3) |
+| `ProjectOwnerRecoveryPostgresTest`: service-level preservation, stale plan, conflict, rollback, idempotence | Passed (8) |
+| `test_owner_recovery_wrapper`, `test_historical_migration`, `test_local_candidate`, `test_candidate_guard`, `test_maintenance`, `test_deploy`, `test_recovery`, `test_operation_reconciliation` (`python3 -m unittest`) | Passed (200 tests across these suites) |
+| Manager refuses an unproven pair (empty `upgradeCompatibility.pairs`) without reading or mutating runtime | Covered by `test_deploy` |
+
+Not run here: a full disposable rc.19 installation upgraded to a V107 release
+through the manager. No V107 release bundle exists, so there is no target to
+upgrade to. The evidence above covers the migration, the data-preservation
+contract, and the recovery behaviour on a real PostgreSQL 17 schema built from
+V1, V54, V106, and V107.
+
+## Proposed release procedure (requires separate authorization)
+
+1. Merge this branch to `main` (done for the command; this PR adds the analysis
+   and the command-level test).
+2. Authorize a release candidate from `main` that contains V107. The release
+   workflow produces the artifacts, manifest, and provenance attestation.
+3. Run the candidate-upgrade campaign defined in the Story 0296 runbook:
+   pinned schema-v2 source rc.19 (manifest `61eb…`, V106) on a disposable target,
+   upgraded to the candidate. Preserve the checklist above. Bind source and target
+   schema fingerprints, the unchanged secret contract, and a digest-bound passing
+   test report.
+4. Publish the exact pair only if that evidence exists. The runbook says the
+   workflow publishes no pair otherwise.
+5. Only then can the deployment manager return `COMPATIBLE` for rc.19 → candidate
+   on the production installation, through `deploy.sh preflight` and `update`.
+   Production is not touched before that.
