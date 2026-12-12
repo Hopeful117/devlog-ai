@@ -460,8 +460,19 @@ def install(root: Path, staged: Path, manifest_bytes: bytes, manifest: dict) -> 
         if (root / name).is_symlink() or not (root / name).exists() or (root / name).read_bytes() != shim_bytes(name):
             _write_atomic(root / name, shim_bytes(name), 0o755)
     activate(root, target)
-    # The selected version must pass its own strict inventory and content verification before INSTALLED is reported.
-    verify_directory(version, target)
+    # The selected version must pass its own strict inventory and content verification before INSTALLED is
+    # reported. On failure the previous selection is restored, so an invalid version is never left selected.
+    try:
+        verify_directory(version, target)
+    except OperationsError as error:
+        if current.state == "SELECTED":
+            activate(root, current.digest)
+        else:
+            (root / SELECTOR).unlink()
+            _sync_directory(root)
+        raise OperationsError(
+            f"operations version failed post-activation verification; previous selection restored: {error}"
+        ) from error
     result = classify(root)
     if result.state != "SELECTED" or result.digest != target:
         raise OperationsError("operations activation did not produce the selected version")
