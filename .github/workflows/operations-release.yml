@@ -89,7 +89,7 @@ jobs:
           python3 tools/operations/operations_predecessors.py resolve "$OPERATIONS_PREDECESSORS" \
             > "$RUNNER_TEMP/operations-predecessors.txt"
           mkdir -p "$RUNNER_TEMP/operations-predecessors"
-          while read -r digest version; do
+          while read -r _ version; do
             # The attested archive is fetched through the public acquisition path and checked by the gate.
             bash tools/standalone/bootstrap.sh fetch-operations "$version" "$RUNNER_TEMP/operations-predecessors/$version"
           done < "$RUNNER_TEMP/operations-predecessors.txt"
@@ -105,7 +105,7 @@ jobs:
           for directory in "$RUNNER_TEMP"/predecessors/*/; do
             args+=(--legacy-release "${directory%/}")
           done
-          while read -r digest version; do
+          while read -r digest _; do
             args+=(--operations-predecessor "$digest")
           done < "$RUNNER_TEMP/operations-predecessors.txt"
           IFS=',' read -ra targets <<< "$APPLICATION_TARGETS"
@@ -129,7 +129,7 @@ jobs:
           for target in "${targets[@]}"; do
             args+=(--application-target "${target//[[:space:]]/}")
           done
-          while read -r digest version; do
+          while read -r _ version; do
             args+=(--predecessor-release "$RUNNER_TEMP/operations-predecessors/$version")
           done < "$RUNNER_TEMP/operations-predecessors.txt"
           python3 -I -B tools/operations/prepublication_gate.py \
