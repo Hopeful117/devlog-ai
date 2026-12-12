@@ -583,6 +583,8 @@ os.execv(sys.executable, [sys.executable, *args])
             mock.patch.object(recovery, "run_checked"),
             mock.patch.object(recovery, "compose_cli", side_effect=fake_compose_cli),
             mock.patch.object(recovery, "extract_volume_member", side_effect=consume_volume),
+            mock.patch.object(recovery, "prepare_restored_role_model",
+                              return_value={"action": "PRESERVED_COMPLIANT", "evidence": "x"}),
             mock.patch.object(recovery, "isolated_checks",
                               side_effect=recovery.RecoveryError("injected post-start verification failure")),
             mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
@@ -592,8 +594,9 @@ os.execv(sys.executable, [sys.executable, *args])
                 recovery.restore(args)
 
             self.assertTrue((destination / "RECOVERY-QUARANTINED").is_file())
-            self.assertEqual(len(started_projects), 1)
-            self.assertEqual(stopped_projects, started_projects)
+            # PostgreSQL starts first, then the remaining services: two up calls, one stop on failure.
+            self.assertEqual(len(started_projects), 2)
+            self.assertEqual(stopped_projects, started_projects[:1])
             self.assertTrue(compose_roots)
             self.assertEqual(set(compose_roots), {destination.resolve()})
             self.assertNotIn("VERIFIED_ISOLATED_RESTORE", standard_output.getvalue())
@@ -601,7 +604,7 @@ os.execv(sys.executable, [sys.executable, *args])
 
             with self.assertRaisesRegex(recovery.RecoveryError, "new, empty path"):
                 recovery.restore(args)
-            self.assertEqual(len(started_projects), 1)
+            self.assertEqual(len(started_projects), 2)
 
 
 
@@ -819,6 +822,135 @@ class RestoredInstallationIdentityTest(unittest.TestCase):
             with self.assertRaisesRegex(recovery.RecoveryError, "issuer is not configured"):
                 recovery.verify_restored_installation_identity(self.root, "dlrestore-x", self.INSTALLATION)
         compose.assert_not_called()
+
+
+class RestoredRoleModelTest(unittest.TestCase):
+    """Story 0297 (Phase 10): recovery policy for the application role model. Compliant backups are preserved,
+    a recognized historical superuser model is normalized only with explicit authorization, and every other
+    state fails closed. The fake compose helper answers the exact statements the policy sends."""
+
+    COMPLIANT = {
+        "database": "devlog_ai", "currentUser": "devlog_bootstrap", "currentUserSuperuser": True,
+        "applicationRoleExists": True,
+        "applicationRole": {"superuser": False, "createdb": False, "createrole": False, "bypassrls": False,
+                            "replication": False},
+        "keycloakDatabaseExists": True, "keycloakDatabaseOwner": "keycloak", "publicConnectKeycloak": False,
+        "applicationConnectKeycloak": False, "postgresDatabaseOwner": "devlog_bootstrap",
+        "applicationOwnedDatabases": None,
+    }
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.identity = recovery._identity_module()
+        self.manifest = {"backupSetId": "backup-1", "installationId": "devlog-0123456789abcdef"}
+
+    def historical(self, **changes):
+        value = json.loads(json.dumps(self.COMPLIANT))
+        value["applicationRole"].update(superuser=True, createdb=True, createrole=True, bypassrls=True)
+        value["publicConnectKeycloak"] = True
+        value["postgresDatabaseOwner"] = "devlog"
+        value.update(changes)
+        return value
+
+    def database(self, state):
+        sent = []
+
+        def fake_compose(root, project, *args, recovery=True, input_bytes=None):
+            statement = input_bytes.decode("utf-8")
+            sent.append(statement)
+            if statement == self.identity.ROLE_ASSESS_SQL:
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(state).encode(), stderr=b"")
+            if statement == self.identity.ROLE_HARDEN_SCRIPT:
+                state.clear()
+                state.update(self.COMPLIANT)
+                return subprocess.CompletedProcess(args, 0, stdout=b"", stderr=b"")
+            raise AssertionError("unexpected statement sent to the destination")
+
+        return fake_compose, sent
+
+    def run_policy(self, state, normalize):
+        fake, sent = self.database(state)
+        with mock.patch.object(recovery, "compose_cli", side_effect=fake):
+            result = recovery.prepare_restored_role_model(self.root, "dlrestore-x", self.manifest, normalize)
+        return result, sent
+
+    def test_compliant_backup_is_preserved_without_mutation(self):
+        result, sent = self.run_policy(json.loads(json.dumps(self.COMPLIANT)), normalize=False)
+        self.assertEqual(result["action"], "PRESERVED_COMPLIANT")
+        self.assertFalse(any("ALTER ROLE" in statement for statement in sent))
+        evidence = json.loads((self.root / "recovery-reports" / recovery.ROLE_MODEL_EVIDENCE).read_text())
+        self.assertEqual(evidence["action"], "PRESERVED_COMPLIANT")
+        self.assertIs(evidence["sourceBackupModified"], False)
+
+    def test_compliant_backup_is_not_mutated_even_when_normalization_is_authorized(self):
+        result, sent = self.run_policy(json.loads(json.dumps(self.COMPLIANT)), normalize=True)
+        self.assertEqual(result["action"], "PRESERVED_COMPLIANT")
+        self.assertFalse(any("ALTER ROLE" in statement for statement in sent))
+
+    def test_historical_model_without_authorization_fails_closed(self):
+        state = self.historical()
+        fake, sent = self.database(state)
+        with mock.patch.object(recovery, "compose_cli", side_effect=fake):
+            with self.assertRaisesRegex(recovery.RecoveryError, "explicit normalization authorization"):
+                recovery.prepare_restored_role_model(self.root, "dlrestore-x", self.manifest, False)
+        self.assertFalse(any("ALTER ROLE" in statement for statement in sent))
+        self.assertTrue(state["applicationRole"]["superuser"])
+
+    def test_historical_model_with_authorization_is_normalized_and_recorded(self):
+        result, sent = self.run_policy(self.historical(), normalize=True)
+        self.assertEqual(result["action"], "NORMALIZED_HISTORICAL")
+        self.assertEqual(result["result"], "LEAST_PRIVILEGED")
+        self.assertEqual(sent.count(self.identity.ROLE_HARDEN_SCRIPT), 1)
+        evidence = json.loads((self.root / "recovery-reports" / recovery.ROLE_MODEL_EVIDENCE).read_text())
+        self.assertEqual(evidence["classification"], "HISTORICAL_SUPERUSER")
+        self.assertEqual(evidence["authorization"], "EXPLICIT_NORMALIZE_HISTORICAL_ROLES")
+        self.assertEqual(evidence["transformation"], self.identity.ROLE_HARDEN_SCRIPT_SHA256)
+        self.assertTrue(evidence["before"]["applicationRole"]["superuser"])
+        self.assertFalse(evidence["after"]["applicationRole"]["superuser"])
+        self.assertIs(evidence["sourceBackupModified"], False)
+        self.assertEqual((self.root / "recovery-reports" / recovery.ROLE_MODEL_EVIDENCE).stat().st_mode & 0o777, 0o600)
+
+    def test_unknown_or_conflicting_states_are_refused_without_mutation(self):
+        cases = {
+            "keycloak owned by the application role": self.historical(keycloakDatabaseOwner="devlog"),
+            "unexpected owned database": self.historical(applicationOwnedDatabases=["devlog_ai", "extra"]),
+            "replication attribute": self.historical(applicationRole={
+                "superuser": True, "createdb": True, "createrole": True, "bypassrls": True, "replication": True}),
+            "non-superuser partial hardening": self.historical(applicationRole={
+                "superuser": False, "createdb": False, "createrole": False, "bypassrls": False,
+                "replication": False}, postgresDatabaseOwner="devlog"),
+            "non-superuser create attribute": self.historical(applicationRole={
+                "superuser": False, "createdb": True, "createrole": False, "bypassrls": False,
+                "replication": False}),
+            "unexpected postgres owner": self.historical(postgresDatabaseOwner="keycloak"),
+        }
+        for label, state in cases.items():
+            with self.subTest(label):
+                fake, sent = self.database(state)
+                with mock.patch.object(recovery, "compose_cli", side_effect=fake):
+                    with self.assertRaises(recovery.RecoveryError):
+                        recovery.prepare_restored_role_model(self.root, "dlrestore-x", self.manifest, True)
+                self.assertFalse(any("ALTER ROLE" in statement or "REVOKE" in statement
+                                     for statement in sent))
+
+    def test_verification_requires_the_compliant_model(self):
+        fake, _ = self.database(self.historical())
+        with mock.patch.object(recovery, "compose_cli", side_effect=fake):
+            with self.assertRaisesRegex(recovery.RecoveryError, "not compliant"):
+                recovery.verify_restored_role_model(self.root, "dlrestore-x")
+        fake, _ = self.database(json.loads(json.dumps(self.COMPLIANT)))
+        with mock.patch.object(recovery, "compose_cli", side_effect=fake):
+            self.assertEqual(recovery.verify_restored_role_model(self.root, "dlrestore-x"), "LEAST_PRIVILEGED")
+
+    def test_destination_read_failure_fails_closed(self):
+        def failing(root, project, *args, recovery=True, input_bytes=None):
+            return subprocess.CompletedProcess(args, 1, stdout=b"", stderr=b"boom")
+
+        with mock.patch.object(recovery, "compose_cli", side_effect=failing):
+            with self.assertRaisesRegex(recovery.RecoveryError, "could not be read or changed"):
+                recovery.prepare_restored_role_model(self.root, "dlrestore-x", self.manifest, True)
 
 if __name__ == "__main__":
     unittest.main()

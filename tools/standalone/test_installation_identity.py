@@ -6,10 +6,12 @@ never seeds an identity row. The native fixture runs the real postgres-init.sh. 
 an installation or its secrets.
 """
 
+import json
 import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import subprocess
 import tempfile
 import time
@@ -499,6 +501,33 @@ class JavaOwnershipPlanningTest(DisposableDatabase):
         self.assertEqual(self.scalar(f"SELECT count(*) FROM project_ownership_grants"), "0")
         self.assertEqual(self.scalar(f"SELECT count(*) FROM project_owner_recoveries"), "0")
 
+    def test_java_plans_are_valid_after_role_hardening(self) -> None:
+        # Explicit Flyway evidence and the real V107/V108 plan commands, with devlog NOSUPERUSER.
+        self.fixture()
+        identity.converge(self.run_sql(), INSTALLATION, identity.ISSUER)
+        psql_as(self.container, "devlog_bootstrap", "postgres",
+                "ALTER ROLE devlog SUPERUSER CREATEDB CREATEROLE BYPASSRLS;\n"
+                "ALTER DATABASE postgres OWNER TO devlog;\n")
+        self.assertEqual(identity.harden_roles(self.run_sql())["result"], "HARDENED")
+        assign = self.java("assign-project-owner", "plan", INSTALLATION, DESTINATION, ORPHAN_PROJECT)
+        output = assign.stdout + assign.stderr
+        self.assertEqual(assign.returncode, 0, output[-600:])
+        # The CLI plan does not log Flyway; Flyway state is read from its history table instead.
+        self.assertEqual(self.scalar("SELECT count(*) FROM flyway_schema_history WHERE success"), "108")
+        self.assertEqual(self.scalar("SELECT count(*) FROM flyway_schema_history WHERE NOT success"), "0")
+        self.assertEqual(self.scalar("SELECT max(version::int) FROM flyway_schema_history"), "108")
+        self.assertRegex(assign.stdout, r"[0-9a-f]{64}")
+        recover = self.java("recover-project-owner", "plan", INSTALLATION, DESTINATION, OWNER_A)
+        self.assertEqual(recover.returncode, 0, (recover.stdout + recover.stderr)[-600:])
+        self.assertRegex(recover.stdout, r"[0-9a-f]{64}")
+        self.assertEqual(self.scalar("SELECT count(*) FROM project_ownership_grants"), "0")
+        self.assertEqual(self.scalar("SELECT count(*) FROM project_owner_recoveries"), "0")
+        self.assertEqual(self.attributes_of_application_role(), "f,f,f,f")
+
+    def attributes_of_application_role(self) -> str:
+        return self.scalar("SELECT concat_ws(',', rolsuper, rolcreatedb, rolcreaterole, rolbypassrls) "
+                           "FROM pg_roles WHERE rolname = 'devlog'")
+
     def test_java_refuses_assignment_to_an_owned_project(self) -> None:
         self.fixture()
         identity.converge(self.run_sql(), INSTALLATION, identity.ISSUER)
@@ -595,6 +624,262 @@ class HistoricalFlywayStageTest(DisposableDatabase):
             migration.verify_target_flyway_from_database(root, "op-1")
         self.assertNotIn("FLYWAY_VERIFIED", advanced)
         self.assertEqual(self.scalar("SELECT installation_id FROM devlog_installation.identity"), OTHER_INSTALLATION)
+
+
+HARDENED_FIELDS = {
+    "database": "devlog_ai", "currentUser": "devlog_bootstrap", "currentUserSuperuser": True,
+    "applicationRoleExists": True,
+    "applicationRole": {"superuser": False, "createdb": False, "createrole": False, "bypassrls": False},
+    "keycloakDatabaseExists": True, "keycloakDatabaseOwner": "keycloak", "publicConnectKeycloak": False,
+    "applicationConnectKeycloak": False, "postgresDatabaseOwner": "devlog_bootstrap",
+    "applicationOwnedDatabases": None,
+}
+
+
+def fields(**changes) -> dict:
+    value = dict(HARDENED_FIELDS)
+    value.update(changes)
+    return value
+
+
+class RoleModelPureTests(unittest.TestCase):
+    def test_hardened_model_is_noop(self):
+        self.assertEqual(identity.decide_roles(HARDENED_FIELDS), "NOOP")
+
+    def test_historical_superuser_requires_hardening(self):
+        superuser = dict(HARDENED_FIELDS["applicationRole"], superuser=True)
+        self.assertEqual(identity.decide_roles(fields(applicationRole=superuser)), "HARDEN")
+
+    def test_public_connect_to_keycloak_requires_hardening(self):
+        self.assertEqual(identity.decide_roles(fields(publicConnectKeycloak=True)), "HARDEN")
+
+    def test_postgres_database_owned_by_application_requires_hardening(self):
+        self.assertEqual(identity.decide_roles(fields(postgresDatabaseOwner="devlog")), "HARDEN")
+
+    def test_absent_keycloak_database_is_not_a_blocker(self):
+        self.assertEqual(identity.decide_roles(fields(keycloakDatabaseExists=False,
+                                                      keycloakDatabaseOwner=None)), "NOOP")
+
+    def test_refuses_when_keycloak_database_is_owned_by_application_role(self):
+        with self.assertRaisesRegex(identity.IdentityBlocked, "owns the keycloak database"):
+            identity.decide_roles(fields(keycloakDatabaseOwner="devlog"))
+
+    def test_refuses_without_bootstrap_superuser(self):
+        with self.assertRaisesRegex(identity.IdentityBlocked, "bootstrap superuser"):
+            identity.decide_roles(fields(currentUser="devlog", currentUserSuperuser=False))
+
+    def test_refuses_when_application_role_is_missing(self):
+        with self.assertRaisesRegex(identity.IdentityBlocked, "application role is missing"):
+            identity.decide_roles(fields(applicationRoleExists=False, applicationRole=None))
+
+    def test_refuses_unexpected_postgres_database_owner(self):
+        with self.assertRaisesRegex(identity.IdentityBlocked, "unexpected owner"):
+            identity.decide_roles(fields(postgresDatabaseOwner="keycloak"))
+
+    def test_script_is_one_transaction_with_the_required_statements(self):
+        script = identity.ROLE_HARDEN_SCRIPT
+        self.assertTrue(script.startswith("BEGIN;"))
+        self.assertTrue(script.rstrip().endswith("COMMIT;"))
+        self.assertIn("ALTER ROLE devlog NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;", script)
+        self.assertIn("REVOKE CONNECT ON DATABASE keycloak FROM PUBLIC;", script)
+        self.assertIn("ALTER DATABASE postgres OWNER TO devlog_bootstrap;", script)
+
+
+class RoleHardeningFakeTests(unittest.TestCase):
+    """harden_roles with a stateful fake database: no PostgreSQL needed."""
+
+    @staticmethod
+    def fake(state: dict, ignore_script: bool = False):
+        def run_sql(statement: str) -> str:
+            if statement == identity.ROLE_ASSESS_SQL:
+                return json.dumps(state)
+            if statement == identity.ROLE_HARDEN_SCRIPT:
+                if not ignore_script:
+                    state.update(HARDENED_FIELDS)
+                return ""
+            raise AssertionError("unexpected statement")
+        return run_sql
+
+    def test_harden_applies_script_once_then_reports_hardened(self):
+        state = fields(applicationRole={"superuser": True, "createdb": True, "createrole": True,
+                                        "bypassrls": True}, publicConnectKeycloak=True,
+                       postgresDatabaseOwner="devlog")
+        outcome = identity.harden_roles(self.fake(state))
+        self.assertEqual(outcome["result"], "HARDENED")
+        self.assertEqual(outcome["before"]["action"], "HARDEN")
+        self.assertEqual(outcome["after"]["action"], "NOOP")
+
+    def test_hardened_model_is_not_reapplied(self):
+        outcome = identity.harden_roles(self.fake(dict(HARDENED_FIELDS)))
+        self.assertEqual(outcome["result"], "ALREADY_HARDENED")
+        self.assertIsNone(outcome["after"])
+
+    def test_postcondition_failure_is_refused(self):
+        state = fields(publicConnectKeycloak=True)
+        with self.assertRaisesRegex(identity.IdentityBlocked, "post-hardening assessment"):
+            identity.harden_roles(self.fake(state, ignore_script=True))
+
+
+class RoleHardeningTests(DisposableDatabase):
+    """Real PostgreSQL: a migrated install whose application role was created as superuser (the
+    historical origin) is hardened, verified, and keeps its data and its owner-scoped access."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.migrated_without_identity()
+        psql_as(self.container, "devlog_bootstrap", "postgres",
+                "ALTER ROLE devlog SUPERUSER CREATEDB CREATEROLE BYPASSRLS;\n"
+                "ALTER DATABASE postgres OWNER TO devlog;\n"
+                "CREATE ROLE keycloak LOGIN PASSWORD 'test-only-keycloak';\n"
+                "CREATE DATABASE keycloak OWNER keycloak;\n")
+
+    def role_attributes(self) -> str:
+        return self.scalar("SELECT concat_ws(',', rolsuper, rolcreatedb, rolcreaterole, rolbypassrls) "
+                           "FROM pg_roles WHERE rolname = 'devlog'")
+
+    def test_historical_superuser_is_hardened_and_verified(self):
+        self.assertEqual(self.role_attributes(), "t,t,t,t")
+        projects_before = self.scalar("SELECT count(*) FROM projects")
+
+        self.assertEqual(identity.decide_roles(identity.assess_roles(self.run_sql())["fields"]), "HARDEN")
+        outcome = identity.harden_roles(self.run_sql())
+        self.assertEqual(outcome["result"], "HARDENED")
+        self.assertEqual(outcome["after"]["action"], "NOOP")
+
+        self.assertEqual(self.role_attributes(), "f,f,f,f")
+        self.assertEqual(self.scalar("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'postgres'"),
+                         "devlog_bootstrap")
+        self.assertEqual(self.scalar("SELECT count(*) FROM pg_database d, "
+                                     "aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a "
+                                     "WHERE d.datname = 'keycloak' AND a.grantee = 0 "
+                                     "AND a.privilege_type = 'CONNECT'"), "0")
+        self.assertEqual(self.scalar("SELECT count(*) FROM projects"), projects_before)
+
+    def test_application_role_loses_identity_and_keycloak_access(self):
+        identity.converge(self.run_sql(), INSTALLATION, identity.ISSUER)
+        identity.harden_roles(self.run_sql())
+        with self.assertRaises(RuntimeError):
+            psql_as(self.container, "devlog", "devlog_ai",
+                    "UPDATE devlog_installation.identity SET issuer = 'tampered';\n")
+        with self.assertRaises(RuntimeError):
+            psql_as(self.container, "devlog", "devlog_ai", "ALTER TABLE devlog_installation.identity ADD c int;\n")
+        with self.assertRaises(RuntimeError):
+            psql_as(self.container, "devlog", "keycloak", "SELECT 1;\n")
+        with self.assertRaises(RuntimeError):
+            psql_as(self.container, "devlog", "devlog_ai", "ALTER SYSTEM SET work_mem = '8MB';\n")
+        # The keycloak owner keeps CONNECT after PUBLIC is revoked.
+        psql_as(self.container, "keycloak", "keycloak", "SELECT 1;\n")
+
+    def test_rerun_is_a_noop(self):
+        identity.harden_roles(self.run_sql())
+        self.assertEqual(identity.harden_roles(self.run_sql())["result"], "ALREADY_HARDENED")
+
+
+
+def destination_psql_shim(container: str):
+    """Maps the recovery's `compose exec -T postgres psql ...` onto the disposable container, so the real
+    recovery policy functions run against the real PostgreSQL catalogs. It replaces only the transport."""
+    def fake_compose(root, project, *args, recovery=True, input_bytes=None):
+        psql_args = list(args[args.index("psql") + 1:])
+        completed = docker("exec", "-i", "-u", "postgres", container, "psql", *psql_args,
+                           input_bytes=input_bytes, check=False)
+        return subprocess.CompletedProcess(args, completed.returncode, stdout=completed.stdout, stderr=b"")
+    return fake_compose
+
+
+class HardenedKeycloakAndExtensionTests(DisposableDatabase):
+    """Story 0297 targeted validation on the hardened fixture: keycloak denial including inherited and
+    ownership-derived access, legitimate keycloak access, and supported extension maintenance."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.migrated_without_identity()
+        psql_as(self.container, "devlog_bootstrap", "postgres",
+                "ALTER ROLE devlog SUPERUSER CREATEDB CREATEROLE BYPASSRLS;\n"
+                "ALTER DATABASE postgres OWNER TO devlog;\n"
+                "CREATE ROLE keycloak LOGIN PASSWORD 'test-only-keycloak';\n"
+                "CREATE DATABASE keycloak OWNER keycloak;\n")
+        identity.converge(self.run_sql(), INSTALLATION, identity.ISSUER)
+        self.assertEqual(identity.harden_roles(self.run_sql())["result"], "HARDENED")
+
+    def query_as(self, user: str, database: str, sql: str) -> subprocess.CompletedProcess:
+        return docker("exec", "-u", "postgres", self.container, "psql", "-X", "-Atq",
+                      "-U", user, "-d", database, "-c", sql, check=False)
+
+    def test_application_role_has_no_effective_keycloak_access(self):
+        # has_database_privilege follows inheritance and PUBLIC, so this covers role membership too.
+        self.assertEqual(self.scalar("SELECT has_database_privilege('devlog', 'keycloak', 'CONNECT')"), "f")
+        self.assertEqual(self.scalar("SELECT pg_has_role('devlog', 'keycloak', 'MEMBER')"), "f")
+        # No ownership-derived access: devlog owns neither the keycloak database nor any keycloak object.
+        self.assertEqual(self.scalar("SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'keycloak'"),
+                         "keycloak")
+        denied = self.query_as("devlog", "keycloak", "SELECT 1")
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertRegex(denied.stderr.decode("utf-8", "replace"),
+                         r'permission denied for database "?keycloak"?')
+
+    def test_keycloak_owner_keeps_legitimate_access_after_public_revoke(self):
+        psql_as(self.container, "keycloak", "keycloak",
+                "CREATE TABLE realm (id text PRIMARY KEY);\nINSERT INTO realm VALUES ('devlog');\n")
+        allowed = self.query_as("keycloak", "keycloak", "SELECT count(*) FROM realm")
+        self.assertEqual((allowed.returncode, allowed.stdout.decode().strip()), (0, "1"))
+
+    def test_bootstrap_keeps_supported_extension_maintenance(self):
+        # The vector extension stays installed; maintenance runs through the bootstrap role, not devlog.
+        psql_as(self.container, "devlog_bootstrap", "devlog_ai", "ALTER EXTENSION vector UPDATE;\n")
+        self.assertEqual(self.scalar("SELECT extname FROM pg_extension WHERE extname = 'vector'"), "vector")
+
+
+class RecoveryRoleModelLiveTests(DisposableDatabase):
+    """The real recovery role policy against the real catalogs of a historical-shaped destination."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.migrated_without_identity()
+        psql_as(self.container, "devlog_bootstrap", "postgres",
+                "ALTER ROLE devlog SUPERUSER CREATEDB CREATEROLE BYPASSRLS;\n"
+                "ALTER DATABASE postgres OWNER TO devlog;\n"
+                "CREATE ROLE keycloak LOGIN PASSWORD 'test-only-keycloak';\n"
+                "CREATE DATABASE keycloak OWNER keycloak;\n")
+        import recovery
+        self.recovery = recovery
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.manifest = {"backupSetId": "backup-live", "installationId": INSTALLATION}
+        patcher = mock.patch.object(recovery, "compose_cli", side_effect=destination_psql_shim(self.container))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def attributes(self) -> str:
+        return self.scalar("SELECT concat_ws(',', rolsuper, rolcreatedb, rolcreaterole, rolbypassrls) "
+                           "FROM pg_roles WHERE rolname = 'devlog'")
+
+    def test_historical_destination_is_refused_without_authorization(self):
+        with self.assertRaisesRegex(self.recovery.RecoveryError, "explicit normalization authorization"):
+            self.recovery.prepare_restored_role_model(self.root, "dlrestore-live", self.manifest, False)
+        self.assertEqual(self.attributes(), "t,t,t,t")
+
+    def test_historical_destination_is_normalized_with_authorization_and_recorded(self):
+        result = self.recovery.prepare_restored_role_model(self.root, "dlrestore-live", self.manifest, True)
+        self.assertEqual(result["action"], "NORMALIZED_HISTORICAL")
+        self.assertEqual(self.attributes(), "f,f,f,f")
+        self.assertEqual(self.recovery.verify_restored_role_model(self.root, "dlrestore-live"), "LEAST_PRIVILEGED")
+        evidence = json.loads((self.root / "recovery-reports" / self.recovery.ROLE_MODEL_EVIDENCE).read_text())
+        self.assertEqual(evidence["before"]["applicationRole"]["superuser"], True)
+        self.assertEqual(evidence["after"]["applicationRole"]["superuser"], False)
+        self.assertEqual(evidence["transformation"], identity.ROLE_HARDEN_SCRIPT_SHA256)
+
+    def test_already_compliant_destination_is_preserved_without_mutation(self):
+        self.recovery.prepare_restored_role_model(self.root, "dlrestore-live", self.manifest, True)
+        result = self.recovery.prepare_restored_role_model(self.root, "dlrestore-live", self.manifest, True)
+        self.assertEqual(result["action"], "PRESERVED_COMPLIANT")
+        self.assertEqual(self.attributes(), "f,f,f,f")
+
+    def test_conflicting_keycloak_ownership_is_refused_and_unchanged(self):
+        psql_as(self.container, "devlog_bootstrap", "postgres", "ALTER DATABASE keycloak OWNER TO devlog;\n")
+        with self.assertRaises(self.recovery.RecoveryError):
+            self.recovery.prepare_restored_role_model(self.root, "dlrestore-live", self.manifest, True)
+        self.assertEqual(self.attributes(), "t,t,t,t")
 
 
 if __name__ == "__main__":

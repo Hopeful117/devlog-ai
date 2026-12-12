@@ -23,6 +23,7 @@ so it depends on the standard library alone.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -276,6 +277,159 @@ def converge(run_sql, installation: str, issuer: str) -> dict:
     if after["action"] != "NOOP":
         raise IdentityBlocked("post-convergence assessment did not establish the identity")
     return {"result": "CONVERGED", "before": before, "after": after}
+
+
+# ---- Least-privilege role model (Story 0297, Phase 10 requirement) ---------------------------------
+#
+# Historical installs created the application role as the initdb superuser (POSTGRES_USER=devlog), so
+# devlog was SUPERUSER and could alter the identity table, the cluster and the keycloak database. The
+# application role must not hold any of those attributes. Ownership-derived privileges (objects owned by
+# devlog) are reported, not changed here: moving object ownership is a separate, larger correction.
+
+BOOTSTRAP_ROLE = "devlog_bootstrap"
+KEYCLOAK_DATABASE = "keycloak"
+POSTGRES_DATABASE = "postgres"
+ROLE_ATTRIBUTES_REQUIRED = {"superuser": False, "createdb": False, "createrole": False, "bypassrls": False}
+
+ROLE_ASSESS_SQL = """
+SELECT json_build_object(
+  'database', current_database(),
+  'currentUser', current_user,
+  'currentUserSuperuser', (SELECT rolsuper FROM pg_roles WHERE rolname = current_user),
+  'applicationRoleExists', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}'),
+  'applicationRole', (SELECT json_build_object('superuser', rolsuper, 'createdb', rolcreatedb,
+                        'createrole', rolcreaterole, 'bypassrls', rolbypassrls,
+                        'replication', rolreplication)
+                      FROM pg_roles WHERE rolname = '{role}'),
+  'keycloakDatabaseExists', EXISTS (SELECT 1 FROM pg_database WHERE datname = '{keycloak}'),
+  'keycloakDatabaseOwner', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{keycloak}'),
+  'publicConnectKeycloak', EXISTS (SELECT 1 FROM pg_database d,
+                                   aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a
+                                   WHERE d.datname = '{keycloak}' AND a.grantee = 0
+                                     AND a.privilege_type = 'CONNECT'),
+  'applicationConnectKeycloak', EXISTS (SELECT 1 FROM pg_database d
+                                        WHERE d.datname = '{keycloak}'
+                                          AND has_database_privilege('{role}', d.oid, 'CONNECT')),
+  'postgresDatabaseOwner', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '{postgres}'),
+  'applicationOwnedDatabases', (SELECT json_agg(datname ORDER BY datname) FROM pg_database
+                                WHERE datdba = (SELECT oid FROM pg_roles WHERE rolname = '{role}'))
+)::text;
+""".format(role=APPLICATION_ROLE, keycloak=KEYCLOAK_DATABASE, postgres=POSTGRES_DATABASE)
+
+# One transaction. Idempotent: every statement is safe to repeat. ALTER ROLE runs as the bootstrap
+# superuser, which the convergence precondition already requires.
+ROLE_HARDEN_SCRIPT = "\n".join([
+    "BEGIN;",
+    "SET LOCAL lock_timeout = '10s';",
+    f"ALTER ROLE {APPLICATION_ROLE} NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;",
+    "DO $keycloak$ BEGIN",
+    f"  IF EXISTS (SELECT 1 FROM pg_database WHERE datname = '{KEYCLOAK_DATABASE}') THEN",
+    f"    REVOKE CONNECT ON DATABASE {KEYCLOAK_DATABASE} FROM PUBLIC;",
+    "  END IF;",
+    "END $keycloak$;",
+    f"ALTER DATABASE {POSTGRES_DATABASE} OWNER TO {BOOTSTRAP_ROLE};",
+    "DO $verify$ BEGIN",
+    f"  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{APPLICATION_ROLE}' AND"
+    " (rolsuper OR rolcreatedb OR rolcreaterole OR rolbypassrls)) THEN",
+    "    RAISE EXCEPTION 'application role attribute postcondition failed';",
+    "  END IF;",
+    f"  IF EXISTS (SELECT 1 FROM pg_database d, aclexplode(coalesce(d.datacl, acldefault('d', d.datdba))) a"
+    f" WHERE d.datname = '{KEYCLOAK_DATABASE}' AND a.grantee = 0 AND a.privilege_type = 'CONNECT') THEN",
+    "    RAISE EXCEPTION 'keycloak database is still connectable by PUBLIC';",
+    "  END IF;",
+    f"  IF NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = '{POSTGRES_DATABASE}'"
+    f" AND datdba = (SELECT oid FROM pg_roles WHERE rolname = '{BOOTSTRAP_ROLE}')) THEN",
+    "    RAISE EXCEPTION 'postgres database owner postcondition failed';",
+    "  END IF;",
+    "END $verify$;",
+    "COMMIT;",
+    "",
+])
+
+
+ROLE_HARDEN_SCRIPT_SHA256 = hashlib.sha256(ROLE_HARDEN_SCRIPT.encode("utf-8")).hexdigest()
+
+def assess_roles(run_sql) -> dict:
+    """Read-only role assessment. run_sql(statement) returns stdout text; raises on a database error."""
+    return {"fields": assessment_fields(run_sql(ROLE_ASSESS_SQL))}
+
+
+def decide_roles(fields: dict) -> str:
+    """Return NOOP when the role model holds, HARDEN when it must be applied, or raise IdentityBlocked.
+    Pure: no SQL, so it is unit-testable."""
+    if fields.get("database") != DATABASE:
+        raise IdentityBlocked("connected database is not the DevLog application database")
+    if fields.get("currentUserSuperuser") is not True or fields.get("currentUser") != BOOTSTRAP_ROLE:
+        raise IdentityBlocked("role hardening requires the installation bootstrap superuser")
+    if fields.get("applicationRoleExists") is not True or not isinstance(fields.get("applicationRole"), dict):
+        raise IdentityBlocked("application role is missing; role hardening refuses to continue")
+    if fields.get("keycloakDatabaseExists") is True and fields.get("keycloakDatabaseOwner") == APPLICATION_ROLE:
+        raise IdentityBlocked("application role owns the keycloak database; ownership is ambiguous "
+                              "and nothing was changed")
+    if fields.get("postgresDatabaseOwner") not in (BOOTSTRAP_ROLE, APPLICATION_ROLE):
+        raise IdentityBlocked("postgres maintenance database has an unexpected owner; nothing was changed")
+    attributes = fields["applicationRole"]
+    attributes_hold = all(attributes.get(key) is value for key, value in ROLE_ATTRIBUTES_REQUIRED.items())
+    if attributes_hold and fields.get("publicConnectKeycloak") is False \
+            and fields.get("postgresDatabaseOwner") == BOOTSTRAP_ROLE:
+        return "NOOP"
+    return "HARDEN"
+
+
+# Databases a historical superuser application role may own (the initdb-era ownership pattern). Any other
+# owned database is an unknown ownership state and is refused.
+HISTORICAL_OWNED_DATABASES = ("devlog_ai", "postgres")
+HISTORICAL_SUPERUSER = "HISTORICAL_SUPERUSER"
+COMPLIANT = "COMPLIANT"
+
+
+def classify_roles(fields: dict) -> str:
+    """Classify a restored role model: COMPLIANT, HISTORICAL_SUPERUSER, or raise IdentityBlocked.
+
+    Anything not positively identified is refused. A recognized historical model is a superuser application
+    role owning only the historical databases, with replication off and every other precondition of
+    decide_roles satisfied. Pure: no SQL."""
+    decision = decide_roles(fields)
+    attributes = fields["applicationRole"]
+    if attributes.get("replication") is not False:
+        raise IdentityBlocked("application role replication attribute is set or unknown; nothing was changed")
+    if decision == "NOOP":
+        return COMPLIANT
+    owned = set(fields.get("applicationOwnedDatabases") or [])
+    if attributes.get("superuser") is True and owned <= set(HISTORICAL_OWNED_DATABASES):
+        return HISTORICAL_SUPERUSER
+    raise IdentityBlocked("application role state is neither the compliant model nor the recognized historical "
+                          "superuser model; nothing was changed")
+
+
+def normalize_recovered_roles(run_sql, authorized: bool) -> dict:
+    """Recovery-destination policy (Story 0297). Never touches the source backup; runs only on the isolated
+    destination. A compliant role model is preserved and not mutated. A recognized historical superuser model
+    is normalized only when the operator explicitly authorized it. Everything else fails closed."""
+    observed = assess_roles(run_sql)
+    classification = classify_roles(observed["fields"])
+    if classification == COMPLIANT:
+        return {"classification": classification, "action": "PRESERVED_COMPLIANT", "before": observed,
+                "after": None}
+    if not authorized:
+        raise IdentityBlocked("the recovered backup carries the historical superuser role model; restore it with "
+                              "explicit normalization authorization to normalize the isolated destination")
+    outcome = harden_roles(run_sql)
+    return {"classification": classification, "action": "NORMALIZED_HISTORICAL", "before": observed,
+            "after": outcome["after"], "result": outcome["result"]}
+
+
+def harden_roles(run_sql) -> dict:
+    """Plan, then apply ROLE_HARDEN_SCRIPT only when the plan says HARDEN; verify the postcondition."""
+    observed = assess_roles(run_sql)
+    before = {"action": decide_roles(observed["fields"]), "observed": observed}
+    if before["action"] == "NOOP":
+        return {"result": "ALREADY_HARDENED", "before": before, "after": None}
+    run_sql(ROLE_HARDEN_SCRIPT)
+    after = assess_roles(run_sql)
+    if decide_roles(after["fields"]) != "NOOP":
+        raise IdentityBlocked("post-hardening assessment did not establish the least-privilege role model")
+    return {"result": "HARDENED", "before": before, "after": {"action": "NOOP", "observed": after}}
 
 
 # ---- Secret-safe PostgreSQL access over the installation's bootstrap credential ----------------
