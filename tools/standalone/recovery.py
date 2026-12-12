@@ -17,12 +17,14 @@ import mmap
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
 import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 
 
@@ -949,15 +951,25 @@ def prepare_restore_compose(root: Path, project: str, manifest: dict):
         fail("could not create isolated recovery containers; check pinned images and Docker")
 
 
-def extract_volume_member(payload, root: Path, project: str, name: str):
+def extract_volume_member(payload, root: Path, project: str, name: str, fresh_source: bool = False):
     logical = PurePosixPath(name).name.removesuffix(".tar")
     if logical not in VOLUME_NAMES:
         fail("backup references an unsupported persistent volume")
+    # Fresh-cluster restore: the physical PostgreSQL volume is only the logical-reconstruction source, so it
+    # goes to a separate volume and the compose postgres-data volume stays empty for the release bootstrap.
+    target_volume = f"{project}_{FRESH_SOURCE_VOLUME}" if fresh_source and logical == "postgres-data" \
+        else f"{project}_{logical}"
+    if fresh_source and logical == "postgres-data":
+        # The source volume must be created by this extraction; a pre-existing volume is never reused.
+        existing = subprocess.run(["docker", "volume", "inspect", target_volume], stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, check=False)
+        if existing.returncode == 0:
+            fail("fresh-cluster source volume already exists; refusing to reuse it")
     values = effective_release_values(root)
     image = values.get("POSTGRES_IMAGE", "")
     command = [
         "docker", "run", "--pull=never", "--rm", "--network", "none", "-i", "--user", "0:0",
-        "--mount", f"type=volume,source={project}_{logical},target=/restore",
+        "--mount", f"type=volume,source={target_volume},target=/restore",
         "--entrypoint", "tar", image, "--extract", "--file=-", "--directory=/restore",
         "--numeric-owner", "--same-permissions",
     ]
@@ -1186,6 +1198,293 @@ def prepare_restored_role_model(root: Path, project: str, manifest: dict, normal
             "result": "LEAST_PRIVILEGED", "evidence": ROLE_MODEL_EVIDENCE}
 
 
+FRESH_SOURCE_VOLUME = "postgres-source"
+FRESH_CLUSTER_EVIDENCE = "fresh-cluster-reconstruction.json"
+CLEANUP_FAILURE_EVIDENCE = "fresh-cluster-cleanup-failures.json"
+FRESH_DATABASES = ("devlog_ai", "keycloak")
+# Catalog fingerprint of application objects (extension members excluded) and per-table row counts.
+# Identical SQL runs on the restored source and on the fresh cluster; any difference fails the restore.
+FINGERPRINT_SQL = (
+    "SELECT 'rel|'||n.nspname||'|'||c.relname||'|'||c.relkind::text||'|'||pg_get_userbyid(c.relowner)"
+    "||'|'||coalesce(c.relacl::text,'') FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace "
+    "WHERE n.nspname NOT IN ('pg_catalog','information_schema','pg_toast') AND NOT EXISTS "
+    "(SELECT 1 FROM pg_depend d WHERE d.classid='pg_class'::regclass AND d.objid=c.oid AND d.deptype='e') "
+    "UNION ALL SELECT 'fn|'||n.nspname||'|'||p.proname||'|'||pg_get_userbyid(p.proowner)||'|'"
+    "||p.prosecdef::text||'|'||coalesce(p.proacl::text,'') FROM pg_proc p JOIN pg_namespace n "
+    "ON n.oid=p.pronamespace WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND NOT EXISTS "
+    "(SELECT 1 FROM pg_depend d WHERE d.classid='pg_proc'::regclass AND d.objid=p.oid AND d.deptype='e') "
+    "UNION ALL SELECT 'ns|'||nspname||'|'||pg_get_userbyid(nspowner)||'|'||coalesce(nspacl::text,'') "
+    "FROM pg_namespace WHERE nspname NOT LIKE 'pg\\_%' AND nspname<>'information_schema' "
+    "UNION ALL SELECT 'trg|'||tgname||'|'||tgrelid::regclass::text FROM pg_trigger WHERE NOT tgisinternal"
+)
+ROWCOUNT_SQL = (
+    "SELECT table_schema||'.'||table_name||'|'||(xpath('/row/c/text()', query_to_xml(format("
+    "'select count(*) as c from %I.%I', table_schema, table_name), false, true, '')))[1]::text "
+    "FROM information_schema.tables WHERE table_schema IN ('public','devlog_installation') "
+    "AND table_type='BASE TABLE' ORDER BY 1"
+)
+
+
+def _sql(runner, database: str, statement: str, user: str = "devlog_bootstrap") -> list[str]:
+    result = runner(["psql", "-X", "-Atq", "-v", "ON_ERROR_STOP=1", "-U", user,
+                     "-d", database, "-c", statement])
+    if result.returncode:
+        fail("fresh-cluster reconstruction query failed; destination is quarantined")
+    try:
+        text = result.stdout.decode("utf-8", "strict")
+    except UnicodeDecodeError:
+        fail("fresh-cluster reconstruction query returned unreadable output")
+    return sorted(line for line in text.splitlines() if line)
+
+
+def _redacted_diagnostics(handle, label: str) -> list[str]:
+    """Actionable, secret-safe PostgreSQL error lines. Key values, quoted literals and any line naming a
+    password are removed. The full stderr is never stored, so no row data reaches evidence."""
+    handle.seek(0)
+    text = handle.read(256 * 1024).decode("utf-8", "replace")
+    lines = []
+    for raw in text.splitlines():
+        if not re.search(r"error|fatal|could not|permission denied|does not exist|already exists", raw, re.I):
+            continue
+        if re.search(r"password", raw, re.I):
+            continue
+        line = re.sub(r"\(([^()]*)\)=\(([^()]*)\)", "(<redacted>)=(<redacted>)", raw)
+        line = re.sub(r"'[^']*'", "'<redacted>'", line)
+        lines.append(f"{label}: {line[:200]}")
+        if len(lines) == 5:
+            break
+    return lines or [f"{label}: exit status only; no error line"]
+
+
+def _stream_database(source: str, target: str, database: str) -> tuple[int, int, list[str]]:
+    """pg_dump -Fc | pg_restore over a pipe. Nothing touches a host or container filesystem: stderr goes to
+    anonymous, unlinked buffers. Both processes are always killed if still running and always reaped, on
+    success, failure or interruption."""
+    dump_err = tempfile.TemporaryFile()
+    restore_err = tempfile.TemporaryFile()
+    dump = restore = None
+    try:
+        dump = subprocess.Popen(
+            ["docker", "exec", "-u", "postgres", source, "pg_dump", "-Fc", "-U", "devlog_bootstrap",
+             "-d", database],
+            stdout=subprocess.PIPE, stderr=dump_err)
+        restore = subprocess.Popen(
+            ["docker", "exec", "-i", "-u", "postgres", target, "pg_restore", "--clean", "--if-exists",
+             "-U", "devlog_bootstrap", "-d", database],
+            stdin=dump.stdout, stdout=subprocess.DEVNULL, stderr=restore_err)
+        dump.stdout.close()
+        restore_code = restore.wait()
+        dump_code = dump.wait()
+        diagnostics = []
+        if dump_code:
+            diagnostics += _redacted_diagnostics(dump_err, "pg_dump")
+        if restore_code:
+            diagnostics += _redacted_diagnostics(restore_err, "pg_restore")
+        return dump_code, restore_code, diagnostics
+    finally:
+        for process in (dump, restore):
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+        if dump is not None and dump.stdout is not None and not dump.stdout.closed:
+            dump.stdout.close()
+        dump_err.close()
+        restore_err.close()
+
+
+def assert_fresh_target(root: Path, project: str) -> None:
+    """The fresh target must be an empty volume owned by this operation's Compose project. A pre-existing
+    non-empty or foreign volume is refused before the release bootstrap runs."""
+    volume = f"{project}_postgres-data"
+    label = subprocess.run(
+        ["docker", "volume", "inspect", "--format", '{{index .Labels "com.docker.compose.project"}}', volume],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if label.returncode:
+        return  # not yet created: compose will create it empty
+    if label.stdout.decode("utf-8", "replace").strip() != project:
+        fail("fresh target volume is not owned by this restore operation; refusing to initialize it")
+    image = effective_release_values(root).get("POSTGRES_IMAGE", "")
+    empty = subprocess.run(
+        ["docker", "run", "--pull=never", "--rm", "--network", "none", "--user", "0:0",
+         "--mount", f"type=volume,source={volume},target=/target,readonly",
+         "--entrypoint", "find", image, "/target", "-mindepth", "1", "-print", "-quit"],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if empty.returncode or empty.stdout.strip():
+        fail("fresh target volume is not empty; refusing to initialize it")
+
+
+def _volume_mounts(container: str) -> list[str] | None:
+    inspected = subprocess.run(
+        ["docker", "inspect", "--format", "{{.Name}}|{{range .Mounts}}{{.Name}};{{end}}", container],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if inspected.returncode:
+        return None
+    name, _, mounts = inspected.stdout.decode("utf-8", "replace").strip().partition("|")
+    return [name, *[mount for mount in mounts.split(";") if mount]]
+
+
+def _remove_owned_resources(source: str, volume: str, failures: list[str]) -> None:
+    """Remove only the source helper and the source volume this operation created. Ownership is checked
+    first: the helper must be named for this operation and must mount exactly this volume. A failed removal
+    is recorded, never ignored."""
+    mounts = _volume_mounts(source)
+    if mounts is not None:
+        if mounts[0] != f"/{source}" or volume not in mounts[1:]:
+            failures.append("source helper ownership could not be verified; it was not removed")
+        else:
+            removed = subprocess.run(["docker", "rm", "-f", "-v", source], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, check=False)
+            if removed.returncode:
+                failures.append("source helper removal failed")
+    inspected = subprocess.run(["docker", "volume", "inspect", "--format", "{{.Name}}", volume],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if inspected.returncode == 0:
+        if inspected.stdout.decode("utf-8", "replace").strip() != volume:
+            failures.append("source volume ownership could not be verified; it was not removed")
+            return
+        users = subprocess.run(["docker", "ps", "-aq", "--filter", f"volume={volume}"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        if users.returncode or users.stdout.strip():
+            failures.append("source volume is still referenced by a container; it was not removed")
+            return
+        removed = subprocess.run(["docker", "volume", "rm", volume], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, check=False)
+        if removed.returncode:
+            failures.append("source volume removal failed")
+
+
+def reconstruct_fresh_cluster(root: Path, project: str, manifest: dict) -> dict:
+    """Story 0297: rebuild the restored data in the release bootstrap's fresh PostgreSQL 17 cluster.
+
+    The authenticated backup is the authority. Its PostgreSQL volume was restored into a separate source
+    volume; the compose postgres-data volume is empty, so the release bootstrap (postgres-init.sh) created
+    the cluster, the roles from the installation's own .env passwords, and the empty databases. Only the
+    application databases are streamed in: cluster roles are not dumped, so the source bootstrap identity is
+    never recreated. The source helper and its volume are removed in every outcome; a failed removal fails
+    the restore."""
+    values = effective_release_values(root)
+    image = values.get("POSTGRES_IMAGE", "")
+    if not image:
+        fail("fresh-cluster reconstruction needs the pinned PostgreSQL image")
+    source = f"{project}-logical-source"
+    source_volume = f"{project}_{FRESH_SOURCE_VOLUME}"
+    fresh_volume = f"{project}_postgres-data"
+
+    def run_source(argv):
+        return subprocess.run(["docker", "exec", "-u", "postgres", source, *argv],
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+
+    def run_fresh(argv):
+        return compose_cli(root, project, "exec", "-T", "-u", "postgres", "postgres", *argv)
+
+    evidence = {"method": "PG_DUMP_FC_STREAM", "databases": list(FRESH_DATABASES),
+                "persistentDumpFiles": 0, "sourceBackupModified": False,
+                "backupSetId": manifest["backupSetId"], "sourceInstallationId": manifest["installationId"]}
+    failures: list[str] = []
+    try:
+        # The helper has no network and nothing connects to it with this value. It is generated per run and
+        # inherited by name, so no credential-shaped literal is written into the installed tooling.
+        helper_env = dict(os.environ)
+        helper_env["POSTGRES_PASSWORD"] = secrets.token_urlsafe(24)
+        started = subprocess.run(
+            ["docker", "run", "-d", "--pull=never", "--name", source, "--network", "none",
+             "-e", "POSTGRES_PASSWORD", "--mount",
+             f"type=volume,source={source_volume},target=/var/lib/postgresql/data", image],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, env=helper_env)
+        if started.returncode:
+            fail("restored source helper could not start; destination is quarantined")
+        ready = False
+        for _ in range(90):
+            probe = subprocess.run(["docker", "exec", "-u", "postgres", source, "pg_isready",
+                                    "-U", "devlog_bootstrap"], stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, check=False)
+            if probe.returncode == 0:
+                ready = True
+                break
+            time.sleep(2)
+        if not ready:
+            fail("restored source helper did not become ready; destination is quarantined")
+        identity = _sql(run_source, "devlog_ai", "SELECT installation_id FROM devlog_installation.identity")
+        if identity != [manifest["installationId"]]:
+            fail("restored source identity does not match the authenticated backup manifest")
+        source_fingerprint = _sql(run_source, "devlog_ai", FINGERPRINT_SQL)
+        source_rowcounts = _sql(run_source, "devlog_ai", ROWCOUNT_SQL)
+        evidence["sourceTables"] = len(source_rowcounts)
+
+        fresh_id = compose_cli(root, project, "ps", "-q", "postgres")
+        container = fresh_id.stdout.decode("ascii", "replace").strip() if fresh_id.returncode == 0 else ""
+        if not re.fullmatch(r"[0-9a-f]{12,64}", container):
+            fail("fresh PostgreSQL container is not running; destination is quarantined")
+        mounts = _volume_mounts(container)
+        if mounts is None or fresh_volume not in mounts[1:]:
+            fail("fresh PostgreSQL container does not use this operation's data volume")
+
+        streams = {}
+        for database in FRESH_DATABASES:
+            dump_code, restore_code, diagnostics = _stream_database(source, container, database)
+            streams[database] = {"pgDumpExit": dump_code, "pgRestoreExit": restore_code}
+            if dump_code or restore_code:
+                evidence["diagnostics"] = diagnostics
+                fail("logical stream restore failed; destination is quarantined: " + " ".join(diagnostics[:2]))
+        evidence["streams"] = streams
+
+        # Least-privilege postconditions, applied in the disposable fresh cluster.
+        _sql(run_fresh, "postgres", "REVOKE CONNECT ON DATABASE keycloak FROM PUBLIC")
+        _sql(run_fresh, "postgres", "ALTER DATABASE postgres REFRESH COLLATION VERSION")
+        if _sql(run_fresh, "postgres",
+                "SELECT has_database_privilege('devlog','keycloak','CONNECT')::text") != ["false"]:
+            fail("application role can still connect to the keycloak database; destination is quarantined")
+        if _sql(run_fresh, "postgres",
+                "SELECT (oid<>10)::text FROM pg_roles WHERE rolname='devlog'") != ["true"]:
+            fail("application role is the bootstrap superuser OID; destination is quarantined")
+        if _sql(run_fresh, "postgres",
+                "SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles "
+                "WHERE rolsuper AND rolname NOT LIKE 'pg\\_%'") != ["devlog_bootstrap"]:
+            fail("cluster superusers differ from the release bootstrap role; destination is quarantined")
+        evidence["bootstrapRoleRecreatedAsApplicationRole"] = False
+        evidence["superusers"] = ["devlog_bootstrap"]
+
+        if _sql(run_fresh, "devlog_ai", FINGERPRINT_SQL) != source_fingerprint:
+            fail("catalog fingerprint differs from the restored source; destination is quarantined")
+        if _sql(run_fresh, "devlog_ai", ROWCOUNT_SQL) != source_rowcounts:
+            fail("row counts differ from the restored source; destination is quarantined")
+        evidence["catalogFingerprintIdentical"] = True
+        evidence["rowCountsIdentical"] = True
+
+        # Functional checks over the local socket (local trust in the release image), as the application role.
+        projects = _sql(run_fresh, "devlog_ai", "SELECT count(*) FROM projects", user="devlog")
+        if not projects or not projects[0].isdigit():
+            fail("application role could not read application data; destination is quarantined")
+        denied = run_fresh(["psql", "-X", "-Atq", "-U", "devlog", "-d", "keycloak", "-c", "SELECT 1"])
+        if denied.returncode == 0:
+            fail("application role reached the keycloak database; destination is quarantined")
+        evidence["functionalChecks"] = {
+            "applicationRoleReadsProjects": True,
+            "applicationRoleDeniedKeycloakDatabase": True,
+        }
+        evidence["roleModel"] = verify_restored_role_model(root, project)
+    finally:
+        _remove_owned_resources(source, source_volume, failures)
+        if failures:
+            reports = root / "recovery-reports"
+            reports.mkdir(mode=0o700, exist_ok=True)
+            cleanup = reports / CLEANUP_FAILURE_EVIDENCE
+            cleanup.write_text(json.dumps({"failures": failures}, sort_keys=True, indent=2) + "\n",
+                               encoding="utf-8")
+            cleanup.chmod(0o600)
+
+    if failures:
+        fail("owned temporary resource cleanup failed; see " + CLEANUP_FAILURE_EVIDENCE)
+    reports = root / "recovery-reports"
+    reports.mkdir(mode=0o700, exist_ok=True)
+    evidence["temporaryResources"] = "REMOVED_OWNED_SOURCE_HELPER_AND_VOLUME"
+    evidence_path = reports / FRESH_CLUSTER_EVIDENCE
+    evidence_path.write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    evidence_path.chmod(0o600)
+    return {"action": "FRESH_CLUSTER", "evidence": FRESH_CLUSTER_EVIDENCE, "result": evidence["roleModel"]}
+
+
 def isolated_checks(root: Path, project: str, manifest: dict):
     health = compose_cli(root, project, "ps", "--format", "json")
     if health.returncode:
@@ -1265,6 +1564,11 @@ def restore(args):
     # Explicit operator authorization for normalizing the recognized historical role model in the isolated
     # destination. Absent by default, so a historical backup fails closed unless the operator asks for it.
     normalize_historical = bool(getattr(args, "normalize_historical_roles", False))
+    # Fresh-cluster restore rebuilds the data in the release bootstrap's cluster instead of normalizing the
+    # restored cluster in place, so the two modes are exclusive. Refused before any filesystem change.
+    fresh_cluster = bool(getattr(args, "fresh_cluster", False))
+    if fresh_cluster and normalize_historical:
+        fail("--fresh-cluster and --normalize-historical-roles are mutually exclusive; nothing was changed")
     backup_path = Path(args.backup)
     identity_path = Path(args.identity)
     destination = Path(args.destination).absolute()
@@ -1393,7 +1697,8 @@ def restore(args):
                             prepare_restore_compose(destination, project, manifest)
                             volume_setup = True
                         reader = HashingReader(payload)
-                        extract_volume_member(reader, destination, project, member.name)
+                        extract_volume_member(reader, destination, project, member.name,
+                                              fresh_source=fresh_cluster)
                         size, digest = reader.size, reader.digest
                     else:
                         fail("backup contains an unsupported restore payload")
@@ -1415,13 +1720,20 @@ def restore(args):
             safe_env["DEVLOG_RECOVERY_SAFE_MODE"] = "true"
             # PostgreSQL first: the role policy runs before any application service connects, so no Core or
             # Keycloak session ever runs with a historical superuser application role.
+            if fresh_cluster:
+                assert_fresh_target(destination, project)
             database = subprocess.run([str(destination / "compose.sh"), "up", "-d", "--no-build",
                                        "--pull", "never", "--wait", "--wait-timeout", "300", "postgres"],
                                       cwd=destination, env=safe_env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
             if database.returncode:
                 fail("isolated PostgreSQL failed to start; destination is quarantined")
-            role_model = prepare_restored_role_model(destination, project, manifest, normalize_historical)
+            if fresh_cluster:
+                # The release bootstrap initialized the empty postgres-data volume. Rebuild the data into it
+                # from the authenticated backup's source volume, before any application service starts.
+                role_model = reconstruct_fresh_cluster(destination, project, manifest)
+            else:
+                role_model = prepare_restored_role_model(destination, project, manifest, normalize_historical)
             started = subprocess.run([str(destination / "compose.sh"), "up", "-d", "--no-build",
                                       "--pull", "never",
                                       "--wait", "--wait-timeout", "300"],
@@ -1433,6 +1745,8 @@ def restore(args):
             checks = isolated_checks(destination, project, manifest)
             checks["applicationRoleNormalization"] = role_model["action"]
             checks["applicationRoleModelEvidence"] = role_model["evidence"]
+            if fresh_cluster:
+                checks["logicalReconstruction"] = "VERIFIED_FRESH_CLUSTER"
             report = {
                 "status": "VERIFIED_ISOLATED_RESTORE",
                 "backupSetId": manifest["backupSetId"],
@@ -1500,6 +1814,10 @@ def main():
         "--normalize-historical-roles", action="store_true",
         help="explicitly authorize normalizing a recognized historical superuser application role in the "
              "isolated destination (the source backup is never modified)")
+    restore_parser.add_argument(
+        "--fresh-cluster", action="store_true",
+        help="rebuild the restored databases into a fresh PostgreSQL 17 cluster created by the release "
+             "bootstrap (logical stream, no persistent dump files); the physical volume is only the source")
     restore_parser.set_defaults(func=restore)
     args = parser.parse_args()
     try:
