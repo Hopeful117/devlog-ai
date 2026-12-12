@@ -316,7 +316,9 @@ case "${1:-}" in
   fetch)
     [[ $# == 2 || ($# == 4 && $3 == --store) ]] || { usage >&2; exit 2; }
     need curl; need gh; need python3; need sha256sum; need jq
-    gh attestation verify --help 2>&1 | grep -q -- '--bundle string' \
+    # Capture help first: a piped grep -q can close the pipe early and fail under pipefail.
+    attestation_help=$(gh attestation verify --help 2>&1 || true)
+    grep -q -- '--bundle string' <<<"$attestation_help" \
       || fail "GitHub CLI with offline attestation bundle verification is required"
     version=$2
     STORE=""
