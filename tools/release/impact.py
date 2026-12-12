@@ -56,6 +56,8 @@ OPERATIONS_EXACT = {
     "tools/standalone/test_operations_acquisition.py",
     # Operations-only data and code: consumed by the operations manager and bundle, never by application code.
     "tools/standalone/schema_contract.py",
+    "tools/standalone/installation_identity.py",
+    "tools/standalone/test_installation_identity.py",
     "tools/standalone/lazy_schema_contract.json",
     "tools/standalone/lazy_schema_variants.json",
     # Official ops-1 archive: a pinned fixture of the operations lifecycle tests, never application input.

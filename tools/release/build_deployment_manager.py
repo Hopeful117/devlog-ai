@@ -18,6 +18,7 @@ FILES = (
     "tools/standalone/deploy.py",
     "tools/standalone/deploy.sh",
     "tools/standalone/historical_migration.py",
+    "tools/standalone/installation_identity.py",
     "tools/standalone/maintenance.py",
     "tools/standalone/recover.sh",
     "tools/standalone/recovery.py",

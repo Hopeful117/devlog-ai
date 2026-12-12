@@ -11,6 +11,13 @@ INSTALLATION = "devlog-0123456789abcdef"
 DESTINATION = "92cb6415-6593-49d5-9158-118e28c7f226"
 MEMBERSHIP = "00000000-0000-4000-8000-000000000009"
 DIGEST = "a" * 64
+# Records each guard call; exits 1 (refusal) when the directory contains a refuse-guard marker.
+STUB_GUARD = """import os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "guard-calls.txt"), "a", encoding="ascii") as stream:
+    stream.write(" ".join(sys.argv[1:]) + "\\n")
+sys.exit(1 if os.path.exists(os.path.join(here, "refuse-guard")) else 0)
+"""
 
 
 class OwnerRecoveryWrapperTest(unittest.TestCase):
@@ -31,6 +38,9 @@ class OwnerRecoveryWrapperTest(unittest.TestCase):
         (self.root / ".project").write_text(INSTALLATION + "\n", encoding="ascii")
         shutil.copy(HERE / "compose.sh", self.root / "compose.sh")
         shutil.copy(HERE / "maintenance.py", self.root / "maintenance.py")
+        # Stub guard: the real Story 0297 guard needs a PostgreSQL container and is covered by
+        # test_installation_identity.py. This records the call and refuses when refuse-guard exists.
+        (self.root / "installation_identity.py").write_text(STUB_GUARD, encoding="ascii")
         fake = Path(temporary.name) / "bin"
         fake.mkdir()
         self.calls = Path(temporary.name) / "calls.txt"
@@ -75,6 +85,33 @@ class OwnerRecoveryWrapperTest(unittest.TestCase):
             f"exec -T core java -jar /app/app.jar recover-project-owner apply {INSTALLATION} {DESTINATION} "
             f"{DIGEST} {MEMBERSHIP}", call)
         self.assertEqual(self.stdin_seen.read_text().strip(), "fixture.id.token")
+
+    def test_assignment_plan_reaches_the_core_assignment_command(self):
+        result = self.run_wrapper(["assign-project-owner", "plan", DESTINATION, MEMBERSHIP])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            f"exec -T core java -jar /app/app.jar assign-project-owner plan {INSTALLATION} {DESTINATION} {MEMBERSHIP}",
+            self.recorded_calls()[0])
+
+    def test_assignment_apply_passes_the_identity_proof_on_stdin(self):
+        result = self.run_wrapper(
+            ["assign-project-owner", "apply", DESTINATION, DIGEST, MEMBERSHIP], stdin=b"fixture.id.token\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stdin_seen.read_text().strip(), "fixture.id.token")
+
+    def test_the_selection_guard_refusal_blocks_the_core_command(self):
+        (self.root / "refuse-guard").write_text("", encoding="ascii")
+        result = self.run_wrapper(["recover-project-owner", "plan", DESTINATION, MEMBERSHIP])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.recorded_calls(), [])
+
+    def test_the_selection_guard_receives_the_memberships_before_any_apply(self):
+        result = self.run_wrapper(
+            ["recover-project-owner", "apply", DESTINATION, DIGEST, MEMBERSHIP],
+            stdin=b"fixture.id.token\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        guard = (self.root / "guard-calls.txt").read_text().splitlines()
+        self.assertEqual(guard, [f"owner-selection {self.root} {MEMBERSHIP}"])
 
     def test_usage_errors_are_refused_before_any_container_is_started(self):
         for arguments in (

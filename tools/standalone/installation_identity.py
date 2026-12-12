@@ -1,0 +1,443 @@
+"""Installation identity: canonical definition, assessment and bounded convergence (Story 0297).
+
+Operations owns establishment of the database installation identity; Java Core only validates it
+(FirstProjectProvisioning, ProjectOwnershipAssignmentService, ProjectOwnerRecoveryService).
+
+Native standalone installs create the identity schema in postgres-init.sh on a fresh volume, before
+Flyway runs V106. Historical migrations never run that script, so a migrated database has Flyway
+V1-V108 applied but no identity. The V106 first-project reservation trigger is also missing there,
+because V106 installs it only when the identity already exists.
+
+This module is the single canonical definition of the identity schema and of the V106 reservation
+contract, plus the read-only assessment and the one bounded, transactional, idempotent convergence
+that establishes them for a migrated database. It refuses every conflicting or ambiguous state and
+never overwrites an existing identity.
+
+Convergence never fabricates a first-project receipt. For a migrated database it closes first-project
+eligibility with a reservation row whose receipt columns are NULL, which Core already treats as
+"closed, no receipt". The reservation trigger is installed as V106 defines it.
+
+The module is shipped in the operations bundle and imported only by the selected operations version,
+so it depends on the standard library alone.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import stat
+import subprocess
+import tempfile
+
+ISSUER = "http://devlog.localhost:18084/realms/devlog"
+INSTALLATION = re.compile(r"devlog-[0-9a-f]{16}")
+DATABASE = "devlog_ai"
+APPLICATION_ROLE = "devlog"
+RESERVATION_FUNCTION = "reserve_standalone_first_project"
+RESERVATION_TRIGGER = "reserve_standalone_first_project"
+
+# Canonical identity schema. postgres-init.sh cannot import this module (it runs inside the initdb
+# entrypoint), so it keeps its own copy. tests/test_installation_identity.py compares the two.
+IDENTITY_STATEMENTS = (
+    "CREATE SCHEMA devlog_installation",
+    "CREATE TABLE devlog_installation.identity ("
+    "singleton BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton), "
+    "installation_id TEXT NOT NULL, issuer TEXT NOT NULL)",
+    f"GRANT USAGE ON SCHEMA devlog_installation TO {APPLICATION_ROLE}",
+    f"GRANT SELECT ON devlog_installation.identity TO {APPLICATION_ROLE}",
+)
+
+# Identical to the V106 DO block that installs the reservation contract on a native install.
+# Created only when absent, so repeated execution is safe.
+RESERVATION_CONTRACT = f"""
+DO $reservation$
+BEGIN
+    IF to_regproc('{RESERVATION_FUNCTION}') IS NULL THEN
+        CREATE FUNCTION {RESERVATION_FUNCTION}() RETURNS trigger LANGUAGE plpgsql
+        SET search_path = pg_catalog, public
+        AS $function$
+        BEGIN
+            INSERT INTO public.standalone_first_project DEFAULT VALUES ON CONFLICT DO NOTHING;
+            RETURN NEW;
+        END;
+        $function$;
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                   WHERE tgname = '{RESERVATION_TRIGGER}'
+                     AND tgrelid = 'public.projects'::regclass AND NOT tgisinternal) THEN
+        CREATE TRIGGER {RESERVATION_TRIGGER} AFTER INSERT ON projects FOR EACH ROW
+            EXECUTE FUNCTION {RESERVATION_FUNCTION}();
+    END IF;
+END;
+$reservation$;
+"""
+
+# Closes first-project eligibility for a migrated database without a receipt. A row with NULL receipt
+# columns passes the V106 CHECK (num_nonnulls = 0) and makes FirstProjectProvisioning refuse.
+CLOSE_RESERVATION = (
+    "INSERT INTO public.standalone_first_project DEFAULT VALUES ON CONFLICT DO NOTHING"
+)
+
+ASSESS_SQL = """
+SELECT json_build_object(
+  'database', current_database(),
+  'currentUser', current_user,
+  'currentUserSuperuser', (SELECT rolsuper FROM pg_roles WHERE rolname = current_user),
+  'identitySchemaExists', to_regnamespace('devlog_installation') IS NOT NULL,
+  'identitySchemaOwner', (SELECT pg_get_userbyid(nspowner) FROM pg_namespace
+                          WHERE nspname = 'devlog_installation'),
+  'identityTableExists', to_regclass('devlog_installation.identity') IS NOT NULL,
+  'identityTableOwner', (SELECT pg_get_userbyid(relowner) FROM pg_class
+                         WHERE oid = to_regclass('devlog_installation.identity')),
+  'identityColumns', (SELECT json_agg(json_build_array(column_name, data_type, is_nullable)
+                                      ORDER BY ordinal_position)
+                      FROM information_schema.columns
+                      WHERE table_schema = 'devlog_installation' AND table_name = 'identity'),
+  'identityPrimaryKey', (SELECT string_agg(a.attname, ',' ORDER BY a.attnum)
+                         FROM pg_constraint c
+                         JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY (c.conkey)
+                         WHERE c.conrelid = to_regclass('devlog_installation.identity')
+                           AND c.contype = 'p'),
+  'applicationSchemaUsage', CASE WHEN to_regnamespace('devlog_installation') IS NULL THEN false
+                                 ELSE has_schema_privilege('{role}', 'devlog_installation', 'USAGE') END,
+  'applicationTableSelect', CASE WHEN to_regclass('devlog_installation.identity') IS NULL THEN false
+                                 ELSE has_table_privilege('{role}', to_regclass('devlog_installation.identity'), 'SELECT') END,
+  'v106Table', to_regclass('standalone_first_project') IS NOT NULL,
+  'v107Table', to_regclass('project_owner_recoveries') IS NOT NULL,
+  'v108Table', to_regclass('project_ownership_grants') IS NOT NULL,
+  'reservationFunction', to_regproc('{fn}') IS NOT NULL,
+  'reservationTrigger', EXISTS (SELECT 1 FROM pg_trigger
+                                WHERE tgname = '{fn}' AND tgrelid = 'public.projects'::regclass
+                                  AND NOT tgisinternal),
+  'projectCount', (SELECT count(*) FROM projects)
+)::text;
+""".format(role=APPLICATION_ROLE, fn=RESERVATION_TRIGGER)
+
+IDENTITY_ROWS_SQL = (
+    "SELECT json_agg(json_build_array(singleton, installation_id, issuer))::text "
+    "FROM devlog_installation.identity;"
+)
+RESERVATION_ROWS_SQL = (
+    "SELECT json_build_object('rows', count(*), "
+    "'receipts', count(*) FILTER (WHERE operation_id IS NOT NULL), "
+    "'closedWithoutReceipt', count(*) FILTER (WHERE operation_id IS NULL))::text "
+    "FROM standalone_first_project;"
+)
+
+
+class IdentityBlocked(RuntimeError):
+    """A refusal. The message names the state and never contains a secret."""
+
+
+def validate_inputs(installation: str, issuer: str) -> None:
+    """Shape checks only. Identity is established by the database assessment, not by patterns."""
+    if not INSTALLATION.fullmatch(installation or ""):
+        raise IdentityBlocked("installation identity is not a supported standalone identifier")
+    if issuer != ISSUER:
+        raise IdentityBlocked("configured issuer does not match the standalone issuer")
+
+
+def assessment_fields(raw: str) -> dict:
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as error:
+        raise IdentityBlocked("database assessment is malformed") from error
+    if not isinstance(value, dict):
+        raise IdentityBlocked("database assessment is malformed")
+    return value
+
+
+def decide(assessment: dict, rows: list | None, reservation: dict | None,
+           installation: str, issuer: str) -> str:
+    """Return NOOP, CONVERGE, or raise IdentityBlocked. Pure: no SQL, so it is unit-testable.
+
+    rows: identity rows as [singleton, installation_id, issuer], or None when the table is absent.
+    reservation: counts from standalone_first_project, or None when the table is absent.
+    """
+    if assessment.get("database") != DATABASE:
+        raise IdentityBlocked("connected database is not the DevLog application database")
+    if assessment.get("currentUserSuperuser") is not True:
+        raise IdentityBlocked("convergence requires the installation bootstrap superuser")
+    for key in ("v106Table", "v107Table", "v108Table"):
+        if assessment.get(key) is not True:
+            raise IdentityBlocked(f"database is not at the required migration state ({key} missing)")
+
+    schema_exists = assessment.get("identitySchemaExists") is True
+    table_exists = assessment.get("identityTableExists") is True
+    if not schema_exists and not table_exists:
+        if reservation and reservation.get("receipts", 0) > 0:
+            raise IdentityBlocked("a first-project receipt exists without an installation identity; "
+                                  "the database is ambiguous and nothing was changed")
+        return "CONVERGE"
+    if not (schema_exists and table_exists):
+        raise IdentityBlocked("installation identity schema and table are partially present; "
+                              "nothing was changed")
+
+    owner = assessment.get("identitySchemaOwner")
+    if owner != assessment.get("currentUser") or assessment.get("identityTableOwner") != owner:
+        raise IdentityBlocked("installation identity ownership does not match the bootstrap owner")
+    expected_columns = [["singleton", "boolean", "NO"], ["installation_id", "text", "NO"],
+                        ["issuer", "text", "NO"]]
+    if assessment.get("identityColumns") != expected_columns or \
+            assessment.get("identityPrimaryKey") != "singleton":
+        raise IdentityBlocked("installation identity table structure is not the supported definition")
+    if assessment.get("applicationSchemaUsage") is not True or \
+            assessment.get("applicationTableSelect") is not True:
+        raise IdentityBlocked("installation identity permissions are not the supported grants")
+    if rows is None or len(rows) != 1:
+        raise IdentityBlocked("installation identity cardinality is not exactly one row")
+    singleton, stored_installation, stored_issuer = rows[0]
+    if singleton is not True:
+        raise IdentityBlocked("installation identity singleton is invalid")
+    if stored_installation != installation or stored_issuer != issuer:
+        raise IdentityBlocked("existing installation identity conflicts with the configured identity; "
+                              "it will not be overwritten")
+    if reservation and reservation.get("receipts", 0) > 0 and not assessment.get("reservationTrigger"):
+        raise IdentityBlocked("first-project reservation trigger is missing for a recorded setup")
+    return "NOOP"
+
+
+def converge_script(installation: str, issuer: str) -> str:
+    """One transaction: guard, establish identity, install the V106 contract, verify, commit."""
+    validate_inputs(installation, issuer)
+    statements = "\n".join(f"{statement};" for statement in IDENTITY_STATEMENTS)
+    return "\n".join([
+        "BEGIN;",
+        "SET LOCAL lock_timeout = '10s';",
+        "LOCK TABLE projects, standalone_first_project IN SHARE ROW EXCLUSIVE MODE;",
+        "DO $guard$ BEGIN",
+        "  IF to_regnamespace('devlog_installation') IS NOT NULL"
+        " OR to_regclass('devlog_installation.identity') IS NOT NULL THEN",
+        "    RAISE EXCEPTION 'installation identity changed during convergence';",
+        "  END IF;",
+        "  IF EXISTS (SELECT 1 FROM standalone_first_project WHERE operation_id IS NOT NULL) THEN",
+        "    RAISE EXCEPTION 'first-project receipt changed during convergence';",
+        "  END IF;",
+        "END $guard$;",
+        statements + ";",
+        f"INSERT INTO devlog_installation.identity (singleton, installation_id, issuer) "
+        f"VALUES (true, '{installation}', '{issuer}');",
+        RESERVATION_CONTRACT,
+        CLOSE_RESERVATION + ";",
+        "DO $verify$ BEGIN",
+        "  IF (SELECT count(*) FROM devlog_installation.identity) <> 1"
+        f" OR NOT EXISTS (SELECT 1 FROM devlog_installation.identity WHERE singleton"
+        f" AND installation_id = '{installation}' AND issuer = '{issuer}') THEN",
+        "    RAISE EXCEPTION 'installation identity postcondition failed';",
+        "  END IF;",
+        f"  IF NOT has_schema_privilege('{APPLICATION_ROLE}', 'devlog_installation', 'USAGE')"
+        f" OR NOT has_table_privilege('{APPLICATION_ROLE}', 'devlog_installation.identity', 'SELECT') THEN",
+        "    RAISE EXCEPTION 'installation identity grant postcondition failed';",
+        "  END IF;",
+        f"  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = '{RESERVATION_TRIGGER}'"
+        " AND tgrelid = 'public.projects'::regclass AND NOT tgisinternal) THEN",
+        "    RAISE EXCEPTION 'first-project reservation trigger postcondition failed';",
+        "  END IF;",
+        "  IF NOT EXISTS (SELECT 1 FROM standalone_first_project WHERE singleton"
+        " AND operation_id IS NULL) THEN",
+        "    RAISE EXCEPTION 'first-project eligibility postcondition failed';",
+        "  END IF;",
+        "END $verify$;",
+        "COMMIT;",
+        "",
+    ])
+
+
+def assess(run_sql) -> dict:
+    """Read-only assessment. run_sql(statement) returns stdout text; raises on a database error."""
+    fields = assessment_fields(run_sql(ASSESS_SQL))
+    rows = None
+    reservation = None
+    if fields.get("identityTableExists") is True:
+        raw = run_sql(IDENTITY_ROWS_SQL).strip()
+        rows = json.loads(raw) if raw and raw != "null" else []
+    if fields.get("v106Table") is True:
+        reservation = json.loads(run_sql(RESERVATION_ROWS_SQL))
+    return {"fields": fields, "rows": rows, "reservation": reservation}
+
+
+def plan(run_sql, installation: str, issuer: str) -> dict:
+    validate_inputs(installation, issuer)
+    observed = assess(run_sql)
+    action = decide(observed["fields"], observed["rows"], observed["reservation"], installation, issuer)
+    return {"action": action, "observed": observed}
+
+
+def converge(run_sql, installation: str, issuer: str) -> dict:
+    """Plan, then apply one transactional script only when the plan says CONVERGE."""
+    before = plan(run_sql, installation, issuer)
+    if before["action"] == "NOOP":
+        return {"result": "ALREADY_CONVERGED", "before": before, "after": None}
+    run_sql(converge_script(installation, issuer))
+    after = plan(run_sql, installation, issuer)
+    if after["action"] != "NOOP":
+        raise IdentityBlocked("post-convergence assessment did not establish the identity")
+    return {"result": "CONVERGED", "before": before, "after": after}
+
+
+# ---- Secret-safe PostgreSQL access over the installation's bootstrap credential ----------------
+
+def read_bootstrap_password(root: Path) -> str:
+    directory = root / "secrets"
+    path = directory / "postgres-bootstrap"
+    if directory.is_symlink() or path.is_symlink() or not path.is_file():
+        raise IdentityBlocked("bootstrap database secret is missing or unsafe")
+    info = path.stat(follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077 or info.st_size > 4096):
+        raise IdentityBlocked("bootstrap database secret permissions are unsafe")
+    value = path.read_bytes().decode("ascii", "strict").rstrip("\n")
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise IdentityBlocked("bootstrap database secret does not match the release secret contract")
+    return value
+
+
+def postgres_container(installation: str) -> str:
+    """The one running postgres service of this installation, verified from container labels."""
+    listed = subprocess.run(
+        ["docker", "container", "ls", "--quiet", "--filter",
+         f"label=com.docker.compose.project={installation}",
+         "--filter", "label=com.docker.compose.service=postgres"],
+        stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+    )
+    ids = listed.stdout.decode("ascii", "strict").split() if listed.returncode == 0 else []
+    if len(ids) != 1:
+        raise IdentityBlocked("exactly one running PostgreSQL container for this installation is required")
+    return ids[0]
+
+
+def verify_container_identity(installation: str, issuer: str) -> dict:
+    """Verify the running core and postgres containers belong to this installation and issuer."""
+    services = {}
+    for service in ("core", "postgres"):
+        listed = subprocess.run(
+            ["docker", "container", "ls", "--quiet", "--filter",
+             f"label=com.docker.compose.project={installation}",
+             "--filter", f"label=com.docker.compose.service={service}"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        ids = listed.stdout.decode("ascii", "strict").split() if listed.returncode == 0 else []
+        if len(ids) != 1:
+            raise IdentityBlocked(f"exactly one running {service} container is required")
+        inspected = subprocess.run(["docker", "container", "inspect", ids[0]],
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+        if inspected.returncode:
+            raise IdentityBlocked(f"{service} container could not be inspected")
+        row = json.loads(inspected.stdout)[0]
+        if row.get("State", {}).get("Running") is not True:
+            raise IdentityBlocked(f"{service} container is not running")
+        services[service] = {"id": ids[0][:12], "env": dict(
+            item.split("=", 1) for item in row.get("Config", {}).get("Env", []) if "=" in item)}
+    core_env = services["core"]["env"]
+    if (core_env.get("DEVLOG_STANDALONE_INSTALLATION_ID") != installation
+            or core_env.get("KEYCLOAK_ISSUER_URI") != issuer):
+        raise IdentityBlocked("running core configuration does not match the installation identity and issuer")
+    return {service: value["id"] for service, value in services.items()}
+
+
+def psql_runner(root: Path, container: str, password: str):
+    """Returns run_sql(statement) over the container's non-loopback address, scram-authenticated."""
+    script = (
+        'IFS= read -r PGPASSWORD; export PGPASSWORD; '
+        'address=$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1); '
+        '[ -n "$address" ] || exit 3; '
+        f'exec psql -X -h "$address" -U devlog_bootstrap -d {shlex.quote(DATABASE)} '
+        '-v ON_ERROR_STOP=1 -Atq -f -'
+    )
+
+    def run_sql(statement: str) -> str:
+        try:
+            completed = subprocess.run(
+                ["docker", "exec", "-i", container, "bash", "-ec", script],
+                input=password.encode("ascii") + b"\n" + statement.encode("utf-8"),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise IdentityBlocked("PostgreSQL command could not run") from error
+        if completed.returncode:
+            detail = completed.stderr.decode("utf-8", "replace")
+            detail = detail.replace(password, "[redacted]")[-400:]
+            raise IdentityBlocked(f"PostgreSQL command failed (exit {completed.returncode}): {detail}")
+        return completed.stdout.decode("utf-8", "strict")
+
+    return run_sql
+
+
+def owner_selection_conflicts(run_sql, membership_ids: list[str]) -> None:
+    """Refuse a V107 selection that names two memberships of one project (Story 0297 defect).
+
+    Core validates each membership against the pre-state only, so a selection with two owner
+    memberships on one project passes plan() and then violates uk_project_membership_principal_project
+    during apply(). Refusing here keeps the operator workflow from reaching that path. Core stays
+    unchanged, and its validation is not weakened.
+    """
+    if not membership_ids or len(membership_ids) > 64:
+        raise IdentityBlocked("select between 1 and 64 memberships")
+    for value in membership_ids:
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value):
+            raise IdentityBlocked("a selected membership identifier is malformed")
+    listed = ",".join(f"'{value}'" for value in membership_ids)
+    raw = run_sql(
+        "SELECT COALESCE(json_agg(json_build_array(project_id, cnt))::text, '[]') FROM ("
+        f"SELECT project_id, count(*) AS cnt FROM project_memberships WHERE id IN ({listed}) "
+        "GROUP BY project_id) grouped;"
+    ).strip()
+    rows = json.loads(raw)
+    if any(row[1] > 1 for row in rows):
+        raise IdentityBlocked(
+            "two selected memberships belong to one project; V107 recovery moves one owner membership "
+            "per project. Select a single membership for each project; nothing was changed")
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("assess").add_argument("root")
+    commands.add_parser("owner-selection").add_argument("root")
+    commands.choices["owner-selection"].add_argument("memberships", nargs="+")
+    args = parser.parse_args(argv)
+    try:
+        root = Path(args.root).resolve(strict=True)
+        installation = (root / ".project").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError) as error:
+        raise IdentityBlocked("installation root or identity file is missing or unreadable") from error
+    container = postgres_container(installation)
+    verify_container_identity(installation, ISSUER)
+    run_sql = psql_runner(root, container, read_bootstrap_password(root))
+    if args.command == "assess":
+        result = plan(run_sql, installation, ISSUER)
+        print(json.dumps({"action": result["action"]}, sort_keys=True))
+    else:
+        owner_selection_conflicts(run_sql, args.memberships)
+        print(json.dumps({"result": "SELECTION_ACCEPTED"}, sort_keys=True))
+    return 0
+
+
+def write_evidence(root: Path, evidence: dict) -> Path:
+    """Secret-free evidence, written atomically with owner-only permissions."""
+    directory = root / ".identity-convergence"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    os.chmod(directory, 0o700)
+    name = f"{evidence['recordedAt'].replace(':', '').replace('-', '')}-{evidence['action']}.json"
+    target = directory / name
+    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False, encoding="utf-8") as stream:
+        json.dump(evidence, stream, sort_keys=True, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+        staged = stream.name
+    os.chmod(staged, 0o600)
+    os.replace(staged, target)
+    return target
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except IdentityBlocked as error:
+        raise SystemExit(f"Installation identity blocked: {error}")

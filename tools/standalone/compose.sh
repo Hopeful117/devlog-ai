@@ -192,6 +192,10 @@ if [[ "${1:-}" == recover-project-owner ]]; then
     printf '       %s recover-project-owner apply DESTINATION PLAN_DIGEST MEMBERSHIP...\n' "$0" >&2
     exit 1
   fi
+  # Story 0297: refuse a selection with two memberships on one project before anything is
+  # prompted or applied. Core validates per membership against the pre-state only.
+  if [[ "$2" == plan ]]; then selection=("${@:4}"); else selection=("${@:5}"); fi
+  python3 -I -B "$ops/installation_identity.py" owner-selection "$root" "${selection[@]}" >/dev/null || exit 1
   if [[ "$2" == apply && -t 0 ]]; then
     if ! read -rs -p 'Fresh DevLog browser ID token of the destination (input hidden): ' identity_proof; then
       printf '\nOwnership recovery blocked: no identity proof was entered.\n' >&2
@@ -203,6 +207,27 @@ if [[ "${1:-}" == recover-project-owner ]]; then
     exit
   fi
   exec "${compose[@]}" exec -T core java -jar /app/app.jar recover-project-owner "$2" "$installation_id" "${@:3}"
+fi
+if [[ "${1:-}" == assign-project-owner ]]; then
+  # Story 0297 (V108): explicit assignment to ownerless projects only.
+  # plan:  compose.sh assign-project-owner plan DESTINATION PROJECT_ID...               (read-only)
+  # apply: compose.sh assign-project-owner apply DESTINATION PLAN_DIGEST PROJECT_ID...  (token on stdin)
+  if [[ $# -lt 4 || ( "${2:-}" != plan && "${2:-}" != apply ) || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
+    printf 'Usage from an installed standalone: %s assign-project-owner plan DESTINATION PROJECT_ID...\n' "$0" >&2
+    printf '       %s assign-project-owner apply DESTINATION PLAN_DIGEST PROJECT_ID...\n' "$0" >&2
+    exit 1
+  fi
+  if [[ "$2" == apply && -t 0 ]]; then
+    if ! read -rs -p 'Fresh DevLog browser ID token of the destination (input hidden): ' identity_proof; then
+      printf '\nOwnership assignment blocked: no identity proof was entered.\n' >&2
+      exit 1
+    fi
+    printf '\n' >&2
+    printf '%s\n' "$identity_proof" | "${compose[@]}" exec -T core \
+      java -jar /app/app.jar assign-project-owner "$2" "$installation_id" "${@:3}"
+    exit
+  fi
+  exec "${compose[@]}" exec -T core java -jar /app/app.jar assign-project-owner "$2" "$installation_id" "${@:3}"
 fi
 if [[ "${1:-}" == provision-first-project ]]; then
   if [[ $# != 3 || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
