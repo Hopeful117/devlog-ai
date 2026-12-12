@@ -37,6 +37,13 @@ if _operations_spec is None or _operations_spec.loader is None:
     raise RuntimeError("verified operations layout is unavailable")
 operations = importlib.util.module_from_spec(_operations_spec)
 _operations_spec.loader.exec_module(operations)
+_schema_contract_spec = importlib.util.spec_from_file_location(
+    "devlog_schema_contract", Path(__file__).with_name("schema_contract.py"),
+)
+if _schema_contract_spec is None or _schema_contract_spec.loader is None:
+    raise RuntimeError("verified AI Engine schema contract is unavailable")
+schema_contract = importlib.util.module_from_spec(_schema_contract_spec)
+_schema_contract_spec.loader.exec_module(schema_contract)
 
 
 REPOSITORY = "Hopeful117/devlog-ai"
@@ -484,42 +491,27 @@ def database_fingerprint(root: Path) -> str:
              "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", flyway_sql],
             cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
         )
-        sqlite = subprocess.run(
-            [str(compose), "exec", "-T", "ai-engine", "python", "-c", r"""
-import json, sqlite3
-from pathlib import Path
-result={}
-for name in ("ai-bindings.sqlite3","ai-credentials.sqlite3","ai-oauth.sqlite3"):
- p=Path("/data")/name
- if not p.is_file(): raise SystemExit(2)
- c=sqlite3.connect(f"file:{p}?mode=ro", uri=True)
- try:
-  result[name]={
-   "userVersion":c.execute("PRAGMA user_version").fetchone()[0],
-   "schema":[list(row) for row in c.execute(
-    "SELECT type,name,tbl_name,COALESCE(sql,'') FROM sqlite_master "
-    "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")],
-  }
- finally: c.close()
-print(json.dumps(result,sort_keys=True,separators=(",",":")))
-"""],
+        observed = subprocess.run(
+            [str(compose), "exec", "-T", "ai-engine", "python", "-c",
+             schema_contract.OBSERVER_SOURCE, "/data"],
             cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise DeploymentBlocked("database migration state could not be read") from error
-    if flyway.returncode or sqlite.returncode:
+    if flyway.returncode or observed.returncode:
         raise DeploymentBlocked("database migration history or AI Engine schema is unavailable")
     try:
-        sqlite_data = json.loads(sqlite.stdout)
+        observation = json.loads(observed.stdout)
     except ValueError as error:
         raise DeploymentBlocked("AI Engine schema observation is malformed") from error
     history = flyway.stdout.decode("utf-8", errors="strict").strip().splitlines()
     if not history or any(not row.endswith(":true") for row in history):
         raise DeploymentBlocked("Flyway history is empty or contains unsuccessful migrations")
-    state = {"flyway": "\n".join(history), "sqlite": sqlite_data}
-    return hashlib.sha256(
-        json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+    try:
+        sqlite_state = schema_contract.normalize(observation, schema_contract.load_contract())
+    except schema_contract.SchemaContractError as error:
+        raise DeploymentBlocked(str(error)) from error
+    return schema_contract.state_digest(history, sqlite_state)
 
 
 def preflight(root_value: str, target_dir_value: str,

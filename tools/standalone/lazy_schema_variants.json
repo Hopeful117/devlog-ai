@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "variants": {
+    "ai-oauth.sqlite3": {
+      "oauth_transactions": [
+        {
+          "appliesTo": [
+            "v0.4.0-rc.19",
+            "v0.4.0-rc.22"
+          ],
+          "baseDdl": "CREATE TABLE oauth_transactions (state TEXT PRIMARY KEY, session_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce TEXT NOT NULL, redirect_uri TEXT NOT NULL, scopes TEXT NOT NULL, created_at TEXT NOT NULL)",
+          "constructorUpgrades": [
+            "ALTER TABLE oauth_transactions ADD COLUMN client_id TEXT NOT NULL DEFAULT 'dynamic_agent_client'",
+            "ALTER TABLE oauth_transactions ADD COLUMN intent_id TEXT",
+            "ALTER TABLE oauth_transactions ADD COLUMN intent_signature TEXT",
+            "ALTER TABLE oauth_transactions ADD COLUMN intent_principal_id TEXT",
+            "ALTER TABLE oauth_transactions ADD COLUMN consumed_at TEXT"
+          ],
+          "id": "oauth-transactions-constructor-upgraded",
+          "limitations": [
+            "Column order differs from the canonical layout. Accepted because every query in the AI Engine names its columns explicitly (no SELECT * and no positional INSERT on oauth tables).",
+            "client_id has DEFAULT 'dynamic_agent_client' in this variant and none in the canonical layout. The store always supplies client_id, so the default is not used by store code; a direct INSERT without client_id would succeed here and fail on the canonical layout.",
+            "The base table is inferred. Compatibility is established for this exact structure, not for other unrecorded upgrade histories.",
+            "Only the constructor upgrade path and store operations were exercised, not the complete candidate orchestration."
+          ],
+          "provenance": {
+            "observedIn": "production ai-oauth.sqlite3, read-only structure observation (schema only, no rows, no credentials)",
+            "observedStructureMatchesReplay": true,
+            "origin": "The observed layout is exactly what the rc.19/rc.22 OAuthSessionStore constructor produces when it upgrades a base table with columns state..scopes and created_at through its ADD COLUMN steps. The base table is inferred, not taken from a repository commit, and the layout is not proven to be the original base."
+          },
+          "sql": "CREATE TABLE oauth_transactions (state TEXT PRIMARY KEY, session_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce TEXT NOT NULL, redirect_uri TEXT NOT NULL, scopes TEXT NOT NULL, created_at TEXT NOT NULL, client_id TEXT NOT NULL DEFAULT 'dynamic_agent_client', intent_id TEXT, intent_signature TEXT, intent_principal_id TEXT, consumed_at TEXT)",
+          "structure": {
+            "columns": [
+              [
+                "state",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "session_id",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "verifier",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "nonce",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "redirect_uri",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "scopes",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "created_at",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "client_id",
+                "TEXT",
+                1,
+                "'dynamic_agent_client'",
+                0
+              ],
+              [
+                "intent_id",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "intent_signature",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "intent_principal_id",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "consumed_at",
+                "TEXT",
+                0,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "state"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_oauth_transactions_1",
+                "oauth_transactions",
+                ""
+              ],
+              [
+                "table",
+                "oauth_transactions",
+                "oauth_transactions",
+                "CREATE TABLE oauth_transactions (state TEXT PRIMARY KEY, session_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce TEXT NOT NULL, redirect_uri TEXT NOT NULL, scopes TEXT NOT NULL, created_at TEXT NOT NULL, client_id TEXT NOT NULL DEFAULT 'dynamic_agent_client', intent_id TEXT, intent_signature TEXT, intent_principal_id TEXT, consumed_at TEXT)"
+              ]
+            ]
+          },
+          "validation": {
+            "harness": "tools/standalone/oauth_variant_harness.py",
+            "outputSha256": {
+              "rc19-canonical": "2374beb42feb3082acfea5757c8def963e54bd4e3ea353081310ee99875474ee",
+              "rc19-legacy": "7aef2f51b585114131800ddb3bfdf538653ce04f0958dfa498314a25f81c87cc",
+              "rc22-canonical": "2374beb42feb3082acfea5757c8def963e54bd4e3ea353081310ee99875474ee",
+              "rc22-legacy": "7aef2f51b585114131800ddb3bfdf538653ce04f0958dfa498314a25f81c87cc"
+            },
+            "releases": {
+              "v0.4.0-rc.19": "cc6f78b0",
+              "v0.4.0-rc.22": "654f0e5a"
+            },
+            "result": "Every store operation (transaction save/consume/release/expiry/wrong session, session set/get/update, completion save/get/acknowledge/discard, revocation queue/complete) returns identical outcomes on both releases for both layouts. The pre-upgrade transaction survives the constructor, gains client_id 'dynamic_agent_client' and is consumable. The only observed difference between layouts is the expected row count in the legacy scenario.",
+            "scenarios": [
+              "canonical",
+              "legacy (pre-upgrade row present)"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

@@ -379,7 +379,9 @@ class ImmutableVersionTest(unittest.TestCase):
             version = Path(directory) / "operations" / "v"
             version.mkdir(parents=True)
             for name in ("deploy.py", "maintenance.py", "operations.py", "verify_manifest.py",
-                          "release.py", "ghcr.py", "check_content.py", "recovery.py"):
+                          "release.py", "ghcr.py", "check_content.py", "recovery.py",
+                          "schema_contract.py", "lazy_schema_contract.json",
+                          "lazy_schema_variants.json"):
                 source = HERE / name if (HERE / name).exists() else HERE.parent / "release" / name
                 shutil.copyfile(source, version / name)
             before = sorted(path.name for path in version.iterdir())

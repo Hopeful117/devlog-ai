@@ -1,0 +1,608 @@
+{
+  "releases": {
+    "v0.4.0-rc.19": {
+      "commit": "cc6f78b0b22249f6a2c1e2a46d8aac847eff81a9",
+      "sources": {
+        "ai-engine/app/security/credential_store.py": "7ce093794000ac55c81c4d7f6f16073f6fc1bee1a1f3d3ff0b60c07614a6cd3e",
+        "ai-engine/app/services/api_key_enrollment.py": "75c062038c8a3942faf7e8b8d161b4b475ec36d541d0604fdbed81a55f41812e",
+        "ai-engine/app/services/binding_registry.py": "2e93e07dd122552be91d8b3476b8778c0ef4fee9809b999132dd9601ebddbf45",
+        "ai-engine/app/services/chatgpt_oauth.py": "c379760de5f8c0b4ed22997cdb6fcb615236952d44bbc9c1e1c6a4974e2f28b1"
+      }
+    },
+    "v0.4.0-rc.22": {
+      "commit": "654f0e5aacc268759698c3da55d9bcdcc172b595",
+      "sources": {
+        "ai-engine/app/security/credential_store.py": "7ce093794000ac55c81c4d7f6f16073f6fc1bee1a1f3d3ff0b60c07614a6cd3e",
+        "ai-engine/app/services/api_key_enrollment.py": "75c062038c8a3942faf7e8b8d161b4b475ec36d541d0604fdbed81a55f41812e",
+        "ai-engine/app/services/binding_registry.py": "2e93e07dd122552be91d8b3476b8778c0ef4fee9809b999132dd9601ebddbf45",
+        "ai-engine/app/services/chatgpt_oauth.py": "c379760de5f8c0b4ed22997cdb6fcb615236952d44bbc9c1e1c6a4974e2f28b1"
+      }
+    }
+  },
+  "schemaVersion": 1,
+  "stores": {
+    "ai-bindings.sqlite3": {
+      "lazyTables": {
+        "ai_credential_bindings": {
+          "ddl": "\n                CREATE TABLE IF NOT EXISTS ai_credential_bindings (\n                    binding_id TEXT PRIMARY KEY,\n                    task_id TEXT NOT NULL,\n                    provider TEXT NOT NULL,\n                    credential_handle TEXT NOT NULL,\n                    expires_at TEXT NOT NULL\n                )\n                ",
+          "declaredIn": "ai-engine/app/services/binding_registry.py",
+          "structure": {
+            "columns": [
+              [
+                "binding_id",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "task_id",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "provider",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "credential_handle",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "expires_at",
+                "TEXT",
+                1,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "binding_id"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_ai_credential_bindings_1",
+                "ai_credential_bindings",
+                ""
+              ],
+              [
+                "table",
+                "ai_credential_bindings",
+                "ai_credential_bindings",
+                "CREATE TABLE ai_credential_bindings ( binding_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, provider TEXT NOT NULL, credential_handle TEXT NOT NULL, expires_at TEXT NOT NULL )"
+              ]
+            ]
+          }
+        },
+        "api_key_credential_intents": {
+          "ddl": "CREATE TABLE IF NOT EXISTS api_key_credential_intents (handle TEXT PRIMARY KEY, intent_id TEXT NOT NULL, principal_binding TEXT NOT NULL)",
+          "declaredIn": "ai-engine/app/services/api_key_enrollment.py",
+          "structure": {
+            "columns": [
+              [
+                "handle",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "intent_id",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "principal_binding",
+                "TEXT",
+                1,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "handle"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_api_key_credential_intents_1",
+                "api_key_credential_intents",
+                ""
+              ],
+              [
+                "table",
+                "api_key_credential_intents",
+                "api_key_credential_intents",
+                "CREATE TABLE api_key_credential_intents (handle TEXT PRIMARY KEY, intent_id TEXT NOT NULL, principal_binding TEXT NOT NULL)"
+              ]
+            ]
+          }
+        },
+        "api_key_enrollment_intents": {
+          "ddl": "CREATE TABLE IF NOT EXISTS api_key_enrollment_intents (intent_id TEXT PRIMARY KEY, consumed_at TEXT NOT NULL)",
+          "declaredIn": "ai-engine/app/services/api_key_enrollment.py",
+          "structure": {
+            "columns": [
+              [
+                "intent_id",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "consumed_at",
+                "TEXT",
+                1,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "intent_id"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_api_key_enrollment_intents_1",
+                "api_key_enrollment_intents",
+                ""
+              ],
+              [
+                "table",
+                "api_key_enrollment_intents",
+                "api_key_enrollment_intents",
+                "CREATE TABLE api_key_enrollment_intents (intent_id TEXT PRIMARY KEY, consumed_at TEXT NOT NULL)"
+              ]
+            ]
+          }
+        },
+        "revoked_credential_handles": {
+          "ddl": "\n                CREATE TABLE IF NOT EXISTS revoked_credential_handles (\n                    credential_handle TEXT PRIMARY KEY,\n                    revoked_at TEXT NOT NULL\n                )\n                ",
+          "declaredIn": "ai-engine/app/services/binding_registry.py",
+          "structure": {
+            "columns": [
+              [
+                "credential_handle",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "revoked_at",
+                "TEXT",
+                1,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "credential_handle"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_revoked_credential_handles_1",
+                "revoked_credential_handles",
+                ""
+              ],
+              [
+                "table",
+                "revoked_credential_handles",
+                "revoked_credential_handles",
+                "CREATE TABLE revoked_credential_handles ( credential_handle TEXT PRIMARY KEY, revoked_at TEXT NOT NULL )"
+              ]
+            ]
+          }
+        }
+      },
+      "strictTables": {},
+      "userVersion": 0
+    },
+    "ai-credentials.sqlite3": {
+      "lazyTables": {},
+      "strictTables": {
+        "provider_credentials": {
+          "ddl": "\n                CREATE TABLE IF NOT EXISTS provider_credentials (\n                    handle TEXT PRIMARY KEY,\n                    provider TEXT NOT NULL,\n                    access_token BLOB NOT NULL,\n                    refresh_token BLOB,\n                    access_token_expires_at TEXT,\n                    created_at TEXT NOT NULL\n                )\n                ",
+          "declaredIn": "ai-engine/app/security/credential_store.py"
+        }
+      },
+      "userVersion": 0
+    },
+    "ai-oauth.sqlite3": {
+      "lazyTables": {
+        "oauth_completions": {
+          "ddl": "CREATE TABLE IF NOT EXISTS oauth_completions (completion_code TEXT PRIMARY KEY, intent_id TEXT NOT NULL, credential_handle TEXT NOT NULL, subject TEXT NOT NULL, scopes TEXT NOT NULL, client_id TEXT NOT NULL, created_at TEXT NOT NULL, redeemed_at TEXT, consumed_at TEXT)",
+          "declaredIn": "ai-engine/app/services/chatgpt_oauth.py",
+          "structure": {
+            "columns": [
+              [
+                "completion_code",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "intent_id",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "credential_handle",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "subject",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "scopes",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "client_id",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "created_at",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "redeemed_at",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "consumed_at",
+                "TEXT",
+                0,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "completion_code"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_oauth_completions_1",
+                "oauth_completions",
+                ""
+              ],
+              [
+                "table",
+                "oauth_completions",
+                "oauth_completions",
+                "CREATE TABLE oauth_completions (completion_code TEXT PRIMARY KEY, intent_id TEXT NOT NULL, credential_handle TEXT NOT NULL, subject TEXT NOT NULL, scopes TEXT NOT NULL, client_id TEXT NOT NULL, created_at TEXT NOT NULL, redeemed_at TEXT, consumed_at TEXT)"
+              ]
+            ]
+          }
+        },
+        "oauth_revocations": {
+          "ddl": "CREATE TABLE IF NOT EXISTS oauth_revocations (credential_handle TEXT PRIMARY KEY, queued_at TEXT NOT NULL)",
+          "declaredIn": "ai-engine/app/services/chatgpt_oauth.py",
+          "structure": {
+            "columns": [
+              [
+                "credential_handle",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "queued_at",
+                "TEXT",
+                1,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "credential_handle"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_oauth_revocations_1",
+                "oauth_revocations",
+                ""
+              ],
+              [
+                "table",
+                "oauth_revocations",
+                "oauth_revocations",
+                "CREATE TABLE oauth_revocations (credential_handle TEXT PRIMARY KEY, queued_at TEXT NOT NULL)"
+              ]
+            ]
+          }
+        },
+        "oauth_sessions": {
+          "ddl": "CREATE TABLE IF NOT EXISTS oauth_sessions (session_id TEXT PRIMARY KEY, credential_handle TEXT, status TEXT NOT NULL, scopes TEXT NOT NULL DEFAULT '')",
+          "declaredIn": "ai-engine/app/services/chatgpt_oauth.py",
+          "structure": {
+            "columns": [
+              [
+                "session_id",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "credential_handle",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "status",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "scopes",
+                "TEXT",
+                1,
+                "''",
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "session_id"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_oauth_sessions_1",
+                "oauth_sessions",
+                ""
+              ],
+              [
+                "table",
+                "oauth_sessions",
+                "oauth_sessions",
+                "CREATE TABLE oauth_sessions (session_id TEXT PRIMARY KEY, credential_handle TEXT, status TEXT NOT NULL, scopes TEXT NOT NULL DEFAULT '')"
+              ]
+            ]
+          }
+        },
+        "oauth_transactions": {
+          "ddl": "CREATE TABLE IF NOT EXISTS oauth_transactions (state TEXT PRIMARY KEY, session_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce TEXT NOT NULL, redirect_uri TEXT NOT NULL, scopes TEXT NOT NULL, client_id TEXT NOT NULL, intent_id TEXT, intent_signature TEXT, intent_principal_id TEXT, created_at TEXT NOT NULL, consumed_at TEXT)",
+          "declaredIn": "ai-engine/app/services/chatgpt_oauth.py",
+          "structure": {
+            "columns": [
+              [
+                "state",
+                "TEXT",
+                0,
+                null,
+                1
+              ],
+              [
+                "session_id",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "verifier",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "nonce",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "redirect_uri",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "scopes",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "client_id",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "intent_id",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "intent_signature",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "intent_principal_id",
+                "TEXT",
+                0,
+                null,
+                0
+              ],
+              [
+                "created_at",
+                "TEXT",
+                1,
+                null,
+                0
+              ],
+              [
+                "consumed_at",
+                "TEXT",
+                0,
+                null,
+                0
+              ]
+            ],
+            "foreignKeys": [],
+            "indexes": [
+              [
+                "pk",
+                1,
+                0,
+                [
+                  [
+                    0,
+                    "state"
+                  ]
+                ]
+              ]
+            ],
+            "objects": [
+              [
+                "index",
+                "sqlite_autoindex_oauth_transactions_1",
+                "oauth_transactions",
+                ""
+              ],
+              [
+                "table",
+                "oauth_transactions",
+                "oauth_transactions",
+                "CREATE TABLE oauth_transactions (state TEXT PRIMARY KEY, session_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce TEXT NOT NULL, redirect_uri TEXT NOT NULL, scopes TEXT NOT NULL, client_id TEXT NOT NULL, intent_id TEXT, intent_signature TEXT, intent_principal_id TEXT, created_at TEXT NOT NULL, consumed_at TEXT)"
+              ]
+            ]
+          }
+        }
+      },
+      "strictTables": {},
+      "userVersion": 0
+    }
+  }
+}
