@@ -26,6 +26,8 @@ import tempfile
 import uuid
 
 
+import sys  # installed manager directories stay immutable: no bytecode is written beside them
+sys.dont_write_bytecode = True
 FORMAT_VERSION = 1
 MIN_AGE = (1, 2, 1)
 AGE_SYSTEM_DIRS = (Path("/usr/local/bin"), Path("/usr/bin"), Path("/bin"))
