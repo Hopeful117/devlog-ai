@@ -643,6 +643,7 @@ os.execv(sys.executable, [sys.executable, *args])
             mock.patch.object(recovery, "prepare_restored_role_model") as prepare,
             mock.patch.object(recovery, "reconstruct_fresh_cluster", side_effect=fake_reconstruct),
             mock.patch.object(recovery, "isolated_checks", side_effect=fake_checks),
+            mock.patch.object(recovery, "assert_fresh_target"),
             mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
             contextlib.redirect_stdout(io.StringIO()),
         ):
@@ -694,6 +695,8 @@ os.execv(sys.executable, [sys.executable, *args])
             mounts.clear()
             with (
                 mock.patch.object(recovery.subprocess, "Popen", side_effect=fake_popen),
+                mock.patch.object(recovery.subprocess, "run",
+                                  return_value=subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"")),
                 mock.patch.object(recovery, "effective_release_values", side_effect=fake_effective_release_values),
             ):
                 recovery.extract_volume_member(io.BytesIO(b"x"), self.root, "dlrestore-test",
@@ -708,8 +711,12 @@ os.execv(sys.executable, [sys.executable, *args])
 
         def fake_run(command, *args, **kwargs):
             commands.append(list(command))
-            if command[:3] == ["docker", "exec", "-u"] and "pg_isready" in command:
-                return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            if command[:2] == ["docker", "inspect"]:
+                return subprocess.CompletedProcess(
+                    command, 0, stdout=b"/dlrestore-test-logical-source|dlrestore-test_postgres-source;", stderr=b"")
+            if command[:3] == ["docker", "volume", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"dlrestore-test_postgres-source\n",
+                                                   stderr=b"")
             return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
 
         def fake_sql(runner, database, statement):
@@ -732,7 +739,7 @@ os.execv(sys.executable, [sys.executable, *args])
                 recovery.reconstruct_fresh_cluster(source_root, "dlrestore-test", manifest)
 
         self.assertIn(["docker", "rm", "-f", "-v", "dlrestore-test-logical-source"], commands)
-        self.assertIn(["docker", "volume", "rm", "-f", "dlrestore-test_postgres-source"], commands)
+        self.assertIn(["docker", "volume", "rm", "dlrestore-test_postgres-source"], commands)
         self.assertFalse((source_root / "recovery-reports").exists())
 
     def test_fresh_cluster_streams_without_persistent_dump_files(self):
@@ -754,6 +761,9 @@ os.execv(sys.executable, [sys.executable, *args])
             def wait(self):
                 return 0
 
+            def poll(self):
+                return 0
+
         class FakeRestore:
             def __init__(self, command, **_kwargs):
                 dump_commands.append(command)
@@ -761,12 +771,82 @@ os.execv(sys.executable, [sys.executable, *args])
             def wait(self):
                 return 0
 
+            def poll(self):
+                return 0
+
         with mock.patch.object(recovery.subprocess, "Popen", side_effect=lambda c, **k: (
                 FakeDump(c, **k) if "pg_dump" in c else FakeRestore(c, **k))):
-            self.assertEqual(recovery._stream_database("src", "dst", "devlog_ai"), (0, 0))
+            self.assertEqual(recovery._stream_database("src", "dst", "devlog_ai"), (0, 0, []))
         self.assertTrue(all("-f" not in command for command in dump_commands))
         self.assertTrue(all(not any(part.endswith(".dump") for part in command) for command in dump_commands))
         self.assertIs(original_popen, subprocess.Popen)
+
+
+    def test_failed_owned_removal_is_reported_not_ignored(self):
+        failures = []
+
+        def fake_run(command, *args, **kwargs):
+            if command[:2] == ["docker", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"/src|vol;", stderr=b"")
+            if command[:3] == ["docker", "volume", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"vol\n", stderr=b"")
+            if command[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            return subprocess.CompletedProcess(command, 1, stdout=b"", stderr=b"injected removal failure")
+
+        with mock.patch.object(recovery.subprocess, "run", side_effect=fake_run):
+            recovery._remove_owned_resources("src", "vol", failures)
+        self.assertIn("source helper removal failed", failures)
+        self.assertIn("source volume removal failed", failures)
+
+    def test_foreign_helper_is_not_removed(self):
+        failures = []
+        commands = []
+
+        def fake_run(command, *args, **kwargs):
+            commands.append(list(command))
+            if command[:2] == ["docker", "inspect"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"/other|vol;", stderr=b"")
+            return subprocess.CompletedProcess(command, 1, stdout=b"", stderr=b"")
+
+        with mock.patch.object(recovery.subprocess, "run", side_effect=fake_run):
+            recovery._remove_owned_resources("src", "vol", failures)
+        self.assertIn("source helper ownership could not be verified; it was not removed", failures)
+        self.assertNotIn(["docker", "rm", "-f", "-v", "src"], commands)
+
+    def test_interrupted_stream_kills_and_reaps_both_processes(self):
+        events = []
+
+        class Stream:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        class Process:
+            def __init__(self, command, **_kwargs):
+                self.stdout = Stream()
+                self.running = True
+                self.name = "pg_dump" if "pg_dump" in command else "pg_restore"
+
+            def poll(self):
+                return None if self.running else 0
+
+            def kill(self):
+                events.append(("kill", self.name))
+                self.running = False
+
+            def wait(self):
+                if self.name == "pg_restore" and not events:
+                    raise KeyboardInterrupt
+                events.append(("reap", self.name))
+                return 0
+
+        with mock.patch.object(recovery.subprocess, "Popen", side_effect=lambda c, **k: Process(c, **k)):
+            with self.assertRaises(KeyboardInterrupt):
+                recovery._stream_database("src", "dst", "devlog_ai")
+        self.assertIn(("kill", "pg_dump"), events)
+        self.assertIn(("reap", "pg_dump"), events)
 
 
 class VolumeStreamOrderingTest(unittest.TestCase):
