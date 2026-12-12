@@ -123,6 +123,36 @@ def observe_fixture(root):
     return core, keycloak, workspace, credential, deploy.protected_configuration(root)
 
 
+FLYWAY_TARGET_VERSION = "108"
+OWNERSHIP_COMMAND_CLASS = "ProjectOwnershipAssignmentCommand"
+OWNERSHIP_COMMAND_PROBE = ("sh", "-c", f"grep -aq {OWNERSHIP_COMMAND_CLASS} /app/app.jar && echo AVAILABLE")
+
+
+def candidate_observations(root, result):
+    """Observations taken from the existing rehearsal execution; no separate campaign is run.
+
+    Each value must equal its expected outcome, so a rehearsal that lacks any
+    of them fails instead of recording partial evidence.
+    """
+    migration = sql(root, "devlog_ai", "SELECT success::text FROM flyway_schema_history "
+                    f"WHERE version='{FLYWAY_TARGET_VERSION}'")
+    command = action(root, "exec", "-T", "core", *OWNERSHIP_COMMAND_PROBE)
+    observed = {
+        "v108Migration": "SUCCEEDED" if migration == "true" else "NOT_SUCCEEDED",
+        "ownershipAssignmentCommand": "AVAILABLE" if command == "AVAILABLE" else "UNAVAILABLE",
+        # The manager's terminal operation result, journaled by the same update run.
+        "terminalOperationJournal": result.get("result"),
+        "restartPolicy": result.get("restartPolicy"),
+    }
+    expected = {
+        "v108Migration": "SUCCEEDED", "ownershipAssignmentCommand": "AVAILABLE",
+        "terminalOperationJournal": "SUCCEEDED", "restartPolicy": "RESTORED",
+    }
+    release.require(observed == expected,
+                    f"Candidate observations incomplete: {json.dumps(observed, sort_keys=True)}")
+    return observed
+
+
 def install_predecessor_controls(root, predecessor_dir):
     """Observed installation state: the root entry points an official predecessor installed."""
     manifest = release.read_json(predecessor_dir / "release-manifest.json")
@@ -326,8 +356,9 @@ def cleanup_fixture(root):
     assert_isolation(root.name)
 
 
-def expected_candidate_fingerprint(work, target_dir, candidate, identity_file):
-    root, environment = isolated_fixture(work, target_dir, candidate, identity_file)
+def expected_candidate_fingerprint(work, target_dir, candidate, identity_file, predecessor_dir):
+    raw = (target_dir / release.MANIFEST).read_bytes()
+    root, environment = isolated_fixture(work, target_dir, candidate, raw, predecessor_dir, identity_file)
     with patch.dict(os.environ, environment, clear=True):
         check_compose_isolation(root, candidate)
         try:
@@ -442,7 +473,7 @@ def build_operations(work, predecessor_dir, target_bytes, source_sha, workflow_s
 
 def isolated_transition(work, source_dir, source, raw, target_dir, target, identity_file, config, inventory,
                         predecessor_dir, *, trial, source_sha, workflow_sha):
-    expected = expected_candidate_fingerprint(work, target_dir, target, identity_file) if trial else None
+    expected = expected_candidate_fingerprint(work, target_dir, target, identity_file, predecessor_dir) if trial else None
     root, environment = isolated_fixture(work, source_dir, source, raw, predecessor_dir, identity_file)
     source_identity = deploy.identity_from_manifest(source, raw)
     secret_contract = hashlib.sha256(
@@ -498,12 +529,14 @@ def isolated_transition(work, source_dir, source, raw, target_dir, target, ident
             if trial:
                 release.require(deploy.database_fingerprint(root) == expected,
                                 "Candidate migration fingerprint changed after verification.")
+                observations = candidate_observations(root, result)
                 return {
                     "sourceManifestSha256": source_identity["manifestSha256"],
                     "sourceReleaseVersion": source["releaseVersion"], "sourceSha": source["source"]["sha"],
                     "sourceArtifacts": source_identity["components"], "configuration": config,
                     "secretContractSha256": secret_contract, "migration": pair["migration"],
                     "result": "PASS", "checks": list(release.CANDIDATE_CHECKS),
+                    "observations": observations,
                 }
             return {"result": "PASS", "operationsManifestSha256": built["operationsManifestSha256"],
                     "installedRelease": result["installedRelease"], "migration": result["migration"]}
@@ -568,10 +601,14 @@ def validate_candidate(directory, identity, inventory, version, manifest_sha):
 def record_candidate(directory, identity, version, manifest_sha):
     inventory = release.read_json(directory / "inventory.json")
     result = validate_candidate(directory, identity, inventory, version, manifest_sha)
+    # Observations are verified and kept beside the report; the report schema itself is unchanged.
+    observations = result.pop("observations", None)
+    release.require(isinstance(observations, dict), "Candidate rehearsal recorded no observations.")
     with tempfile.TemporaryDirectory(prefix=".candidate-evidence-", dir=directory) as temporary:
         staged = Path(temporary)
         name = inventory["compatibilityReport"]["asset"]
         report_path = staged / name
+        release.write_json(staged / "candidate-observations.json", observations)
         release.write_json(report_path, release.compatibility_report(identity, inventory, [result]))
         inventory["compatibilityReport"]["sha256"] = release.file_sha256(report_path)
         release.compatibility_from_report(staged, inventory, identity)
@@ -579,6 +616,7 @@ def record_candidate(directory, identity, version, manifest_sha):
         # If interrupted between replacements, no report matches the inventory
         # and the subsequent attestation step refuses it.
         report_path.replace(directory / name)
+        (staged / "candidate-observations.json").replace(directory / "candidate-observations.json")
         (staged / "inventory.json").replace(directory / "inventory.json")
 
 

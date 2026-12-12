@@ -46,7 +46,9 @@ ROLLBACK_DIR = "operations-rollback"
 ENTRY_POINTS = ("maintenance.py", "recovery.py", "recover.sh", "backup.sh", "compose.sh")
 IMPLEMENTATION = ("deploy.py", "operations.py", "verify_manifest.py", "release.py", "check_content.py", "ghcr.py", "bootstrap.sh",
                   "schema_contract.py", "lazy_schema_contract.json",
-                  "lazy_schema_variants.json")
+                  "lazy_schema_variants.json",
+                  # MCP supervisor tooling, flat-named so it shares the installer's file rules (ADR-090 D19).
+                  "mcp_runtime.py", "mcp_distribution.py", "mcp_status.py", "mcp_deploy.py")
 FILES = ENTRY_POINTS + IMPLEMENTATION
 # Capabilities any operations version must provide to be selectable: the entry points
 # and the manager and installer that run the lifecycle. Everything else is version-specific

@@ -308,13 +308,12 @@ class DistributionTests(unittest.TestCase):
         release = self.root / "release"
         release.mkdir()
         jar = self.write(release / "devlog-mcp.jar", b"official-artifact-fixture")
-        manifest = {"releaseVersion": "v1.2.3"}
-        inventory = {"mcp": {"asset": "devlog-mcp.jar"}}
+        digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+        manifest = {"releaseVersion": "v1.2.3", "artifacts": {"mcp": {"asset": "devlog-mcp.jar", "sha256": digest}}}
         (release / "release-manifest.json").write_text(json.dumps(manifest))
-        (release / "inventory.json").write_text(json.dumps(inventory))
         selected = {
             "releaseVersion": "v1.2.3",
-            "sha256": hashlib.sha256(jar.read_bytes()).hexdigest(),
+            "sha256": digest,
             "verification": "VERIFIED",
         }
         prepare_root = self.root / "prepared"
@@ -338,7 +337,8 @@ class DistributionTests(unittest.TestCase):
         self.assertEqual("NOT_PERFORMED", result["activation"])
         self.assertEqual("UNKNOWN", result["clientAdoption"])
         self.assertTrue((prepared / "release-manifest.json").is_file())
-        self.assertTrue((prepared / "inventory.json").is_file())
+        self.assertFalse((prepared / "inventory.json").exists())
+        self.assertTrue((prepared / "release-manifest.json").is_file())
         self.assertEqual(selected["sha256"], result["prepared"]["sha256"])
         self.assertEqual(b"untouched", supervisor_target.read_bytes())
         self.assertNotEqual(supervisor_target.resolve(), Path(result["prepared"]["artifact"]))

@@ -1,6 +1,6 @@
 # Story 0297 — Human disposition records
 
-Status: **PENDING OPERATOR ACCEPTANCE.** Nothing below is accepted. These
+Status: **D-CONFIG and D-KEYCLOAK ACCEPTED by the operator (2026-12-12, see each record).** Any other record below is still pending. These
 records list key names, counts and identities only; no setting or secret value
 appears. Acceptance is recorded only from the operator's explicit statement.
 Under AC04 and AC05 each disposition still needs that approval, and
@@ -57,7 +57,9 @@ input references and the fingerprint differ. The rebinding changes no
 disposition. It is not an acceptance, and the source's Compose
 definitions can no longer be verified byte for byte.
 
-**Operator acceptance:** _not recorded_.
+**Operator acceptance: ACCEPTED** (recorded 2026-12-12 from the operator's explicit statement in the Story 0297 session).
+Bindings: source fingerprint `827e4571437b3149230447ff63746881a34eeaf767e8d4515d0b516707a98522`; disposition file SHA-256 `23cb496f…`; 53 keys (backend 32, ai-engine 21), all `EXCLUDE_TARGET_DEFAULT`; reviewed revision of this document SHA-256 `3ca9b26d8b4af57d11d3b398479d156551e6f920f7c250b6e91521481162d8bc` (before this record).
+Consequence: those 53 settings take their target defaults on the target; the 7 settings outside the target Compose contract are recorded above. Acceptance covers these key-name dispositions only and no value.
 
 ## D-KEYCLOAK — Keycloak state not carried by the 26.0.8 CLI export
 
@@ -165,4 +167,6 @@ startup if the step failed, and host processes could reach target Keycloak and
 Core by container IP until it was done. Doing it in the helper, before any
 start, removes both gaps.
 
-**Operator acceptance:** _not recorded_.
+**Operator acceptance: ACCEPTED** (recorded 2026-12-12 from the operator's explicit statement in the Story 0297 session).
+Bindings: the revised proposal of 2026-12-09 in this section; reviewed revision of this document SHA-256 `3ca9b26d8b4af57d11d3b398479d156551e6f920f7c250b6e91521481162d8bc` (before this record). The historical audit, session, flow and revocation state listed above is not carried; the historical backup and stopped source container remain the recovery source.
+Consequence: every realm signing key is disabled and replaced before any target start; all sessions end and every browser user and MCP client must re-authenticate; in-progress logins restart; no historical access, refresh, offline or action token verifies on the target.

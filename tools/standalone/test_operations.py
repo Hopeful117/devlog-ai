@@ -485,7 +485,8 @@ class InstalledOps1Test(unittest.TestCase):
         staged, raw, manifest = self.ops3()
         ops1_files = set(json.loads(self.ops1_snapshot[operations.MANIFEST_NAME])["files"])
         self.assertEqual(set(manifest["files"]) - ops1_files,
-                         {"schema_contract.py", "lazy_schema_contract.json", "lazy_schema_variants.json"})
+                         {"schema_contract.py", "lazy_schema_contract.json", "lazy_schema_variants.json",
+                          "mcp_runtime.py", "mcp_distribution.py", "mcp_status.py", "mcp_deploy.py"})
         result = operations.install(self.root, staged, raw, manifest)
         self.assertEqual((result["result"], result["previousState"]), ("INSTALLED", "SELECTED"))
         state = operations.classify(self.root)

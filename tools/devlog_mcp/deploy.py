@@ -34,13 +34,22 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
-from tools.devlog_mcp.runtime import file_sha256, state_root
-from tools.devlog_mcp.distribution import (
-    DistributionError,
-    aggregate_instances,
-    path_status,
-    verify_release,
-)
+try:  # installed operations directory (flat names, ADR-090 D19)
+    from mcp_runtime import file_sha256, state_root
+    from mcp_distribution import (
+        DistributionError,
+        aggregate_instances,
+        path_status,
+        verify_release,
+    )
+except ImportError:  # source checkout
+    from tools.devlog_mcp.runtime import file_sha256, state_root
+    from tools.devlog_mcp.distribution import (
+        DistributionError,
+        aggregate_instances,
+        path_status,
+        verify_release,
+    )
 
 PROBE_ENV = {
     "DEVLOG_MCP_BEARER_TOKEN": "deploy-probe-dummy-token",
@@ -145,11 +154,15 @@ def prepare_verified_release(
         raise DeployError("PREPARE_ROOT_OVERLAPS_RELEASE_SOURCE")
 
     manifest_path = release_dir / "release-manifest.json"
-    inventory_path = release_dir / "inventory.json"
+    # The signed release manifest is the authoritative MCP artifact identity (asset and sha256).
+    # No separate inventory is required; the staged JAR is still checked against this identity.
     try:
-        inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
-        local_assets = [inventory["mcp"]["asset"]]
-        standalone = inventory.get("standalone")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        mcp = manifest["artifacts"]["mcp"]
+        asset_name = mcp["asset"]
+        expected_sha = mcp["sha256"]
+        local_assets = [asset_name]
+        standalone = manifest["artifacts"].get("standalone")
         if isinstance(standalone, dict):
             local_assets.append(standalone["asset"])
     except (OSError, json.JSONDecodeError, KeyError, TypeError):
@@ -158,7 +171,9 @@ def prepare_verified_release(
     for asset in local_assets:
         if not isinstance(asset, str) or Path(asset).name != asset or not (release_dir / asset).is_file():
             raise DeployError("RELEASE_BUNDLE_INCOMPLETE")
-    candidate = release_dir / inventory["mcp"]["asset"]
+    candidate = release_dir / asset_name
+    if not isinstance(expected_sha, str) or file_sha256(candidate) != expected_sha:
+        raise DeployError("MCP_ARTIFACT_IDENTITY_MISMATCH")
     probed = probe_fn(candidate)
     missing = sorted(set(expected_tools) - set(probed["tools"]))
     if missing:
@@ -167,7 +182,9 @@ def prepare_verified_release(
     prepare_root.mkdir(parents=True, exist_ok=True)
     prepared_dir = Path(tempfile.mkdtemp(prefix="devlog-mcp-prepared-", dir=prepare_root))
     try:
-        for source in (manifest_path, inventory_path, *(release_dir / asset for asset in local_assets)):
+        # Stage the complete verified release set: the canonical verifier needs the same files it
+        # accepted in the source directory, not a subset.
+        for source in sorted(path for path in release_dir.iterdir() if path.is_file()):
             install(source, prepared_dir / source.name)
         staged = verify_fn(prepared_dir, repository_root)
     except OSError as error:
@@ -177,7 +194,7 @@ def prepare_verified_release(
         shutil.rmtree(prepared_dir)
         raise DeployError("PREPARED_RELEASE_VERIFICATION_FAILED", str(error)) from None
 
-    prepared_jar = prepared_dir / inventory["mcp"]["asset"]
+    prepared_jar = prepared_dir / asset_name
     digest = file_sha256(prepared_jar)
     if digest != selected.get("sha256") or staged.get("sha256") != selected.get("sha256"):
         shutil.rmtree(prepared_dir)

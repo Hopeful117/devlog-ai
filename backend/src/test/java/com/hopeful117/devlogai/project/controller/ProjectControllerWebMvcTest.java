@@ -36,7 +36,7 @@ class ProjectControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @BeforeEach
     void setUp() {
         service = mock(ProjectService.class);
-        mvc = mockMvc(new ProjectController(service));
+        mvc = mockMvc(new ProjectController(service, mock(com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver.class)));
     }
 
     @Test
@@ -44,7 +44,7 @@ class ProjectControllerWebMvcTest extends ControllerWebMvcTestSupport {
         ProjectResponse response = ProjectResponse.builder()
                 .id(UUID.randomUUID()).name("DevLog AI").slug("devlog-ai")
                 .status(ProjectStatus.ACTIVE).build();
-        when(service.create(any())).thenReturn(response);
+        when(service.create(any(), any())).thenReturn(response);
         when(service.getAll()).thenReturn(List.of(response));
         when(service.getBySlug("devlog-ai")).thenReturn(response);
         when(service.update(org.mockito.ArgumentMatchers.eq("devlog-ai"), any()))
@@ -99,7 +99,7 @@ class ProjectControllerWebMvcTest extends ControllerWebMvcTestSupport {
 
     @Test
     void shouldReturnExplicitConflictForDuplicateSlug() throws Exception {
-        when(service.create(any())).thenThrow(
+        when(service.create(any(), any())).thenThrow(
                 new ProjectSlugAlreadyExistsException("devlog-ai"));
 
         mvc.perform(post("/api/v1/projects")

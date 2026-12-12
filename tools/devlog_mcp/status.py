@@ -12,8 +12,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from runtime import diagnostic_for_code, process_start_time, required_configuration, state_root, validate_configuration
-from distribution import DistributionError, read_only_status, verify_release
+try:  # installed operations directory (flat names, ADR-090 D19)
+    from mcp_runtime import diagnostic_for_code, process_start_time, required_configuration, state_root, validate_configuration
+    from mcp_distribution import DistributionError, read_only_status, verify_release
+except ImportError:  # source checkout, run as a script from this directory
+    from runtime import diagnostic_for_code, process_start_time, required_configuration, state_root, validate_configuration
+    from distribution import DistributionError, read_only_status, verify_release
 
 
 def read_json(path: Path) -> dict:
