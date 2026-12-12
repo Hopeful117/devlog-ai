@@ -289,6 +289,8 @@ def converge(run_sql, installation: str, issuer: str) -> dict:
 BOOTSTRAP_ROLE = "devlog_bootstrap"
 KEYCLOAK_DATABASE = "keycloak"
 POSTGRES_DATABASE = "postgres"
+# PostgreSQL BOOTSTRAP_SUPERUSERID: the role created by initdb (POSTGRES_USER). It cannot be demoted.
+BOOTSTRAP_SUPERUSER_OID = 10
 ROLE_ATTRIBUTES_REQUIRED = {"superuser": False, "createdb": False, "createrole": False, "bypassrls": False}
 
 ROLE_ASSESS_SQL = """
@@ -297,6 +299,8 @@ SELECT json_build_object(
   'currentUser', current_user,
   'currentUserSuperuser', (SELECT rolsuper FROM pg_roles WHERE rolname = current_user),
   'applicationRoleExists', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}'),
+  'applicationRoleBootstrapSuperuser', EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}'
+                                              AND oid = {bootstrap_oid}),
   'applicationRole', (SELECT json_build_object('superuser', rolsuper, 'createdb', rolcreatedb,
                         'createrole', rolcreaterole, 'bypassrls', rolbypassrls,
                         'replication', rolreplication)
@@ -314,7 +318,8 @@ SELECT json_build_object(
   'applicationOwnedDatabases', (SELECT json_agg(datname ORDER BY datname) FROM pg_database
                                 WHERE datdba = (SELECT oid FROM pg_roles WHERE rolname = '{role}'))
 )::text;
-""".format(role=APPLICATION_ROLE, keycloak=KEYCLOAK_DATABASE, postgres=POSTGRES_DATABASE)
+""".format(role=APPLICATION_ROLE, keycloak=KEYCLOAK_DATABASE, postgres=POSTGRES_DATABASE,
+           bootstrap_oid=BOOTSTRAP_SUPERUSER_OID)
 
 # One transaction. Idempotent: every statement is safe to repeat. ALTER ROLE runs as the bootstrap
 # superuser, which the convergence precondition already requires.
@@ -363,6 +368,13 @@ def decide_roles(fields: dict) -> str:
         raise IdentityBlocked("role hardening requires the installation bootstrap superuser")
     if fields.get("applicationRoleExists") is not True or not isinstance(fields.get("applicationRole"), dict):
         raise IdentityBlocked("application role is missing; role hardening refuses to continue")
+    if fields.get("applicationRoleBootstrapSuperuser") is True:
+        raise IdentityBlocked(
+            "UNSUPPORTED_BOOTSTRAP_SUPERUSER: the application role "
+            f"'{APPLICATION_ROLE}' is the PostgreSQL bootstrap superuser (oid {BOOTSTRAP_SUPERUSER_OID}, created by "
+            "initdb). PostgreSQL cannot demote it, so role hardening is refused before any confirmation, backup or "
+            "mutation. Nothing was changed. Remedy: a PostgreSQL role transition or a restore into a fresh "
+            "cluster initialized with a non-application bootstrap role; harden-roles cannot perform either.")
     if fields.get("keycloakDatabaseExists") is True and fields.get("keycloakDatabaseOwner") == APPLICATION_ROLE:
         raise IdentityBlocked("application role owns the keycloak database; ownership is ambiguous "
                               "and nothing was changed")

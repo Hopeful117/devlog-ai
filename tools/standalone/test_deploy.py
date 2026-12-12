@@ -537,6 +537,19 @@ class RoleHardeningTest(Fixture):
         self.assertEqual(mocks["evidence"].call_args.args[1]["backupSetId"], "b-2")
         self.assertEqual(mocks["evidence"].call_args.args[1]["action"], "HARDEN_ROLES")
 
+    def test_bootstrap_superuser_application_role_is_refused_before_prompt_backup_or_mutation(self):
+        bootstrap = dict(self.SUPERUSER, applicationRoleBootstrapSuperuser=True)
+        mocks = self.arrange([bootstrap])
+        output = io.StringIO()
+        with self.assertRaisesRegex(deploy.installation_identity.IdentityBlocked, "^UNSUPPORTED_BOOTSTRAP_SUPERUSER"):
+            deploy.harden_roles(str(self.root), str(self.root.parent / "b.age"), str(self.root.parent / "id.txt"),
+                                input_stream=io.StringIO("yes\n"), output_stream=output)
+        self.assertEqual(output.getvalue(), "")
+        mocks["validate"].assert_not_called()
+        mocks["backup"].assert_not_called()
+        mocks["harden"].assert_not_called()
+        mocks["evidence"].assert_not_called()
+
     def test_decline_changes_nothing(self):
         mocks = self.arrange([self.SUPERUSER])
         with self.assertRaisesRegex(deploy.DeploymentBlocked, "declined"):
