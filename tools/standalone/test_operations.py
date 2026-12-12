@@ -135,7 +135,7 @@ class OperationsTest(unittest.TestCase):
     def test_an_extra_file_in_a_selected_version_is_refused(self):
         self.install()
         (self.root / "operations" / self.digest / "rogue.sh").write_text("exit 0\n")
-        with self.assertRaisesRegex(operations.OperationsError, "unexpected inventory"):
+        with self.assertRaisesRegex(operations.OperationsError, "inventory does not match"):
             operations.classify(self.root)
 
     def test_an_undeclared_predecessor_is_refused_without_changing_the_installation(self):
@@ -401,6 +401,192 @@ class ImmutableVersionTest(unittest.TestCase):
                     self.assertIn("-I -B", line, f"{name}: {line.strip()}")
         shim = operations._PYTHON_SHIM
         self.assertIn('"-I", "-B"', shim)
+
+
+OPS1_FIXTURE = HERE / "fixtures" / "operations" / "devlog-operations-ops-1.tar.gz"
+OPS1_ARCHIVE_SHA256 = "9d2cb0eb076e1a9b0022e14a7d9ba105c979b0a42f40aeaba14637a58d1d12d0"
+OPS1_MANIFEST_SHA256 = "75bc8763ab79676cbfa9d3f30ca1588f0e851d594a5170cb2a3eb5ff41f9ed35"
+
+
+def forged_archive(directory: Path, version: str, contents: dict[str, bytes], predecessors: list[dict],
+                   schema_version: int = operations.SCHEMA_VERSION) -> tuple[Path, bytes]:
+    """An operations archive built from arbitrary contents, with an accurately computed manifest.
+
+    Used to exercise transitions the real builder never produces (removed files, unsupported
+    schema versions, missing capabilities). The manifest is still computed from the contents,
+    so these archives are well-formed; only the transition under test is unusual.
+    """
+    files = {name: sha(data) for name, data in contents.items()}
+    manifest = {
+        "schemaVersion": schema_version,
+        "operationsVersion": version,
+        "source": {"repository": "Hopeful117/devlog-ai", "sha": "a" * 40,
+                   "workflow": {"path": ".github/workflows/operations-release.yml", "sha": "b" * 40}},
+        "files": files,
+        "controlSetSha256": operations.control_set_digest({n: files[n] for n in operations.ENTRY_POINTS})
+        if all(n in files for n in operations.ENTRY_POINTS) else "0" * 64,
+        "predecessors": predecessors,
+        "applicationTargets": [TARGET_APPLICATION],
+    }
+    manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    archive = directory / f"devlog-operations-{version}.tar.gz"
+    directory.mkdir(parents=True, exist_ok=True)
+    build_operations_bundle.write_archive(archive, contents, manifest_bytes)
+    return archive, manifest_bytes
+
+
+def current_contents() -> dict[str, bytes]:
+    """The running code's own supported file set, as the real builder reads it."""
+    return {name: build_operations_bundle.SOURCES[name].read_bytes() for name in operations.FILES}
+
+
+class InstalledOps1Test(unittest.TestCase):
+    """An installation whose selected version is the official ops-1 release, as the installer left it.
+
+    The ops-1 directory is created from the committed official archive; the shims and selector are
+    written exactly as an install of ops-1 would have left them. Everything after that goes through
+    the real installer and selector.
+    """
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ops-lifecycle-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = self.tmp / "installation"
+        self.root.mkdir()
+        (self.root / ".project").write_text("devlog-0123456789abcdef\n")
+        staged = self.tmp / "ops1-staged"
+        self.ops1_manifest = operations.extract_archive(OPS1_FIXTURE, staged)
+        self.assertEqual(sha(self.ops1_manifest), OPS1_MANIFEST_SHA256)
+        self.ops1 = self.root / operations.VERSIONS_DIR / OPS1_MANIFEST_SHA256
+        shutil.copytree(staged, self.ops1)
+        for name in operations.ENTRY_POINTS:
+            operations._write_atomic(self.root / name, operations.shim_bytes(name), 0o755)
+        operations.activate(self.root, OPS1_MANIFEST_SHA256)
+        self.ops1_snapshot = {p.name: p.read_bytes() for p in self.ops1.iterdir()}
+
+    def ops3(self, predecessors=None, schema_version=None, contents=None, version="ops-3"):
+        """Stage an incoming version through the real extraction path; return (staged dir, raw, manifest)."""
+        if predecessors is None:
+            predecessors = [{"kind": "operations", "operationsManifestSha256": OPS1_MANIFEST_SHA256}]
+        self.counter = getattr(self, "counter", 0) + 1
+        archive, _ = forged_archive(self.tmp / f"archive-{self.counter}", version,
+                                    contents or current_contents(), predecessors,
+                                    schema_version or operations.SCHEMA_VERSION)
+        destination = self.tmp / f"staged-{self.counter}"
+        raw = operations.extract_archive(archive, destination)
+        return destination, raw, operations.read_manifest_bytes(raw)
+
+    def test_official_ops1_is_selected_and_verifies_against_its_own_inventory(self):
+        state = operations.classify(self.root)
+        self.assertEqual((state.state, state.digest), ("SELECTED", OPS1_MANIFEST_SHA256))
+        self.assertNotIn("schema_contract.py", self.ops1_snapshot)
+
+    def test_ops1_to_ops3_transition_adds_files_and_keeps_ops1_immutable(self):
+        staged, raw, manifest = self.ops3()
+        ops1_files = set(json.loads(self.ops1_snapshot[operations.MANIFEST_NAME])["files"])
+        self.assertEqual(set(manifest["files"]) - ops1_files,
+                         {"schema_contract.py", "lazy_schema_contract.json", "lazy_schema_variants.json"})
+        result = operations.install(self.root, staged, raw, manifest)
+        self.assertEqual((result["result"], result["previousState"]), ("INSTALLED", "SELECTED"))
+        state = operations.classify(self.root)
+        self.assertEqual((state.state, state.digest), ("SELECTED", sha(raw)))
+        self.assertEqual({p.name: p.read_bytes() for p in self.ops1.iterdir()}, self.ops1_snapshot)
+        self.assertEqual(operations.install(self.root, staged, raw, manifest)["result"], "ALREADY_SELECTED")
+
+    def test_the_real_builder_output_installs_over_ops1_through_the_selector(self):
+        built = build_operations_bundle.build(argparse.Namespace(
+            output=str(self.tmp / "real"), version="ops-3", source_sha="a" * 40,
+            workflow_path=".github/workflows/operations-release.yml", workflow_sha="b" * 40,
+            legacy_release=[], operations_predecessor=[OPS1_MANIFEST_SHA256],
+            application_target=[TARGET_APPLICATION]))
+        staged = self.tmp / "real-staged"
+        raw = operations.extract_archive(Path(built["archive"]), staged)
+        manifest = operations.read_manifest_bytes(raw)
+        self.assertEqual(sha(raw), built["operationsManifestSha256"])
+        self.assertEqual(operations.install(self.root, staged, raw, manifest)["previousState"], "SELECTED")
+        self.assertEqual(operations.classify(self.root).digest, built["operationsManifestSha256"])
+
+    def test_removing_a_non_required_file_is_a_valid_version(self):
+        contents = current_contents()
+        del contents["ghcr.py"]
+        staged, raw, manifest = self.ops3(contents=contents)
+        self.assertNotIn("ghcr.py", manifest["files"])
+        self.assertEqual(operations.install(self.root, staged, raw, manifest)["result"], "INSTALLED")
+        self.assertEqual(operations.classify(self.root).state, "SELECTED")
+
+    def test_a_version_without_a_required_capability_is_refused_before_anything_changes(self):
+        contents = current_contents()
+        del contents["operations.py"]
+        with self.assertRaisesRegex(operations.OperationsError, "required capability"):
+            self.ops3(contents=contents)
+        self.assertEqual(operations.classify(self.root).digest, OPS1_MANIFEST_SHA256)
+
+    def test_unsupported_manifest_schema_is_refused(self):
+        with self.assertRaisesRegex(operations.OperationsError, "schema"):
+            self.ops3(schema_version=2)
+
+    def test_path_like_file_names_are_refused(self):
+        contents = current_contents()
+        contents["../escape.py"] = b"x\n"
+        with self.assertRaisesRegex(operations.OperationsError, "malformed|unexpected member"):
+            self.ops3(contents=contents)
+
+    def test_an_undeclared_ops1_predecessor_is_refused_without_changing_the_selector(self):
+        staged, raw, manifest = self.ops3(predecessors=[])
+        with self.assertRaisesRegex(operations.OperationsError, "does not declare"):
+            operations.install(self.root, staged, raw, manifest)
+        self.assertEqual(operations.classify(self.root).digest, OPS1_MANIFEST_SHA256)
+
+    def test_a_modified_predecessor_file_is_refused_and_nothing_is_activated(self):
+        (self.ops1 / "backup.sh").write_text("# edited\n")
+        with self.assertRaisesRegex(operations.OperationsError, "digest does not match"):
+            operations.classify(self.root)
+        staged, raw, manifest = self.ops3()
+        with self.assertRaises(operations.OperationsError):
+            operations.install(self.root, staged, raw, manifest)
+        self.assertEqual(operations.selected_digest(self.root), OPS1_MANIFEST_SHA256)
+
+    def test_an_extra_file_in_the_predecessor_is_refused(self):
+        (self.ops1 / "rogue.py").write_text("exit 0\n")
+        with self.assertRaisesRegex(operations.OperationsError, "inventory does not match"):
+            operations.classify(self.root)
+
+    def test_a_replaced_manifest_is_not_accepted_under_the_version_identity(self):
+        manifest = json.loads(self.ops1_snapshot[operations.MANIFEST_NAME])
+        manifest["operationsVersion"] = "ops-9"
+        (self.ops1 / operations.MANIFEST_NAME).write_bytes(
+            (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode())
+        with self.assertRaisesRegex(operations.OperationsError, "version identity"):
+            operations.classify(self.root)
+
+    def test_a_modified_incoming_file_is_refused_when_staged_into_a_version(self):
+        staged, raw, manifest = self.ops3()
+        (staged / "deploy.py").write_bytes(b"tampered\n")
+        with self.assertRaises(operations.OperationsError):
+            operations.install(self.root, staged, raw, manifest)
+        self.assertEqual(operations.selected_digest(self.root), OPS1_MANIFEST_SHA256)
+        self.assertFalse((self.root / operations.VERSIONS_DIR / sha(raw)).exists())
+
+    def test_an_interrupted_activation_leaves_ops1_selected_and_a_repeat_completes(self):
+        staged, raw, manifest = self.ops3()
+        with patch.object(operations, "activate", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                operations.install(self.root, staged, raw, manifest)
+        self.assertEqual(operations.classify(self.root).digest, OPS1_MANIFEST_SHA256)
+        self.assertEqual(operations.install(self.root, staged, raw, manifest)["result"], "INSTALLED")
+        self.assertEqual(operations.classify(self.root).digest, sha(raw))
+
+    def test_a_damaged_existing_target_version_is_refused_before_activation(self):
+        staged, raw, manifest = self.ops3()
+        target = self.root / operations.VERSIONS_DIR / sha(raw)
+        shutil.copytree(staged, target)
+        (target / "maintenance.py").write_bytes(b"damaged\n")
+        with self.assertRaises(operations.OperationsError):
+            operations.install(self.root, staged, raw, manifest)
+        self.assertEqual(operations.selected_digest(self.root), OPS1_MANIFEST_SHA256)
+
+    def test_a_pinned_official_fixture_has_the_recorded_identities(self):
+        self.assertEqual(sha(OPS1_FIXTURE.read_bytes()), OPS1_ARCHIVE_SHA256)
 
 
 if __name__ == "__main__":

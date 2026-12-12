@@ -14,6 +14,10 @@ Installation layout:
                                                      fixed shims delegating to the selected version
   operations-rollback/<legacy control-set sha256>/   verified copy of a predecessor's root controls
 
+Cross-version invariant (ADR-090 D19): every installed version is verified against its own
+authenticated manifest (the manifest hashes to the version directory name), never against the file
+inventory of the running code. Only capability requirements are shared between versions.
+
 Recognized states, computed from bytes and never from file names alone:
 
   SELECTED  selector names a complete, digest-verified version and the shims match it.
@@ -44,8 +48,13 @@ IMPLEMENTATION = ("deploy.py", "operations.py", "verify_manifest.py", "release.p
                   "schema_contract.py", "lazy_schema_contract.json",
                   "lazy_schema_variants.json")
 FILES = ENTRY_POINTS + IMPLEMENTATION
+# Capabilities any operations version must provide to be selectable: the entry points
+# and the manager and installer that run the lifecycle. Everything else is version-specific
+# and is verified against that version's own manifest, never against the running code.
+REQUIRED_CAPABILITIES = ENTRY_POINTS + ("deploy.py", "operations.py")
 MAX_DECLARATIONS = 16
 HEX = re.compile(r"[0-9a-f]{64}")
+FILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 OPERATIONS_VERSION = re.compile(r"ops-[1-9][0-9]{0,5}")
 SOURCE_SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_VERSION = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-[0-9A-Za-z.-]+")
@@ -137,9 +146,11 @@ def validate_manifest(manifest: object) -> dict:
             isinstance(workflow["sha"], str) and SOURCE_SHA.fullmatch(workflow["sha"])):
         raise OperationsError("operations workflow identity is malformed")
     files = manifest["files"]
-    if type(files) is not dict or set(files) != set(FILES) or not all(
+    if type(files) is not dict or not all(
+            isinstance(name, str) and FILE_NAME.fullmatch(name) and name != MANIFEST_NAME for name in files) \
+            or not set(REQUIRED_CAPABILITIES) <= set(files) or not all(
             isinstance(value, str) and HEX.fullmatch(value) for value in files.values()):
-        raise OperationsError("operations file inventory is not exactly the supported set")
+        raise OperationsError("operations file inventory is malformed or lacks a required capability")
     if manifest["controlSetSha256"] != control_set_digest({name: files[name] for name in ENTRY_POINTS}):
         raise OperationsError("operations control-set digest does not match its files")
     predecessors = manifest["predecessors"]
@@ -181,17 +192,26 @@ def _strict_object(pairs):
     return result
 
 
-def verify_directory(directory: Path) -> tuple[bytes, dict]:
-    """Verify an operations version: exact inventory, exact file digests, no links."""
+def verify_directory(directory: Path, digest: str) -> tuple[bytes, dict]:
+    """Verify an operations version against its own authenticated manifest.
+
+    The version is trusted only when its manifest bytes hash to `digest` (the version's
+    identity). The inventory is then the manifest's own file set, compared exactly with
+    the directory contents, and every file must hash to the value the manifest declares.
+    The running code's inventory is never consulted, so versions with different file
+    sets verify the same way. No file is executed here.
+    """
     if directory.is_symlink() or not directory.is_dir():
         raise OperationsError("operations version is missing or unsafe")
-    entries = {path.name for path in directory.iterdir()}
-    if entries != set(FILES) | {MANIFEST_NAME}:
-        raise OperationsError("operations version contains an unexpected inventory")
     raw = read_regular(directory / MANIFEST_NAME)
+    if sha256_bytes(raw) != digest:
+        raise OperationsError("operations manifest does not match its version identity")
     manifest = read_manifest_bytes(raw)
-    for name in FILES:
-        if sha256_bytes(read_regular(directory / name)) != manifest["files"][name]:
+    entries = {path.name for path in directory.iterdir()}
+    if entries != set(manifest["files"]) | {MANIFEST_NAME}:
+        raise OperationsError("operations version inventory does not match its manifest")
+    for name, expected in manifest["files"].items():
+        if sha256_bytes(read_regular(directory / name)) != expected:
             raise OperationsError("operations file digest does not match its manifest")
     return raw, manifest
 
@@ -287,7 +307,7 @@ def classify(root: Path) -> State:
     digest = selected_digest(root)
     if digest is not None:
         version = root / VERSIONS_DIR / digest
-        _, manifest = verify_directory(version)
+        _, manifest = verify_directory(version, digest)
         for name in ENTRY_POINTS:
             if read_regular(root / name) != shim_bytes(name):
                 raise OperationsError("entry point is not the selected operations shim")
@@ -377,18 +397,21 @@ def extract_archive(archive: Path, destination: Path) -> bytes:
     members: dict[str, bytes] = {}
     with tarfile.open(archive, "r:gz") as stream:
         for member in stream.getmembers():
-            if not member.isreg() or member.name in members or member.name not in set(FILES) | {MANIFEST_NAME}:
+            if not member.isreg() or member.name in members or not FILE_NAME.fullmatch(member.name):
                 raise OperationsError("operations archive contains an unexpected member")
             extracted = stream.extractfile(member)
             if extracted is None:
                 raise OperationsError("operations archive member is unreadable")
             members[member.name] = extracted.read()
-    if set(members) != set(FILES) | {MANIFEST_NAME}:
-        raise OperationsError("operations archive is incomplete")
+    if MANIFEST_NAME not in members:
+        raise OperationsError("operations archive has no manifest")
+    manifest = read_manifest_bytes(members[MANIFEST_NAME])
+    if set(members) != set(manifest["files"]) | {MANIFEST_NAME}:
+        raise OperationsError("operations archive does not match its own manifest")
     destination.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name, data in members.items():
         _write_atomic(destination / name, data, 0o755 if name.endswith((".sh", ".py")) else 0o600)
-    verify_directory(destination)
+    verify_directory(destination, sha256_bytes(members[MANIFEST_NAME]))
     return members[MANIFEST_NAME]
 
 
@@ -413,15 +436,17 @@ def install(root: Path, staged: Path, manifest_bytes: bytes, manifest: dict) -> 
     if current.state == "PARTIAL":
         preserve_legacy(root, current.control_set)
     version = root / VERSIONS_DIR / target
-    if not version.exists():
+    if version.exists() or version.is_symlink():
+        verify_directory(version, target)
+    else:
         (root / VERSIONS_DIR).mkdir(mode=0o700, exist_ok=True)
         temporary = Path(tempfile.mkdtemp(prefix=f".{target}.staging-", dir=root / VERSIONS_DIR))
         try:
-            for name in FILES:
+            for name in manifest["files"]:
                 _write_atomic(temporary / name, read_regular(staged / name),
                               0o755 if name.endswith((".sh", ".py")) else 0o600)
             _write_atomic(temporary / MANIFEST_NAME, manifest_bytes, 0o600)
-            verify_directory(temporary)
+            verify_directory(temporary, target)
             os.replace(temporary, version)
             _sync_directory(root / VERSIONS_DIR)
         finally:
