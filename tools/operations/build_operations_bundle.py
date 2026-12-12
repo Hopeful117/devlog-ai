@@ -25,7 +25,9 @@ import tarfile
 STANDALONE = Path(__file__).resolve().parents[1] / "standalone"
 RELEASE = Path(__file__).resolve().parents[1] / "release"
 sys.path.insert(0, str(STANDALONE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import operations  # noqa: E402
+import operations_predecessors  # noqa: E402
 
 SOURCES = {
     **{name: STANDALONE / name for name in operations.ENTRY_POINTS},
@@ -82,9 +84,14 @@ def build(args) -> dict:
             raise SystemExit(f"legacy predecessor is not on the supported list: {found[1]} {path.name}")
         predecessors.append({"kind": "legacy-root-controls", "releaseVersion": found[1],
                              "manifestSha256": path.name, "controlSetSha256": found[0]})
-    for digest in args.operations_predecessor:
-        if not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise SystemExit("operations predecessor must be a manifest SHA-256")
+    # Operations predecessors are explicit: each must be listed exactly (ADR-090 D20). No wildcard or arbitrary digest.
+    try:
+        declared = [digest for digest, _ in operations_predecessors.resolve(",".join(args.operations_predecessor))]
+    except operations_predecessors.PredecessorRefusal as refusal:
+        raise SystemExit(f"operations predecessor refused: {refusal.args[0]}")
+    if len(declared) != len(args.operations_predecessor):
+        raise SystemExit("operations predecessor declaration is inconsistent")
+    for digest in declared:
         predecessors.append({"kind": "operations", "operationsManifestSha256": digest})
     targets = sorted(set(args.application_target))
     if not targets or not all(re.fullmatch(r"[0-9a-f]{64}", value) for value in targets):

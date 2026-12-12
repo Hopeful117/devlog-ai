@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "predecessors": [
+    {
+      "operationsVersion": "ops-1",
+      "manifestSha256": "75bc8763ab79676cbfa9d3f30ca1588f0e851d594a5170cb2a3eb5ff41f9ed35",
+      "archiveSha256": "9d2cb0eb076e1a9b0022e14a7d9ba105c979b0a42f40aeaba14637a58d1d12d0"
+    }
+  ]
+}

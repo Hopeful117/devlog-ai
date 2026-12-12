@@ -589,5 +589,94 @@ class InstalledOps1Test(unittest.TestCase):
         self.assertEqual(sha(OPS1_FIXTURE.read_bytes()), OPS1_ARCHIVE_SHA256)
 
 
+
+class PublicationContractTest(unittest.TestCase):
+    """ADR-090 D20: explicit operations predecessors, and a prepublication gate on the final archive."""
+
+    OPS1 = OPS1_MANIFEST_SHA256
+    TARGETS = ["61ebfb51547370718e75cf1415a6be70cfd6360dc9a89774c2691f9ba19bc881", TARGET_APPLICATION]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ops-publication-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        import operations_predecessors
+        self.predecessors = operations_predecessors
+
+    def build(self, name, predecessors, targets=None):
+        built = build_operations_bundle.build(argparse.Namespace(
+            output=str(self.tmp / name), version="ops-4", source_sha="a" * 40,
+            workflow_path=".github/workflows/operations-release.yml", workflow_sha="b" * 40,
+            legacy_release=[], operations_predecessor=predecessors,
+            application_target=targets or self.TARGETS))
+        return Path(built["archive"])
+
+    def predecessor_dir(self):
+        directory = self.tmp / "predecessor"
+        directory.mkdir(exist_ok=True)
+        shutil.copy(OPS1_FIXTURE, directory / OPS1_FIXTURE.name)
+        return directory
+
+    def gate(self, archive, predecessors=None, targets=None):
+        import prepublication_gate
+        argv = ["--archive", str(archive), "--version", "ops-4"]
+        for target in (targets or self.TARGETS):
+            argv += ["--application-target", target]
+        for directory in (self.predecessor_dir(),) if predecessors is None else predecessors:
+            argv += ["--predecessor-release", str(directory)]
+        argv += ["--summary", str(self.tmp / "summary.json")]
+        return prepublication_gate.main(argv)
+
+    def test_only_listed_operations_predecessors_resolve(self):
+        resolve = self.predecessors.resolve
+        self.assertEqual(resolve(self.OPS1), [(self.OPS1, "ops-1")])
+        self.assertEqual(resolve(""), [])
+        for declared in ("*", "0" * 64, "75BC" + self.OPS1[4:], self.OPS1[:-1], f"{self.OPS1},{self.OPS1}"):
+            with self.subTest(declared=declared):
+                with self.assertRaises(SystemExit):
+                    resolve(declared)
+
+    def test_the_builder_refuses_an_unlisted_operations_predecessor(self):
+        with self.assertRaises(SystemExit):
+            self.build("unlisted", ["1" * 64])
+
+    def test_the_builder_declares_the_listed_predecessor_exactly(self):
+        manifest = operations.read_manifest_bytes(
+            operations.extract_archive(self.build("listed", [self.OPS1]), self.tmp / "listed-staged"))
+        declared = [item for item in manifest["predecessors"] if item["kind"] == "operations"]
+        self.assertEqual(declared, [{"kind": "operations", "operationsManifestSha256": self.OPS1}])
+
+    def test_the_gate_proves_the_ops1_to_candidate_transition_on_the_final_archive(self):
+        summary = self.tmp / "summary.json"
+        self.assertEqual(self.gate(self.build("candidate", [self.OPS1])), 0)
+        result = json.loads(summary.read_text())
+        self.assertEqual(result["result"], "PASSED")
+        self.assertEqual(result["predecessor"]["operationsManifestSha256"], self.OPS1)
+        self.assertTrue(result["checks"]["idempotent"])
+        self.assertTrue(result["checks"]["undeclaredPredecessorRefused"])
+        self.assertTrue(result["checks"]["applicationSelectionUnchanged"])
+
+    def test_the_gate_refuses_an_archive_that_declares_no_operations_predecessor(self):
+        with self.assertRaises(SystemExit):
+            self.gate(self.build("undeclared", []))
+
+    def test_the_gate_refuses_a_predecessor_the_archive_does_not_declare(self):
+        other = self.tmp / "other-predecessor"
+        other.mkdir()
+        forged_archive(other, "ops-1", current_contents(), [], operations.SCHEMA_VERSION)
+        with self.assertRaises(SystemExit):
+            self.gate(self.build("declared", [self.OPS1]), predecessors=[other])
+
+    def test_the_gate_refuses_when_application_targets_differ_from_the_request(self):
+        with self.assertRaises(SystemExit):
+            self.gate(self.build("targets", [self.OPS1]), targets=[self.TARGETS[0]])
+
+    def test_the_gate_refuses_a_predecessor_archive_that_no_longer_matches_the_list(self):
+        directory = self.tmp / "tampered"
+        directory.mkdir()
+        (directory / OPS1_FIXTURE.name).write_bytes(OPS1_FIXTURE.read_bytes() + b"x")
+        with self.assertRaises(SystemExit):
+            self.gate(self.build("tampered", [self.OPS1]), predecessors=[directory])
+
+
 if __name__ == "__main__":
     unittest.main()
