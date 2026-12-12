@@ -35,6 +35,22 @@ def observed_sha256(path: Path) -> str:
         return "UNKNOWN"
 
 
+RUNTIME_ARGUMENT = re.compile(r"(^|/)(tools/devlog_mcp/runtime\.py|mcp_runtime\.py)$")
+
+
+def release_verifier(repository_root: Path) -> tuple[Path, Path]:
+    """(verifier, working directory). A source checkout uses its own verifier; an installed operations
+    directory uses the flat release.py shipped beside this module, so no checkout layout is assumed."""
+    checkout = repository_root / "tools/release/release.py"
+    if checkout.is_file():
+        return checkout, repository_root
+    installed = Path(__file__).resolve().parent / "release.py"
+    if installed.is_file():
+        return installed, installed.parent
+    # Neither exists: the canonical path is run anyway, and its failure is reported as VERIFICATION_FAILED.
+    return checkout, repository_root
+
+
 def verify_release(directory: Path, repository_root: Path) -> dict[str, Any]:
     """Run the canonical release verifier, then return the verified MCP identity."""
     directory = directory.resolve()
@@ -56,9 +72,10 @@ def verify_release(directory: Path, repository_root: Path) -> dict[str, Any]:
     except (OSError, json.JSONDecodeError, KeyError, TypeError):
         raise DistributionError("RELEASE_MANIFEST_INVALID") from None
 
+    verifier, verifier_directory = release_verifier(repository_root)
     command = [
         sys.executable,
-        str(repository_root / "tools/release/release.py"),
+        str(verifier),
         "verify-artifacts",
         str(directory),
     ]
@@ -73,7 +90,7 @@ def verify_release(directory: Path, repository_root: Path) -> dict[str, Any]:
     })
     try:
         verified = subprocess.run(
-            command, cwd=repository_root, capture_output=True, text=True, env=environment,
+            command, cwd=verifier_directory, capture_output=True, text=True, env=environment,
             timeout=330,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -192,7 +209,7 @@ def _client_configuration(config_path: Path, server_name: str) -> tuple[list[str
 def configured_client_jar(config_path: Path, server_name: str = "devlog") -> dict[str, str]:
     """Read a declared config entry; this is not proof of OpenCode's effective runtime config."""
     command, environment = _client_configuration(config_path, server_name)
-    if not any("tools/devlog_mcp/runtime.py" in argument.replace("\\", "/") for argument in command):
+    if not any(RUNTIME_ARGUMENT.search(argument.replace("\\", "/")) for argument in command):
         raise DistributionError("CLIENT_RUNTIME_UNSUPPORTED")
     jar: str | None = environment.get("DEVLOG_MCP_JAR")
     explicit = jar is not None

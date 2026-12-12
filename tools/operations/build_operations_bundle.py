@@ -24,6 +24,7 @@ import tarfile
 
 STANDALONE = Path(__file__).resolve().parents[1] / "standalone"
 RELEASE = Path(__file__).resolve().parents[1] / "release"
+MCP = Path(__file__).resolve().parents[1] / "devlog_mcp"
 sys.path.insert(0, str(STANDALONE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import operations  # noqa: E402
@@ -41,6 +42,10 @@ SOURCES = {
     "schema_contract.py": STANDALONE / "schema_contract.py",
     "lazy_schema_contract.json": STANDALONE / "lazy_schema_contract.json",
     "lazy_schema_variants.json": STANDALONE / "lazy_schema_variants.json",
+    "mcp_runtime.py": MCP / "runtime.py",
+    "mcp_distribution.py": MCP / "distribution.py",
+    "mcp_status.py": MCP / "status.py",
+    "mcp_deploy.py": MCP / "deploy.py",
 }
 REPOSITORY = "Hopeful117/devlog-ai"
 SHA = re.compile(r"[0-9a-f]{40}")

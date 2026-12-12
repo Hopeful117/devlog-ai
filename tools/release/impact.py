@@ -70,7 +70,7 @@ SHARED_PREFIXES = (
     "tools/release/",
     "tools/standalone/",
 )
-OPERATIONS_PREFIXES = ("tools/operations/",)
+OPERATIONS_PREFIXES = ("tools/operations/", "tools/devlog_mcp/")
 APPLICATION_PREFIXES = ("backend/", "frontend/", "ai-engine/", "mcp-server/")
 # Changes that cannot affect any build, test or release input.
 NEUTRAL_EXACT = {"README.md"}

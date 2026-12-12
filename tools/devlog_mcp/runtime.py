@@ -49,6 +49,8 @@ CHILD_TERMINATION_WAIT_SECONDS = 5
 DEFAULT_RATE_LIMIT_RETRY_BACKOFF_SECONDS = 1
 MAX_RATE_LIMIT_RETRY_SECONDS = 60
 TOOL_SCHEMA_VERSION = "mcp-tool-observability-v1"
+# Explicit development-only default; production never selects it (see DEVLOG_MCP_MODE).
+DEVELOPMENT_SNAPSHOT_JAR = "/home/ludo/workspace/devlog-ai/mcp-server/target/mcp-server-0.0.1-SNAPSHOT.jar"
 TOOL_ACTIVE = "ACTIVE"
 TOOL_RESPONDED = "RESPONDED"
 TOOL_FAILED = "FAILED"
@@ -357,10 +359,14 @@ def required_configuration() -> dict[str, str]:
             "DEVLOG_MCP_CLIENT_SECRET_FILE",
             str(Path.home() / ".config/opencode/devlog-mcp-client-secret"),
         ),
+        "mode": env("DEVLOG_MCP_MODE", ""),
+        # Production requires an explicit verified artifact; only development may default to the
+        # workspace SNAPSHOT, and only when DEVLOG_MCP_MODE=development is set explicitly.
         "jar": env(
             "DEVLOG_MCP_JAR",
-            "/home/ludo/workspace/devlog-ai/mcp-server/target/mcp-server-0.0.1-SNAPSHOT.jar",
+            DEVELOPMENT_SNAPSHOT_JAR if env("DEVLOG_MCP_MODE", "") == "development" else "",
         ),
+        "artifact_record": env("DEVLOG_MCP_ARTIFACT_RECORD", ""),
         "renewal_margin_seconds": env(
             "DEVLOG_MCP_RENEWAL_MARGIN_SECONDS", str(DEFAULT_RENEWAL_MARGIN_SECONDS)
         ),
@@ -375,7 +381,9 @@ def required_configuration() -> dict[str, str]:
             str(DEFAULT_TOKEN_RETRY_BACKOFF_SECONDS),
         ),
         # Story 0270 A4: hot reload of the configured jar (0 disables the watcher).
-        "jar_watch_seconds": env("DEVLOG_MCP_JAR_WATCH_SECONDS", str(DEFAULT_JAR_WATCH_SECONDS)),
+        # Production never hot-reloads: a changed artifact requires a new verified record and restart.
+        "jar_watch_seconds": "0" if env("DEVLOG_MCP_MODE", "") == "production"
+        else env("DEVLOG_MCP_JAR_WATCH_SECONDS", str(DEFAULT_JAR_WATCH_SECONDS)),
         "core_base_url": env("DEVLOG_BACKEND_BASE_URL", "http://localhost:18080"),
         "project_slug": env("DEVLOG_MCP_PROJECT_SLUG", ""),
     }
@@ -554,6 +562,11 @@ def acquire_token(configuration: dict[str, str]) -> TokenLease:
 def validate_configuration(configuration: dict[str, str]) -> None:
     if not Path(configuration["secret_file"]).is_file():
         raise RuntimeError("CONFIGURATION_INVALID: client secret file is missing")
+    mode = configuration.get("mode")
+    if mode not in ("production", "development"):
+        raise RuntimeError("CONFIGURATION_INVALID: DEVLOG_MCP_MODE must be production or development")
+    if mode == "production":
+        configuration["expected_jar_sha"] = verified_production_artifact(configuration)
     jar = Path(configuration["jar"])
     if not jar.is_file() or not os.access(jar, os.R_OK):
         raise RuntimeError("MCP_JAR_MISSING")
@@ -572,6 +585,35 @@ def validate_configuration(configuration: dict[str, str]) -> None:
                 raise ValueError
         except (KeyError, TypeError, ValueError):
             raise RuntimeError("CONFIGURATION_INVALID: renewal timing is invalid")
+
+
+def verified_production_artifact(configuration: dict[str, str]) -> str:
+    """Production artifact identity: an explicit absolute JAR outside the checkout and temporary
+    directories, matched by sha256 to a verified artifact record. Fails closed; never falls back."""
+    jar_value = configuration.get("jar", "")
+    if not jar_value or not Path(jar_value).is_absolute():
+        raise RuntimeError("MCP_ARTIFACT_NOT_SELECTED: production requires an explicit absolute DEVLOG_MCP_JAR")
+    jar_path = Path(jar_value)
+    resolved = jar_path.resolve()
+    if "target" in resolved.parts or str(resolved).startswith(("/tmp/", "/var/tmp/")):
+        raise RuntimeError("MCP_ARTIFACT_NOT_PRODUCTION: the JAR is under a build or temporary path")
+    # A source checkout is recognised by its markers, never by where this supervisor happens to live.
+    if any((ancestor / ".git").exists() or (ancestor / "tools" / "devlog_mcp").is_dir()
+           for ancestor in resolved.parents):
+        raise RuntimeError("MCP_ARTIFACT_NOT_PRODUCTION: the JAR is inside a source checkout")
+    record_value = configuration.get("artifact_record", "")
+    if not record_value or not Path(record_value).is_file():
+        raise RuntimeError("MCP_ARTIFACT_UNVERIFIED: no verified artifact record is selected")
+    try:
+        record = json.loads(Path(record_value).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise RuntimeError("MCP_ARTIFACT_UNVERIFIED: the artifact record is unreadable") from None
+    expected = record.get("sha256") if isinstance(record, dict) else None
+    if record.get("asset") != "devlog-mcp.jar" or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise RuntimeError("MCP_ARTIFACT_UNVERIFIED: the artifact record is incomplete")
+    if not jar_path.is_file() or file_sha256(jar_path) != expected:
+        raise RuntimeError("MCP_ARTIFACT_UNVERIFIED: the JAR does not match the verified record")
+    return expected
 
 
 def write_manifest(
@@ -929,6 +971,14 @@ class RuntimeSession:
         """
         if self.loaded_jar is None:
             configured = Path(self.configuration["jar"])
+            expected = self.configuration.get("expected_jar_sha")
+            if expected is not None:
+                # Production: the snapshot must be the verified artifact. No fallback to the path.
+                self.loaded_jar, self.loaded_jar_sha = snapshot_jar(configured, self.directory)
+                if self.loaded_jar_sha != expected:
+                    raise RuntimeError("MCP_ARTIFACT_UNVERIFIED: the snapshot does not match the verified record")
+                update_manifest(self.directory, jarSha256=self.loaded_jar_sha)
+                return self.loaded_jar
             try:
                 self.loaded_jar, self.loaded_jar_sha = snapshot_jar(configured, self.directory)
                 update_manifest(self.directory, jarSha256=self.loaded_jar_sha)
@@ -2197,6 +2247,10 @@ def finalize_owned_session(
     if child is None:
         update_manifest(session.directory, state="FAILED", failureCode="MCP_PROCESS_FAILED")
         return 1
+    # Classify before this finalization records its own stop. A non-zero exit is a process failure
+    # only when nobody asked for the stop: a client shutdown, an interrupt, or a child still running
+    # at finalization (terminated by this supervisor) is a controlled stop, whatever signal code it left.
+    stop_requested = session.explicit_stop.is_set() or interrupted() or child.poll() is None
     session.terminate_owned_child(child, "MCP_INSTANCE_STOPPING")
     exit_code = child.wait(timeout=5)
     if not session.explicit_stop.is_set() and not interrupted():
@@ -2207,7 +2261,8 @@ def finalize_owned_session(
     session.interrupt_pending_operations()
     if not session.ready.is_set():
         session.writer.write("MCP_HANDSHAKE_FAILED", severity="WARN", code="MCP_HANDSHAKE_FAILED")
-    session.writer.write("MCP_PROCESS_EXITED", code="MCP_PROCESS_FAILED" if exit_code else "NORMAL_EXIT", exitCode=exit_code)
+    failed = bool(exit_code) and not stop_requested
+    session.writer.write("MCP_PROCESS_EXITED", code="MCP_PROCESS_FAILED" if failed else "NORMAL_EXIT", exitCode=exit_code)
     update_manifest(session.directory, state="STOPPED", exitCode=exit_code, stoppedAt=datetime.now(timezone.utc).isoformat())
     return exit_code
 
