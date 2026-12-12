@@ -286,12 +286,15 @@ class ReleaseContractTest(unittest.TestCase):
                 with self.assertRaisesRegex(release.ReleaseError, "unhealthy candidate"):
                     candidate_upgrade.record_candidate(directory, self.identity, "v0.4.0-rc.2", "1" * 64)
             self.assertEqual(report_path.read_bytes(), baseline)
-            incomplete = {**report["pairs"][0], "checks": []}
+            observations = {"v108Migration": "SUCCEEDED", "ownershipAssignmentCommand": "AVAILABLE",
+                            "terminalOperationJournal": "SUCCEEDED", "restartPolicy": "RESTORED"}
+            incomplete = {**report["pairs"][0], "checks": [], "observations": observations}
             with patch.object(candidate_upgrade, "validate_candidate", return_value=incomplete):
                 with self.assertRaises(release.ReleaseError):
                     candidate_upgrade.record_candidate(directory, self.identity, "v0.4.0-rc.2", "1" * 64)
             self.assertEqual(report_path.read_bytes(), baseline)
-            with patch.object(candidate_upgrade, "validate_candidate", return_value=report["pairs"][0]):
+            valid = {**report["pairs"][0], "observations": observations}
+            with patch.object(candidate_upgrade, "validate_candidate", return_value=valid):
                 candidate_upgrade.record_candidate(directory, self.identity, "v0.4.0-rc.2", "1" * 64)
             inventory = release.read_json(directory / "inventory.json")
             inventory["compatibilityReport"]["sha256"] = release.file_sha256(report_path)
