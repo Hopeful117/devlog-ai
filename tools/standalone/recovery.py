@@ -10,6 +10,7 @@ import ctypes
 import datetime as dt
 from contextlib import contextmanager
 import hashlib
+import importlib.util
 import io
 import json
 import mmap
@@ -903,13 +904,13 @@ def verify(args):
                       "release": manifest["release"], "retainedReleaseManifests": retained}))
 
 
-def compose_cli(root: Path, project: str, *args, recovery=True):
+def compose_cli(root: Path, project: str, *args, recovery=True, input_bytes=None):
     env = os.environ.copy()
     env["DEVLOG_COMPOSE_PROJECT"] = project
     env["DEVLOG_RECOVERY_SAFE_MODE"] = "true" if recovery else "false"
     command = [str(root / "compose.sh"), *args]
     return subprocess.run(command, cwd=root, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, check=False)
+                          stderr=subprocess.DEVNULL, input=input_bytes, check=False)
 
 
 RECOVERY_OVERRIDE = (
@@ -1104,6 +1105,85 @@ def verify_restored_installation_identity(root: Path, project: str, installation
          "is present; refusing the restore")
 
 
+def _identity_module():
+    """Load the adjacent, shared installation identity code (role model classification and hardening)."""
+    path = Path(__file__).with_name("installation_identity.py")
+    spec = importlib.util.spec_from_file_location("devlog_installation_identity_recovery", path)
+    if spec is None or spec.loader is None:
+        fail("installation identity implementation is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _destination_sql(root: Path, project: str):
+    """run_sql(statement) against the isolated destination's application database as the bootstrap role.
+    The statement is sent on stdin; a failure is reported without the statement or its output."""
+    identity = _identity_module()
+
+    def run_sql(statement: str) -> str:
+        result = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+                             "-U", "devlog_bootstrap", "-d", "devlog_ai", "-X", "-v", "ON_ERROR_STOP=1",
+                             "-Atq", "-f", "-", input_bytes=statement.encode("utf-8"))
+        if result.returncode:
+            raise identity.IdentityBlocked("restored destination role model could not be read or changed")
+        return result.stdout.decode("utf-8", "strict")
+
+    return identity, run_sql
+
+
+def verify_restored_role_model(root: Path, project: str) -> str:
+    """Story 0297 (Phase 10): the restored role model must be the compliant least-privilege model.
+
+    Read-only. Anything other than COMPLIANT fails closed, including the historical superuser model, which
+    must be normalized explicitly by prepare_restored_role_model before this check can pass."""
+    identity, run_sql = _destination_sql(root, project)
+    try:
+        classification = identity.classify_roles(identity.assess_roles(run_sql)["fields"])
+    except identity.IdentityBlocked as error:
+        fail(f"restored application role model refused: {error}")
+    if classification != identity.COMPLIANT:
+        fail("restored application role model is not compliant; refusing the restore")
+    return "LEAST_PRIVILEGED"
+
+
+ROLE_MODEL_EVIDENCE = "role-model-normalization.json"
+
+
+def prepare_restored_role_model(root: Path, project: str, manifest: dict, normalize_historical: bool) -> dict:
+    """Recovery-destination role policy (Story 0297). Runs before application services start, so no Core
+    session runs with the historical superuser role. The source backup is only read; the transformation,
+    if any, is applied to this isolated destination and recorded as durable, secret-free evidence."""
+    identity, run_sql = _destination_sql(root, project)
+    try:
+        outcome = identity.normalize_recovered_roles(run_sql, authorized=normalize_historical)
+    except identity.IdentityBlocked as error:
+        fail(f"restored application role model refused: {error}")
+    verify_restored_role_model(root, project)
+    evidence = {
+        "backupSetId": manifest["backupSetId"],
+        "sourceInstallationId": manifest["installationId"],
+        "classification": outcome["classification"],
+        "action": outcome["action"],
+        "authorization": "EXPLICIT_NORMALIZE_HISTORICAL_ROLES" if outcome["action"] == "NORMALIZED_HISTORICAL"
+        else "NOT_REQUIRED",
+        "transformation": identity.ROLE_HARDEN_SCRIPT_SHA256 if outcome["action"] == "NORMALIZED_HISTORICAL"
+        else None,
+        "before": outcome["before"]["fields"],
+        "after": (outcome["after"]["observed"]["fields"] if outcome.get("after")
+                  else outcome["before"]["fields"]),
+        "sourceBackupModified": False,
+        "result": "LEAST_PRIVILEGED",
+    }
+    reports = root / "recovery-reports"
+    reports.mkdir(mode=0o700, exist_ok=True)
+    evidence_path = reports / ROLE_MODEL_EVIDENCE
+    evidence_path.write_text(json.dumps(evidence, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    evidence_path.chmod(0o600)
+    return {"action": outcome["action"], "classification": outcome["classification"],
+            "result": "LEAST_PRIVILEGED", "evidence": ROLE_MODEL_EVIDENCE}
+
+
 def isolated_checks(root: Path, project: str, manifest: dict):
     health = compose_cli(root, project, "ps", "--format", "json")
     if health.returncode:
@@ -1140,7 +1220,8 @@ def isolated_checks(root: Path, project: str, manifest: dict):
             or int(core.stdout.strip()) < 1):
         fail("restored Core data did not pass the recovery check")
     installation_identity = verify_restored_installation_identity(root, project, manifest["installationId"])
-    keycloak = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+    role_model = verify_restored_role_model(root, project)
+    keycloak =compose_cli(root, project, "exec", "-T", "postgres", "psql",
                            "-U", "devlog_bootstrap", "-d", "keycloak", "-Atc",
                            "select (select count(*) from realm)::text || ':' || "
                            "(select count(*) from user_entity)::text")
@@ -1161,6 +1242,7 @@ def isolated_checks(root: Path, project: str, manifest: dict):
     return {
         "postgres": "VERIFIED",
         "installationIdentity": installation_identity,
+        "applicationRoleModel": role_model,
         "postgresRoles": "VERIFIED",
         "postgresVectorExtension": "VERIFIED",
         "coreProjectRows": int(core.stdout.strip()),
@@ -1178,6 +1260,9 @@ def isolated_checks(root: Path, project: str, manifest: dict):
 
 def restore(args):
     age_binary()
+    # Explicit operator authorization for normalizing the recognized historical role model in the isolated
+    # destination. Absent by default, so a historical backup fails closed unless the operator asks for it.
+    normalize_historical = bool(getattr(args, "normalize_historical_roles", False))
     backup_path = Path(args.backup)
     identity_path = Path(args.identity)
     destination = Path(args.destination).absolute()
@@ -1326,6 +1411,15 @@ def restore(args):
             safe_env = os.environ.copy()
             safe_env["DEVLOG_COMPOSE_PROJECT"] = project
             safe_env["DEVLOG_RECOVERY_SAFE_MODE"] = "true"
+            # PostgreSQL first: the role policy runs before any application service connects, so no Core or
+            # Keycloak session ever runs with a historical superuser application role.
+            database = subprocess.run([str(destination / "compose.sh"), "up", "-d", "--no-build",
+                                       "--pull", "never", "--wait", "--wait-timeout", "300", "postgres"],
+                                      cwd=destination, env=safe_env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if database.returncode:
+                fail("isolated PostgreSQL failed to start; destination is quarantined")
+            role_model = prepare_restored_role_model(destination, project, manifest, normalize_historical)
             started = subprocess.run([str(destination / "compose.sh"), "up", "-d", "--no-build",
                                       "--pull", "never",
                                       "--wait", "--wait-timeout", "300"],
@@ -1335,6 +1429,8 @@ def restore(args):
             if started.returncode:
                 fail("isolated services failed to start; destination is quarantined")
             checks = isolated_checks(destination, project, manifest)
+            checks["applicationRoleNormalization"] = role_model["action"]
+            checks["applicationRoleModelEvidence"] = role_model["evidence"]
             report = {
                 "status": "VERIFIED_ISOLATED_RESTORE",
                 "backupSetId": manifest["backupSetId"],
@@ -1398,6 +1494,10 @@ def main():
     restore_parser.add_argument("--backup", required=True)
     restore_parser.add_argument("--identity", required=True)
     restore_parser.add_argument("--destination", required=True)
+    restore_parser.add_argument(
+        "--normalize-historical-roles", action="store_true",
+        help="explicitly authorize normalizing a recognized historical superuser application role in the "
+             "isolated destination (the source backup is never modified)")
     restore_parser.set_defaults(func=restore)
     args = parser.parse_args()
     try:

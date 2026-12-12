@@ -5774,13 +5774,15 @@ _identity_spec.loader.exec_module(installation_identity)
 
 def _establish_target_installation_identity(installation_id: str, postgres_container: str,
                                             bootstrap_password: str) -> dict:
-    """Converge the migrated destination's identity (Story 0297). Fails closed on any refusal."""
+    """Converge the migrated destination's identity and role model (Story 0297). Fails closed on any refusal.
+
+    Historical sources created the application role as superuser, so the restored destination is
+    normalized to the least-privilege role model here, before FLYWAY_VERIFIED is accepted."""
     try:
         installation_identity.verify_container_identity(installation_id, installation_identity.ISSUER)
-        outcome = installation_identity.converge(
-            installation_identity.psql_runner(None, postgres_container, bootstrap_password),
-            installation_id, installation_identity.ISSUER,
-        )
+        run_sql = installation_identity.psql_runner(None, postgres_container, bootstrap_password)
+        outcome = installation_identity.converge(run_sql, installation_id, installation_identity.ISSUER)
+        roles = installation_identity.harden_roles(run_sql)
     except installation_identity.IdentityBlocked as error:
         raise MigrationBlocked(f"target installation identity could not be established: {error}") from error
     return {
@@ -5788,6 +5790,10 @@ def _establish_target_installation_identity(installation_id: str, postgres_conta
         "installationId": installation_id,
         "action": outcome["before"]["action"],
         "after": outcome["after"]["observed"]["fields"] if outcome["after"] else None,
+        "roles": {
+            "result": roles["result"],
+            "after": roles["after"]["observed"]["fields"] if roles["after"] else None,
+        },
     }
 
 

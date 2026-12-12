@@ -450,3 +450,124 @@ class IdentityConvergenceTest(Fixture):
         with self.assertRaisesRegex(deploy.DeploymentBlocked, "verified backup"):
             self.converge("yes\n")
         mocks["converge"].assert_not_called()
+
+
+class RoleHardeningTest(Fixture):
+    """harden-roles: operator confirmation before any mutation; a hardened model needs neither prompt nor backup."""
+
+    SHA = "b" * 64
+    INSTALLATION = "devlog-0123456789abcdef"
+    HARDENED = {
+        "database": "devlog_ai", "currentUser": "devlog_bootstrap", "currentUserSuperuser": True,
+        "applicationRoleExists": True,
+        "applicationRole": {"superuser": False, "createdb": False, "createrole": False, "bypassrls": False},
+        "keycloakDatabaseExists": True, "keycloakDatabaseOwner": "keycloak", "publicConnectKeycloak": False,
+        "applicationConnectKeycloak": False, "postgresDatabaseOwner": "devlog_bootstrap",
+        "applicationOwnedDatabases": None,
+    }
+    SUPERUSER = dict(HARDENED, applicationRole={"superuser": True, "createdb": True, "createrole": True,
+                                                "bypassrls": True},
+                     publicConnectKeycloak=True, postgresDatabaseOwner="devlog")
+
+    def setUp(self):
+        super().setUp()
+        self.release = self.root / "releases" / self.SHA
+        self.release.mkdir(parents=True)
+        (self.release / "release-manifest.json").write_text("{}")
+
+    def arrange(self, observations):
+        remaining = list(observations)
+        self.enter("check_installation", return_value={})
+        self.enter("require_selected_operations", return_value={})
+        self.enterContext(patch.object(deploy.maintenance, "canonical_root", return_value=self.root))
+        self.enterContext(patch.object(deploy.maintenance, "installation_identity", return_value=self.INSTALLATION))
+        self.enterContext(patch.object(deploy.maintenance, "acquire",
+                                       side_effect=lambda *a, **k: os.open(os.devnull, os.O_RDONLY)))
+        self.enterContext(patch.object(deploy.maintenance, "read_record",
+                                       return_value={"outcome": "SUCCEEDED", "target": {"manifestSha256": self.SHA}}))
+        self.enter("verify_manifest_with_release_tool", return_value={})
+        self.enter("identity_from_manifest", side_effect=lambda manifest, raw: {"manifestSha256": self.SHA})
+        self.enter("observe_runtime", return_value={name: {"Image": "img-" + name} for name in deploy.SERVICES})
+        identity = deploy.installation_identity
+        self.enterContext(patch.object(identity, "postgres_container", return_value="pg"))
+        self.enterContext(patch.object(identity, "verify_container_identity", return_value={}))
+        self.enterContext(patch.object(identity, "read_bootstrap_password", return_value="pw"))
+        self.enterContext(patch.object(identity, "psql_runner", return_value=lambda sql: ""))
+        self.enterContext(patch.object(identity, "assess_roles",
+                                       side_effect=lambda run_sql: {"fields": remaining.pop(0)}))
+        self.enterContext(patch.object(identity, "write_evidence", return_value=Path("evidence.json")))
+        self.enterContext(patch.object(identity, "harden_roles", return_value={
+            "result": "HARDENED", "before": {}, "after": {"observed": {"fields": {"after": True}}}}))
+        return {
+            "validate": self.enter("validate_backup_prerequisites"),
+            "backup": self.enter("verify_backup", return_value={"backupSetId": "b-2"}),
+            "harden": identity.harden_roles,
+            "evidence": identity.write_evidence,
+        }
+
+    def harden(self, answer):
+        return deploy.harden_roles(str(self.root), str(self.root.parent / "b.age"),
+                                   str(self.root.parent / "id.txt"),
+                                   input_stream=io.StringIO(answer), output_stream=io.StringIO())
+
+    def test_hardened_model_reports_without_prompt_backup_or_mutation(self):
+        mocks = self.arrange([self.HARDENED])
+        output = io.StringIO()
+        result = deploy.harden_roles(str(self.root), str(self.root.parent / "b.age"),
+                                     str(self.root.parent / "id.txt"),
+                                     input_stream=io.StringIO(""), output_stream=output)
+        self.assertEqual(result["result"], "ALREADY_HARDENED")
+        self.assertEqual(output.getvalue(), "")
+        mocks["validate"].assert_not_called()
+        mocks["backup"].assert_not_called()
+        mocks["harden"].assert_not_called()
+        mocks["evidence"].assert_called_once()
+
+    def test_confirmed_hardening_shows_change_then_backs_up_then_hardens(self):
+        mocks = self.arrange([self.SUPERUSER, self.SUPERUSER])
+        output = io.StringIO()
+        result = deploy.harden_roles(str(self.root), str(self.root.parent / "b.age"),
+                                     str(self.root.parent / "id.txt"),
+                                     input_stream=io.StringIO("yes\n"), output_stream=output)
+        self.assertEqual(result["result"], "HARDENED")
+        self.assertIn("NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS", output.getvalue())
+        self.assertIn(self.INSTALLATION, output.getvalue())
+        mocks["backup"].assert_called_once()
+        mocks["harden"].assert_called_once()
+        self.assertEqual(mocks["evidence"].call_args.args[1]["backupSetId"], "b-2")
+        self.assertEqual(mocks["evidence"].call_args.args[1]["action"], "HARDEN_ROLES")
+
+    def test_decline_changes_nothing(self):
+        mocks = self.arrange([self.SUPERUSER])
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "declined"):
+            self.harden("no\n")
+        mocks["validate"].assert_not_called()
+        mocks["backup"].assert_not_called()
+        mocks["harden"].assert_not_called()
+        mocks["evidence"].assert_not_called()
+
+    def test_end_of_input_is_a_cancellation(self):
+        mocks = self.arrange([self.SUPERUSER])
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "declined"):
+            self.harden("")
+        mocks["backup"].assert_not_called()
+        mocks["harden"].assert_not_called()
+
+    def test_state_changed_after_confirmation_blocks_before_backup(self):
+        drifted = dict(self.SUPERUSER, publicConnectKeycloak=False)
+        mocks = self.arrange([self.SUPERUSER, drifted])
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "changed after confirmation"):
+            self.harden("yes\n")
+        mocks["backup"].assert_not_called()
+        mocks["harden"].assert_not_called()
+
+    def test_failed_verified_backup_blocks_hardening(self):
+        mocks = self.arrange([self.SUPERUSER, self.SUPERUSER])
+        mocks["backup"].side_effect = deploy.DeploymentBlocked("verified backup does not match")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "verified backup"):
+            self.harden("yes\n")
+        mocks["harden"].assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
