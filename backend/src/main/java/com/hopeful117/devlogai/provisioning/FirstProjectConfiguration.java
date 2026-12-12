@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.provisioning;
 
 import com.hopeful117.devlogai.authorization.ProjectMembership;
+import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
 import com.hopeful117.devlogai.config.JpaConfig;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.mapper.ProjectMapperImpl;
@@ -30,7 +31,8 @@ import java.util.Map;
 // web server, scheduling, application events or Flyway execution in this context.
 @EnableJpaRepositories(basePackageClasses = ProjectRepository.class)
 @EnableTransactionManagement
-@Import({JpaConfig.class, ProjectServiceImpl.class, ProjectMapperImpl.class, SlugServiceImpl.class})
+@Import({JpaConfig.class, ProjectServiceImpl.class, ProjectMapperImpl.class, SlugServiceImpl.class,
+        ProjectOwnershipGrantRecorder.class})
 class FirstProjectConfiguration {
     static AnnotationConfigApplicationContext open(Map<String, String> env) {
         PGSimpleDataSource dataSource = new PGSimpleDataSource();
@@ -66,6 +68,11 @@ class FirstProjectConfiguration {
                 "hibernate.physical_naming_strategy", PhysicalNamingStrategySnakeCaseImpl.class.getName(),
                 "hibernate.hbm2ddl.auto", "validate"));
         return factory;
+    }
+
+    @Bean
+    JdbcTemplate jdbcTemplate(DataSource dataSource) {
+        return new JdbcTemplate(dataSource);
     }
 
     @Bean

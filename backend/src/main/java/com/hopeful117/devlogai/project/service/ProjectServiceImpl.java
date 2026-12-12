@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.project.service;
 
+import com.hopeful117.devlogai.authorization.ProjectMembership;
+import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
+import com.hopeful117.devlogai.authorization.ProjectRole;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.dto.request.UpdateProjectRequest;
 import com.hopeful117.devlogai.project.dto.response.ProjectResponse;
@@ -7,6 +10,7 @@ import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.project.exception.ProjectSlugAlreadyExistsException;
 import com.hopeful117.devlogai.project.mapper.ProjectMapper;
+import com.hopeful117.devlogai.project.repository.ProjectOwnerGrantRepository;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
@@ -17,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -27,9 +32,12 @@ public class ProjectServiceImpl implements ProjectService{
     private final ProjectRepository projectRepository;
     private final ProjectMapper projectMapper;
     private final SlugService slugService;
+    private final ProjectOwnerGrantRepository ownerGrants;
+    private final ProjectOwnershipGrantRecorder grantRecorder;
 
     @Override
-    public ProjectResponse create(CreateProjectRequest request) {
+    @Transactional
+    public ProjectResponse create(CreateProjectRequest request, String initialOwnerPrincipalId) {
        String slug = slugService.generate(request.getName());
         if(projectRepository.existsBySlug(slug)){
             throw new ProjectSlugAlreadyExistsException(slug);
@@ -38,6 +46,17 @@ public class ProjectServiceImpl implements ProjectService{
         project.setSlug(slug);
         project.setStatus(ProjectStatus.ACTIVE);
         project=projectRepository.save(project);
+        if (initialOwnerPrincipalId != null) {
+            ProjectMembership owner = ownerGrants.saveAndFlush(ProjectMembership.builder()
+                    .principalId(initialOwnerPrincipalId)
+                    .project(project)
+                    .role(ProjectRole.PROJECT_OWNER)
+                    .build());
+            UUID operation = UUID.randomUUID();
+            grantRecorder.recordGrant(operation, "CREATION", initialOwnerPrincipalId,
+                    initialOwnerPrincipalId, "HUMAN_CREATOR", null);
+            grantRecorder.recordChange(operation, project.getId(), owner.getId(), "INSERTED", null);
+        }
         return projectMapper.toResponse(project);
     }
 

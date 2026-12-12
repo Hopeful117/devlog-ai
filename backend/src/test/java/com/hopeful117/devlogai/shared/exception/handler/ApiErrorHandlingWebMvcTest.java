@@ -33,7 +33,7 @@ class ApiErrorHandlingWebMvcTest extends ControllerWebMvcTestSupport {
     @BeforeEach
     void setUp() {
         projectService = mock(ProjectService.class);
-        mvc = mockMvc(new ProjectController(projectService),
+        mvc = mockMvc(new ProjectController(projectService, mock(com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver.class)),
                 new ErrorProbeController());
     }
 
@@ -93,7 +93,7 @@ class ApiErrorHandlingWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
 
-        when(projectService.create(any())).thenThrow(
+        when(projectService.create(any(), any())).thenThrow(
                 new ProjectSlugAlreadyExistsException(
                         "story-0007-error-contract"));
         mvc.perform(post("/api/v1/projects")
