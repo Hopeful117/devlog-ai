@@ -691,6 +691,7 @@ It has not been created.
 - Early Buildx and infrastructure prerequisite checks (the `OCI exporter is not supported for the docker driver` failure surfaced only after a long build).
 - Artifact reuse between runs, with explicit provenance.
 - Identical migration and preservation guarantees between local and CI validation.
+- Deterministic prerequisite validation (story 0297 correction, 2026-12-12): capability checks are deterministic and pipefail-safe; the release preflight and the installer share one gate (`require_gh_attestation_flag`); genuine missing capabilities are distinguished from command execution failures; validation failures produce actionable diagnostics; the validation infrastructure has regression coverage (`tools/standalone/test_attestation_capability.py`). Local and CI prerequisite checks must share equivalent behaviour.
 - Strict separation of non-production candidate evidence (for example `devlog-compatibility-v0.4.0-rc.23.json` produced locally) from official production provenance.
 
 ## Candidate rehearsal observations (story 0297, protected integration)

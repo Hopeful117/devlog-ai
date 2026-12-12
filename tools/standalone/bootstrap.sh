@@ -4,6 +4,16 @@ STORE=""
 
 fail() { printf 'Installation blocked: %s\n' "$1" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "required tool '$1' is missing"; }
+# Shared capability gate for the installer and the release preflight. The help text is
+# captured before matching: piping into grep -q can close the pipe early, and under
+# pipefail gh then dies on SIGPIPE, which looks like a missing capability.
+require_gh_attestation_flag() {
+  local flag=$1 attestation_help
+  attestation_help=$(gh attestation verify --help 2>&1) \
+    || fail "GitHub CLI attestation help could not be read (gh exited with an error); repair the GitHub CLI installation"
+  grep -qF -- "$flag" <<<"$attestation_help" \
+    || fail "GitHub CLI attestation capability '$flag' is unavailable; offline attestation bundle verification is required"
+}
 usage() { printf 'Usage: %s fetch VERSION [--store DIR] | fetch-operations OPS_VERSION NEW_DIR | activate-operations INSTALL_ROOT DIR OPS_VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | status INSTALL_DIR\n' "$0"; }
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
@@ -316,8 +326,7 @@ case "${1:-}" in
   fetch)
     [[ $# == 2 || ($# == 4 && $3 == --store) ]] || { usage >&2; exit 2; }
     need curl; need gh; need python3; need sha256sum; need jq
-    gh attestation verify --help 2>&1 | grep -q -- '--bundle string' \
-      || fail "GitHub CLI with offline attestation bundle verification is required"
+    require_gh_attestation_flag '--bundle string'
     version=$2
     STORE=""
     if [[ $# == 4 ]]; then

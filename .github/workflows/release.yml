@@ -64,10 +64,8 @@ jobs:
           test "$GITHUB_REPOSITORY" = Hopeful117/devlog-ai
           python3 tools/release/release.py preflight .
           bash tools/release/github-release.sh check
-          if ! gh attestation verify --help | grep -F -- '--signer-digest' >/dev/null; then
-            echo "Required GitHub CLI attestation verification policy is unavailable."
-            exit 1
-          fi
+          source tools/standalone/bootstrap.sh
+          require_gh_attestation_flag --signer-digest
           visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
           if [[ "$visibility" != public || "$CONFIRM_PUBLIC_ASSETS" != true ]]; then
             echo "Public repository and explicit approval of public OCI staging and Release assets are required."
