@@ -18,9 +18,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from ipaddress import IPv4Address
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
 
@@ -45,8 +48,7 @@ VALIDATION_OVERRIDE = """services:
     restart: "no"
     environment:
       KC_HTTP_PORT: "18084"
-    ports: !override
-      - "127.0.0.1:18084:18084"
+    ports: !override []
     networks:
       default:
         aliases: [devlog.localhost]
@@ -195,6 +197,14 @@ EVIDENCE_RULES = {
     },
     "CUTOVER_COMPLETE": {
         "finalVerification": _is_pass,
+        "releaseManifestSha256": _is_sha256,
+        "volumeIdentities": lambda value: type(value) is dict
+            and set(value) == {"postgres-data", "keycloak-data", "ai-data", "core-workspaces"}
+            and all(_is_sha256(identity) for identity in value.values()),
+        "containerIds": lambda value: type(value) is dict
+            and set(value) == {*VALIDATION_SERVICES, "frontend"}
+            and all(_is_sha256(identity) for identity in value.values())
+            and len(set(value.values())) == 5,
     },
 }
 
@@ -299,7 +309,7 @@ def verify_installed_guard(root):
     for name in operations.ENTRY_POINTS:
         if operations.read_regular(root / name) != operations.shim_bytes(name):
             raise CutoverBlocked("the installation entry point does not enforce the selected Operations guard")
-    for name in ("maintenance.py", "compose.sh", "recovery.py", "fresh_cutover.py"):
+    for name in ("maintenance.py", "compose.sh", "recovery.py", "fresh_cutover.py", "runtime_identity.py"):
         if operations.read_regular(directory / name) != Path(__file__).with_name(name).read_bytes():
             raise CutoverBlocked("selected Operations do not match the fresh-cluster guard being invoked")
 
@@ -316,9 +326,9 @@ def validation_rows(historical, project, network_id):
             if row["State"]["Running"] is not False or published:
                 raise CutoverBlocked("frontend ran or published a port during validation")
             continue
-        expected = {("18084/tcp", "127.0.0.1", "18084")} if service == "keycloak" else set()
         if (row["State"]["Running"] is not True or row["State"]["Health"]["Status"] != "healthy"
-                or published != expected or row["HostConfig"]["RestartPolicy"]["Name"] != "no"):
+                or published or row["HostConfig"]["RestartPolicy"]["Name"] != "no"
+                or set(row["NetworkSettings"]["Networks"]) != {f"{project}_default"}):
             raise CutoverBlocked("validation service health, isolation, or restart policy differs")
         services[service] = row
     core_env = services["core"]["Config"]["Env"]
@@ -362,13 +372,109 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+CALLBACK = "/fresh-cluster-validation"
+KEYCLOAK_LOGIN_PATHS = {
+    "/realms/devlog/.well-known/openid-configuration": {"GET"},
+    "/realms/devlog/protocol/openid-connect/auth": {"GET"},
+    "/realms/devlog/protocol/openid-connect/token": {"POST"},
+    "/realms/devlog/login-actions/authenticate": {"GET", "POST"},
+    "/realms/devlog/login-actions/restart": {"GET"},
+}
+
+
+def allowed_login_request(method, path):
+    if path in KEYCLOAK_LOGIN_PATHS:
+        return method in KEYCLOAK_LOGIN_PATHS[path]
+    return (method == "GET" and re.fullmatch(r"/resources/[A-Za-z0-9._/-]+", path)
+            and all(part not in {".", "..", ""} for part in path.split("/")[1:]))
+
+
+def allowed_login_redirect(location):
+    parsed = urlsplit(location)
+    if (parsed.scheme, parsed.netloc, parsed.path) == ("http", "devlog.localhost:18083", CALLBACK):
+        return True
+    same_issuer = (parsed.scheme, parsed.netloc) in {("", ""), ("http", "devlog.localhost:18084")}
+    return same_issuer and any(allowed_login_request(method, parsed.path) for method in ("GET", "POST"))
+
+
+@contextlib.contextmanager
+def keycloak_login_relay(upstream, *, port=18084, upstream_port=18084):
+    """Expose only the existing user's login flow, for the lifetime of the operator check."""
+    address = str(IPv4Address(upstream))
+
+    class LoginRelay(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(10)
+
+        def log_message(self, *_args):
+            pass
+
+        def forward(self):
+            request = urlsplit(self.path)
+            if (request.scheme or request.netloc or self.headers.get("Host") != "devlog.localhost:18084"
+                    or not allowed_login_request(self.command, request.path)):
+                self.send_error(404)
+                return
+            length = self.headers.get("Content-Length", "0")
+            if (self.headers.get("Transfer-Encoding") or not re.fullmatch(r"[0-9]{1,6}", length)
+                    or int(length) > 65536 or self.command == "GET" and int(length) != 0):
+                self.send_error(400)
+                return
+            headers = {"Host": "devlog.localhost:18084"}
+            for name in ("Accept", "Accept-Language", "Content-Type", "Cookie", "Origin", "Referer", "User-Agent"):
+                if name in self.headers:
+                    headers[name] = self.headers[name]
+            connection = HTTPConnection(address, upstream_port, timeout=10)
+            try:
+                body = self.rfile.read(int(length)) if self.command == "POST" else None
+                if body is not None and len(body) != int(length):
+                    self.send_error(400)
+                    return
+                connection.request(self.command, self.path, body, headers)
+                response = connection.getresponse()
+                redirect = response.getheader("Location")
+                if redirect and not allowed_login_redirect(redirect):
+                    self.send_error(403)
+                    return
+                content = response.read(4 * 1024**2 + 1)
+                if len(content) > 4 * 1024**2:
+                    self.send_error(502)
+                    return
+                self.send_response(response.status)
+                for name, value in response.getheaders():
+                    if name.lower() in {"content-type", "content-security-policy", "location", "set-cookie",
+                                        "x-frame-options", "x-content-type-options"}:
+                        self.send_header(name, value)
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(content)
+            except (OSError, HTTPException, ValueError):
+                self.close_connection = True
+            finally:
+                connection.close()
+
+        do_GET = forward
+        do_POST = forward
+
+    with ThreadingHTTPServer(("127.0.0.1", port), LoginRelay) as server:
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield server.server_port
+        finally:
+            server.shutdown()
+            worker.join()
+
+
 def operator_token():
     """Run the existing public client's code flow with a one-use localhost callback."""
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
     code = []
-    callback = "/fresh-cluster-validation"
-    redirect_uri = "http://devlog.localhost:18083" + callback
+    redirect_uri = "http://devlog.localhost:18083" + CALLBACK
 
     class Callback(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -377,7 +483,7 @@ def operator_token():
         def do_GET(self):
             request = urlsplit(self.path)
             parameters = parse_qs(request.query)
-            valid = (self.headers.get("Host") == "devlog.localhost:18083" and request.path == callback
+            valid = (self.headers.get("Host") == "devlog.localhost:18083" and request.path == CALLBACK
                      and parameters.get("state") == [state] and len(parameters.get("code", [])) == 1
                      and "error" not in parameters and not code)
             if valid:
@@ -484,6 +590,10 @@ def _validate_record(record) -> None:
         raise CutoverBlocked("cutover journal binding is malformed")
     if record.get("outcome") not in {"IN_PROGRESS", *TERMINAL_OUTCOMES}:
         raise CutoverBlocked("cutover journal outcome is unknown")
+    if "targetFence" in record and (
+        record["outcome"] != "FORWARD_RECOVERY_REQUIRED" or record["targetFence"] not in {"STOPPED", "UNKNOWN"}
+    ):
+        raise CutoverBlocked("cutover journal has invalid forward-recovery fencing evidence")
     if record["outcome"] in TERMINAL_OUTCOMES and names and names[-1] != "CUTOVER_COMPLETE" \
             and record["outcome"] == "SUCCEEDED":
         raise CutoverBlocked("cutover journal reports success without a complete final stage")
@@ -544,6 +654,10 @@ def _validate_record(record) -> None:
     if "TARGET_ACTIVATED" in by_stage and \
             by_stage["TARGET_ACTIVATED"].get("activatedProject") != binding.get("targetProject"):
         raise CutoverBlocked("cutover journal activation conflicts with its bound target")
+    if "CUTOVER_COMPLETE" in by_stage and (
+        by_stage["CUTOVER_COMPLETE"]["volumeIdentities"]["postgres-data"] != binding["targetVolumeIdentity"]
+    ):
+        raise CutoverBlocked("completed Compose volumes conflict with the reconstructed target")
 
 
 def _boundary_crossed(record: dict) -> bool:
@@ -605,25 +719,45 @@ def bind_target(root: Path, source: Path, operation_id: str, project: str) -> No
 
 
 def target_journal(root: Path):
-    path = root / TARGET_BINDING_NAME
-    if not path.exists() and not path.is_symlink():
+    data = sibling("runtime_identity").read_binding(root)
+    if data is None or "source" not in data:
         return None
-    if path.is_symlink():
-        raise CutoverBlocked("fresh destination binding is unsafe")
-    info = path.stat(follow_symlinks=False)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o077:
-        raise CutoverBlocked("fresh destination binding is unsafe")
-    data = json.loads(path.read_text(encoding="utf-8"))
     source = Path(data["source"])
     project = data["project"]
     record = read_journal(source)
     if (source != source.resolve(strict=True) or not record or record["operationId"] != data["operationId"]
             or destination_digest(root) != record["binding"]["targetDestinationSha256"]
-            or not re.fullmatch(r"dlrestore-[0-9a-f]{16}", project)
-            or (root / ".compose-project").read_text(encoding="ascii").strip() != project
             or record["binding"].get("targetProject", project) != project):
         raise CutoverBlocked("fresh destination does not match the source operation")
     return source, record
+
+
+def verified_runtime_receipt(root: Path, source: Path, record: dict) -> dict:
+    """Derive the local receipt only from durable completion and unchanged volume identities."""
+    context = target_journal(root)
+    if context != (source, record) or record["outcome"] != "SUCCEEDED":
+        raise CutoverBlocked("a completed and matching cutover is required for the runtime binding")
+    binding = record["binding"]
+    evidence = record["stages"][-1]["evidence"]
+    identity = sibling("runtime_identity")
+    if (identity.volume_inventory(binding["targetProject"]) != evidence["volumeIdentities"]
+            or sibling("maintenance").installation_identity(root) != binding["installationId"]
+            or (root / ".active-release").read_text().strip() != evidence["releaseManifestSha256"]):
+        raise CutoverBlocked("released runtime no longer matches the durable completion evidence")
+    return {
+        "version": 1,
+        "operationId": record["operationId"],
+        "installationId": binding["installationId"],
+        "project": binding["targetProject"],
+        "destinationSha256": binding["targetDestinationSha256"],
+        "releaseManifestSha256": evidence["releaseManifestSha256"],
+        "volumeIdentities": evidence["volumeIdentities"],
+    }
+
+
+def publish_runtime_binding(root: Path, source: Path, record: dict) -> None:
+    """Replace the pending source reference with permanent local release evidence."""
+    _write(root, verified_runtime_receipt(root, source, record), TARGET_BINDING_NAME)
 
 
 @contextlib.contextmanager
@@ -739,7 +873,7 @@ def advance(root: Path, record: dict, stage: str, evidence: dict) -> dict:
         return record
 
 
-def terminate(root: Path, record: dict, outcome: str) -> dict:
+def terminate(root: Path, record: dict, outcome: str, *, target_fence=None) -> dict:
     with _journal_lock(root):
         current = _current(root, record)
         if outcome not in TERMINAL_OUTCOMES:
@@ -753,6 +887,9 @@ def terminate(root: Path, record: dict, outcome: str) -> dict:
         if outcome == "FORWARD_RECOVERY_REQUIRED" and not _boundary_crossed(current):
             raise CutoverBlocked("forward recovery applies only after the write boundary")
         current["outcome"] = outcome
+        if target_fence is not None:
+            current["targetFence"] = target_fence
+        _validate_record(current)
         _write(root, current)
         record.clear()
         record.update(current)
@@ -814,9 +951,12 @@ def reconcile(root: Path) -> dict:
             state = "INTERRUPTED_BEFORE_BOUNDARY"
     else:
         state = record["outcome"]
-    return {"state": state, "operationId": record["operationId"], "lastStage": last,
-            "outcome": record["outcome"], "boundaryCrossed": _boundary_crossed(record),
-            "blocksNewOperation": True}
+    result = {"state": state, "operationId": record["operationId"], "lastStage": last,
+              "outcome": record["outcome"], "boundaryCrossed": _boundary_crossed(record),
+              "blocksNewOperation": True}
+    if result["boundaryCrossed"] and record["outcome"] != "SUCCEEDED":
+        result["targetFence"] = record.get("targetFence", "UNKNOWN")
+    return result
 
 
 def run(root: Path, actions, *, clock=time.time, operation_id: str | None = None) -> dict:
@@ -936,6 +1076,7 @@ class OperatorActions:
         verify_installed_guard(self.root)
         release_digest = (self.root / ".active-release").read_text(encoding="ascii").strip()
         historical.verified_release_provenance(self.root, release_digest)
+        historical._require_maintenance_compose_profile(self.root, release_digest)
         values = recovery.effective_release_values(self.root)
         historical._verify_local_digest_images(
             values, ("POSTGRES_IMAGE", "CORE_IMAGE", "AI_ENGINE_IMAGE", "KEYCLOAK_IMAGE", "FRONTEND_IMAGE"))
@@ -1120,7 +1261,9 @@ class OperatorActions:
             if not credentials_ok or credential_count < 1:
                 raise CutoverBlocked("no stored AI credential was proven usable with the restored key")
             self.observe_source()
-            authentication = verify_browser_access(sql, rows["ai-engine"]["Id"])
+            keycloak_ip = rows["keycloak"]["NetworkSettings"]["Networks"][f"{target}_default"]["IPAddress"]
+            with keycloak_login_relay(keycloak_ip):
+                authentication = verify_browser_access(sql, rows["ai-engine"]["Id"])
             after = historical.postgres_logical_inventory(rows["postgres"]["Id"], "devlog_bootstrap", password)
             historical.compare_logical_inventories(before, after, [])
             validation_rows(historical, target, network_id)

@@ -523,7 +523,7 @@ class InstalledOps1Test(unittest.TestCase):
         self.assertEqual(set(manifest["files"]) - ops1_files,
                          {"schema_contract.py", "installation_identity.py", "lazy_schema_contract.json",
                           "lazy_schema_variants.json", "mcp_runtime.py", "mcp_distribution.py", "mcp_status.py",
-                          "mcp_deploy.py", "fresh_cutover.py", "historical_migration.py"})
+                          "mcp_deploy.py", "fresh_cutover.py", "historical_migration.py", "runtime_identity.py"})
         result = operations.install(self.root, staged, raw, manifest)
         self.assertEqual((result["result"], result["previousState"]), ("INSTALLED", "SELECTED"))
         state = operations.classify(self.root)

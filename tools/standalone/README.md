@@ -577,9 +577,10 @@ maintenance window. The original source and authenticated archive are retained.
    preparation prompt binds the exact source and destination. Use a new
    destination and an archive path outside both installations.
 2. During validation, the frontend stays stopped. Open the generated sign-in
-   URL in a private browser **on the migration host**. Only the target Keycloak
-   issuer is published on loopback; a temporary loopback handler accepts the
-   authorization callback. The helper uses the resulting token in memory to
+   URL in a private browser **on the migration host**. No container publishes a
+   port. A temporary loopback relay forwards only the Keycloak login routes to
+   the isolated target, and a loopback handler accepts the authorization
+   callback. The helper uses the resulting token in memory to
    check read access to one existing project and denial to a second existing
    project. Do not complete credential resets, enrolment or other account changes
    during this check. If login, the callback, or either access check fails, the
@@ -594,10 +595,19 @@ maintenance window. The original source and authenticated archive are retained.
    rechecks the backup and both fences, records the new-write boundary, and
    uses the existing operational network transition.
 
-Keep the source journal with the retained source; it is the authority for the
-destination's cutover status. If the release is interrupted after the write
-boundary, use read-only reconciliation and forward recovery. Do not repeat
-release or start the source.
+Keep the source journal and original volumes with the retained source.
+Operational startup keeps automatic restarts disabled until release verification
+is durable. A completed release records a local binding to the same application
+installation ID, the new Compose project, and the exact volumes. Ordinary
+Compose restart, backup, ownership checks, Operations installation, and
+standalone updates then use that binding without consulting the source.
+Backups exclude that machine-local binding; recovery proves its own destination.
+Future updates still require the normal signed compatibility declarations.
+
+An interruption after the write boundary requires read-only reconciliation and
+forward recovery. If the source journal already says `SUCCEEDED` but the local
+binding could not be published, retrying the same authorized `release-target`
+command verifies the completed release and finishes that publication only.
 
 ### Failure and recovery boundaries
 

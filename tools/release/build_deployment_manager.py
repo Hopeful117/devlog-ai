@@ -24,6 +24,7 @@ FILES = (
     "tools/standalone/operations.py",
     "tools/standalone/recover.sh",
     "tools/standalone/recovery.py",
+    "tools/standalone/runtime_identity.py",
     "tools/standalone/verify_manifest.py",
 )
 

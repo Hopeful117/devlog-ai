@@ -411,19 +411,17 @@ def parse_env(contents: str) -> dict[str, str]:
 
 
 def backup_compose_project(root: Path, installation: str) -> str:
-    path = root / ".compose-project"
-    if not path.exists() and not path.is_symlink():
+    if not any(os.path.lexists(root / name) for name in (".compose-project", ".fresh-cutover-target.json")):
         return installation
-    spec = importlib.util.spec_from_file_location("devlog_recovery_cutover", Path(__file__).with_name("fresh_cutover.py"))
+    spec = importlib.util.spec_from_file_location(
+        "devlog_recovery_runtime", Path(__file__).with_name("runtime_identity.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    context = module.target_journal(root)
-    if context is None:
-        fail("backup requires a proven fresh-cluster target binding")
-    _, record = context
-    if record["outcome"] != "SUCCEEDED" or record["binding"]["installationId"] != installation:
-        fail("backup requires a completed and matching fresh-cluster cutover")
-    return record["binding"]["targetProject"]
+    try:
+        record = module.released_binding(root, installation, verify_volumes=True)
+    except module.RuntimeIdentityError as error:
+        fail(str(error))
+    return record["project"]
 
 
 def backup(args):

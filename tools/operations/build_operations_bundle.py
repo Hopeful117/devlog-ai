@@ -43,6 +43,7 @@ SOURCES = {
     "installation_identity.py": STANDALONE / "installation_identity.py",
     "fresh_cutover.py": STANDALONE / "fresh_cutover.py",
     "historical_migration.py": STANDALONE / "historical_migration.py",
+    "runtime_identity.py": STANDALONE / "runtime_identity.py",
     "lazy_schema_contract.json": STANDALONE / "lazy_schema_contract.json",
     "lazy_schema_variants.json": STANDALONE / "lazy_schema_variants.json",
     "mcp_runtime.py": MCP / "runtime.py",

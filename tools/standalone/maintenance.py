@@ -192,12 +192,41 @@ def _fresh_cutover_module():
     return module
 
 
-def read_fresh_target_record(root: Path) -> dict | None:
-    binding = root / ".fresh-cutover-target.json"
-    project = root / ".compose-project"
-    if not binding.exists() and not binding.is_symlink() and not project.exists() and not project.is_symlink():
+def _runtime_identity_module():
+    spec = importlib.util.spec_from_file_location(
+        "devlog_runtime_identity", Path(__file__).with_name("runtime_identity.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def has_runtime_binding(root: Path) -> bool:
+    return any(os.path.lexists(root / name) for name in (".compose-project", ".fresh-cutover-target.json"))
+
+
+def released_runtime(root: Path, *, verify_volumes=False) -> dict | None:
+    if not has_runtime_binding(root):
         return None
     try:
+        return _runtime_identity_module().released_binding(root, installation_identity(root),
+                                                           verify_volumes=verify_volumes)
+    except Exception as error:
+        raise MaintenanceError("released Compose runtime identity could not be verified") from error
+
+
+def runtime_project(root: Path, *, verify_volumes=False) -> str:
+    runtime = released_runtime(root, verify_volumes=verify_volumes)
+    return runtime["project"] if runtime else installation_identity(root)
+
+
+def read_fresh_target_record(root: Path) -> dict | None:
+    if not has_runtime_binding(root):
+        return None
+    try:
+        binding = _runtime_identity_module().read_binding(root)
+        if "source" not in binding:
+            released_runtime(root)
+            return None
         _, record = _fresh_cutover_module().target_journal(root)
         return record
     except Exception as error:
@@ -282,6 +311,7 @@ def acquire(root: Path, timeout: float = 3.0) -> int:
 
 
 def assert_available(root: Path, inherited_fd: int | None = None) -> None:
+    released_runtime(root)
     if historical_operation_pending(root):
         record = read_historical_record(root)
         raise MaintenanceError(
@@ -536,7 +566,7 @@ def main() -> None:
     parser.add_argument(
         "operation", choices=(
             "validate-lock", "compose-guard", "compose-release-guard", "compose-profile",
-            "backup-guard", "run-locked",
+            "backup-guard", "run-locked", "runtime-project",
         )
     )
     parser.add_argument("root")
@@ -548,7 +578,9 @@ def main() -> None:
         parser.error("unexpected maintenance arguments")
     root = canonical_root(args.root)
     installation_identity(root)
-    if args.operation == "run-locked":
+    if args.operation == "runtime-project":
+        print(runtime_project(root, verify_volumes=True))
+    elif args.operation == "run-locked":
         if args.compose_command not in {"backup.sh", "compose.sh"}:
             parser.error("explicit supported maintenance entrypoint required")
         fd = acquire(root)
@@ -571,7 +603,7 @@ def main() -> None:
         if fresh_cutover is not None and command not in {"ps", "stop", "config"}:
             raise MaintenanceError("an unresolved fresh cutover blocks Compose changes")
         fresh_target = read_fresh_target_record(root)
-        if fresh_target is not None and fresh_target["outcome"] != "SUCCEEDED":
+        if fresh_target is not None:
             stage = fresh_target["stages"][-1]["stage"]
             safe = os.environ.get("DEVLOG_RECOVERY_SAFE_MODE") == "true"
             preparing = (safe and fresh_target["outcome"] == "IN_PROGRESS"
@@ -584,6 +616,12 @@ def main() -> None:
                          and is_fresh_release_manager(owner) and is_ancestor(owner, os.getppid()))
             if not (preparing or releasing or command in {"ps", "config"}):
                 raise MaintenanceError("fresh destination is closed pending its separate cutover")
+        elif has_runtime_binding(root):
+            if os.environ.get("DEVLOG_RECOVERY_SAFE_MODE") == "true":
+                raise MaintenanceError("released Compose runtime cannot use the recovery profile")
+            released_runtime(root, verify_volumes=command in MUTATING_COMMANDS | {
+                "exec", "provision-first-project", "assign-project-owner", "recover-project-owner",
+            })
         if historical and historical["outcome"] not in {"SUCCEEDED", "FAILED_PRE_MUTATION"}:
             owner = lock_owner_pid(fd, installation_identity(root)) if fd is not None else -1
             historical_start_allowed = (
@@ -648,8 +686,9 @@ def main() -> None:
     elif args.operation == "backup-guard":
         fd = validate_inherited(root, args.fd or "")
         fresh_target = read_fresh_target_record(root)
-        if fresh_target is not None and fresh_target["outcome"] != "SUCCEEDED":
+        if fresh_target is not None:
             raise MaintenanceError("fresh destination backup is blocked pending its separate cutover")
+        released_runtime(root, verify_volumes=True)
         fresh_cutover = read_fresh_cutover_record(root)
         if fresh_cutover is not None:
             owner = lock_owner_pid(fd, installation_identity(root))
@@ -692,6 +731,12 @@ def main() -> None:
         historical = read_historical_record(root)
         fresh_cutover = read_fresh_cutover_record(root)
         if fresh_cutover is not None:
+            print("maintenance")
+            return
+        fresh_target = read_fresh_target_record(root)
+        if (fresh_target is not None and fresh_target["outcome"] == "IN_PROGRESS"
+                and fresh_target["stages"][-1]["stage"] == "WRITE_BOUNDARY_INTENT"
+                and has_manager_ancestor(os.getppid(), is_fresh_release_manager)):
             print("maintenance")
             return
         if historical and historical["outcome"] not in {"SUCCEEDED", "FAILED_PRE_MUTATION"}:

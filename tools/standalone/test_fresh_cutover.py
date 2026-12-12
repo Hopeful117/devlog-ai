@@ -2,10 +2,13 @@
 
 import json
 from contextlib import ExitStack
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -13,6 +16,7 @@ from unittest.mock import patch
 
 import fresh_cutover as cutover
 import historical_migration as migration
+import runtime_identity
 
 SHA = "a" * 64
 SHA_B = "b" * 64
@@ -20,6 +24,9 @@ UUID = "12345678-1234-1234-1234-123456789abc"
 PROJECT = "dlrestore-f024f865af664e55"
 INSTALLATION = "devlog-cda8c6278d8748ec"
 NOW = 1796959697
+VOLUME_IDENTITIES = dict.fromkeys(runtime_identity.VOLUMES, SHA_B)
+CONTAINER_IDS = {name: format(index + 1, "064x")
+                 for index, name in enumerate(sorted(migration.OPERATIONAL_SERVICES))}
 
 
 def good_evidence(stage):
@@ -57,7 +64,8 @@ def good_evidence(stage):
         "WRITE_BOUNDARY_INTENT": {"writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
                                   "intentRecordedBeforeActivation": True},
         "TARGET_ACTIVATED": {"activatedProject": PROJECT, "servicesHealthy": 5, "sourceVolumeUnchanged": True},
-        "CUTOVER_COMPLETE": {"finalVerification": "PASS"},
+        "CUTOVER_COMPLETE": {"finalVerification": "PASS", "releaseManifestSha256": SHA,
+                             "volumeIdentities": VOLUME_IDENTITIES, "containerIds": CONTAINER_IDS},
     }[stage]
 
 
@@ -518,18 +526,34 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
         mocks.enter_context(patch.object(migration, "_verify_target_membership"))
         mocks.enter_context(patch.object(migration, "_inspect_network"))
         mocks.enter_context(patch.object(migration, "_host_ports_available"))
+        mocks.enter_context(patch.object(migration, "_require_maintenance_compose_profile"))
         mocks.enter_context(patch.object(migration, "wait_for_target_health",
                                         return_value={"services": dict.fromkeys(
                                             migration.OPERATIONAL_SERVICES, "healthy")}))
         mocks.enter_context(patch.object(migration, "verify_operational_topology", return_value={"verified": True}))
         self.start_operational = mocks.enter_context(patch.object(migration, "_reconcile_operational_network"))
         self.fence_target = mocks.enter_context(patch.object(migration, "_fence_target_services"))
+        self.restart_policy = "no"
+        mocks.enter_context(patch.object(migration, "_fresh_operational_containers", side_effect=lambda _: {
+            name: (identifier, self.restart_policy) for name, identifier in CONTAINER_IDS.items()
+        }))
+
+        def update_restart(*args):
+            self.assertEqual(args[:3], ("update", "--restart", "unless-stopped"))
+            self.assertEqual(set(args[3:]), set(CONTAINER_IDS.values()))
+            self.assertEqual(cutover.read_journal(self.root)["outcome"], "SUCCEEDED")
+            self.restart_policy = "unless-stopped"
+
+        mocks.enter_context(patch.object(cutover, "docker", side_effect=update_restart))
+        mocks.enter_context(patch.object(runtime_identity, "volume_inventory", return_value=VOLUME_IDENTITIES))
         (self.target / ".env").write_text("FRONTEND_PORT=18083\n")
+        (self.target / ".active-release").write_text(SHA + "\n")
         self.real_sibling = cutover.sibling
         self.maintenance = self.real_sibling("maintenance")
         self.maintenance.is_fresh_release_manager = lambda _pid: True
+        modules = {"maintenance": self.maintenance, "runtime_identity": runtime_identity}
         mocks.enter_context(patch.object(cutover, "sibling", side_effect=lambda name: (
-            self.maintenance if name == "maintenance" else self.real_sibling(name))))
+            modules[name] if name in modules else self.real_sibling(name))))
 
     def transition(self, *, release=False, confirm=None):
         validated = self.record["stages"][-1]["evidence"]
@@ -570,19 +594,75 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
         self.start_operational.side_effect = verify_intent
         self.assertEqual(self.transition(release=True)["result"], "TARGET_RELEASED_FOR_OPERATOR_CUTOVER")
         self.assertEqual(cutover.reconcile(self.root)["state"], "SUCCEEDED")
+        self.assertEqual(self.restart_policy, "unless-stopped")
+        (self.root / cutover.JOURNAL_NAME).rename(self.root / "source-journal.retained")
+        self.assertEqual(self.maintenance.runtime_project(self.target), PROJECT)
+        self.assertIsNone(self.maintenance.read_fresh_target_record(self.target))
+
+    def test_interrupted_publication_does_not_repeat_activation(self):
+        self.transition()
+        with patch.object(cutover, "publish_runtime_binding", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.transition(release=True)
+        self.assertEqual(cutover.reconcile(self.root)["state"], "SUCCEEDED")
+        self.assertEqual(self.transition(release=True)["result"], "RELEASED_RUNTIME_BINDING_PUBLISHED")
+        self.start_operational.assert_called_once()
 
     def test_interrupted_release_fences_target_and_refuses_historical_restart(self):
         self.transition()
         self.start_operational.side_effect = KeyboardInterrupt
+        self.fence_target.return_value = {"stopped": True, "restartDisabled": True}
         with self.assertRaises(KeyboardInterrupt):
             self.transition(release=True)
         self.fence_target.assert_called_once_with(PROJECT)
         record = cutover.read_journal(self.root)
         self.assertEqual(record["outcome"], "FORWARD_RECOVERY_REQUIRED")
+        self.assertEqual(cutover.reconcile(self.root)["targetFence"], "STOPPED")
         self.assertFalse(cutover.rollback_decision(record, SOURCE_OK(), TARGET_OK(), NOW)["allowed"])
 
 
 class OperatorAuthenticationTest(unittest.TestCase):
+    def test_temporary_loopback_relay_serves_login_but_not_admin_or_external_redirects(self):
+        requests = []
+
+        class FakeIssuer(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                if self.path.endswith("/auth"):
+                    self.send_response(302)
+                    self.send_header("Location", "https://outside.invalid")
+                else:
+                    self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_):
+                pass
+
+        with HTTPServer(("127.0.0.1", 0), FakeIssuer) as issuer:
+            worker = threading.Thread(target=issuer.serve_forever)
+            worker.start()
+            try:
+                with cutover.keycloak_login_relay("127.0.0.1", port=0, upstream_port=issuer.server_port) as port:
+                    relay = HTTPConnection("127.0.0.1", port, timeout=5)
+                    for route, status in (
+                        ("/realms/devlog/.well-known/openid-configuration", 200),
+                        ("/admin/realms", 404),
+                        ("/resources/../admin", 404),
+                        ("/realms/devlog/login-actions/required-action", 404),
+                        ("/realms/devlog/protocol/openid-connect/auth", 403),
+                    ):
+                        with self.subTest(route=route):
+                            relay.request("GET", route, headers={"Host": "devlog.localhost:18084"})
+                            response = relay.getresponse()
+                            self.assertEqual(response.status, status)
+                            response.read()
+                    relay.close()
+            finally:
+                issuer.shutdown()
+                worker.join()
+        self.assertEqual(requests, ["/realms/devlog/.well-known/openid-configuration",
+                                    "/realms/devlog/protocol/openid-connect/auth"])
+
     def test_existing_user_must_get_access_and_denial_from_core(self):
         with patch("builtins.input", side_effect=["visible", "restricted"]), \
                 patch.object(cutover, "operator_token", return_value=("ephemeral-test-token", SHA)), \
