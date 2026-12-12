@@ -571,7 +571,11 @@ standalone V108 installation. It does not replace the historical H2 migration.
 Use the selected, verified Operations package and a separately authorized
 maintenance window. The original source and authenticated archive are retained.
 
-1. Run `python3 -I -B deploy.py fresh-cutover run --root SOURCE --backup-output
+1. Use `python3 -I -B deploy.py fresh-cutover preflight --root SOURCE --backup-output
+   BACKUP.age --recovery-identity IDENTITY --target-destination DESTINATION`
+   to check the source, paths, required capacity, and current port assignments
+   without entering preparation. Then, only after maintenance is authorized,
+   run `python3 -I -B deploy.py fresh-cutover run --root SOURCE --backup-output
    BACKUP.age --recovery-identity IDENTITY --target-destination DESTINATION
    --operation-id UUID --confirm-production-run` from the verified tooling. The
    preparation prompt binds the exact source and destination. Use a new
@@ -579,8 +583,8 @@ maintenance window. The original source and authenticated archive are retained.
 2. During validation, the frontend stays stopped. Open the generated sign-in
    URL in a private browser **on the migration host**. No container publishes a
    port. A temporary loopback relay forwards only the Keycloak login routes to
-   the isolated target, and a loopback handler accepts the authorization
-   callback. The helper uses the resulting token in memory to
+   the isolated target, and a loopback handler on the configured frontend port
+   accepts the authorization callback. The helper uses the resulting token in memory to
    check read access to one existing project and denial to a second existing
    project. Do not complete credential resets, enrolment or other account changes
    during this check. If login, the callback, or either access check fails, the

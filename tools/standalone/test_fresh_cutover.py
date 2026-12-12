@@ -473,6 +473,23 @@ class RunTest(ChainMixin, unittest.TestCase):
 
 
 class OperatorEnvironmentTest(unittest.TestCase):
+    def test_preflight_dispatch_cannot_enter_the_mutating_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            source = base / "source"
+            source.mkdir()
+            identity = base / "identity"
+            identity.touch()
+            with patch.object(cutover.OperatorActions, "preflight", return_value={"preflight": "PASS"}), \
+                    patch.object(cutover, "run") as run:
+                status = cutover.main([
+                    "preflight", "--root", str(source), "--backup-output", str(base / "backup.age"),
+                    "--recovery-identity", str(identity), "--target-destination", str(base / "target"),
+                ])
+            self.assertEqual(status, 0)
+            run.assert_not_called()
+            self.assertEqual(list(source.iterdir()), [])
+
     def test_run_requires_explicit_confirmation_before_resolving_production_paths(self):
         with self.assertRaisesRegex(cutover.CutoverBlocked, "--confirm-production-run"):
             cutover.main([
@@ -622,6 +639,17 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
 
 
 class OperatorAuthenticationTest(unittest.TestCase):
+    def test_callback_matches_the_configured_frontend_port_only(self):
+        port = cutover.validation_callback_port({"FRONTEND_PORT": "18092"})
+        self.assertEqual(port, 18092)
+        self.assertTrue(cutover.allowed_login_redirect("http://devlog.localhost:18092"
+                                                       + cutover.CALLBACK + "?code=test", port))
+        self.assertFalse(cutover.allowed_login_redirect("http://devlog.localhost:18083"
+                                                        + cutover.CALLBACK + "?code=test", port))
+        for value in ("18084", "80", "65536", "18092/path"):
+            with self.subTest(value=value), self.assertRaises(cutover.CutoverBlocked):
+                cutover.validation_callback_port({"FRONTEND_PORT": value})
+
     def test_temporary_loopback_relay_serves_login_but_not_admin_or_external_redirects(self):
         requests = []
 
@@ -642,7 +670,8 @@ class OperatorAuthenticationTest(unittest.TestCase):
             worker = threading.Thread(target=issuer.serve_forever)
             worker.start()
             try:
-                with cutover.keycloak_login_relay("127.0.0.1", port=0, upstream_port=issuer.server_port) as port:
+                with cutover.keycloak_login_relay("127.0.0.1", 18092, port=0,
+                                                  upstream_port=issuer.server_port) as port:
                     relay = HTTPConnection("127.0.0.1", port, timeout=5)
                     for route, status in (
                         ("/realms/devlog/.well-known/openid-configuration", 200),
@@ -667,7 +696,7 @@ class OperatorAuthenticationTest(unittest.TestCase):
         with patch("builtins.input", side_effect=["visible", "restricted"]), \
                 patch.object(cutover, "operator_token", return_value=("ephemeral-test-token", SHA)), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"200\n404\n")) as run:
-            cutover.verify_browser_access(lambda _: ["2"], "ai-test")
+            cutover.verify_browser_access(lambda _: ["2"], "ai-test", 18092)
         self.assertNotIn("ephemeral-test-token", run.call_args.args[0])
         self.assertEqual(run.call_args.kwargs["input"], b"ephemeral-test-token")
 
@@ -676,7 +705,7 @@ class OperatorAuthenticationTest(unittest.TestCase):
                 patch.object(cutover, "operator_token", return_value=("ephemeral-test-token", SHA)), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"200\n200\n")):
             with self.assertRaisesRegex(cutover.CutoverBlocked, "expected Core access and denial"):
-                cutover.verify_browser_access(lambda _: ["2"], "ai-test")
+                cutover.verify_browser_access(lambda _: ["2"], "ai-test", 18092)
 
 
 if __name__ == "__main__":

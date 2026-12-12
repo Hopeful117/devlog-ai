@@ -34,6 +34,7 @@ JOURNAL_VERSION = 2
 VALIDATION_SERVICES = ("postgres", "keycloak", "ai-engine", "core")
 ISSUER_ORIGIN = "http://devlog.localhost:18084"
 ISSUER = ISSUER_ORIGIN + "/realms/devlog"
+ISSUER_PORT = 18084
 VALIDATION_OVERRIDE = """services:
   postgres:
     restart: "no"
@@ -389,16 +390,26 @@ def allowed_login_request(method, path):
             and all(part not in {".", "..", ""} for part in path.split("/")[1:]))
 
 
-def allowed_login_redirect(location):
+def validation_callback_port(configuration):
+    value = configuration.get("FRONTEND_PORT", "")
+    if not re.fullmatch(r"[1-9][0-9]{3,4}", value):
+        raise CutoverBlocked("configured frontend port is invalid for the loopback callback")
+    port = int(value)
+    if not 1024 <= port <= 65535 or port == ISSUER_PORT:
+        raise CutoverBlocked("configured frontend port is invalid for the loopback callback")
+    return port
+
+
+def allowed_login_redirect(location, callback_port):
     parsed = urlsplit(location)
-    if (parsed.scheme, parsed.netloc, parsed.path) == ("http", "devlog.localhost:18083", CALLBACK):
+    if (parsed.scheme, parsed.netloc, parsed.path) == ("http", f"devlog.localhost:{callback_port}", CALLBACK):
         return True
     same_issuer = (parsed.scheme, parsed.netloc) in {("", ""), ("http", "devlog.localhost:18084")}
     return same_issuer and any(allowed_login_request(method, parsed.path) for method in ("GET", "POST"))
 
 
 @contextlib.contextmanager
-def keycloak_login_relay(upstream, *, port=18084, upstream_port=18084):
+def keycloak_login_relay(upstream, callback_port, *, port=ISSUER_PORT, upstream_port=ISSUER_PORT):
     """Expose only the existing user's login flow, for the lifetime of the operator check."""
     address = str(IPv4Address(upstream))
 
@@ -434,7 +445,7 @@ def keycloak_login_relay(upstream, *, port=18084, upstream_port=18084):
                 connection.request(self.command, self.path, body, headers)
                 response = connection.getresponse()
                 redirect = response.getheader("Location")
-                if redirect and not allowed_login_redirect(redirect):
+                if redirect and not allowed_login_redirect(redirect, callback_port):
                     self.send_error(403)
                     return
                 content = response.read(4 * 1024**2 + 1)
@@ -469,12 +480,13 @@ def keycloak_login_relay(upstream, *, port=18084, upstream_port=18084):
             worker.join()
 
 
-def operator_token():
+def operator_token(callback_port):
     """Run the existing public client's code flow with a one-use localhost callback."""
     state = secrets.token_urlsafe(32)
     verifier = secrets.token_urlsafe(48)
     code = []
-    redirect_uri = "http://devlog.localhost:18083" + CALLBACK
+    callback_host = f"devlog.localhost:{callback_port}"
+    redirect_uri = f"http://{callback_host}{CALLBACK}"
 
     class Callback(BaseHTTPRequestHandler):
         def log_message(self, *_args):
@@ -483,7 +495,7 @@ def operator_token():
         def do_GET(self):
             request = urlsplit(self.path)
             parameters = parse_qs(request.query)
-            valid = (self.headers.get("Host") == "devlog.localhost:18083" and request.path == CALLBACK
+            valid = (self.headers.get("Host") == callback_host and request.path == CALLBACK
                      and parameters.get("state") == [state] and len(parameters.get("code", [])) == 1
                      and "error" not in parameters and not code)
             if valid:
@@ -507,7 +519,7 @@ def operator_token():
         with opener.open(discovery, timeout=10) as response:
             if json.loads(response.read(65536)).get("issuer") != ISSUER:
                 raise CutoverBlocked("loopback Keycloak issuer differs from the restored installation")
-        with HTTPServer(("127.0.0.1", 18083), Callback) as server:
+        with HTTPServer(("127.0.0.1", callback_port), Callback) as server:
             server.timeout = 1
             challenge = base64.urlsafe_b64encode(
                 hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
@@ -553,7 +565,7 @@ for slug in sys.argv[1:]:
 """
 
 
-def verify_browser_access(sql, ai_container):
+def verify_browser_access(sql, ai_container, callback_port):
     allowed = input("Existing project slug this user can read: ").strip()
     denied = input("Existing project slug this user cannot read: ").strip()
     if allowed == denied or not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", slug)
@@ -561,7 +573,7 @@ def verify_browser_access(sql, ai_container):
         raise CutoverBlocked("two distinct existing project slugs are required")
     if sql(f"SELECT count(*) FROM public.projects WHERE slug IN ('{allowed}', '{denied}');") != ["2"]:
         raise CutoverBlocked("the representative projects do not both exist on the target")
-    token, browser_flow = operator_token()
+    token, browser_flow = operator_token(callback_port)
     result = subprocess.run(["docker", "exec", "-i", ai_container, "python", "-c",
                              CORE_ACCESS_PROBE, allowed, denied],
                             input=token.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -1063,9 +1075,9 @@ class OperatorActions:
         recovery = sibling("recovery")
         source_env = recovery.env_values(self.root / ".env")
         if (source_env.get("KEYCLOAK_ISSUER_URI") != ISSUER
-                or source_env.get("KEYCLOAK_ISSUER_ORIGIN") != ISSUER_ORIGIN
-                or source_env.get("FRONTEND_PORT") != "18083"):
-            raise CutoverBlocked("source issuer or callback origin does not match the supported release contract")
+                or source_env.get("KEYCLOAK_ISSUER_ORIGIN") != ISSUER_ORIGIN):
+            raise CutoverBlocked("source issuer does not match the supported release contract")
+        callback_port = validation_callback_port(source_env)
         if (self.backup_output.exists() or self.target_destination.exists()
                 or not self.backup_output.parent.is_dir() or not self.target_destination.parent.is_dir()
                 or self.root in self.backup_output.parents or self.target_destination in self.backup_output.parents
@@ -1088,9 +1100,10 @@ class OperatorActions:
         docker_root = Path(docker("info", "--format", "{{.DockerRootDir}}").decode().strip())
         if not docker_root.is_absolute():
             raise CutoverBlocked("local Docker storage location could not be established")
+        reconstruction_minimum = volume_bytes * 3 + 1024**3
         for directory in (docker_root, self.target_destination.parent):
             disk = os.statvfs(directory)
-            if disk.f_bavail * disk.f_frsize < volume_bytes * 3 + 1024**3:
+            if disk.f_bavail * disk.f_frsize < reconstruction_minimum:
                 raise CutoverBlocked("insufficient space for the retained backup, reconstruction and scratch")
         self.bound["installationId"] = installation
         self.bound["sourceVolumeIdentity"] = self._volume_identity(self._source_volume())
@@ -1099,9 +1112,12 @@ class OperatorActions:
         self.bound["sourceConfigurationSha256"] = configuration_digest(self.root, recovery)
         published = {int(port) for row in rows for _, ip, port in historical._published_bindings(row)
                      if ip in {"127.0.0.1", "0.0.0.0"}}
-        historical._host_ports_available([("127.0.0.1", port) for port in (18083, 18084)
+        historical._host_ports_available([("127.0.0.1", port) for port in (callback_port, ISSUER_PORT)
                                           if port not in published])
-        return {"preflight": "PASS", "historicalOperationsResolved": True}
+        return {"preflight": "PASS", "historicalOperationsResolved": True,
+                "installationId": installation, "releaseManifestSha256": release_digest,
+                "callbackPort": callback_port, "sourceVolumeBytes": volume_bytes,
+                "minimumReconstructionFreeBytes": reconstruction_minimum}
 
     def acquire_lock(self) -> dict:
         maintenance = sibling("maintenance")
@@ -1214,7 +1230,8 @@ class OperatorActions:
         if target_journal(root)[1]["operationId"] != self.bound["operationId"]:
             raise CutoverBlocked("target operation binding changed before validation")
         self.require_configuration(recovery)
-        historical._host_ports_available([("127.0.0.1", 18083), ("127.0.0.1", 18084)])
+        callback_port = validation_callback_port(recovery.env_values(root / ".env"))
+        historical._host_ports_available([("127.0.0.1", callback_port), ("127.0.0.1", ISSUER_PORT)])
         network = historical._inspect_network(f"{target}_default")
         network_id = network["Id"]
         historical.verify_recovery_network(target, network_id)
@@ -1262,8 +1279,8 @@ class OperatorActions:
                 raise CutoverBlocked("no stored AI credential was proven usable with the restored key")
             self.observe_source()
             keycloak_ip = rows["keycloak"]["NetworkSettings"]["Networks"][f"{target}_default"]["IPAddress"]
-            with keycloak_login_relay(keycloak_ip):
-                authentication = verify_browser_access(sql, rows["ai-engine"]["Id"])
+            with keycloak_login_relay(keycloak_ip, callback_port):
+                authentication = verify_browser_access(sql, rows["ai-engine"]["Id"], callback_port)
             after = historical.postgres_logical_inventory(rows["postgres"]["Id"], "devlog_bootstrap", password)
             historical.compare_logical_inventories(before, after, [])
             validation_rows(historical, target, network_id)
@@ -1324,11 +1341,14 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     reconcile_parser = commands.add_parser("reconcile", help="read-only status of the cutover journal")
     reconcile_parser.add_argument("root")
-    run_parser = commands.add_parser("run", help="prepare and validate a fresh cluster; do not activate it")
-    run_parser.add_argument("--root", required=True, help="already migrated standalone source root")
-    run_parser.add_argument("--backup-output", required=True, type=Path)
-    run_parser.add_argument("--recovery-identity", required=True, type=Path)
-    run_parser.add_argument("--target-destination", required=True, type=Path)
+    inputs = argparse.ArgumentParser(add_help=False)
+    inputs.add_argument("--root", required=True, help="already migrated standalone source root")
+    inputs.add_argument("--backup-output", required=True, type=Path)
+    inputs.add_argument("--recovery-identity", required=True, type=Path)
+    inputs.add_argument("--target-destination", required=True, type=Path)
+    commands.add_parser("preflight", parents=[inputs], help="read-only preparation prerequisites")
+    run_parser = commands.add_parser("run", parents=[inputs],
+                                     help="prepare and validate a fresh cluster; do not activate it")
     run_parser.add_argument("--operation-id", required=True, help="UUID for preparation and separate release")
     run_parser.add_argument("--confirm-production-run", action="store_true",
                             help="required acknowledgement; additional identity-bound prompts are mandatory")
@@ -1336,11 +1356,11 @@ def main(argv=None) -> int:
     if args.command == "reconcile":
         print(json.dumps(reconcile(Path(args.root).resolve(strict=True)), sort_keys=True))
         return 0
-    if not args.confirm_production_run:
+    if args.command == "run" and not args.confirm_production_run:
         raise CutoverBlocked("--confirm-production-run is required; no production action was started")
-    if not sys.stdin.isatty():
+    if args.command == "run" and not sys.stdin.isatty():
         raise CutoverBlocked("production cutover requires an interactive operator terminal")
-    if not _is_uuid(args.operation_id):
+    if args.command == "run" and not _is_uuid(args.operation_id):
         raise CutoverBlocked("operation identity is malformed")
     root = Path(args.root).resolve(strict=True)
     destination = args.target_destination.resolve(strict=False)
@@ -1351,6 +1371,9 @@ def main(argv=None) -> int:
         raise CutoverBlocked("cutover paths must not be symlinks")
     actions = OperatorActions(root, backup_output=args.backup_output.resolve(strict=False),
                               identity=args.recovery_identity.resolve(strict=True), target_destination=destination)
+    if args.command == "preflight":
+        print(json.dumps(actions.preflight(), sort_keys=True))
+        return 0
     run(root, actions, operation_id=args.operation_id)
     print(json.dumps(reconcile(root), sort_keys=True))
     return 0
