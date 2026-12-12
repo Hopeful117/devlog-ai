@@ -683,3 +683,19 @@ It has not been created.
 - **Limitations still open:** the loopback-trust superuser check in Keycloak provisioning is not effective (only the superuser flag is checked); real bodies of `historical_preflight`, `validate_historical_target`, `verify_target_flyway_from_database` and the CLI dispatch are not executed by the test suite; the seven stopped-source checks require a real stop.
 - **Not performed:** commit or push of either branch, rc.13 publication, new migration, cutover, target secret edits, deletion of the target, backup or journal.
 - **Epic status:** Story 0297 remains open. This section is evidence for the Phase 10 architectural acceptance and does not declare acceptance.
+
+## Phase 10 architectural acceptance items (recorded 2026-12-12)
+
+- **Mandatory: local candidate validation without external registry writes.** The rc.22 to rc.23 rehearsal could run only after the candidate images were pushed to GHCR under the staging tag `run-9297001-1`. Candidate OCI archives cannot be loaded into the classic overlay2 store, and the candidate checks compare against ghcr digest references. The architecture must validate local candidates without remote writes.
+- Verified OCI-to-runtime image identity (manifest digest to loaded runtime image) without substituting mutable tags.
+- Early Buildx and infrastructure prerequisite checks (the `OCI exporter is not supported for the docker driver` failure surfaced only after a long build).
+- Artifact reuse between runs, with explicit provenance.
+- Identical migration and preservation guarantees between local and CI validation.
+- Strict separation of non-production candidate evidence (for example `devlog-compatibility-v0.4.0-rc.23.json` produced locally) from official production provenance.
+
+## Candidate rehearsal observations (story 0297, protected integration)
+
+- The existing candidate rehearsal now records four observations in `candidate-observations.json` beside the compatibility report (not part of the attested report schema): `v108Migration` (Flyway 108 succeeded), `ownershipAssignmentCommand` (the `ProjectOwnershipAssignmentCommand` class is present in the core application jar), `terminalOperationJournal` (the manager's terminal update result is `SUCCEEDED`; no separate journal file is read), and `restartPolicy` (`RESTORED`). Any value other than its expected outcome fails the rehearsal.
+- These observations are produced by the same rehearsal execution. They are verified by unit tests with mocked external calls. They have not yet run against a live stack; the next rehearsal (the official one) exercises them.
+- Recovery-kit storage independence remains **unconfirmed**. OpenCode acceptance remains **outstanding**: the STDIO harness is not OpenCode evidence.
+- This is non-production candidate evidence. It is not official release provenance.
