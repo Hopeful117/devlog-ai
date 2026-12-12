@@ -21,6 +21,11 @@ on:
         description: "Comma-separated application release manifest SHA-256 values this operations version may serve"
         required: true
         type: string
+      operations_predecessors:
+        description: "Comma-separated operations manifest SHA-256 values this version replaces; each must be listed in tools/operations/supported-operations-predecessors.json. Empty for legacy-only predecessors."
+        required: false
+        default: ""
+        type: string
 
 permissions: {}
 
@@ -56,6 +61,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      attestations: read
     steps:
       - name: Refuse publication from anything other than main
         env:
@@ -73,6 +79,20 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/operations/fetch_predecessors.py "$RUNNER_TEMP/predecessors"
+      - name: Resolve and acquire declared operations predecessors as verified official releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATIONS_PREDECESSORS: ${{ inputs.operations_predecessors }}
+        run: |
+          set -euo pipefail
+          # Only digests listed in supported-operations-predecessors.json resolve; anything else fails here.
+          python3 tools/operations/operations_predecessors.py resolve "$OPERATIONS_PREDECESSORS" \
+            > "$RUNNER_TEMP/operations-predecessors.txt"
+          mkdir -p "$RUNNER_TEMP/operations-predecessors"
+          while read -r digest version; do
+            # The attested archive is fetched through the public acquisition path and checked by the gate.
+            bash tools/standalone/bootstrap.sh fetch-operations "$version" "$RUNNER_TEMP/operations-predecessors/$version"
+          done < "$RUNNER_TEMP/operations-predecessors.txt"
       - name: Build the operations archive
         env:
           OPERATIONS_VERSION: ${{ inputs.operations_version }}
@@ -85,6 +105,9 @@ jobs:
           for directory in "$RUNNER_TEMP"/predecessors/*/; do
             args+=(--legacy-release "${directory%/}")
           done
+          while read -r digest version; do
+            args+=(--operations-predecessor "$digest")
+          done < "$RUNNER_TEMP/operations-predecessors.txt"
           IFS=',' read -ra targets <<< "$APPLICATION_TARGETS"
           for target in "${targets[@]}"; do
             args+=(--application-target "${target//[[:space:]]/}")
@@ -95,6 +118,24 @@ jobs:
             --workflow-path "$OPERATIONS_WORKFLOW" \
             "${args[@]}" > dist-summary.json
           mv dist-summary.json dist/
+      - name: Prepublication acceptance gate on the built archive (fails before any attestation)
+        env:
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+          APPLICATION_TARGETS: ${{ inputs.application_targets }}
+        run: |
+          set -euo pipefail
+          args=()
+          IFS=',' read -ra targets <<< "$APPLICATION_TARGETS"
+          for target in "${targets[@]}"; do
+            args+=(--application-target "${target//[[:space:]]/}")
+          done
+          while read -r digest version; do
+            args+=(--predecessor-release "$RUNNER_TEMP/operations-predecessors/$version")
+          done < "$RUNNER_TEMP/operations-predecessors.txt"
+          python3 -I -B tools/operations/prepublication_gate.py \
+            --archive "dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz" \
+            --version "$OPERATIONS_VERSION" "${args[@]}" \
+            --summary dist/prepublication-gate.json
       - name: Write the attestation predicate from the built bytes
         env:
           OPERATIONS_VERSION: ${{ inputs.operations_version }}
