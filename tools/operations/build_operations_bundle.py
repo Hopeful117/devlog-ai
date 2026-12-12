@@ -41,6 +41,8 @@ SOURCES = {
     "bootstrap.sh": STANDALONE / "bootstrap.sh",
     "schema_contract.py": STANDALONE / "schema_contract.py",
     "installation_identity.py": STANDALONE / "installation_identity.py",
+    "fresh_cutover.py": STANDALONE / "fresh_cutover.py",
+    "historical_migration.py": STANDALONE / "historical_migration.py",
     "lazy_schema_contract.json": STANDALONE / "lazy_schema_contract.json",
     "lazy_schema_variants.json": STANDALONE / "lazy_schema_variants.json",
     "mcp_runtime.py": MCP / "runtime.py",

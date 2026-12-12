@@ -314,6 +314,8 @@ def observe_runtime(root: Path, manifest: dict, *, stopped: bool | None = False)
 
 
 def check_installation(root: Path) -> dict:
+    if (root / ".compose-project").exists() or (root / ".compose-project").is_symlink():
+        raise DeploymentBlocked("the standalone updater requires the installation ID to own its Compose volumes")
     project = maintenance.installation_identity(root)
     if not re.fullmatch(r"devlog-[0-9a-f]{16}", project):
         raise DeploymentBlocked("installation identity is not a supported Story 0293 project")
@@ -1472,6 +1474,11 @@ def _identity_evidence(root: Path, installation: str, observed: dict, result: st
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    cutover_parser = subparsers.add_parser(
+        "fresh-cutover",
+        help="run or read-only reconcile the separately journaled fresh-cluster cutover",
+    )
+    cutover_parser.add_argument("cutover_args", nargs=argparse.REMAINDER)
     preflight_parser = subparsers.add_parser("preflight")
     preflight_parser.add_argument("root")
     preflight_parser.add_argument("target_directory")
@@ -1505,6 +1512,20 @@ def main() -> None:
     operations_parser.add_argument("--bundle", default=None,
                                    help="attestation bundle for offline provenance verification")
     args = parser.parse_args()
+    if args.command == "fresh-cutover":
+        path = Path(__file__).with_name("fresh_cutover.py")
+        spec = importlib.util.spec_from_file_location("devlog_fresh_cutover", path)
+        if spec is None or spec.loader is None:
+            raise DeploymentBlocked("fresh cutover operations are unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        try:
+            status = module.main(args.cutover_args)
+        except module.CutoverBlocked as error:
+            raise DeploymentBlocked(str(error)) from error
+        if status:
+            raise DeploymentBlocked("fresh cutover did not complete")
+        return
     if args.command == "preflight":
         result = preflight(args.root, args.target_directory)
         if bool(args.backup_path) != bool(args.recovery_identity):

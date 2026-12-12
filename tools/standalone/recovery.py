@@ -326,6 +326,10 @@ def installation_files(root: Path, destination: Path) -> list[tuple[str, Path]]:
         if relative.as_posix() in {
             ".standalone-maintenance.lock",
             ".standalone-operation.json",
+            ".fresh-cutover.lock",
+            ".fresh-cutover.json",
+            ".fresh-cutover-target.json",
+            ".compose-project",
         }:
             continue
         if ".git" in relative.parts:
@@ -406,6 +410,22 @@ def parse_env(contents: str) -> dict[str, str]:
     return result
 
 
+def backup_compose_project(root: Path, installation: str) -> str:
+    path = root / ".compose-project"
+    if not path.exists() and not path.is_symlink():
+        return installation
+    spec = importlib.util.spec_from_file_location("devlog_recovery_cutover", Path(__file__).with_name("fresh_cutover.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    context = module.target_journal(root)
+    if context is None:
+        fail("backup requires a proven fresh-cluster target binding")
+    _, record = context
+    if record["outcome"] != "SUCCEEDED" or record["binding"]["installationId"] != installation:
+        fail("backup requires a completed and matching fresh-cluster cutover")
+    return record["binding"]["targetProject"]
+
+
 def backup(args):
     age = age_binary()
     root = Path(args.installation).resolve(strict=True)
@@ -421,7 +441,8 @@ def backup(args):
     project = (root / ".project").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", project):
         fail("installation identity is invalid")
-    volume_map = {name: f"{project}_{name}" for name in VOLUME_NAMES}
+    runtime = backup_compose_project(root, project)
+    volume_map = {name: f"{runtime}_{name}" for name in VOLUME_NAMES}
     for volume in volume_map.values():
         run_checked(["docker", "volume", "inspect", volume], stdout=subprocess.DEVNULL)
         result = subprocess.run(["docker", "ps", "-q", "--filter", f"volume={volume}"],
@@ -597,7 +618,8 @@ def preflight(args):
     helper_image = values.get("POSTGRES_IMAGE")
     if not helper_image:
         fail("the pinned PostgreSQL helper image is not configured")
-    project = (root / ".project").read_text(encoding="utf-8").strip()
+    installation = (root / ".project").read_text(encoding="utf-8").strip()
+    project = backup_compose_project(root, installation)
     for logical in VOLUME_NAMES:
         run_checked(["docker", "volume", "inspect", f"{project}_{logical}"],
                     stdout=subprocess.DEVNULL)
@@ -927,13 +949,51 @@ RECOVERY_OVERRIDE = (
 )
 
 
-def write_recovery_override(root: Path) -> None:
+def write_recovery_override(root: Path, contents=RECOVERY_OVERRIDE) -> None:
     """Write the isolated Compose override that every safe-mode startup requires."""
-    (root / "recovery.override.yaml").write_text(RECOVERY_OVERRIDE, encoding="utf-8")
+    (root / "recovery.override.yaml").write_text(contents, encoding="utf-8")
     (root / "recovery.override.yaml").chmod(0o600)
 
 
-def prepare_restore_compose(root: Path, project: str, manifest: dict):
+def bind_recovery_compose_project(root: Path, project: str) -> None:
+    """Persist the isolated runtime Compose identity separately from the preserved application identity."""
+    if not re.fullmatch(r"dlrestore-[0-9a-f]{16}", project):
+        fail("isolated Compose project identity is malformed")
+    path = root / ".compose-project"
+    if path.is_symlink():
+        fail("isolated Compose project binding is unsafe")
+    if path.exists():
+        info = path.stat(follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o077):
+            fail("isolated Compose project binding permissions are unsafe")
+        try:
+            retained = path.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            fail("retained Compose project binding is unreadable")
+        if not re.fullmatch(r"dlrestore-[0-9a-f]{16}", retained):
+            fail("retained Compose project binding is malformed")
+        if retained != project:
+            fail("retained Compose project binding belongs to a different destination")
+        return
+    temporary = root / f".compose-project.{uuid.uuid4().hex}.tmp"
+    try:
+        descriptor = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write((project + "\n").encode("ascii"))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def prepare_restore_compose(root: Path, project: str, manifest: dict, *, override=RECOVERY_OVERRIDE):
     env_path = root / ".env"
     values = env_values(env_path)
     if "POSTGRES_IMAGE" not in values:
@@ -945,7 +1005,7 @@ def prepare_restore_compose(root: Path, project: str, manifest: dict):
     with env_path.open("w", encoding="utf-8") as stream:
         for key, value in values.items():
             stream.write(f"{key}={value}\n")
-    write_recovery_override(root)
+    write_recovery_override(root, override)
     created = compose_cli(root, project, "create", "--no-build", "--pull", "never")
     if created.returncode:
         fail("could not create isolated recovery containers; check pinned images and Docker")
@@ -1559,7 +1619,7 @@ def isolated_checks(root: Path, project: str, manifest: dict):
     }
 
 
-def restore(args):
+def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
     age_binary()
     # Explicit operator authorization for normalizing the recognized historical role model in the isolated
     # destination. Absent by default, so a historical backup fails closed unless the operator asks for it.
@@ -1638,6 +1698,10 @@ def restore(args):
         process = None
         stream = None
         try:
+            if cutover_source is not None:
+                # Bind the closed target before any installation entry point is extracted.
+                bind_recovery_compose_project(destination, project)
+                cutover_source(destination, project)
             process, stream = decrypt_stream(original_backup, identity)
             observed = []
             with tarfile.open(fileobj=stream, mode="r|") as archive:
@@ -1694,7 +1758,10 @@ def restore(args):
                                 fail("backup configuration must precede volume snapshots")
                             (destination / ".project").write_text(manifest["installationId"] + "\n")
                             (destination / ".project").chmod(0o600)
-                            prepare_restore_compose(destination, project, manifest)
+                            if cutover_source is None:
+                                prepare_restore_compose(destination, project, manifest)
+                            else:
+                                prepare_restore_compose(destination, project, manifest, override=cutover_override)
                             volume_setup = True
                         reader = HashingReader(payload)
                         extract_volume_member(reader, destination, project, member.name,
@@ -1734,6 +1801,13 @@ def restore(args):
                 role_model = reconstruct_fresh_cluster(destination, project, manifest)
             else:
                 role_model = prepare_restored_role_model(destination, project, manifest, normalize_historical)
+            if cutover_source is not None:
+                # The cutover preparer performs its own frontend-closed checks.
+                stopped = compose_cli(destination, project, "stop", "postgres")
+                if stopped.returncode:
+                    fail("reconstructed PostgreSQL did not stop; destination is quarantined")
+                progress_marker.unlink()
+                return {"backupSetId": manifest["backupSetId"], "isolatedComposeProject": project}
             started = subprocess.run([str(destination / "compose.sh"), "up", "-d", "--no-build",
                                       "--pull", "never",
                                       "--wait", "--wait-timeout", "300"],
@@ -1769,7 +1843,7 @@ def restore(args):
             progress_marker.unlink(missing_ok=True)
             print(json.dumps({"result": report["status"], "destination": str(destination),
                               "backupSetId": manifest["backupSetId"], "checks": checks}))
-        except Exception:
+        except (Exception, KeyboardInterrupt):
             if process is not None and process.poll() is None:
                 process.kill()
                 process.wait()

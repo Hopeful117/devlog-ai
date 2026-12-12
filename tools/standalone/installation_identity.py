@@ -477,13 +477,16 @@ def postgres_container(installation: str) -> str:
     return ids[0]
 
 
-def verify_container_identity(installation: str, issuer: str) -> dict:
+def verify_container_identity(installation: str, issuer: str, *, compose_project: str | None = None) -> dict:
     """Verify the running core and postgres containers belong to this installation and issuer."""
+    project = installation if compose_project is None else compose_project
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", project):
+        raise IdentityBlocked("Compose project identity is malformed")
     services = {}
     for service in ("core", "postgres"):
         listed = subprocess.run(
             ["docker", "container", "ls", "--quiet", "--filter",
-             f"label=com.docker.compose.project={installation}",
+             f"label=com.docker.compose.project={project}",
              "--filter", f"label=com.docker.compose.service={service}"],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
         )

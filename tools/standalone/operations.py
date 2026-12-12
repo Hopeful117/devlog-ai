@@ -47,6 +47,7 @@ ENTRY_POINTS = ("maintenance.py", "recovery.py", "recover.sh", "backup.sh", "com
 IMPLEMENTATION = ("deploy.py", "operations.py", "verify_manifest.py", "release.py", "check_content.py", "ghcr.py", "bootstrap.sh",
                   "schema_contract.py", "installation_identity.py", "lazy_schema_contract.json",
                   "lazy_schema_variants.json",
+                  "fresh_cutover.py", "historical_migration.py",
                   # MCP supervisor tooling, flat-named so it shares the installer's file rules (ADR-090 D19).
                   "mcp_runtime.py", "mcp_distribution.py", "mcp_status.py", "mcp_deploy.py")
 FILES = ENTRY_POINTS + IMPLEMENTATION

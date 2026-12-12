@@ -564,6 +564,41 @@ source or backup.
    client entries are switched only after their own Story 0294 checks.
    Declining cutover leaves the target closed.
 
+### Fresh-cluster handoff for an already migrated installation
+
+This is the bounded follow-up for an already migrated, identity-converged
+standalone V108 installation. It does not replace the historical H2 migration.
+Use the selected, verified Operations package and a separately authorized
+maintenance window. The original source and authenticated archive are retained.
+
+1. Run `python3 -I -B deploy.py fresh-cutover run --root SOURCE --backup-output
+   BACKUP.age --recovery-identity IDENTITY --target-destination DESTINATION
+   --operation-id UUID --confirm-production-run` from the verified tooling. The
+   preparation prompt binds the exact source and destination. Use a new
+   destination and an archive path outside both installations.
+2. During validation, the frontend stays stopped. Open the generated sign-in
+   URL in a private browser **on the migration host**. Only the target Keycloak
+   issuer is published on loopback; a temporary loopback handler accepts the
+   authorization callback. The helper uses the resulting token in memory to
+   check read access to one existing project and denial to a second existing
+   project. Do not complete credential resets, enrolment or other account changes
+   during this check. If login, the callback, or either access check fails, the
+   helper stops the target and records no validation pass.
+3. Use `python3 -I -B deploy.py fresh-cutover reconcile SOURCE` for read-only
+   status. `READY_FOR_SEPARATE_CUTOVER` means both stacks are stopped and the
+   source journal holds the validated destination binding. Use the existing
+   `historical_migration.py authorize-cutover` and `release-target` commands
+   with `--target DESTINATION --operation-id UUID --fresh-backup BACKUP.age
+   --confirm STATEMENT`. An empty statement prints the exact required statement
+   without proceeding. Authorization records the decision alone; release
+   rechecks the backup and both fences, records the new-write boundary, and
+   uses the existing operational network transition.
+
+Keep the source journal with the retained source; it is the authority for the
+destination's cutover status. If the release is interrupted after the write
+boundary, use read-only reconciliation and forward recovery. Do not repeat
+release or start the source.
+
 ### Failure and recovery boundaries
 
 - Failures while stopping the source or creating the backup (before any target

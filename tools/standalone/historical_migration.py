@@ -30,7 +30,7 @@ import time
 import traceback
 import zlib
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 
 PROJECT = "devlog-ai"  # default historical source; any other source must be explicit
@@ -6034,7 +6034,7 @@ def verify_operational_topology(installation_id: str, previous_network_id: str,
     }
 
 
-def _verify_target_membership(installation_id: str, network: dict) -> list:
+def _verify_target_membership(installation_id: str, network: dict, *, stopped_allowed=False) -> list:
     """Exactly this installation's closed service set is attached, and nothing else.
 
     Foreign or ambiguous containers are refused, never disconnected.
@@ -6051,7 +6051,9 @@ def _verify_target_membership(installation_id: str, network: dict) -> list:
     if set(names) != OPERATIONAL_SERVICES:
         raise MigrationBlocked("target services are not the exact closed set; refusing reconciliation")
     attached = set((network.get("Containers") or {}).keys())
-    if attached != {row["Id"] for row in rows}:
+    all_ids = {row["Id"] for row in rows}
+    running_ids = {row["Id"] for row in rows if row.get("State", {}).get("Running") is True}
+    if not (running_ids <= attached <= all_ids if stopped_allowed else attached == all_ids):
         raise MigrationBlocked(
             "recovery network has containers outside the exact target set; "
             "refusing without disconnecting them",
@@ -6083,11 +6085,12 @@ def _fence_target_services(installation_id: str) -> dict:
 
 
 def _replace_recovery_network(installation_id: str, previous_network_id: str,
-                              network_name: str) -> None:
+                              network_name: str, *, stopped_allowed=False) -> None:
     network = _inspect_network(network_name)
     if network.get("Id") != previous_network_id or network.get("Internal") is not True:
         raise MigrationBlocked("recovery network identity changed before reconciliation")
-    rows = _verify_target_membership(installation_id, network)
+    rows = (_verify_target_membership(installation_id, network, stopped_allowed=True)
+            if stopped_allowed else _verify_target_membership(installation_id, network))
     running = [row["Id"] for row in rows if (row.get("State") or {}).get("Running") is True]
     if running:
         stopped = subprocess.run(
@@ -6150,7 +6153,7 @@ def _verify_resumable_target(installation_id: str) -> list:
 
 
 def _reconcile_operational_network(root: Path, installation_id: str, previous_network_id: str,
-                                   lock_fd: int, *, resume: bool = False) -> None:
+                                   lock_fd: int, *, resume: bool = False, fresh: bool = False) -> None:
     """Stop only identified target services, replace the recovery network, restart normally.
 
     Volumes and installation configuration are never removed or rewritten. Compose
@@ -6163,6 +6166,8 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
     network_name = f"{installation_id}_default"
     if resume:
         _verify_resumable_target(installation_id)
+    elif fresh:
+        _replace_recovery_network(installation_id, previous_network_id, network_name, stopped_allowed=True)
     else:
         _replace_recovery_network(installation_id, previous_network_id, network_name)
     compose_script = root / compose_entry_name(root)
@@ -6175,6 +6180,9 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
         "DEVLOG_MAINTENANCE_FD": str(lock_fd),
         "DEVLOG_RECOVERY_SAFE_MODE": "false",
     })
+    if fresh:
+        environment["DEVLOG_COMPOSE_PROJECT"] = installation_id
+        environment.pop("DEVLOG_INSTALL_ROOT", None)
 
     def compose_up(services: list[str], *extra: str) -> None:
         started = subprocess.run(
@@ -6204,6 +6212,99 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
     compose_up(["postgres", "keycloak", "ai-engine"], "--wait")
     # Same ordering as recovery startup: the issuer origin is served by the frontend.
     compose_up(["frontend", "core"])
+
+
+def _fresh_cutover_module():
+    spec = importlib.util.spec_from_file_location("devlog_fresh_handoff", Path(__file__).with_name("fresh_cutover.py"))
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    return fresh
+
+
+def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statement: str, *, release=False):
+    """Consume fresh-cluster preparation evidence through the existing cutover commands."""
+    fresh = _fresh_cutover_module()
+    root = root.resolve(strict=True)
+    context = fresh.target_journal(root)
+    if context is None:
+        raise MigrationBlocked("destination has no fresh-cluster handoff")
+    source, _ = context
+    maintenance = fresh.sibling("maintenance")
+    with ExitStack() as stack:
+        source_fd = maintenance.acquire(source, timeout=0)
+        stack.callback(os.close, source_fd)
+        fd = maintenance.acquire(root, timeout=0)
+        stack.callback(os.close, fd)
+        _, record = fresh.target_journal(root)
+        stage = "CUTOVER_AUTHORIZED" if release else "TARGET_VALIDATED"
+        if (record["operationId"] != operation_id or record["outcome"] != "IN_PROGRESS"
+                or record["stages"][-1]["stage"] != stage):
+            raise MigrationBlocked("fresh destination is not at the required handoff stage")
+        binding = record["binding"]
+        validated = next(item["evidence"] for item in record["stages"] if item["stage"] == "TARGET_VALIDATED")
+        exact = {
+            "boundOperationId": operation_id,
+            "boundInstallationId": binding["installationId"],
+            "boundSourceVolumeIdentity": binding["sourceVolumeIdentity"],
+            "boundBackupSetId": binding["backupSetId"],
+            "boundTargetProject": binding["targetProject"],
+            "boundTargetVolumeIdentity": binding["targetVolumeIdentity"],
+        }
+        scope = (f"operation={operation_id} target={binding['targetProject']} backup={binding['backupSetId']} "
+                 f"handoff={fresh.digest([binding, validated])}")
+        confirmation = f"{RELEASE_PREFIX if release else CUTOVER_PREFIX} {scope}"
+        if statement != confirmation:
+            raise MigrationBlocked(f"fresh cutover requires exact confirmation: {confirmation}")
+        if release and record["stages"][-1]["evidence"]["cutoverAuthorizationSha256"] != \
+                fresh.digest(f"{CUTOVER_PREFIX} {scope}"):
+            raise MigrationBlocked("recorded fresh cutover authorization differs from the validated handoff")
+        project = binding["targetProject"]
+        network = validated["recoveryNetworkId"]
+        if (fresh.backup_digest(backup) != binding["sourceIntegritySha256"]
+                or fresh.observe_fence(sys.modules[__name__], binding) != binding["sourceFenceSha256"]
+                or fresh.configuration_digest(source, _recovery_module()) != binding["sourceConfigurationSha256"]
+                or fresh.assert_target_stopped(sys.modules[__name__], project) != validated["targetFenceSha256"]
+                or fresh.volume_identity(f"{project}_postgres-data") != binding["targetVolumeIdentity"]
+                or fresh.configuration_digest(root, _recovery_module()) != validated["targetConfigurationSha256"]):
+            raise MigrationBlocked("fresh handoff backup, source fence, or stopped destination changed")
+        verify_recovery_network(project, network)
+        _verify_target_volume_ownership(project)
+        _verify_target_membership(project, _inspect_network(f"{project}_default"), stopped_allowed=True)
+        if not release:
+            fresh.advance(source, record, "CUTOVER_AUTHORIZED",
+                          dict(exact, operationId=operation_id, cutoverAuthorizationSha256=fresh.digest(confirmation)))
+            return {"result": "CUTOVER_AUTHORIZED", "operationId": operation_id, "frontendStarted": False}
+        port = int(_recovery_module().env_values(root / ".env")["FRONTEND_PORT"])
+        _host_ports_available([("127.0.0.1", port), ("127.0.0.1", OPERATIONAL_ISSUER_PORT)])
+        fresh.advance(source, record, fresh.BOUNDARY_STAGE, {
+            "operationId": operation_id, "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
+            "intentRecordedBeforeActivation": True,
+        })
+        try:
+            _reconcile_operational_network(root, project, network, fd, fresh=True)
+            health = wait_for_target_health(project, operational=True)
+            if set(health["services"]) != OPERATIONAL_SERVICES or set(health["services"].values()) != {"healthy"}:
+                raise MigrationBlocked("fresh operational target does not have five observed healthy services")
+            topology = verify_operational_topology(project, network, port)
+            if fresh.observe_fence(sys.modules[__name__], binding) != binding["sourceFenceSha256"]:
+                raise MigrationBlocked("source fence changed during the operational transition")
+            fresh.advance(source, record, "TARGET_ACTIVATED", {
+                "operationId": operation_id, "activatedProject": project,
+                "servicesHealthy": len(health["services"]), "sourceVolumeUnchanged": True,
+            })
+            fresh.advance(source, record, "CUTOVER_COMPLETE", {
+                "operationId": operation_id, "finalVerification": "PASS",
+            })
+            fresh.terminate(source, record, "SUCCEEDED")
+        except (Exception, KeyboardInterrupt):
+            try:
+                _fence_target_services(project)
+            finally:
+                fresh.terminate(source, record, "FORWARD_RECOVERY_REQUIRED")
+            raise
+        return {"result": "TARGET_RELEASED_FOR_OPERATOR_CUTOVER", "operationId": operation_id,
+                "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE", "topology": topology,
+                "mcpReconnectedByHelper": False}
 
 
 def release_historical_target(target_root: Path, operation_id: str, statement: str) -> dict:
@@ -7594,6 +7695,9 @@ def main() -> None:
         command.add_argument("--operation-id", required=True)
         if statement:
             command.add_argument("--confirm", required=True)
+        if name in {"authorize-cutover", "release-target"}:
+            command.add_argument("--fresh-backup", type=Path,
+                                 help="use the closed fresh-cluster handoff and this verified archive")
     start_target = commands.add_parser(
         "start-target",
         help="start only recovery-safe destination services before V106 history review",
@@ -7727,6 +7831,11 @@ def main() -> None:
         ), sort_keys=True))
     elif args.command == "validate-target":
         print(json.dumps(validate_historical_target(args.target, args.operation_id), sort_keys=True))
+    elif args.command in {"authorize-cutover", "release-target"} and args.fresh_backup is not None:
+        print(json.dumps(fresh_cutover_transition(
+            args.target, args.operation_id, args.fresh_backup, args.confirm,
+            release=args.command == "release-target",
+        ), sort_keys=True))
     elif args.command == "authorize-cutover":
         print(json.dumps(authorize_historical_cutover(
             args.target, args.operation_id, args.confirm,

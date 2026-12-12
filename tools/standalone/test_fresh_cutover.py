@@ -1,6 +1,7 @@
 """Focused tests for the Story 0297 fresh-cluster cutover transition rules, rollback decision, journal and run."""
 
 import json
+from contextlib import ExitStack
 import os
 import stat
 import subprocess
@@ -11,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import fresh_cutover as cutover
+import historical_migration as migration
 
 SHA = "a" * 64
 SHA_B = "b" * 64
@@ -22,13 +24,16 @@ NOW = 1796959697
 
 def good_evidence(stage):
     return {
-        "AUTHORIZED": {"operatorAuthorizationSha256": SHA, "targetInstallationId": INSTALLATION},
+        "AUTHORIZED": {"operatorAuthorizationSha256": SHA, "targetInstallationId": INSTALLATION,
+                       "sourceVolumeIdentity": SHA, "targetDestinationSha256": SHA_B,
+                       "sourceContainersSha256": SHA, "sourceConfigurationSha256": SHA},
         "PREFLIGHT_PASSED": {"preflight": "PASS", "historicalOperationsResolved": True},
         "MAINTENANCE_LOCKED": {"maintenanceLock": "HELD", "lockOwnerPid": 4242},
         "SOURCE_FENCED": {"sourceWritersFenced": True, "writersRunning": [], "sourceStoppedAt": 1796959600,
-                          "sourceVolumeIdentity": SHA},
+                          "sourceVolumeIdentity": SHA, "sourceFenceSha256": SHA_B},
         "SOURCE_BACKUP_VERIFIED": {"backupSetId": UUID, "backupVerification": "VERIFIED",
-                                   "backupSourceStoppedAt": 1796959600, "sourceVolumeIdentity": SHA},
+                                   "backupSourceStoppedAt": 1796959600, "sourceVolumeIdentity": SHA,
+                                   "sourceIntegritySha256": SHA_B},
         "TARGET_RECONSTRUCTED": {
             "backupSetId": UUID, "targetProject": PROJECT, "targetVolumeIdentity": SHA_B,
             "reconstructionReportSha256": SHA, "catalogFingerprintIdentical": True, "rowCountsIdentical": True,
@@ -38,11 +43,17 @@ def good_evidence(stage):
         "TARGET_VALIDATED": {
             "targetProject": PROJECT, "flywayV108Direct": "SUCCEEDED", "reservationProtection": "PASS",
             "keycloakUserAuthentication": "PASS", "keycloakOperatorConfirmationSha256": SHA_B,
+            "keycloakAuthenticationMethod": "OPERATOR_BROWSER_AND_CORE_ACCESS",
             "aiCredentialDecryptability": "PASS", "projectHistoryCheck": "PASS",
-            "installationIdentity": "PRESENT_EXACT", "configurationVerified": True, "servicesHealthy": 5,
+            "installationIdentity": "PRESENT_EXACT", "configurationVerified": True, "servicesHealthy": 4,
+            "targetServicesStopped": True, "recoveryNetworkId": SHA_B, "targetConfigurationSha256": SHA,
+            "targetFenceSha256": SHA_B,
+            "projectRows": 1, "historyRows": 1,
         },
-        "CUTOVER_AUTHORIZED": {"cutoverAuthorizationSha256": SHA, "boundBackupSetId": UUID,
-                               "boundTargetProject": PROJECT},
+        "CUTOVER_AUTHORIZED": {"cutoverAuthorizationSha256": SHA, "boundOperationId": None,
+                               "boundInstallationId": INSTALLATION, "boundSourceVolumeIdentity": SHA,
+                               "boundBackupSetId": UUID, "boundTargetProject": PROJECT,
+                               "boundTargetVolumeIdentity": SHA_B},
         "WRITE_BOUNDARY_INTENT": {"writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
                                   "intentRecordedBeforeActivation": True},
         "TARGET_ACTIVATED": {"activatedProject": PROJECT, "servicesHealthy": 5, "sourceVolumeUnchanged": True},
@@ -54,7 +65,8 @@ def fresh(observed_at=NOW, **fields):
     return dict({"observedAt": observed_at}, **fields)
 
 
-SOURCE_OK = lambda: fresh(writersRunning=[], postgresRunning=False, sourceVolumeIdentity=SHA)  # noqa: E731
+SOURCE_OK = lambda: fresh(writersRunning=[], postgresRunning=False, sourceVolumeIdentity=SHA,  # noqa: E731
+                          sourceFenceSha256=SHA_B)
 TARGET_OK = lambda: fresh(targetServicesRunning=[], targetVolumeIdentity=SHA_B)  # noqa: E731
 
 
@@ -64,6 +76,8 @@ class ChainMixin:
         self.root = Path(self.tmp.name)
 
     def adv(self, record, stage, evidence):
+        if stage == "CUTOVER_AUTHORIZED":
+            evidence = dict(evidence, boundOperationId=record["operationId"])
         return cutover.advance(self.root, record, stage, dict(evidence, operationId=record["operationId"]))
 
     def tearDown(self):
@@ -136,7 +150,7 @@ class TransitionTest(ChainMixin, unittest.TestCase):
         record = self.drive("TARGET_RECONSTRUCTED")
         with self.assertRaisesRegex(cutover.CutoverBlocked, "servicesHealthy"):
             self.adv(record, "TARGET_VALIDATED",
-                            dict(good_evidence("TARGET_VALIDATED"), servicesHealthy=4))
+                            dict(good_evidence("TARGET_VALIDATED"), servicesHealthy=5))
 
     def test_reconstruction_must_use_the_bound_backup(self):
         record = self.drive("SOURCE_BACKUP_VERIFIED")
@@ -160,7 +174,7 @@ class TransitionTest(ChainMixin, unittest.TestCase):
     def test_cutover_authorization_must_bind_backup_and_target(self):
         record = self.drive("TARGET_VALIDATED")
         other = "87654321-4321-4321-4321-cba987654321"
-        with self.assertRaisesRegex(cutover.CutoverBlocked, "not bound to this backup and target"):
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "not bound to this operation"):
             self.adv(record, "CUTOVER_AUTHORIZED",
                             dict(good_evidence("CUTOVER_AUTHORIZED"), boundBackupSetId=other))
 
@@ -175,11 +189,12 @@ class RollbackDecisionTest(ChainMixin, unittest.TestCase):
     def test_no_journal_allows_nothing(self):
         self.assertFalse(cutover.rollback_decision(None, SOURCE_OK(), TARGET_OK(), NOW)["allowed"])
 
-    def test_before_fencing_rollback_lacks_integrity_evidence(self):
+    def test_pre_fence_pointer_restore_needs_fresh_source_and_target_observations(self):
         record = self.drive("AUTHORIZED")
-        decision = cutover.rollback_decision(record, SOURCE_OK(), TARGET_OK(), NOW)
+        decision = cutover.rollback_decision(
+            record, SOURCE_OK(), fresh(targetServicesRunning=[], targetVolumeIdentity=None), NOW)
         self.assertFalse(decision["allowed"])
-        self.assertIn("source volume identity", decision["reason"])
+        self.assertIn("runtime integrity", decision["reason"])
 
     def test_stale_source_observation_is_refused(self):
         record = self.drive("SOURCE_FENCED")
@@ -288,6 +303,14 @@ class ConflictingJournalTest(ChainMixin, unittest.TestCase):
         cutover.reconcile(self.root)
         self.assertEqual((self.root / cutover.JOURNAL_NAME).read_bytes(), before)
 
+    def test_journal_binding_cannot_be_rewritten_independently_of_stage_evidence(self):
+        record = self.drive("TARGET_RECONSTRUCTED")
+        record["binding"]["targetVolumeIdentity"] = SHA
+        (self.root / cutover.JOURNAL_NAME).write_text(json.dumps(record))
+        (self.root / cutover.JOURNAL_NAME).chmod(0o600)
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "conflicts with its stage evidence"):
+            cutover.read_journal(self.root)
+
     def test_journal_is_owner_only(self):
         cutover.start(self.root, good_evidence("AUTHORIZED"))
         self.assertEqual(stat.S_IMODE(os.stat(self.root / cutover.JOURNAL_NAME).st_mode), 0o600)
@@ -303,6 +326,7 @@ class ConflictingJournalTest(ChainMixin, unittest.TestCase):
 
     def test_malformed_journal_is_refused(self):
         (self.root / cutover.JOURNAL_NAME).write_text(json.dumps({"no": "stages"}))
+        (self.root / cutover.JOURNAL_NAME).chmod(0o600)
         with self.assertRaisesRegex(cutover.CutoverBlocked, "unsupported or missing"):
             cutover.read_journal(self.root)
 
@@ -327,6 +351,9 @@ class FakeActions:
     def authorization(self):
         return self._step("authorization", good_evidence("AUTHORIZED"))
 
+    def bind_operation(self, operation_id):
+        self.operation_id = operation_id
+
     def preflight(self):
         return self._step("preflight", good_evidence("PREFLIGHT_PASSED"))
 
@@ -341,7 +368,8 @@ class FakeActions:
 
     def observe_source(self):
         return self._step("observe_source", fresh(observed_at=self.clock, writersRunning=[],
-                                                  postgresRunning=False, sourceVolumeIdentity=SHA))
+                                                  postgresRunning=False, sourceVolumeIdentity=SHA,
+                                                  sourceFenceSha256=SHA_B))
 
     def backup_and_verify(self):
         return self._step("backup_and_verify", good_evidence("SOURCE_BACKUP_VERIFIED"))
@@ -352,14 +380,8 @@ class FakeActions:
     def validate_target(self):
         return self._step("validate_target", good_evidence("TARGET_VALIDATED"))
 
-    def cutover_authorization(self):
-        return self._step("cutover_authorization", good_evidence("CUTOVER_AUTHORIZED"))
-
-    def activate(self):
-        return self._step("activate", good_evidence("TARGET_ACTIVATED"))
-
-    def final_verify(self):
-        return self._step("final_verify", good_evidence("CUTOVER_COMPLETE"))
+    def close(self):
+        self.calls.append("close")
 
 
 class RunTest(ChainMixin, unittest.TestCase):
@@ -369,12 +391,15 @@ class RunTest(ChainMixin, unittest.TestCase):
     def expect_stop(self, actions, cause_pattern):
         with self.assertRaises(cutover.CutoverBlocked) as raised:
             cutover.run(self.root, actions, clock=lambda: NOW)
-        self.assertRegex(str(raised.exception.__cause__), cause_pattern)
+        cause = raised.exception.__cause__
+        self.assertRegex(str(cause if cause is not None else raised.exception), cause_pattern)
 
-    def test_full_run_succeeds_and_journals_every_stage(self):
-        cutover.run(self.root, FakeActions(), clock=lambda: NOW)
-        self.assertEqual(self.outcome(), "SUCCEEDED")
-        self.assertEqual(len(cutover.read_journal(self.root)["stages"]), len(cutover.STAGES))
+    def test_run_stops_at_closed_target_validation_and_releases_lock(self):
+        actions = FakeActions()
+        cutover.run(self.root, actions, clock=lambda: NOW)
+        self.assertEqual(cutover.reconcile(self.root)["state"], "READY_FOR_SEPARATE_CUTOVER")
+        self.assertFalse(cutover.reconcile(self.root)["boundaryCrossed"])
+        self.assertEqual(actions.calls[-2:], ["validate_target", "close"])
 
     def test_source_writer_fencing_failure_stops_before_backup(self):
         actions = FakeActions(clock=NOW, observe_source=fresh(observed_at=NOW, writersRunning=["core"],
@@ -414,30 +439,23 @@ class RunTest(ChainMixin, unittest.TestCase):
         self.assertNotIn("activate", actions.calls)
 
     def test_failure_before_boundary_is_not_forward_recovery(self):
-        actions = FakeActions(cutover_authorization=RuntimeError("operator declined"))
+        actions = FakeActions(validate_target=RuntimeError("operator declined"))
         with self.assertRaises(cutover.CutoverBlocked):
             cutover.run(self.root, actions, clock=lambda: NOW)
         self.assertEqual(self.outcome(), "FAILED_PRE_BOUNDARY")
         stages = [entry["stage"] for entry in cutover.read_journal(self.root)["stages"]]
         self.assertNotIn("WRITE_BOUNDARY_INTENT", stages)
 
-    def test_failure_immediately_after_boundary_requires_forward_recovery(self):
-        actions = FakeActions(activate=RuntimeError("activation unverified"))
-        with self.assertRaises(cutover.CutoverBlocked):
-            cutover.run(self.root, actions, clock=lambda: NOW)
-        self.assertEqual(self.outcome(), "FORWARD_RECOVERY_REQUIRED")
-        record = cutover.read_journal(self.root)
-        self.assertTrue(cutover.reconcile(self.root)["boundaryCrossed"])
-        decision = cutover.rollback_decision(record, SOURCE_OK(), TARGET_OK(), NOW)
-        self.assertFalse(decision["allowed"])
+    def test_interruption_during_validation_leaves_no_authorization(self):
+        def interrupted():
+            raise KeyboardInterrupt
 
-    def test_activation_that_refuses_blocks_success(self):
-        """The shipped OperatorActions.activate refuses: a run must end in forward recovery, never SUCCEEDED."""
-        actions = FakeActions()
-        actions.activate = lambda: (_ for _ in ()).throw(cutover.CutoverBlocked("activation not validated"))
+        actions = FakeActions(validate_target=interrupted)
         with self.assertRaises(cutover.CutoverBlocked):
             cutover.run(self.root, actions, clock=lambda: NOW)
-        self.assertEqual(self.outcome(), "FORWARD_RECOVERY_REQUIRED")
+        self.assertEqual(self.outcome(), "FAILED_PRE_BOUNDARY")
+        self.assertEqual(actions.calls[-1], "close")
+        self.assertFalse(cutover.reconcile(self.root)["boundaryCrossed"])
 
     def test_failed_run_blocks_a_new_operation(self):
         with self.assertRaises(cutover.CutoverBlocked):
@@ -447,42 +465,138 @@ class RunTest(ChainMixin, unittest.TestCase):
 
 
 class OperatorEnvironmentTest(unittest.TestCase):
-    def test_operator_env_requires_explicit_compose_project(self):
-        actions = cutover.OperatorActions(Path("/nonexistent"), authorization_sha256=SHA,
-                                          keycloak_confirmation_sha256=SHA_B,
-                                          cutover_authorization_sha256=SHA, backup_output=Path("/nonexistent/b"),
-                                          identity=Path("/nonexistent/i"), target_destination=Path("/nonexistent/t"))
-        saved = os.environ.pop("DEVLOG_COMPOSE_PROJECT", None)
-        try:
-            with self.assertRaisesRegex(cutover.CutoverBlocked, "DEVLOG_COMPOSE_PROJECT"):
-                actions._env()
-        finally:
-            if saved is not None:
-                os.environ["DEVLOG_COMPOSE_PROJECT"] = saved
-
-    def test_activation_refuses_without_side_effects(self):
-        actions = cutover.OperatorActions(Path("/nonexistent"), authorization_sha256=SHA,
-                                          keycloak_confirmation_sha256=SHA_B,
-                                          cutover_authorization_sha256=SHA, backup_output=Path("/nonexistent/b"),
-                                          identity=Path("/nonexistent/i"), target_destination=Path("/nonexistent/t"))
-        with self.assertRaisesRegex(cutover.CutoverBlocked, "not validated"):
-            actions.activate()
+    def test_run_requires_explicit_confirmation_before_resolving_production_paths(self):
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "--confirm-production-run"):
+            cutover.main([
+                "run", "--root", "/not-a-source", "--backup-output", "/backup",
+                "--recovery-identity", "/identity", "--target-destination", "/target",
+                "--operation-id", UUID,
+            ])
 
     def test_backup_subprocess_inherits_the_held_maintenance_lock(self):
-        actions = cutover.OperatorActions(Path("/source"), authorization_sha256=SHA,
-                                          keycloak_confirmation_sha256=SHA_B,
-                                          cutover_authorization_sha256=SHA, backup_output=Path("/backup.age"),
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        backup_output = Path(temporary.name) / "backup.age"
+        backup_output.write_bytes(b"verified test backup")
+        backup_output.chmod(0o600)
+        actions = cutover.OperatorActions(Path("/source"), backup_output=backup_output,
                                           identity=Path("/identity"), target_destination=Path("/target"))
         actions.descriptor = 73
-        actions.bound.update(sourceStoppedAt=NOW, sourceVolumeIdentity=SHA)
+        actions.bound.update(sourceStoppedAt=NOW, sourceVolumeIdentity=SHA, installationId=INSTALLATION)
         verified = subprocess.CompletedProcess([], 0, stdout=json.dumps(
-            {"result": "VERIFIED", "backupSetId": UUID}).encode())
-        with patch.dict(os.environ, {"DEVLOG_COMPOSE_PROJECT": "source-project"}), \
-                patch("subprocess.run", side_effect=[None, verified]) as run:
+            {"result": "VERIFIED", "backupSetId": UUID, "installationId": INSTALLATION}).encode())
+        with patch.object(actions, "observe_source"), patch("subprocess.run", side_effect=[None, verified]) as run:
             evidence = actions.backup_and_verify()
         self.assertEqual(evidence["backupSetId"], UUID)
         self.assertEqual(run.call_args_list[0].kwargs["pass_fds"], (73,))
         self.assertEqual(evidence["sourceVolumeIdentity"], SHA)
+
+
+class FreshHandoffTest(ChainMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.target = self.root / "isolated"
+        self.target.mkdir()
+        (self.root / ".project").write_text(INSTALLATION + "\n")
+        (self.target / ".compose-project").write_text(PROJECT + "\n")
+        (self.target / ".compose-project").chmod(0o600)
+        (self.target / ".project").write_text(INSTALLATION + "\n")
+        self.record = self.drive("TARGET_VALIDATED", {
+            "AUTHORIZED": {"targetDestinationSha256": cutover.destination_digest(self.target)},
+        })
+        cutover.bind_target(self.target, self.root, self.record["operationId"], PROJECT)
+        self.backup = self.root / "backup.age"
+        mocks = self.enterContext(ExitStack())
+        mocks.enter_context(patch.object(migration, "_fresh_cutover_module", return_value=cutover))
+        mocks.enter_context(patch.object(cutover, "backup_digest", return_value=SHA_B))
+        mocks.enter_context(patch.object(cutover, "observe_fence", return_value=SHA_B))
+        mocks.enter_context(patch.object(cutover, "assert_target_stopped", return_value=SHA_B))
+        mocks.enter_context(patch.object(cutover, "volume_identity", return_value=SHA_B))
+        mocks.enter_context(patch.object(cutover, "configuration_digest", return_value=SHA))
+        mocks.enter_context(patch.object(migration, "verify_recovery_network"))
+        mocks.enter_context(patch.object(migration, "_verify_target_volume_ownership"))
+        mocks.enter_context(patch.object(migration, "_verify_target_membership"))
+        mocks.enter_context(patch.object(migration, "_inspect_network"))
+        mocks.enter_context(patch.object(migration, "_host_ports_available"))
+        mocks.enter_context(patch.object(migration, "wait_for_target_health",
+                                        return_value={"services": dict.fromkeys(
+                                            migration.OPERATIONAL_SERVICES, "healthy")}))
+        mocks.enter_context(patch.object(migration, "verify_operational_topology", return_value={"verified": True}))
+        self.start_operational = mocks.enter_context(patch.object(migration, "_reconcile_operational_network"))
+        self.fence_target = mocks.enter_context(patch.object(migration, "_fence_target_services"))
+        (self.target / ".env").write_text("FRONTEND_PORT=18083\n")
+        self.real_sibling = cutover.sibling
+        self.maintenance = self.real_sibling("maintenance")
+        self.maintenance.is_fresh_release_manager = lambda _pid: True
+        mocks.enter_context(patch.object(cutover, "sibling", side_effect=lambda name: (
+            self.maintenance if name == "maintenance" else self.real_sibling(name))))
+
+    def transition(self, *, release=False, confirm=None):
+        validated = self.record["stages"][-1]["evidence"]
+        prefix = migration.RELEASE_PREFIX if release else migration.CUTOVER_PREFIX
+        expected = (f"{prefix} operation={self.record['operationId']} target={PROJECT} backup={UUID} "
+                    f"handoff={cutover.digest([self.record['binding'], validated])}")
+        return migration.fresh_cutover_transition(
+            self.target, self.record["operationId"], self.backup, expected if confirm is None else confirm,
+            release=release,
+        )
+
+    def test_prepared_target_refuses_compose_exec_outside_the_preparer(self):
+        result = subprocess.run(
+            ["python3", "-I", "-B", str(Path(cutover.__file__).with_name("maintenance.py")),
+             "compose-guard", str(self.target), "--compose-command", "exec"],
+            capture_output=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"fresh destination is closed", result.stderr)
+
+    def test_mismatched_confirmation_and_backup_refuse_before_boundary(self):
+        with self.assertRaisesRegex(migration.MigrationBlocked, "requires exact confirmation"):
+            self.transition(confirm="yes")
+        with patch.object(cutover, "backup_digest", return_value=SHA):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "handoff backup"):
+                self.transition()
+        self.start_operational.assert_not_called()
+        self.assertFalse(cutover.reconcile(self.root)["boundaryCrossed"])
+
+    def test_separate_release_records_boundary_before_existing_network_transition(self):
+        self.assertFalse(self.transition()["frontendStarted"])
+        self.start_operational.assert_not_called()
+
+        def verify_intent(*args, **kwargs):
+            self.assertTrue(cutover.reconcile(self.root)["boundaryCrossed"])
+            self.assertEqual(args[:3], (self.target, PROJECT, SHA_B))
+            self.assertTrue(kwargs["fresh"])
+        self.start_operational.side_effect = verify_intent
+        self.assertEqual(self.transition(release=True)["result"], "TARGET_RELEASED_FOR_OPERATOR_CUTOVER")
+        self.assertEqual(cutover.reconcile(self.root)["state"], "SUCCEEDED")
+
+    def test_interrupted_release_fences_target_and_refuses_historical_restart(self):
+        self.transition()
+        self.start_operational.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.transition(release=True)
+        self.fence_target.assert_called_once_with(PROJECT)
+        record = cutover.read_journal(self.root)
+        self.assertEqual(record["outcome"], "FORWARD_RECOVERY_REQUIRED")
+        self.assertFalse(cutover.rollback_decision(record, SOURCE_OK(), TARGET_OK(), NOW)["allowed"])
+
+
+class OperatorAuthenticationTest(unittest.TestCase):
+    def test_existing_user_must_get_access_and_denial_from_core(self):
+        with patch("builtins.input", side_effect=["visible", "restricted"]), \
+                patch.object(cutover, "operator_token", return_value=("ephemeral-test-token", SHA)), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"200\n404\n")) as run:
+            cutover.verify_browser_access(lambda _: ["2"], "ai-test")
+        self.assertNotIn("ephemeral-test-token", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["input"], b"ephemeral-test-token")
+
+    def test_wrong_project_permissions_do_not_pass_validation(self):
+        with patch("builtins.input", side_effect=["visible", "restricted"]), \
+                patch.object(cutover, "operator_token", return_value=("ephemeral-test-token", SHA)), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"200\n200\n")):
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "expected Core access and denial"):
+                cutover.verify_browser_access(lambda _: ["2"], "ai-test")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import fcntl
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -139,9 +140,13 @@ def is_historical_manager(pid: int) -> bool:
 
 
 def has_historical_manager_ancestor(pid: int) -> bool:
+    return has_manager_ancestor(pid, is_historical_manager)
+
+
+def has_manager_ancestor(pid: int, recognize) -> bool:
     current = pid
     for _ in range(64):
-        if is_historical_manager(current):
+        if recognize(current):
             return True
         try:
             raw = Path(f"/proc/{current}/stat").read_text()
@@ -152,6 +157,63 @@ def has_historical_manager_ancestor(pid: int) -> bool:
             return False
         current = parent
     return False
+
+
+def is_fresh_cutover_manager(pid: int) -> bool:
+    """Recognize only the bounded fresh-cutover run entry point for its held-lock guards."""
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    names = {os.path.basename(item) for item in command if item}
+    return (
+        b"fresh_cutover.py" in names and b"run" in command
+        or b"deploy.py" in names and b"fresh-cutover" in command and b"run" in command
+    )
+
+
+def is_fresh_release_manager(pid: int) -> bool:
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return (any(os.path.basename(arg) == b"historical_migration.py" for arg in command)
+            and b"--fresh-backup" in command
+            and (b"authorize-cutover" in command or b"release-target" in command))
+
+
+def _fresh_cutover_module():
+    module_path = Path(__file__).with_name("fresh_cutover.py")
+    spec = importlib.util.spec_from_file_location("devlog_maintenance_fresh_cutover", module_path)
+    if spec is None or spec.loader is None:
+        raise MaintenanceError("fresh cutover journal validator is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def read_fresh_target_record(root: Path) -> dict | None:
+    binding = root / ".fresh-cutover-target.json"
+    project = root / ".compose-project"
+    if not binding.exists() and not binding.is_symlink() and not project.exists() and not project.is_symlink():
+        return None
+    try:
+        _, record = _fresh_cutover_module().target_journal(root)
+        return record
+    except Exception as error:
+        raise MaintenanceError("fresh destination binding or source journal is unavailable") from error
+
+
+def read_fresh_cutover_record(root: Path) -> dict | None:
+    path = root / ".fresh-cutover.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    if path.is_symlink():
+        raise MaintenanceError("fresh cutover journal is a symlink")
+    try:
+        return _fresh_cutover_module().read_journal(root)
+    except Exception as error:
+        raise MaintenanceError("fresh cutover journal is malformed; Compose changes are blocked") from error
 
 
 def canonical_root(value: str | Path) -> Path:
@@ -176,6 +238,10 @@ def installation_identity(root: Path) -> str:
 
 def acquire(root: Path, timeout: float = 3.0) -> int:
     identity = installation_identity(root)
+    fresh_cutover = read_fresh_cutover_record(root)
+    if fresh_cutover is not None and not (is_fresh_cutover_manager(os.getpid())
+                                          or is_fresh_release_manager(os.getpid())):
+        raise MaintenanceError("an unresolved fresh cutover blocks other maintenance operations")
     path = root / LOCK_NAME
     if path.is_symlink():
         raise MaintenanceError("maintenance lock path is a symlink")
@@ -239,7 +305,7 @@ def assert_available(root: Path, inherited_fd: int | None = None) -> None:
     if inherited_fd is not None:
         fd = validate_inherited(root, inherited_fd)
         owner = lock_owner_pid(fd, installation_identity(root))
-        if not is_deployment_manager(owner):
+        if not (is_deployment_manager(owner) or is_fresh_cutover_manager(owner)):
             raise MaintenanceError("maintenance lock is not owned by the deployment manager")
         return
     fd = os.open(
@@ -501,6 +567,23 @@ def main() -> None:
         if command in MUTATING_COMMANDS or args.fd:
             fd = validate_inherited(root, args.fd or "")
         historical = read_historical_record(root)
+        fresh_cutover = read_fresh_cutover_record(root)
+        if fresh_cutover is not None and command not in {"ps", "stop", "config"}:
+            raise MaintenanceError("an unresolved fresh cutover blocks Compose changes")
+        fresh_target = read_fresh_target_record(root)
+        if fresh_target is not None and fresh_target["outcome"] != "SUCCEEDED":
+            stage = fresh_target["stages"][-1]["stage"]
+            safe = os.environ.get("DEVLOG_RECOVERY_SAFE_MODE") == "true"
+            preparing = (safe and fresh_target["outcome"] == "IN_PROGRESS"
+                         and stage in {"SOURCE_BACKUP_VERIFIED", "TARGET_RECONSTRUCTED"}
+                         and has_manager_ancestor(os.getppid(), is_fresh_cutover_manager)
+                         and command in {"create", "up", "exec", "ps", "stop", "config"})
+            owner = lock_owner_pid(fd, installation_identity(root)) if fd is not None else -1
+            releasing = (not safe and fresh_target["outcome"] == "IN_PROGRESS"
+                         and stage == "WRITE_BOUNDARY_INTENT" and command in {"create", "up"}
+                         and is_fresh_release_manager(owner) and is_ancestor(owner, os.getppid()))
+            if not (preparing or releasing or command in {"ps", "config"}):
+                raise MaintenanceError("fresh destination is closed pending its separate cutover")
         if historical and historical["outcome"] not in {"SUCCEEDED", "FAILED_PRE_MUTATION"}:
             owner = lock_owner_pid(fd, installation_identity(root)) if fd is not None else -1
             historical_start_allowed = (
@@ -564,6 +647,18 @@ def main() -> None:
                     raise MaintenanceError("an unresolved deployment blocks service startup")
     elif args.operation == "backup-guard":
         fd = validate_inherited(root, args.fd or "")
+        fresh_target = read_fresh_target_record(root)
+        if fresh_target is not None and fresh_target["outcome"] != "SUCCEEDED":
+            raise MaintenanceError("fresh destination backup is blocked pending its separate cutover")
+        fresh_cutover = read_fresh_cutover_record(root)
+        if fresh_cutover is not None:
+            owner = lock_owner_pid(fd, installation_identity(root))
+            if (not is_fresh_cutover_manager(owner) or not is_ancestor(owner, os.getppid())
+                    or fresh_cutover.get("outcome") != "IN_PROGRESS"
+                    or fresh_cutover["stages"][-1]["stage"] != "SOURCE_FENCED"):
+                raise MaintenanceError("standalone backup is blocked by an unresolved fresh cutover")
+            print("fresh-cutover")
+            return
         if historical_operation_pending(root):
             raise MaintenanceError("an unresolved historical migration blocks standalone backup")
         record = read_record(root)
@@ -595,6 +690,10 @@ def main() -> None:
     elif args.operation == "compose-profile":
         record = read_record(root)
         historical = read_historical_record(root)
+        fresh_cutover = read_fresh_cutover_record(root)
+        if fresh_cutover is not None:
+            print("maintenance")
+            return
         if historical and historical["outcome"] not in {"SUCCEEDED", "FAILED_PRE_MUTATION"}:
             if (historical["lastProvenStage"] == "TARGET_START_POSSIBLE"
                     and historical["migration"] == "SUCCEEDED"
