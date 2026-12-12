@@ -563,7 +563,7 @@ os.execv(sys.executable, [sys.executable, *args])
                 return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
             return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
 
-        def consume_volume(payload, *_args):
+        def consume_volume(payload, *_args, **_kwargs):
             while payload.read(recovery.CHUNK):
                 pass
 
@@ -606,6 +606,167 @@ os.execv(sys.executable, [sys.executable, *args])
                 recovery.restore(args)
             self.assertEqual(len(started_projects), 2)
 
+
+
+    def test_fresh_cluster_restore_starts_postgres_then_reconstructs_before_other_services(self):
+        backup, _manifest = self.make_restore_failure_backup()
+        destination = self.root / "fresh-order"
+        events = []
+
+        def fake_run(command, *args, **kwargs):
+            if command[:4] == ["docker", "compose", "version", "--short"]:
+                return subprocess.CompletedProcess(command, 0, stdout=b"v2.24.0\n", stderr=b"")
+            if command and command[0].endswith("/compose.sh") and command[1] == "up":
+                events.append(("up", "postgres" if "postgres" in command else "rest"))
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+        def fake_reconstruct(root, project, manifest):
+            events.append(("reconstruct", None))
+            return {"action": "FRESH_CLUSTER", "evidence": "fresh-cluster-reconstruction.json",
+                    "result": "LEAST_PRIVILEGED"}
+
+        def fake_checks(*_args):
+            return {"postgres": "VERIFIED"}
+
+        args = type("Args", (), {
+            "backup": str(backup), "identity": str(self.identity),
+            "destination": str(destination), "normalize_historical_roles": False, "fresh_cluster": True,
+        })()
+        with (
+            mock.patch.object(recovery, "age_binary", return_value=AGE),
+            mock.patch.object(recovery, "assert_isolated_destination"),
+            mock.patch.object(recovery, "run_checked"),
+            mock.patch.object(recovery, "compose_cli",
+                              return_value=subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")),
+            mock.patch.object(recovery, "extract_volume_member",
+                              side_effect=lambda payload, *_a, **_k: payload.read()),
+            mock.patch.object(recovery, "prepare_restored_role_model") as prepare,
+            mock.patch.object(recovery, "reconstruct_fresh_cluster", side_effect=fake_reconstruct),
+            mock.patch.object(recovery, "isolated_checks", side_effect=fake_checks),
+            mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            recovery.restore(args)
+
+        prepare.assert_not_called()
+        self.assertEqual(events, [("up", "postgres"), ("reconstruct", None), ("up", "rest")])
+        self.assertFalse((destination / "RECOVERY-IN-PROGRESS").exists())
+
+    def test_fresh_cluster_and_historical_normalization_are_mutually_exclusive(self):
+        backup, _manifest = self.make_restore_failure_backup()
+        destination = self.root / "fresh-and-normalize"
+        args = type("Args", (), {
+            "backup": str(backup), "identity": str(self.identity),
+            "destination": str(destination), "normalize_historical_roles": True, "fresh_cluster": True,
+        })()
+        with mock.patch.object(recovery, "age_binary", return_value=AGE):
+            with self.assertRaisesRegex(recovery.RecoveryError, "mutually exclusive"):
+                recovery.restore(args)
+        self.assertFalse(destination.exists())
+
+    def test_fresh_cluster_source_volume_is_separate_and_postgres_data_stays_empty(self):
+        mounts = []
+
+        def fake_popen(command, **_kwargs):
+            mounts.append(command)
+            stdin = io.BytesIO()
+
+            class Process:
+                def __init__(self):
+                    self.stdin = stdin
+
+                def wait(self):
+                    return 0
+
+                def kill(self):
+                    pass
+
+            return Process()
+
+        def fake_effective_release_values(_root):
+            return {"POSTGRES_IMAGE": "fixture/postgres@sha256:" + "d" * 64}
+
+        for fresh, logical, expected in (
+            (True, "postgres-data", "dlrestore-test_postgres-source"),
+            (True, "keycloak-data", "dlrestore-test_keycloak-data"),
+            (False, "postgres-data", "dlrestore-test_postgres-data"),
+        ):
+            mounts.clear()
+            with (
+                mock.patch.object(recovery.subprocess, "Popen", side_effect=fake_popen),
+                mock.patch.object(recovery, "effective_release_values", side_effect=fake_effective_release_values),
+            ):
+                recovery.extract_volume_member(io.BytesIO(b"x"), self.root, "dlrestore-test",
+                                               f"volumes/{logical}.tar", fresh_source=fresh)
+            mount = [part for part in mounts[0] if part.startswith("type=volume,")]
+            self.assertEqual(mount, [f"type=volume,source={expected},target=/restore"])
+
+    def test_fresh_cluster_reconstruction_removes_source_helper_on_refusal(self):
+        commands = []
+        source_root = self.root / "fresh-reconstruction"
+        source_root.mkdir()
+
+        def fake_run(command, *args, **kwargs):
+            commands.append(list(command))
+            if command[:3] == ["docker", "exec", "-u"] and "pg_isready" in command:
+                return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+            return subprocess.CompletedProcess(command, 0, stdout=b"", stderr=b"")
+
+        def fake_sql(runner, database, statement):
+            if "devlog_installation.identity" in statement:
+                return ["devlog-0000000000000000"]
+            return []
+
+        manifest = {"backupSetId": "b", "installationId": "devlog-cda8c6278d8748ec"}
+        with (
+            mock.patch.object(recovery, "effective_release_values",
+                              return_value={"POSTGRES_IMAGE": "fixture/postgres@sha256:" + "d" * 64}),
+            mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
+            mock.patch.object(recovery, "_sql", side_effect=fake_sql),
+            mock.patch.object(recovery.time, "sleep"),
+            mock.patch.object(recovery, "compose_cli",
+                              return_value=subprocess.CompletedProcess([], 0, stdout=b"a" * 64 + b"\n",
+                                                                       stderr=b"")),
+        ):
+            with self.assertRaisesRegex(recovery.RecoveryError, "does not match the authenticated backup"):
+                recovery.reconstruct_fresh_cluster(source_root, "dlrestore-test", manifest)
+
+        self.assertIn(["docker", "rm", "-f", "-v", "dlrestore-test-logical-source"], commands)
+        self.assertIn(["docker", "volume", "rm", "-f", "dlrestore-test_postgres-source"], commands)
+        self.assertFalse((source_root / "recovery-reports").exists())
+
+    def test_fresh_cluster_streams_without_persistent_dump_files(self):
+        dump_commands = []
+        original_popen = subprocess.Popen
+
+        class FakeStream:
+            def __init__(self):
+                self.closed = False
+
+            def close(self):
+                self.closed = True
+
+        class FakeDump:
+            def __init__(self, command, **_kwargs):
+                dump_commands.append(command)
+                self.stdout = FakeStream()
+
+            def wait(self):
+                return 0
+
+        class FakeRestore:
+            def __init__(self, command, **_kwargs):
+                dump_commands.append(command)
+
+            def wait(self):
+                return 0
+
+        with mock.patch.object(recovery.subprocess, "Popen", side_effect=lambda c, **k: (
+                FakeDump(c, **k) if "pg_dump" in c else FakeRestore(c, **k))):
+            self.assertEqual(recovery._stream_database("src", "dst", "devlog_ai"), (0, 0))
+        self.assertTrue(all("-f" not in command for command in dump_commands))
+        self.assertTrue(all(not any(part.endswith(".dump") for part in command) for command in dump_commands))
+        self.assertIs(original_popen, subprocess.Popen)
 
 
 class VolumeStreamOrderingTest(unittest.TestCase):
