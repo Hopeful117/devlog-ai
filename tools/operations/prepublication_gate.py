@@ -11,8 +11,9 @@ Checks, in order:
   3. The application target set is exactly the requested set (application release selection is unchanged).
   4. In a disposable installation whose selected version is the official predecessor, the real installer:
      refuses an undeclared predecessor without changing anything; installs the archive; selects it, while
-     the predecessor directory stays byte-identical; treats a repeated activation as already selected; and
-     leaves the application release marker untouched.
+     the predecessor directory stays byte-identical; runs the installed manager entry points from the selected
+     version (without -B) and re-verifies its strict inventory; treats a repeated activation as already
+     selected; and leaves the application release marker untouched.
 
 Any failure exits non-zero and nothing is published. The gate never touches a real installation.
 
@@ -25,8 +26,10 @@ Usage:
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -38,6 +41,8 @@ import operations_predecessors  # noqa: E402
 
 APPLICATION_MARKER = ".active-release"
 PROJECT_MARKER = ".project"
+# Python entry points of the installed version that operators run directly.
+POST_ACTIVATION_ENTRY_POINTS = ("deploy.py", "recovery.py", "maintenance.py")
 
 
 class GateFailure(SystemExit):
@@ -153,6 +158,24 @@ def main(argv: list[str] | None = None) -> int:
         if {p.name: p.read_bytes() for p in (root / operations.VERSIONS_DIR / predecessor_digest).iterdir()} \
                 != predecessor_snapshot:
             fail("the predecessor directory changed during the transition")
+
+        # The installed manager itself must leave its version directory intact once selected. It is run
+        # from the installed directory deliberately without -B, the invocation that wrote bytecode beside
+        # ops-7's modules in production; the strict inventory is then verified again.
+        installed = root / operations.VERSIONS_DIR / sha(raw)
+        for entry in POST_ACTIVATION_ENTRY_POINTS:
+            completed = subprocess.run([sys.executable, "-I", str(installed / entry), "--help"],
+                                       cwd=scratch, capture_output=True, env={"PATH": os.environ.get("PATH", "")})
+            if completed.returncode != 0:
+                fail(f"the installed {entry} did not run after activation: {completed.stderr.decode()[-500:]}")
+        try:
+            operations.verify_directory(installed, sha(raw))
+            after_run = operations.classify(root)
+        except operations.OperationsError as error:
+            fail(f"the installed manager modified its own version directory after activation: {error}")
+        if (after_run.state, after_run.digest) != ("SELECTED", sha(raw)):
+            fail("the candidate is not selected after running the installed manager")
+        results["installedManagerPreservesInventory"] = True
 
         # Idempotent activation.
         again = operations.install(root, staged, raw, manifest)

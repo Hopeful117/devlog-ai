@@ -417,6 +417,24 @@ def extract_archive(archive: Path, destination: Path) -> bytes:
     return members[MANIFEST_NAME]
 
 
+def _restore_previous(root: Path, previous: State) -> None:
+    """Return the installation to the state observed before this install attempt.
+
+    SELECTED: re-select the previous version (its bytes were never changed).
+    LEGACY or PARTIAL: rewrite the root entry points from the verified predecessor copy kept under
+    operations-rollback/, then remove the selector so the predecessor controls are the active ones again.
+    """
+    if previous.state == "SELECTED":
+        activate(root, previous.digest)
+        return
+    preserved = root / ROLLBACK_DIR / previous.control_set
+    for name in ENTRY_POINTS:
+        _write_atomic(root / name, read_regular(preserved / name), 0o755)
+    if (root / SELECTOR).exists() or (root / SELECTOR).is_symlink():
+        (root / SELECTOR).unlink()
+        _sync_directory(root)
+
+
 def install(root: Path, staged: Path, manifest_bytes: bytes, manifest: dict) -> dict:
     """Install a verified operations version. Callers hold the maintenance lock."""
     target = sha256_bytes(manifest_bytes)
@@ -460,6 +478,15 @@ def install(root: Path, staged: Path, manifest_bytes: bytes, manifest: dict) -> 
         if (root / name).is_symlink() or not (root / name).exists() or (root / name).read_bytes() != shim_bytes(name):
             _write_atomic(root / name, shim_bytes(name), 0o755)
     activate(root, target)
+    # The selected version must pass its own strict inventory and content verification before INSTALLED is
+    # reported. On failure the previous selection is restored, so an invalid version is never left selected.
+    try:
+        verify_directory(version, target)
+    except OperationsError as error:
+        _restore_previous(root, current)
+        raise OperationsError(
+            f"operations version failed post-activation verification; previous state restored: {error}"
+        ) from error
     result = classify(root)
     if result.state != "SELECTED" or result.digest != target:
         raise OperationsError("operations activation did not produce the selected version")

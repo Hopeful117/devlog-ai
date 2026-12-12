@@ -93,6 +93,42 @@ class OperationsTest(unittest.TestCase):
     def install(self):
         return operations.install(self.root, self.staged, self.manifest_bytes, self.manifest)
 
+    def _fail_post_activation(self, staged, raw, manifest):
+        real_activate = operations.activate
+
+        def activate_then_write_bytecode(root, digest):
+            real_activate(root, digest)
+            if digest == sha(raw):
+                cache = root / operations.VERSIONS_DIR / digest / "__pycache__"
+                cache.mkdir()
+                (cache / "deploy.cpython-312.pyc").write_bytes(b"generated\n")
+
+        with patch.object(operations, "activate", side_effect=activate_then_write_bytecode):
+            with self.assertRaisesRegex(operations.OperationsError, "post-activation verification"):
+                operations.install(self.root, staged, raw, manifest)
+
+    def test_a_failed_post_activation_check_restores_a_legacy_predecessor_exactly(self):
+        before = {name: (self.root / name).read_bytes() for name in operations.ENTRY_POINTS}
+        self._fail_post_activation(self.staged, self.manifest_bytes, self.manifest)
+        state = operations.classify(self.root)
+        self.assertEqual(state.state, "LEGACY")
+        self.assertEqual(state.control_set, operations.control_set_digest(
+            {name: sha(data) for name, data in LEGACY.items()}))
+        self.assertEqual({name: (self.root / name).read_bytes() for name in operations.ENTRY_POINTS}, before)
+        self.assertFalse((self.root / operations.SELECTOR).exists())
+
+    def test_a_failed_post_activation_check_restores_a_partial_install_to_its_predecessor(self):
+        predecessor = operations.control_set_digest({name: sha(data) for name, data in LEGACY.items()})
+        operations.preserve_legacy(self.root, predecessor)
+        operations._write_atomic(self.root / operations.ENTRY_POINTS[0],
+                                 operations.shim_bytes(operations.ENTRY_POINTS[0]), 0o755)
+        self.assertEqual(operations.classify(self.root).state, "PARTIAL")
+        self._fail_post_activation(self.staged, self.manifest_bytes, self.manifest)
+        state = operations.classify(self.root)
+        self.assertEqual((state.state, state.control_set), ("LEGACY", predecessor))
+        for name, data in LEGACY.items():
+            self.assertEqual((self.root / name).read_bytes(), data)
+
     def test_a_predecessor_proven_by_its_own_package_is_recognized_as_legacy(self):
         state = operations.classify(self.root)
         self.assertEqual(state.state, "LEGACY")
@@ -577,6 +613,23 @@ class InstalledOps1Test(unittest.TestCase):
         self.assertEqual(operations.install(self.root, staged, raw, manifest)["result"], "INSTALLED")
         self.assertEqual(operations.classify(self.root).digest, sha(raw))
 
+    def test_a_version_that_fails_post_activation_verification_is_not_left_selected(self):
+        staged, raw, manifest = self.ops3()
+        real_activate = operations.activate
+
+        def activate_then_write_bytecode(root, digest):
+            real_activate(root, digest)
+            if digest == sha(raw):
+                cache = root / operations.VERSIONS_DIR / digest / "__pycache__"
+                cache.mkdir()
+                (cache / "deploy.cpython-312.pyc").write_bytes(b"generated\n")
+
+        with patch.object(operations, "activate", side_effect=activate_then_write_bytecode):
+            with self.assertRaisesRegex(operations.OperationsError, "post-activation verification"):
+                operations.install(self.root, staged, raw, manifest)
+        state = operations.classify(self.root)
+        self.assertEqual((state.state, state.digest), ("SELECTED", OPS1_MANIFEST_SHA256))
+
     def test_a_damaged_existing_target_version_is_refused_before_activation(self):
         staged, raw, manifest = self.ops3()
         target = self.root / operations.VERSIONS_DIR / sha(raw)
@@ -655,6 +708,17 @@ class PublicationContractTest(unittest.TestCase):
         self.assertTrue(result["checks"]["idempotent"])
         self.assertTrue(result["checks"]["undeclaredPredecessorRefused"])
         self.assertTrue(result["checks"]["applicationSelectionUnchanged"])
+        self.assertTrue(result["checks"]["installedManagerPreservesInventory"])
+
+    def test_the_gate_refuses_a_candidate_whose_installed_manager_writes_into_its_own_directory(self):
+        # The ops-7 defect: without the bytecode guard, running the installed manager without -B
+        # writes __pycache__ beside its modules and the selected version no longer verifies.
+        guard = b"sys.dont_write_bytecode = True"
+        contents = {name: data.replace(guard, b"pass") for name, data in current_contents().items()}
+        archive, _ = forged_archive(self.tmp / "unguarded", "ops-4", contents,
+                                    [{"kind": "operations", "operationsManifestSha256": self.OPS1}])
+        with self.assertRaisesRegex(SystemExit, "modified its own version directory after activation"):
+            self.gate(archive, targets=[TARGET_APPLICATION])
 
     def test_the_gate_refuses_an_archive_that_declares_no_operations_predecessor(self):
         with self.assertRaises(SystemExit):
