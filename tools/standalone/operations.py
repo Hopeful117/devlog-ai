@@ -460,6 +460,8 @@ def install(root: Path, staged: Path, manifest_bytes: bytes, manifest: dict) -> 
         if (root / name).is_symlink() or not (root / name).exists() or (root / name).read_bytes() != shim_bytes(name):
             _write_atomic(root / name, shim_bytes(name), 0o755)
     activate(root, target)
+    # The selected version must pass its own strict inventory and content verification before INSTALLED is reported.
+    verify_directory(version, target)
     result = classify(root)
     if result.state != "SELECTED" or result.digest != target:
         raise OperationsError("operations activation did not produce the selected version")

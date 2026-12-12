@@ -33,6 +33,8 @@ import stat
 import subprocess
 import tempfile
 
+import sys  # installed manager directories stay immutable: no bytecode is written beside them
+sys.dont_write_bytecode = True
 ISSUER = "http://devlog.localhost:18084/realms/devlog"
 INSTALLATION = re.compile(r"devlog-[0-9a-f]{16}")
 DATABASE = "devlog_ai"

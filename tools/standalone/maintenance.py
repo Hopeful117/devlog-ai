@@ -16,6 +16,8 @@ import time
 import uuid
 
 
+import sys  # installed manager directories stay immutable: no bytecode is written beside them
+sys.dont_write_bytecode = True
 LOCK_NAME = ".standalone-maintenance.lock"
 RECORD_NAME = ".standalone-operation.json"
 RECORD_VERSION = 1

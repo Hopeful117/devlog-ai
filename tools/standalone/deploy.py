@@ -18,6 +18,8 @@ import tempfile
 import time
 import urllib.request
 
+import sys  # installed manager directories stay immutable: no bytecode is written beside them
+sys.dont_write_bytecode = True
 _maintenance_spec = importlib.util.spec_from_file_location(
     "devlog_maintenance", Path(__file__).with_name("maintenance.py"),
 )
