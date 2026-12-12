@@ -120,6 +120,21 @@ class DisposableDatabase(unittest.TestCase):
         apply_migrations(self.container)
 
 
+class BootstrapSuperuserDecisionTests(unittest.TestCase):
+    def test_the_bootstrap_superuser_application_role_is_refused_even_when_its_attributes_look_hardened(self):
+        base = {
+            "database": "devlog_ai", "currentUser": "devlog_bootstrap", "currentUserSuperuser": True,
+            "applicationRoleExists": True,
+            "applicationRole": {"superuser": False, "createdb": False, "createrole": False, "bypassrls": False,
+                                "replication": False},
+            "applicationRoleBootstrapSuperuser": True,
+            "keycloakDatabaseExists": True, "keycloakDatabaseOwner": "keycloak", "publicConnectKeycloak": False,
+            "postgresDatabaseOwner": "devlog_bootstrap", "applicationOwnedDatabases": None,
+        }
+        with self.assertRaisesRegex(identity.IdentityBlocked, "^UNSUPPORTED_BOOTSTRAP_SUPERUSER"):
+            identity.decide_roles(base)
+
+
 class PureDecisionTests(unittest.TestCase):
     def healthy(self, **overrides):
         base = {
@@ -880,6 +895,66 @@ class RecoveryRoleModelLiveTests(DisposableDatabase):
         with self.assertRaises(self.recovery.RecoveryError):
             self.recovery.prepare_restored_role_model(self.root, "dlrestore-live", self.manifest, True)
         self.assertEqual(self.attributes(), "t,t,t,t")
+
+
+class BootstrapSuperuserPreflightLiveTest(unittest.TestCase):
+    """The exact production shape: the cluster is initialized with POSTGRES_USER=devlog, so devlog is OID 10.
+
+    PostgreSQL cannot demote that role. The preflight must refuse before any mutation, and the hardening
+    script must never run against it.
+    """
+
+    def setUp(self) -> None:
+        self.password = secrets.token_hex(32)
+        self.container = f"ops6-oid10-{uuid.uuid4().hex[:10]}"
+        docker("run", "-d", "--name", self.container,
+               "-e", "POSTGRES_USER=devlog", "-e", f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
+               "-e", "POSTGRES_DB=devlog_ai", IMAGE)
+        self.addCleanup(docker, "rm", "-f", self.container, check=False)
+        for _ in range(120):
+            if docker("exec", self.container, "pg_isready", "-U", "devlog", check=False).returncode == 0:
+                time.sleep(2)
+                if docker("exec", self.container, "pg_isready", "-U", "devlog", check=False).returncode == 0:
+                    break
+            time.sleep(1)
+        psql_as(self.container, "devlog", "devlog_ai",
+                "CREATE ROLE devlog_bootstrap LOGIN SUPERUSER PASSWORD '" + self.password + "';\n"
+                "CREATE DATABASE keycloak OWNER devlog;\n")
+
+    def run_sql(self):
+        return identity.psql_runner(None, self.container, self.password)
+
+    def scalar_as_devlog(self, sql: str) -> str:
+        completed = docker("exec", "-u", "postgres", self.container, "psql", "-X", "-Atq", "-U", "devlog",
+                           "-d", "devlog_ai", "-c", sql, check=False)
+        return completed.stdout.decode().strip()
+
+    def test_initdb_devlog_role_is_the_bootstrap_superuser_oid(self):
+        self.assertEqual(self.scalar_as_devlog("SELECT oid FROM pg_roles WHERE rolname = 'devlog'"), "10")
+
+    def test_preflight_refuses_with_the_unsupported_result_and_changes_nothing(self):
+        fields = identity.assess_roles(self.run_sql())["fields"]
+        self.assertIs(fields["applicationRoleBootstrapSuperuser"], True)
+        with self.assertRaisesRegex(identity.IdentityBlocked, "^UNSUPPORTED_BOOTSTRAP_SUPERUSER"):
+            identity.decide_roles(fields)
+        with mock.patch.object(identity, "ROLE_HARDEN_SCRIPT", "SELECT 1/0;"):
+            with self.assertRaisesRegex(identity.IdentityBlocked, "^UNSUPPORTED_BOOTSTRAP_SUPERUSER"):
+                identity.harden_roles(self.run_sql())
+        self.assertEqual(self.scalar_as_devlog("SELECT rolsuper FROM pg_roles WHERE rolname = 'devlog'"), "t")
+
+
+class DemotableApplicationRoleLiveTest(DisposableDatabase):
+    """The existing successful path is preserved: a superuser application role that is not the bootstrap role
+    (created by CREATE ROLE, not OID 10) is still demoted by the hardening script."""
+
+    def test_a_historical_superuser_that_is_not_the_bootstrap_role_is_still_hardened(self):
+        create_application_database(self.container)
+        psql_as(self.container, "devlog_bootstrap", "postgres", "ALTER ROLE devlog SUPERUSER;\n")
+        fields = identity.assess_roles(self.run_sql())["fields"]
+        self.assertIs(fields["applicationRoleBootstrapSuperuser"], False)
+        self.assertEqual(identity.decide_roles(fields), "HARDEN")
+        self.assertEqual(identity.harden_roles(self.run_sql())["result"], "HARDENED")
+        self.assertEqual(self.scalar("SELECT rolsuper FROM pg_roles WHERE rolname = 'devlog'"), "f")
 
 
 if __name__ == "__main__":
