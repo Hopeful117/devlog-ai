@@ -337,6 +337,12 @@ Story matrix is the acceptance evidence record; avoid duplicating it. Story
 
 ## Release and Operational Requirements
 
+- Operational Acceptance (ADR-090 D19): every operations transition must verify the installed version against
+  its own authenticated manifest, not against the inventory of the running code. An operations release is
+  acceptable for production only when the official ops-1 transition regression (`InstalledOps1Test` in
+  `tools/standalone/test_operations.py`) passes on the exact revision published, and the published archive
+  was acquired and verified through `bootstrap.sh fetch-operations`.
+
 - `v0.4.0-rc.3` was the first evaluated target. Its manifest SHA-256 is
   `ff8a194015ca0122c2b1d6c1abc7f2ff5624d7f7535457cd52eab754b3891b9a`.
   It is an official v2 release with Keycloak 26.0.8/PostgreSQL 17.12 and
