@@ -1060,6 +1060,50 @@ print("AI_STORES_VERIFIED:CREDENTIALS=" + str(credential_count))
     return (match is not None, int(match.group(1)) if match else 0)
 
 
+RESERVATION_TRIGGER = "reserve_standalone_first_project"
+
+
+def verify_restored_installation_identity(root: Path, project: str, installation_id: str) -> str:
+    """Story 0297: the restored database must carry exactly the backup's installation identity.
+
+    Native and already-converged installations always have the identity row and the V106 reservation
+    trigger together (V106 installs the trigger only when the identity exists). Therefore:
+      - identity present: exactly one row, with the backup's installation id and the installation's
+        configured issuer; anything else fails closed;
+      - identity absent and reservation trigger present: the identity was lost; fails closed;
+      - identity absent and reservation trigger absent: a historical pre-convergence backup. It is
+        reported, never regenerated; convergence is an explicit operator step.
+    Read-only: this function never writes to the restored database.
+    """
+    issuer = env_values(root / ".env").get("KEYCLOAK_ISSUER_URI", "")
+    if not issuer:
+        fail("restored installation issuer is not configured; identity cannot be verified")
+
+    def query(sql: str) -> bytes:
+        result = compose_cli(root, project, "exec", "-T", "postgres", "psql",
+                             "-U", "devlog_bootstrap", "-d", "devlog_ai", "-Atc", sql)
+        if result.returncode:
+            fail("restored installation identity could not be read")
+        return result.stdout.strip()
+
+    present = query("select to_regclass('devlog_installation.identity') IS NOT NULL")
+    if present == b"t":
+        row = query("select count(*)::text || '|' || coalesce(max(installation_id), '') || '|' || "
+                    "coalesce(max(issuer), '') from devlog_installation.identity")
+        parts = row.decode("utf-8", "replace").split("|")
+        if len(parts) != 3 or parts[0] != "1":
+            fail("restored installation identity is malformed or not exactly one row")
+        if parts[1] != installation_id or parts[2] != issuer:
+            fail("restored installation identity conflicts with the backup or configured issuer")
+        return "PRESENT_EXACT"
+    trigger = query("select count(*) from pg_trigger where tgname = '" + RESERVATION_TRIGGER
+                    + "' and not tgisinternal")
+    if trigger == b"0":
+        return "ABSENT_HISTORICAL_PRE_CONVERGENCE"
+    fail("restored installation identity is missing although the first-project reservation contract "
+         "is present; refusing the restore")
+
+
 def isolated_checks(root: Path, project: str, manifest: dict):
     health = compose_cli(root, project, "ps", "--format", "json")
     if health.returncode:
@@ -1095,6 +1139,7 @@ def isolated_checks(root: Path, project: str, manifest: dict):
     if (core.returncode or not re.fullmatch(rb"\d+", core.stdout.strip())
             or int(core.stdout.strip()) < 1):
         fail("restored Core data did not pass the recovery check")
+    installation_identity = verify_restored_installation_identity(root, project, manifest["installationId"])
     keycloak = compose_cli(root, project, "exec", "-T", "postgres", "psql",
                            "-U", "devlog_bootstrap", "-d", "keycloak", "-Atc",
                            "select (select count(*) from realm)::text || ':' || "
@@ -1115,6 +1160,7 @@ def isolated_checks(root: Path, project: str, manifest: dict):
         fail("restored workspace volume is empty or unreadable")
     return {
         "postgres": "VERIFIED",
+        "installationIdentity": installation_identity,
         "postgresRoles": "VERIFIED",
         "postgresVectorExtension": "VERIFIED",
         "coreProjectRows": int(core.stdout.strip()),

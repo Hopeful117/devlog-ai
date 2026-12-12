@@ -1273,6 +1273,117 @@ def reconcile(root_value: str) -> dict:
         os.close(fd)
 
 
+_identity_spec = importlib.util.spec_from_file_location(
+    "devlog_installation_identity", Path(__file__).with_name("installation_identity.py"),
+)
+if _identity_spec is None or _identity_spec.loader is None:
+    raise RuntimeError("verified installation identity helper is unavailable")
+installation_identity = importlib.util.module_from_spec(_identity_spec)
+_identity_spec.loader.exec_module(installation_identity)
+
+
+def identity_assess(root_value: str) -> dict:
+    """Read-only: reports the installation identity action (NOOP or CONVERGE) without changing anything."""
+    root = maintenance.canonical_root(root_value)
+    check_installation(root)
+    require_selected_operations(root)
+    installation = maintenance.installation_identity(root)
+    container = installation_identity.postgres_container(installation)
+    installation_identity.verify_container_identity(installation, installation_identity.ISSUER)
+    run_sql = installation_identity.psql_runner(
+        root, container, installation_identity.read_bootstrap_password(root))
+    observed = installation_identity.plan(run_sql, installation, installation_identity.ISSUER)
+    return {"result": "ASSESSED", "installationId": installation, "action": observed["action"]}
+
+
+def identity_converge(root_value: str, backup_value: str, identity_value: str, *,
+                      input_stream=None, output_stream=None) -> dict:
+    """Converge a migrated installation's identity. Mutating: the operator confirms the exact identity and
+    intended change first (same [y/N] contract as the update), then a fresh verified encrypted backup is
+    taken under the maintenance lock. Refusal or cancellation changes nothing. An installation already
+    converged is reported without any prompt, backup or mutation."""
+    root = maintenance.canonical_root(root_value)
+    check_installation(root)
+    require_selected_operations(root)
+    installation = maintenance.installation_identity(root)
+    backup = Path(backup_value).absolute()
+    identity_file = Path(identity_value).absolute()
+    if backup.is_symlink() or identity_file.is_symlink():
+        raise DeploymentBlocked("backup destination and recovery identity must not be symlinks")
+    fd = maintenance.acquire(root)
+    try:
+        first = _identity_observe(root, installation)
+        if first["before"]["action"] == "NOOP":
+            return _identity_evidence(root, installation, first, "ALREADY_CONVERGED")
+    finally:
+        os.close(fd)
+    _confirm_identity_convergence(installation, first, input_stream, output_stream)
+    fd = maintenance.acquire(root)
+    try:
+        current = _identity_observe(root, installation)
+        if current["before"] != first["before"] or current["runtime"] != first["runtime"]:
+            raise DeploymentBlocked("identity or runtime evidence changed after confirmation")
+        validate_backup_prerequisites(root, backup, identity_file)
+        verified = verify_backup(root, backup, identity_file, {
+            "installationId": installation, "runtime": current["runtime"],
+            "source": {"manifestSha256": current["record"]["target"]["manifestSha256"]},
+        }, fd)
+        outcome = installation_identity.converge(current["run_sql"], installation, installation_identity.ISSUER)
+        return _identity_evidence(root, installation, current, outcome["result"], verified, outcome)
+    finally:
+        os.close(fd)
+
+
+def _identity_observe(root: Path, installation: str) -> dict:
+    """Read-only observation of the identity state. Requires the maintenance lock."""
+    record = maintenance.read_record(root)
+    if not record or record["outcome"] != "SUCCEEDED":
+        raise DeploymentBlocked("identity convergence requires a verified successful deployment")
+    path = root / "releases" / record["target"]["manifestSha256"] / "release-manifest.json"
+    target = verify_manifest_with_release_tool(path, artifacts=False)
+    if identity_from_manifest(target, path.read_bytes()) != record["target"]:
+        raise DeploymentBlocked("selected target identity differs from the verified deployment record")
+    rows = observe_runtime(root, target, stopped=False)
+    runtime = {name: rows[name]["Image"] for name in SERVICES}
+    container = installation_identity.postgres_container(installation)
+    installation_identity.verify_container_identity(installation, installation_identity.ISSUER)
+    run_sql = installation_identity.psql_runner(
+        root, container, installation_identity.read_bootstrap_password(root))
+    before = installation_identity.plan(run_sql, installation, installation_identity.ISSUER)
+    return {"record": record, "runtime": runtime, "run_sql": run_sql, "before": before}
+
+
+def _confirm_identity_convergence(installation: str, observed: dict, input_stream, output_stream) -> None:
+    """Show the exact installation identity and intended change; decline or EOF blocks with no change."""
+    ask = input_stream or sys.stdin
+    tell = output_stream or sys.stderr
+    print(
+        f"Identity convergence for installation {installation} (issuer {installation_identity.ISSUER}).\n"
+        "Intended change: record this installation identity in devlog_installation.identity and close the "
+        "V106 first-project reservation if it is still open.\n"
+        f"Observed state: {json.dumps(observed['before']['observed']['fields'], sort_keys=True)}\n"
+        "A fresh verified encrypted backup is taken first. No automatic data rollback is possible.\n"
+        "Proceed? [y/N] ",
+        file=tell, end="", flush=True,
+    )
+    if ask.readline().strip().lower() not in {"y", "yes"}:
+        raise DeploymentBlocked("operator declined the identity convergence; nothing was changed")
+
+
+def _identity_evidence(root: Path, installation: str, observed: dict, result: str,
+                       verified: dict | None = None, outcome: dict | None = None) -> dict:
+    evidence = {"installationId": installation, "issuer": installation_identity.ISSUER,
+                "recordedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "action": observed["before"]["action"],
+                "before": observed["before"]["observed"]["fields"], "result": result}
+    if verified is not None:
+        evidence["backupSetId"] = verified.get("backupSetId", "")
+    if outcome is not None:
+        evidence["after"] = outcome["after"]["observed"]["fields"] if outcome["after"] else None
+    evidence_path = installation_identity.write_evidence(root, evidence)
+    return {"result": result, "installationId": evidence["installationId"], "evidence": evidence_path.name}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -1290,6 +1401,12 @@ def main() -> None:
     reconcile_parser.add_argument("root")
     restart_parser = subparsers.add_parser("restore-restart-policy")
     restart_parser.add_argument("root")
+    identity_assess_parser = subparsers.add_parser("identity-assess")
+    identity_assess_parser.add_argument("root")
+    identity_converge_parser = subparsers.add_parser("identity-converge")
+    identity_converge_parser.add_argument("root")
+    identity_converge_parser.add_argument("backup_path")
+    identity_converge_parser.add_argument("recovery_identity")
     bootstrap_parser = subparsers.add_parser("bootstrap-controls")
     bootstrap_parser.add_argument("root")
     bootstrap_parser.add_argument("source_directory")
@@ -1316,6 +1433,10 @@ def main() -> None:
         result = install_operations(args.root, args.archive, bundle_value=args.bundle)
     elif args.command == "restore-restart-policy":
         result = restore_restart_policy(args.root)
+    elif args.command == "identity-assess":
+        result = identity_assess(args.root)
+    elif args.command == "identity-converge":
+        result = identity_converge(args.root, args.backup_path, args.recovery_identity)
     else:
         result = reconcile(args.root)
     print(json.dumps(result, sort_keys=True))
@@ -1325,6 +1446,8 @@ if __name__ == "__main__":
     try:
         main()
     except (DeploymentBlocked, maintenance.MaintenanceError) as error:
+        sys.exit(f"Deployment blocked: {error}")
+    except installation_identity.IdentityBlocked as error:
         sys.exit(f"Deployment blocked: {error}")
     except (OSError, ValueError, KeyError, TypeError):
         sys.exit("Deployment blocked: required installation or release evidence is incomplete or invalid")

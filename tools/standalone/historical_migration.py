@@ -5763,6 +5763,34 @@ def wait_for_target_health(installation_id: str, timeout_seconds: int = 900,
         sleep(5)
 
 
+_identity_spec = importlib.util.spec_from_file_location(
+    "devlog_installation_identity", Path(__file__).with_name("installation_identity.py"),
+)
+if _identity_spec is None or _identity_spec.loader is None:
+    raise RuntimeError("verified installation identity helper is unavailable")
+installation_identity = importlib.util.module_from_spec(_identity_spec)
+_identity_spec.loader.exec_module(installation_identity)
+
+
+def _establish_target_installation_identity(installation_id: str, postgres_container: str,
+                                            bootstrap_password: str) -> dict:
+    """Converge the migrated destination's identity (Story 0297). Fails closed on any refusal."""
+    try:
+        installation_identity.verify_container_identity(installation_id, installation_identity.ISSUER)
+        outcome = installation_identity.converge(
+            installation_identity.psql_runner(None, postgres_container, bootstrap_password),
+            installation_id, installation_identity.ISSUER,
+        )
+    except installation_identity.IdentityBlocked as error:
+        raise MigrationBlocked(f"target installation identity could not be established: {error}") from error
+    return {
+        "result": outcome["result"],
+        "installationId": installation_id,
+        "action": outcome["before"]["action"],
+        "after": outcome["after"]["observed"]["fields"] if outcome["after"] else None,
+    }
+
+
 def verify_target_flyway_from_database(target_root: Path, operation_id: str) -> dict:
     """Operation-bound V1..target verification using target data and image checksums."""
     root = target_root.resolve(strict=True)
@@ -5792,9 +5820,15 @@ def verify_target_flyway_from_database(target_root: Path, operation_id: str) -> 
         if not set(pre["forwardVersions"]).issubset(applied):
             raise MigrationBlocked("not every expected forward migration was applied")
         write_evidence(root, operation_id, "post-migration-flyway.json", evidence)
+        # Story 0297: a migrated destination must carry the required installation identity and the
+        # V106 first-project closure before it is accepted. Convergence refuses any conflicting or
+        # ambiguous state, and it never overwrites an existing identity.
+        identity_evidence = _establish_target_installation_identity(installation_id, postgres[0], password)
+        write_evidence(root, operation_id, "installation-identity.json", identity_evidence)
         advance_operation_record(root, record, "FLYWAY_VERIFIED", migration="SUCCEEDED")
         return {**evidence, "operationId": operation_id, "result": "TARGET_FLYWAY_VERIFIED",
-                "forwardVersionsApplied": pre["forwardVersions"]}
+                "forwardVersionsApplied": pre["forwardVersions"],
+                "installationIdentity": identity_evidence["result"]}
     except Exception:
         current = read_operation_record(root)
         if (current is not None and current["operationId"] == operation_id

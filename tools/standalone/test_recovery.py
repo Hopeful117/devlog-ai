@@ -754,6 +754,72 @@ class VolumeStreamOrderingTest(unittest.TestCase):
                                                expected_uid=os.getuid())
             Path(directory).chmod(0o755)
 
+
+class RestoredInstallationIdentityTest(unittest.TestCase):
+    """Story 0297: restored identity is preserved exactly; missing or conflicting identity fails closed."""
+
+    INSTALLATION = "devlog-0123456789abcdef"
+    ISSUER = "http://devlog.localhost:18084/realms/devlog"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        (self.root / ".env").write_text(f"KEYCLOAK_ISSUER_URI={self.ISSUER}\n", encoding="ascii")
+
+    def run_check(self, answers):
+        replies = list(answers)
+
+        def fake_compose(root, project, *args, recovery=True):
+            return subprocess.CompletedProcess(args, 0, stdout=replies.pop(0), stderr=b"")
+
+        with mock.patch.object(recovery, "compose_cli", side_effect=fake_compose):
+            return recovery.verify_restored_installation_identity(self.root, "dlrestore-x", self.INSTALLATION)
+
+    def test_exact_identity_is_preserved(self):
+        state = self.run_check([b"t", f"1|{self.INSTALLATION}|{self.ISSUER}".encode()])
+        self.assertEqual(state, "PRESENT_EXACT")
+
+    def test_conflicting_installation_fails_closed(self):
+        with self.assertRaisesRegex(recovery.RecoveryError, "conflicts"):
+            self.run_check([b"t", f"1|devlog-fedcba9876543210|{self.ISSUER}".encode()])
+
+    def test_conflicting_issuer_fails_closed(self):
+        with self.assertRaisesRegex(recovery.RecoveryError, "conflicts"):
+            self.run_check([b"t", f"1|{self.INSTALLATION}|http://evil.example/realms/devlog".encode()])
+
+    def test_duplicate_or_empty_identity_is_malformed_and_fails_closed(self):
+        with self.assertRaisesRegex(recovery.RecoveryError, "malformed"):
+            self.run_check([b"t", f"2|{self.INSTALLATION}|{self.ISSUER}".encode()])
+        with self.assertRaisesRegex(recovery.RecoveryError, "malformed"):
+            self.run_check([b"t", b"0||"])
+
+    def test_lost_identity_with_reservation_contract_present_fails_closed(self):
+        with self.assertRaisesRegex(recovery.RecoveryError, "missing"):
+            self.run_check([b"f", b"1"])
+
+    def test_historical_pre_convergence_backup_is_reported_not_regenerated(self):
+        replies = [b"f", b"0"]
+        calls = []
+
+        def fake_compose(root, project, *args, recovery_flag=True, **kwargs):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout=replies.pop(0), stderr=b"")
+
+        with mock.patch.object(recovery, "compose_cli", side_effect=fake_compose):
+            state = recovery.verify_restored_installation_identity(self.root, "dlrestore-x", self.INSTALLATION)
+        self.assertEqual(state, "ABSENT_HISTORICAL_PRE_CONVERGENCE")
+        # Read-only: no statement in the restored database writes.
+        for args in calls:
+            self.assertNotRegex(" ".join(args).upper(), r"\b(INSERT|UPDATE|DELETE|CREATE|GRANT)\b")
+
+    def test_unconfigured_issuer_fails_closed_before_any_query(self):
+        (self.root / ".env").write_text("OTHER=1\n", encoding="ascii")
+        with mock.patch.object(recovery, "compose_cli") as compose:
+            with self.assertRaisesRegex(recovery.RecoveryError, "issuer is not configured"):
+                recovery.verify_restored_installation_identity(self.root, "dlrestore-x", self.INSTALLATION)
+        compose.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
 
