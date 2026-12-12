@@ -15,6 +15,11 @@
       "operationsVersion": "ops-5",
       "manifestSha256": "192900c389f00c4e4af8b7fa45a31ac92fbec3c7009f6f5509ba627dfcad3e96",
       "archiveSha256": "d2bb44669ccb73fcfa9b549e2accdac5a408fb83ed82a77982a8009fd180420c"
+    },
+    {
+      "operationsVersion": "ops-6",
+      "manifestSha256": "462b82accf92cc3047a5d4c3729870ee9393c5d089485dc469c10bae4013eab3",
+      "archiveSha256": "28a33015e19ae1414804daba2d46d328731c1c04185ef85aa5d0d84d8d289e73"
     }
   ]
 }
