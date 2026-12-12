@@ -335,3 +335,118 @@ class PreflightRefusalTest(Fixture):
         (self.root / "secrets").symlink_to(outside, target_is_directory=True)
         with self.assertRaisesRegex(deploy.DeploymentBlocked, "secret directory.*unsafe"):
             deploy.check_installation(self.root)
+
+
+class IdentityConvergenceTest(Fixture):
+    """identity-converge: operator confirmation before any mutation; NOOP needs neither prompt nor backup."""
+
+    SHA = "a" * 64
+    INSTALLATION = "devlog-0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.release = self.root / "releases" / self.SHA
+        self.release.mkdir(parents=True)
+        (self.release / "release-manifest.json").write_text("{}")
+
+    def arrange(self, states):
+        remaining = list(states)
+        self.enter("check_installation", return_value={})
+        self.enter("require_selected_operations", return_value={})
+        self.enterContext(patch.object(deploy.maintenance, "canonical_root", return_value=self.root))
+        self.enterContext(patch.object(deploy.maintenance, "installation_identity", return_value=self.INSTALLATION))
+        self.enterContext(patch.object(deploy.maintenance, "acquire",
+                                       side_effect=lambda *a, **k: os.open(os.devnull, os.O_RDONLY)))
+        self.enterContext(patch.object(deploy.maintenance, "read_record",
+                                       return_value={"outcome": "SUCCEEDED", "target": {"manifestSha256": self.SHA}}))
+        self.enter("verify_manifest_with_release_tool", return_value={})
+        self.enter("identity_from_manifest", side_effect=lambda manifest, raw: {"manifestSha256": self.SHA})
+        self.enter("observe_runtime", return_value={name: {"Image": "img-" + name} for name in deploy.SERVICES})
+        identity = deploy.installation_identity
+        self.enterContext(patch.object(identity, "postgres_container", return_value="pg"))
+        self.enterContext(patch.object(identity, "verify_container_identity", return_value={}))
+        self.enterContext(patch.object(identity, "read_bootstrap_password", return_value="pw"))
+        self.enterContext(patch.object(identity, "psql_runner", return_value=lambda sql: ""))
+        self.enterContext(patch.object(identity, "plan", side_effect=lambda *a: remaining.pop(0)))
+        self.enterContext(patch.object(identity, "write_evidence", return_value=Path("evidence.json")))
+        self.enterContext(patch.object(identity, "converge", return_value={
+            "result": "CONVERGED", "before": states[0], "after": {"observed": {"fields": {"after": True}}}}))
+        return {
+            "validate": self.enter("validate_backup_prerequisites"),
+            "backup": self.enter("verify_backup", return_value={"backupSetId": "b-1"}),
+            "converge": identity.converge,
+            "evidence": identity.write_evidence,
+        }
+
+    @staticmethod
+    def state(action, **fields):
+        return {"action": action, "observed": {"fields": {"identityTableExists": False, **fields},
+                                                "rows": None, "reservation": {"count": 0}}}
+
+    def converge(self, answer):
+        return deploy.identity_converge(str(self.root), str(self.root.parent / "b.age"),
+                                        str(self.root.parent / "id.txt"),
+                                        input_stream=io.StringIO(answer), output_stream=io.StringIO())
+
+    def test_noop_reports_converged_without_prompt_backup_or_mutation(self):
+        noop = self.state("NOOP", identityTableExists=True)
+        mocks = self.arrange([noop])
+        output = io.StringIO()
+        result = deploy.identity_converge(str(self.root), str(self.root.parent / "b.age"),
+                                          str(self.root.parent / "id.txt"),
+                                          input_stream=io.StringIO(""), output_stream=output)
+        self.assertEqual(result["result"], "ALREADY_CONVERGED")
+        self.assertEqual(output.getvalue(), "")
+        mocks["validate"].assert_not_called()
+        mocks["backup"].assert_not_called()
+        mocks["converge"].assert_not_called()
+        mocks["evidence"].assert_called_once()
+
+    def test_confirmed_convergence_shows_identity_then_backs_up_then_converges(self):
+        target = self.state("CONVERGE")
+        mocks = self.arrange([target, target])
+        output = io.StringIO()
+        result = deploy.identity_converge(str(self.root), str(self.root.parent / "b.age"),
+                                          str(self.root.parent / "id.txt"),
+                                          input_stream=io.StringIO("yes\n"), output_stream=output)
+        self.assertEqual(result["result"], "CONVERGED")
+        self.assertIn(self.INSTALLATION, output.getvalue())
+        self.assertIn(deploy.installation_identity.ISSUER, output.getvalue())
+        mocks["backup"].assert_called_once()
+        mocks["converge"].assert_called_once()
+        self.assertEqual(mocks["evidence"].call_args.args[1]["backupSetId"], "b-1")
+
+    def test_decline_changes_nothing(self):
+        target = self.state("CONVERGE")
+        mocks = self.arrange([target])
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "declined"):
+            self.converge("no\n")
+        mocks["validate"].assert_not_called()
+        mocks["backup"].assert_not_called()
+        mocks["converge"].assert_not_called()
+        mocks["evidence"].assert_not_called()
+
+    def test_end_of_input_is_a_cancellation(self):
+        target = self.state("CONVERGE")
+        mocks = self.arrange([target])
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "declined"):
+            self.converge("")
+        mocks["backup"].assert_not_called()
+        mocks["converge"].assert_not_called()
+
+    def test_state_changed_after_confirmation_blocks_before_backup(self):
+        before = self.state("CONVERGE")
+        drifted = self.state("CONVERGE", identitySchemaExists=True)
+        mocks = self.arrange([before, drifted])
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "changed after confirmation"):
+            self.converge("yes\n")
+        mocks["backup"].assert_not_called()
+        mocks["converge"].assert_not_called()
+
+    def test_failed_verified_backup_blocks_convergence(self):
+        target = self.state("CONVERGE")
+        mocks = self.arrange([target, target])
+        mocks["backup"].side_effect = deploy.DeploymentBlocked("verified backup does not match")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "verified backup"):
+            self.converge("yes\n")
+        mocks["converge"].assert_not_called()
