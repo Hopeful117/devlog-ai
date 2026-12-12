@@ -17,6 +17,7 @@ import mmap
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -1382,11 +1383,15 @@ def reconstruct_fresh_cluster(root: Path, project: str, manifest: dict) -> dict:
                 "backupSetId": manifest["backupSetId"], "sourceInstallationId": manifest["installationId"]}
     failures: list[str] = []
     try:
+        # The helper has no network and nothing connects to it with this value. It is generated per run and
+        # inherited by name, so no credential-shaped literal is written into the installed tooling.
+        helper_env = dict(os.environ)
+        helper_env["POSTGRES_PASSWORD"] = secrets.token_urlsafe(24)
         started = subprocess.run(
             ["docker", "run", "-d", "--pull=never", "--name", source, "--network", "none",
-             "-e", "POSTGRES_PASSWORD=unused", "--mount",
+             "-e", "POSTGRES_PASSWORD", "--mount",
              f"type=volume,source={source_volume},target=/var/lib/postgresql/data", image],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, env=helper_env)
         if started.returncode:
             fail("restored source helper could not start; destination is quarantined")
         ready = False
