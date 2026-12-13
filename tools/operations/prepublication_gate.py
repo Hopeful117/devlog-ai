@@ -163,15 +163,16 @@ def prove_failed_cutover_activation(*, scratch: Path, predecessor_staged: Path,
     gh = fixture_bin / "gh"
     gh.write_text("#!/bin/sh\ncat \"$INCIDENT_GH_OUTPUT\"\n")
     gh.chmod(0o700)
-    release_dir = scratch / "ops-9-release"
-    release_dir.mkdir()
-    release_archive = release_dir / "devlog-operations-ops-9.tar.gz"
-    shutil.copyfile(archive, release_archive)
-    bundle = release_dir / "devlog-operations-ops-9.sigstore.jsonl"
-    bundle.write_text("{}\n")
     with tarfile.open(archive, "r:gz") as candidate_tar:
         candidate_manifest_raw = candidate_tar.extractfile(operations.MANIFEST_NAME).read()
     candidate_manifest = operations.read_manifest_bytes(candidate_manifest_raw)
+    version = candidate_manifest["operationsVersion"]
+    release_dir = scratch / f"{version}-release"
+    release_dir.mkdir()
+    release_archive = release_dir / f"devlog-operations-{version}.tar.gz"
+    shutil.copyfile(archive, release_archive)
+    bundle = release_dir / f"devlog-operations-{version}.sigstore.jsonl"
+    bundle.write_text("{}\n")
     release_record = {
         "archiveSha256": sha(release_archive.read_bytes()),
         "controlSetSha256": candidate_manifest["controlSetSha256"],
@@ -196,7 +197,7 @@ def prove_failed_cutover_activation(*, scratch: Path, predecessor_staged: Path,
     environment["INCIDENT_GH_OUTPUT"] = str(verification)
     completed = subprocess.run(
         ["bash", str(HERE.parent / "standalone" / "bootstrap.sh"),
-         "activate-operations", str(root), str(release_dir), "ops-9"],
+         "activate-operations", str(root), str(release_dir), version],
         cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, env=environment,
         timeout=120, check=False,
     )

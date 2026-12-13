@@ -35,6 +35,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tarfile
 import tempfile
 
@@ -59,6 +60,8 @@ MAX_DECLARATIONS = 16
 HEX = re.compile(r"[0-9a-f]{64}")
 FILE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 OPERATIONS_VERSION = re.compile(r"ops-[1-9][0-9]{0,5}")
+LOCAL_CANDIDATE_REPOSITORY = "LOCAL_OPERATIONS_CANDIDATE"
+LOCAL_CANDIDATE_MARKER = ".local-candidate.json"
 SOURCE_SHA = re.compile(r"[0-9a-f]{40}")
 RELEASE_VERSION = re.compile(r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)-[0-9A-Za-z.-]+")
 
@@ -223,6 +226,29 @@ def read_regular(path: Path) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise OperationsError("required file is missing or unsafe")
     return path.read_bytes()
+
+
+def local_candidate_installation(root: Path) -> str:
+    """Recognize only a private, path- and project-bound Operations rehearsal."""
+    marker = root / LOCAL_CANDIDATE_MARKER
+    try:
+        if (root != root.resolve() or root.name != "installation"
+                or not root.parent.name.startswith("rehearsal-")):
+            raise ValueError
+        for path, permissions in ((root.parent, 0o700), (root, 0o700), (marker, 0o600)):
+            info = path.stat(follow_symlinks=False)
+            if path.is_symlink() or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != permissions:
+                raise ValueError
+        installation = read_regular(root / ".project").decode("ascii").strip()
+        if (not re.fullmatch(r"devlog-[0-9a-f]{16}", installation)
+                or json.loads(read_regular(marker)) != {
+                    "kind": LOCAL_CANDIDATE_REPOSITORY, "productionAuthorization": False,
+                    "root": str(root), "installationId": installation,
+                }):
+            raise ValueError
+        return installation
+    except (OSError, ValueError, OperationsError) as error:
+        raise OperationsError("local Operations requires a marked private rehearsal installation") from error
 
 
 def release_control_set(directory: Path) -> tuple[str, str] | None:
@@ -438,6 +464,8 @@ def _restore_previous(root: Path, previous: State) -> None:
 
 def install(root: Path, staged: Path, manifest_bytes: bytes, manifest: dict) -> dict:
     """Install a verified operations version. Callers hold the maintenance lock."""
+    if manifest["source"]["repository"] == LOCAL_CANDIDATE_REPOSITORY:
+        local_candidate_installation(root)
     target = sha256_bytes(manifest_bytes)
     current = classify(root)
     if current.state == "SELECTED" and current.digest == target:

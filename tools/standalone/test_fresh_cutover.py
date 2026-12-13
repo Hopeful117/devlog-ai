@@ -442,7 +442,9 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
                     ("postgres-data", "keycloak-data", "ai-data", "core-workspaces"), SHA,
                 ),
                 "sourceVolumeIdentitiesMatch": True,
+                "sourceFenceSha256": SHA_B,
                 "sourceConfigurationSha256": SHA,
+                "sourceHistoricalConfigurationSha256": SHA,
                 "sourceReleaseVerified": True,
                 "allSourceServicesStopped": True,
                 "sourceStateSafe": True,
@@ -556,12 +558,14 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
         ]
         recovery = {
             "events": [{"stage": "AUTHORIZED", "evidence": {
-                "sourceContainerIdentitySha256": cutover.container_identity(rows),
-            }}],
+                 "sourceContainerIdentitySha256": cutover.container_identity(rows),
+                 "sourceConfigurationSha256": SHA,
+             }}, {"stage": "SOURCE_START_REQUESTED"}],
         }
         observation = {
             "observedAt": int(time.time()),
             "sourceVolumeIdentitiesMatch": True,
+            "sourceFenceSha256": SHA,
             "sourceConfigurationSha256": SHA,
             "sourceReleaseVerified": True,
             "sourceVolumeIdentities": dict.fromkeys(
@@ -577,9 +581,9 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
                 )), \
                 patch.object(cutover, "sibling", side_effect=lambda name: (
                     history if name == "historical_migration" else real_sibling(name))):
-            result = actions.verify_source({"binding": {
-                "installationId": INSTALLATION,
-                "sourceConfigurationSha256": SHA,
+             result = actions.verify_source({"binding": {
+                 "installationId": INSTALLATION,
+                 "sourceFenceSha256": SHA,
             }}, recovery)
         self.assertTrue(result["sourceHealthy"])
         self.assertEqual(result["servicesHealthy"], 5)
@@ -588,6 +592,7 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
         rows[0]["HostConfig"]["RestartPolicy"]["Name"] = "no"
         with patch.object(history, "_target_service_rows", return_value=rows), \
                 patch.object(actions, "observe", return_value=observation), \
+                patch.object(cutover, "docker") as docker, \
                 patch.object(actions, "_expected_restart_policies", return_value=dict.fromkeys(
                     (*cutover.VALIDATION_SERVICES, "frontend"), "unless-stopped",
                 )), \
@@ -595,9 +600,10 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
                     history if name == "historical_migration" else real_sibling(name))):
             with self.assertRaisesRegex(cutover.CutoverBlocked, "restart policy"):
                 actions.verify_source({"binding": {
-                    "installationId": INSTALLATION,
-                    "sourceConfigurationSha256": SHA,
+                     "installationId": INSTALLATION,
+                     "sourceFenceSha256": SHA,
                 }}, recovery)
+            docker.assert_called_once_with("update", "--restart", "unless-stopped", rows[0]["Id"])
         rows[0]["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
         rows[0]["State"]["Health"]["Status"] = "starting"
         with patch.object(history, "_target_service_rows", return_value=rows), \
@@ -610,9 +616,9 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
                 patch.object(cutover, "sibling", side_effect=lambda name: (
                     history if name == "historical_migration" else real_sibling(name))):
             with self.assertRaisesRegex(cutover.CutoverBlocked, "did not all become healthy"):
-                actions.verify_source({"binding": {
-                    "installationId": INSTALLATION,
-                    "sourceConfigurationSha256": SHA,
+                 actions.verify_source({"binding": {
+                     "installationId": INSTALLATION,
+                     "sourceFenceSha256": SHA,
                 }}, recovery)
 
     def test_maintenance_lock_is_held_across_start_and_health_verification(self):
@@ -696,6 +702,7 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
             "observedAt": NOW,
             "sourceContainerIdentitySha256": SHA,
             "sourceConfigurationSha256": SHA,
+            "sourceFenceSha256": SHA_B,
             "sourceVolumeIdentities": volumes,
         })
         cutover._append_source_recovery_event(self.root, recovery, "SOURCE_START_REQUESTED", {
@@ -748,13 +755,27 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
     def test_conflicting_container_or_volume_identity_refuses_recovery(self):
         record = self.failed_record()
         for field, value in (("containerIdentityMatches", False),
-                             ("sourceVolumeIdentitiesMatch", False)):
+                             ("sourceVolumeIdentitiesMatch", False),
+                             ("sourceFenceSha256", SHA),
+                             ("sourceHistoricalConfigurationSha256", SHA_B)):
             observation = self.Actions().observation
             observation[field] = value
             with self.subTest(field=field), self.assertRaises(cutover.CutoverBlocked):
                 cutover.source_recovery_preconditions(
                     record, observation, target_absent=True, now=NOW,
                 )
+
+    def test_external_storage_user_is_refused_even_after_original_source_starts(self):
+        mounts = [{"Type": "volume", "Name": "source-volume", "Source": "/fixtures/source-volume"}]
+        original = {"Id": "source-container", "Mounts": mounts}
+        unrelated = {"Id": "unrelated-container", "Mounts": mounts}
+        with patch.object(migration, "running_container_inspect", return_value=[original]):
+            cutover.verify_no_storage_users(migration, [original], original_services_allowed=True)
+            with self.assertRaisesRegex(migration.MigrationBlocked, "still running"):
+                cutover.verify_no_storage_users(migration, [original])
+        with patch.object(migration, "running_container_inspect", return_value=[original, unrelated]):
+            with self.assertRaisesRegex(migration.MigrationBlocked, "another running container"):
+                cutover.verify_no_storage_users(migration, [original], original_services_allowed=True)
 
     def test_target_presence_refuses_recovery(self):
         record = self.failed_record()

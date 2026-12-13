@@ -414,6 +414,9 @@ def verify_operations_provenance(archive: Path, manifest: dict, bundle: Path | N
     With bundle, verification is offline against the attestation bundle that was downloaded with the
     release; without it, the attestation is looked up online.
     """
+    if manifest["source"]["repository"] != REPOSITORY or \
+            manifest["source"]["workflow"]["path"] != OPERATIONS_WORKFLOW:
+        raise DeploymentBlocked("operations provenance requires the official release workflow")
     command = [
         "gh", "attestation", "verify", str(archive), "--repo", REPOSITORY,
         "--signer-workflow", f"{REPOSITORY}/{OPERATIONS_WORKFLOW}",

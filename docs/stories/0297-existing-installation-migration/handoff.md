@@ -731,3 +731,78 @@ It has not been created.
 - **Disposable activation fixture:** the Operations prepublication gate now drives the documented `bootstrap.sh activate-operations` path (which extracts and runs the attested archive's staged `deploy.py install-operations`) against a separate fixture with rc.23 selected, Flyway V108 represented, five stopped services with restart policy `no`, a terminal `FAILED_PRE_BOUNDARY` journal, and a released runtime whose four volume identities must verify. A fixture-only GitHub verifier supplies candidate provenance; no production substitution exists. The fixture refuses any container inspection/start command and asserts the application selector and terminal journal remain unchanged. The production recovery and migration were not run.
 - **Distribution and production boundary:** this source correction must be included in the official ops-9 archive and attestation. Activation must use the existing `bootstrap.sh fetch-operations` then `bootstrap.sh activate-operations` pipeline, not a local replacement, direct selector edit, or maintenance bypass. After release provenance and inventory are independently verified, production Operations activation and source recovery still require their separately authorized operator actions. PostgreSQL migration, cutover, ownership changes, and volume deletion remain out of scope.
 - **Validation provenance:** the earlier global 720-test result predates the final focused changes and is retained as earlier evidence only. Final targeted checks are reported separately; CI must validate the integrated revision. Story 0297 remains `IN_PROGRESS`.
+
+### Local Operations recovery loop
+
+From the repository, use the existing cached Docker daemon and a new private
+`rehearsal-*` workspace. Supply the immutable application release directory
+(`releases/<application-manifest-sha>`), the previously acquired and verified
+Operations predecessor release directory, and any cached image with `/bin/sh`
+and `true`. A cached application image can serve as the runtime because the
+fixture overrides its entry point. The five fixture services have no published
+ports, no production data, and do not run the application or Flyway.
+
+```sh
+python3 -B tools/operations/local_candidate.py init "$WORKSPACE" \
+  --application-release "$APP_RELEASE_DIR" --predecessor-release "$OPS_RELEASE_DIR" \
+  --image "$CACHED_IMAGE"
+python3 -B tools/operations/local_candidate.py replace "$WORKSPACE"
+python3 -B tools/operations/local_candidate.py recover "$WORKSPACE"
+```
+
+`recover` uses the selected candidate manager, real maintenance lock and
+guard, and a terminal confirmation. After success or a partial start, use
+`reset` to reconstruct the fenced failure with the same containers and
+volumes. Use `replace` after a code edit to build and select new candidate bytes
+without changing the fixture. The command summaries report wall-clock timings.
+
+To check the actual stopped installation, use the separate read-only command:
+
+```sh
+python3 -B tools/operations/local_candidate.py diagnose \
+  --root "$SOURCE" --operation-id "$OPERATION" \
+  --expected-release-manifest "$APP_MANIFEST" \
+  --backup-output "$BACKUP_PATH" --target-destination "$DESTINATION"
+```
+
+It builds and stages a local candidate outside the installation and reads the
+live recovery prerequisites under the existing shared observation lock. The
+result covers the journal-bound volume fence, operational Compose resolution,
+declared Operations transition, and exact historical configuration. A
+`COMPATIBLE` result grants no production authorization. The production recovery
+entry point still requires selected official Operations and operator
+confirmation.
+
+The human owner accepted this as the reference workflow for Operations
+development. Recorded on this workstation: candidate build **0.095 s**,
+replacement **1.09 s**, fixture reset **2.22 s**, replay **7.20 s**, and
+production read-only diagnosis **1.69 s**. Replay reached `SOURCE_VERIFIED`
+with five healthy original fixture containers, four original volumes, restored
+restart policies and unchanged failed journal and application selector.
+Unrelated fixture configuration drift was refused. The focused suites passed
+192 tests. Production diagnosis matched the journaled combined fence and the
+pre-ops-9 configuration; the five production services remained stopped and
+the production selectors, journal and maintenance-lock bytes were unchanged.
+No application rebuild or release was needed to obtain this evidence.
+
+For official recovery, verify and activate the attested Operations
+distribution through `bootstrap.sh`. Then run its selected
+`deploy.py fresh-cutover diagnose-source-recovery` with the same five arguments
+as `diagnose` above. The official command requires the executing distribution
+to match the selected Operations inventory and declare the exact application
+manifest. Diagnosis is read-only and carries no startup authorization.
+
+Promotion check: the pinned ops-9 predecessor was independently verified
+against the official archive attestation. The local ops-10 package passed the
+prepublication gate, including activation over ops-9 on the disposable fenced
+fixture, with no change to the application selector or failed journal.
+
+Protected integration for PR #376 stopped at the Fast Validation Gate in
+run `49095046068`: the inventory test refused fixture-specific code in the
+shipped Operations modules. The local correction confines fixture ownership
+checks to the local archive and fixture locking to the local workflow. The
+inventory test and 35 other focused tests passed, the fixture reached
+`SOURCE_VERIFIED` in 7.64 s, and the corrected local ops-10 prepublication gate
+passed over ops-9. A fresh read-only production diagnosis returned
+`COMPATIBLE`. The correction is local pending authorization for another CI run;
+production remains fenced on ops-9.

@@ -30,6 +30,11 @@
       "operationsVersion": "ops-8",
       "manifestSha256": "9e83005b692f54526da916aad958f0f1f27287ce0eaa732c62ffa5bb126dd8b8",
       "archiveSha256": "01d1cac0c6586af137d57947feedb60306cdceb474aefa8bfe770b0690faaddd"
+    },
+    {
+      "operationsVersion": "ops-9",
+      "manifestSha256": "64b42e624d51953e756ac89fd51aa11679bc6e1d92ecff09f247055e303bee8a",
+      "archiveSha256": "40af179a5272a6de9cc0390d3dc66e0d645061b3ebbc4f822613e316fd70270b"
     }
   ]
 }
