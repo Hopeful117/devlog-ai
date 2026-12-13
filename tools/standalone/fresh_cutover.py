@@ -6,10 +6,12 @@ from __future__ import annotations
 import contextlib
 from argparse import Namespace
 import base64
+import datetime
 import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -32,6 +34,7 @@ sys.dont_write_bytecode = True  # Preserve the selected Operations inventory.
 JOURNAL_NAME = ".fresh-cutover.json"
 TARGET_BINDING_NAME = ".fresh-cutover-target.json"
 LOCK_NAME = ".fresh-cutover.lock"
+SOURCE_RECOVERY_JOURNAL_NAME = ".fresh-cutover-recovery.json"
 JOURNAL_VERSION = 2
 VALIDATION_SERVICES = ("postgres", "keycloak", "ai-engine", "core")
 ISSUER_ORIGIN = "http://devlog.localhost:18084"
@@ -257,7 +260,49 @@ def container_identity(rows):
     names = [row["Config"]["Labels"]["com.docker.compose.service"] for row in rows]
     if set(names) != {*VALIDATION_SERVICES, "frontend"} or len(names) != len(set(names)):
         raise CutoverBlocked("source service inventory is incomplete or ambiguous")
-    return digest(sorted((row["Id"], row["Image"], row["Mounts"]) for row in rows))
+    # Docker does not promise a stable order for the mounts in ContainerJSON.
+    # Hashing the raw list made an unchanged container appear different across
+    # consecutive inspections, fencing production after the source was stopped.
+    normalized = []
+    for row in rows:
+        mounts = row.get("Mounts")
+        if type(mounts) is not list or any(type(mount) is not dict for mount in mounts):
+            raise CutoverBlocked("source container mount identity is unavailable")
+        normalized_mounts = sorted(
+            (json.dumps(mount, sort_keys=True, separators=(",", ":")) for mount in mounts)
+        )
+        normalized.append((row["Id"], row["Image"], normalized_mounts))
+    return digest(sorted(normalized))
+
+
+def legacy_container_identity_matches(rows, expected: str) -> bool:
+    """Match a pre-normalization journal without assuming Docker mount ordering."""
+    import itertools
+
+    names = [row["Config"]["Labels"]["com.docker.compose.service"] for row in rows]
+    if set(names) != {*VALIDATION_SERVICES, "frontend"} or len(names) != len(set(names)):
+        raise CutoverBlocked("source service inventory is incomplete or ambiguous")
+    choices = []
+    candidate_count = 1
+    for row in rows:
+        mounts = row.get("Mounts")
+        if type(mounts) is not list or any(type(mount) is not dict for mount in mounts):
+            raise CutoverBlocked("source container mount identity is unavailable")
+        # Bound the compatibility search. Real Compose services have very few
+        # mounts; fail closed rather than doing unbounded work on hostile input.
+        count = math.factorial(len(mounts))
+        candidate_count *= count
+        if count > 720 or candidate_count > 10000:
+            raise CutoverBlocked("legacy source mount ordering is too ambiguous to verify")
+        permutations = list(itertools.permutations(mounts))
+        choices.append(permutations)
+    for ordered in itertools.product(*choices):
+        candidate = digest(sorted(
+            (row["Id"], row["Image"], list(mounts)) for row, mounts in zip(rows, ordered)
+        ))
+        if candidate == expected:
+            return True
+    return False
 
 
 def verify_no_storage_users(historical, rows):
@@ -678,6 +723,561 @@ def _boundary_crossed(record: dict) -> bool:
     return any(entry["stage"] == BOUNDARY_STAGE for entry in record["stages"])
 
 
+def source_recovery_preconditions(record: dict, observation: dict, *, target_absent: bool,
+                                  now: float, resuming: bool = False) -> None:
+    """Fail closed before source recovery unless the original source is proven safe to start."""
+    if (record.get("outcome") != "FAILED_PRE_BOUNDARY"
+            or not record.get("stages")
+            or record["stages"][-1].get("stage") != "SOURCE_FENCED"
+            or _boundary_crossed(record)):
+        raise CutoverBlocked("source recovery is only allowed for a fenced FAILED_PRE_BOUNDARY operation")
+    if not target_absent:
+        raise CutoverBlocked("a fresh target or backup artifact is present; source recovery is blocked")
+    if not _observation_fresh(observation, now):
+        raise CutoverBlocked("source recovery observation is stale")
+    binding = record["binding"]
+    if observation.get("operationId") != record["operationId"]:
+        raise CutoverBlocked("source recovery observation belongs to a different operation")
+    if observation.get("containerIdentityMatches") is not True:
+        raise CutoverBlocked("source container or mount identity conflicts with the failed operation")
+    if observation.get("sourceVolumeIdentity") != binding.get("sourceVolumeIdentity"):
+        raise CutoverBlocked("source PostgreSQL volume identity conflicts with the failed operation")
+    if observation.get("sourceVolumeIdentitiesMatch") is not True:
+        raise CutoverBlocked("complete source volume identities are not established")
+    if observation.get("sourceConfigurationSha256") != binding.get("sourceConfigurationSha256"):
+        raise CutoverBlocked("source configuration differs from the failed operation")
+    if observation.get("sourceReleaseVerified") is not True:
+        raise CutoverBlocked("source release identity is not verified")
+    if not resuming and observation.get("allSourceServicesStopped") is not True:
+        raise CutoverBlocked("source services are not all stopped before recovery")
+    if observation.get("sourceStateSafe") is not True:
+        raise CutoverBlocked("source container state or restart policy is conflicting")
+
+
+def read_source_recovery_journal(root: Path) -> dict | None:
+    path = root / SOURCE_RECOVERY_JOURNAL_NAME
+    if path.is_symlink():
+        raise CutoverBlocked("source recovery journal path is a symlink")
+    if not path.exists():
+        return None
+    try:
+        info = path.stat(follow_symlinks=False)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) & 0o077):
+            raise CutoverBlocked("source recovery journal permissions or ownership are unsafe")
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except CutoverBlocked:
+        raise
+    except (OSError, ValueError):
+        raise CutoverBlocked("source recovery journal is unreadable or malformed")
+    if (type(record) is not dict or record.get("version") != 1
+            or not _is_uuid(record.get("operationId"))
+            or not _is_uuid(record.get("recoveryId"))
+            or record.get("state") not in {"IN_PROGRESS", "SUCCEEDED"}
+            or type(record.get("events")) is not list or not record["events"]):
+        raise CutoverBlocked("source recovery journal is malformed")
+    if any(type(event) is not dict or event.get("stage") not in {
+        "AUTHORIZED", "SOURCE_START_REQUESTED", "SOURCE_VERIFIED",
+    } or type(event.get("evidence")) is not dict for event in record["events"]):
+        raise CutoverBlocked("source recovery journal contains an invalid event")
+    expected_next = {"AUTHORIZED"}
+    last_authorization = None
+    for event in record["events"]:
+        stage = event["stage"]
+        if stage not in expected_next:
+            raise CutoverBlocked("source recovery journal event ordering is invalid")
+        evidence = event["evidence"]
+        if stage == "AUTHORIZED":
+            if (not _is_sha256(evidence.get("authorizationSha256"))
+                    or not isinstance(evidence.get("installationId"), str)
+                    or not evidence["installationId"].startswith("devlog-")
+                    or not _is_sha256(evidence.get("sourceContainerIdentitySha256"))
+                    or not _is_sha256(evidence.get("sourceConfigurationSha256"))
+                    or type(evidence.get("sourceVolumeIdentities")) is not dict
+                    or set(evidence.get("sourceVolumeIdentities", {}))
+                    != {"postgres-data", "keycloak-data", "ai-data", "core-workspaces"}
+                    or any(not _is_sha256(identity)
+                           for identity in evidence.get("sourceVolumeIdentities", {}).values())
+                    or not _is_int(evidence.get("observedAt"))):
+                raise CutoverBlocked("source recovery authorization evidence is incomplete")
+            last_authorization = evidence
+            expected_next = {"AUTHORIZED", "SOURCE_START_REQUESTED"}
+        elif stage == "SOURCE_START_REQUESTED":
+            if (evidence.get("operationId") != record["operationId"]
+                    or evidence.get("recoveryId") != record["recoveryId"]
+                    or not _is_sha256(evidence.get("sourceContainerIdentitySha256"))
+                    or evidence.get("sourceContainerIdentitySha256")
+                    != last_authorization["sourceContainerIdentitySha256"]):
+                raise CutoverBlocked("source recovery start intent is not bound to the operation")
+            expected_next = {"AUTHORIZED", "SOURCE_VERIFIED"}
+        else:
+            if (evidence.get("sourceHealthy") is not True
+                    or evidence.get("servicesHealthy") != len((*VALIDATION_SERVICES, "frontend"))
+                    or evidence.get("sourceContainerIdentitySha256")
+                    != last_authorization["sourceContainerIdentitySha256"]
+                    or evidence.get("sourceConfigurationSha256")
+                    != last_authorization["sourceConfigurationSha256"]
+                    or evidence.get("sourceVolumeIdentities")
+                    != last_authorization["sourceVolumeIdentities"]
+                    or not _is_sha256(evidence.get("releaseManifestSha256"))):
+                raise CutoverBlocked("source recovery verification evidence is incomplete")
+            expected_next = set()
+    if record["events"][-1].get("stage") not in {
+        "AUTHORIZED", "SOURCE_START_REQUESTED", "SOURCE_VERIFIED",
+    }:
+        raise CutoverBlocked("source recovery journal has an unknown last stage")
+    if (record["state"] == "SUCCEEDED") != (record["events"][-1]["stage"] == "SOURCE_VERIFIED"):
+        raise CutoverBlocked("source recovery outcome conflicts with its last proven stage")
+    return record
+
+
+def _append_source_recovery_event(root: Path, record: dict, stage: str, evidence: dict) -> dict:
+    if stage not in {"AUTHORIZED", "SOURCE_START_REQUESTED", "SOURCE_VERIFIED"}:
+        raise CutoverBlocked("unknown source recovery stage")
+    updated = json.loads(json.dumps(record))
+    last_stage = updated["events"][-1]["stage"] if updated["events"] else None
+    allowed = {
+        None: {"AUTHORIZED"},
+        "AUTHORIZED": {"AUTHORIZED", "SOURCE_START_REQUESTED"},
+        "SOURCE_START_REQUESTED": {"AUTHORIZED", "SOURCE_VERIFIED"},
+        "SOURCE_VERIFIED": set(),
+    }
+    if stage not in allowed.get(last_stage, set()):
+        raise CutoverBlocked("source recovery event ordering is invalid")
+    if stage == "SOURCE_START_REQUESTED":
+        authorization = next(
+            item["evidence"] for item in reversed(updated["events"])
+            if item["stage"] == "AUTHORIZED"
+        )
+        if (evidence.get("operationId") != updated["operationId"]
+                or evidence.get("recoveryId") != updated["recoveryId"]
+                or evidence.get("sourceContainerIdentitySha256")
+                != authorization.get("sourceContainerIdentitySha256")):
+            raise CutoverBlocked("source recovery start intent is not identity-bound")
+    elif stage == "SOURCE_VERIFIED":
+        authorization = next(
+            item["evidence"] for item in reversed(updated["events"])
+            if item["stage"] == "AUTHORIZED"
+        )
+        if (evidence.get("sourceHealthy") is not True
+                or evidence.get("servicesHealthy") != len((*VALIDATION_SERVICES, "frontend"))
+                or evidence.get("sourceContainerIdentitySha256")
+                != authorization.get("sourceContainerIdentitySha256")
+                or evidence.get("sourceConfigurationSha256")
+                != authorization.get("sourceConfigurationSha256")
+                or evidence.get("sourceVolumeIdentities")
+                != authorization.get("sourceVolumeIdentities")
+                or not _is_sha256(evidence.get("releaseManifestSha256"))):
+            raise CutoverBlocked("source recovery verification evidence is incomplete")
+    elif (
+        not _is_sha256(evidence.get("authorizationSha256"))
+        or not isinstance(evidence.get("installationId"), str)
+        or not evidence["installationId"].startswith("devlog-")
+        or not _is_sha256(evidence.get("sourceContainerIdentitySha256"))
+        or not _is_sha256(evidence.get("sourceConfigurationSha256"))
+        or type(evidence.get("sourceVolumeIdentities")) is not dict
+        or set(evidence.get("sourceVolumeIdentities", {}))
+        != {"postgres-data", "keycloak-data", "ai-data", "core-workspaces"}
+        or any(not _is_sha256(identity)
+               for identity in evidence.get("sourceVolumeIdentities", {}).values())
+        or not _is_int(evidence.get("observedAt"))
+    ):
+        raise CutoverBlocked("source recovery authorization evidence is incomplete")
+    updated["events"].append({"stage": stage, "evidence": evidence})
+    updated["state"] = "SUCCEEDED" if stage == "SOURCE_VERIFIED" else "IN_PROGRESS"
+    _write(root, updated, SOURCE_RECOVERY_JOURNAL_NAME)
+    record.clear()
+    record.update(updated)
+    return record
+
+
+def source_recovery_succeeded(root: Path, record: dict | None) -> bool:
+    if not record or record.get("outcome") != "FAILED_PRE_BOUNDARY":
+        return False
+    recovery = read_source_recovery_journal(root)
+    return bool(recovery and recovery["state"] == "SUCCEEDED"
+                and recovery["operationId"] == record["operationId"])
+
+
+def _archive_recovered_failure(root: Path, record: dict) -> None:
+    """Preserve the exact terminal journal before a separately authorized retry replaces it."""
+    if not source_recovery_succeeded(root, record) or _boundary_crossed(record):
+        raise CutoverBlocked("the previous terminal journal has no verified source recovery")
+    history = root / ".fresh-cutover-history"
+    if history.is_symlink():
+        raise CutoverBlocked("fresh cutover history path is a symlink")
+    history.mkdir(mode=0o700, exist_ok=True)
+    info = history.stat(follow_symlinks=False)
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) & 0o077):
+        raise CutoverBlocked("fresh cutover history directory permissions or ownership are unsafe")
+    source = root / JOURNAL_NAME
+    archived = history / f"{record['operationId']}.json"
+    if archived.exists() or archived.is_symlink():
+        raise CutoverBlocked("the terminal cutover journal is already archived")
+    original = source.read_bytes()
+    descriptor, temporary = tempfile.mkstemp(prefix=".journal.", dir=history)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(original)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.link(temporary, archived, follow_symlinks=False)
+        os.unlink(temporary)
+        directory = os.open(history, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    if archived.read_bytes() != original or read_journal(root) != record:
+        raise CutoverBlocked("terminal journal preservation could not be verified")
+
+
+def run_source_recovery(root: Path, actions, operation_id: str, confirmation: str,
+                        *, clock=time.time) -> dict:
+    """Restore only the already-existing source after an explicitly confirmed pre-boundary failure."""
+    if not _is_uuid(operation_id):
+        raise CutoverBlocked("source recovery operation identity is malformed")
+    descriptor = actions.acquire_lock()
+    try:
+        original = read_journal(root)
+        if original is None or original["operationId"] != operation_id:
+            raise CutoverBlocked("source recovery operation does not match the durable cutover journal")
+        recovery = read_source_recovery_journal(root)
+        if recovery is not None and recovery["operationId"] != operation_id:
+            raise CutoverBlocked("another cutover operation already owns the source recovery journal")
+        if recovery is not None and recovery["state"] == "SUCCEEDED":
+            raise CutoverBlocked("source recovery is already verified; reconcile instead of restarting it")
+        target_absent = actions.target_absent(original)
+        observation = actions.observe(original, recovery)
+        source_recovery_preconditions(
+            original, observation, target_absent=target_absent, now=clock(),
+            resuming=recovery is not None,
+        )
+        if hasattr(actions, "display_observation"):
+            actions.display_observation(original, observation, recovery)
+        challenge = actions.authorization_challenge(original, observation, recovery)
+        if confirmation is None:
+            print(f"Source: {root}\nType exactly:\n{challenge}")
+            confirmation = input("> ")
+        if confirmation != challenge:
+            raise CutoverBlocked(f"source recovery requires exact confirmation: {challenge}")
+        # Operator review may take time. Re-establish every live predicate after
+        # confirmation and before recording intent or starting any source service.
+        target_absent = actions.target_absent(original)
+        observation = actions.observe(original, recovery)
+        source_recovery_preconditions(
+            original, observation, target_absent=target_absent, now=clock(),
+            resuming=recovery is not None,
+        )
+        if actions.authorization_challenge(original, observation, recovery) != challenge:
+            raise CutoverBlocked("source identity changed after operator confirmation; no service was started")
+        if recovery is None:
+            recovery = {
+                "version": 1,
+                "operationId": operation_id,
+                "recoveryId": str(uuid.uuid4()),
+                "state": "IN_PROGRESS",
+                "events": [],
+            }
+        authorization = {
+            "authorizationSha256": hashlib.sha256(challenge.encode("utf-8")).hexdigest(),
+            "installationId": original["binding"]["installationId"],
+            "observedAt": observation["observedAt"],
+            "sourceContainerIdentitySha256": observation["sourceContainerIdentitySha256"],
+            "sourceConfigurationSha256": observation["sourceConfigurationSha256"],
+            "sourceVolumeIdentities": observation["sourceVolumeIdentities"],
+        }
+        _append_source_recovery_event(root, recovery, "AUTHORIZED", authorization)
+        _append_source_recovery_event(root, recovery, "SOURCE_START_REQUESTED", {
+            "operationId": operation_id,
+            "recoveryId": recovery["recoveryId"],
+            "sourceContainerIdentitySha256": observation["sourceContainerIdentitySha256"],
+        })
+        actions.start_source(descriptor, recovery)
+        verified = actions.verify_source(original, recovery)
+        if verified.get("sourceHealthy") is not True:
+            raise CutoverBlocked("source recovery did not prove all original services healthy")
+        _append_source_recovery_event(root, recovery, "SOURCE_VERIFIED", verified)
+        return recovery
+    finally:
+        actions.close(descriptor)
+
+
+class SourceRecoveryActions:
+    """Bounded recovery of the original source after a pre-boundary failure."""
+
+    def __init__(self, root: Path, *, backup_output: Path, target_destination: Path,
+                 source_volume_identities: dict, expected_release_manifest: str):
+        self.root = root
+        self.backup_output = backup_output
+        self.target_destination = target_destination
+        self.source_volume_identities = source_volume_identities
+        self.expected_release_manifest = expected_release_manifest
+        self.descriptor = None
+
+    def acquire_lock(self):
+        self.descriptor = sibling("maintenance").acquire(self.root, timeout=0)
+        return self.descriptor
+
+    def close(self, descriptor):
+        if descriptor is not None:
+            os.close(descriptor)
+        self.descriptor = None
+
+    def target_absent(self, original: dict) -> bool:
+        if any(path.exists() or path.is_symlink() for path in (
+            self.backup_output, self.target_destination,
+            self.root / TARGET_BINDING_NAME,
+        )) or destination_digest(self.target_destination) != \
+                original["binding"].get("targetDestinationSha256"):
+            return False
+        # A restore project is randomly named. The journal's last stage proves
+        # this operation never invoked reconstruction; also reject any fresh
+        # isolated-restore containers or volumes created after its source fence.
+        cutoff = original["binding"].get("sourceStoppedAt")
+        if not _is_int(cutoff):
+            return False
+        containers = subprocess.run(
+            ["docker", "ps", "-aq", "--filter", "label=com.docker.compose.project"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        volumes = subprocess.run(
+            ["docker", "volume", "ls", "-q"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+        if containers.returncode or volumes.returncode:
+            return False
+        ids = containers.stdout.decode("ascii", "strict").split()
+        observed_containers = subprocess.run(
+            ["docker", "inspect", *ids], stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=60, check=False,
+        ) if ids else subprocess.CompletedProcess([], 0, stdout=b"[]")
+        names = volumes.stdout.decode("ascii", "strict").split()
+        observed_volumes = subprocess.run(
+            ["docker", "volume", "inspect", *names], stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=60, check=False,
+        ) if names else subprocess.CompletedProcess([], 0, stdout=b"[]")
+        if observed_containers.returncode or observed_volumes.returncode:
+            return False
+        try:
+            for item in json.loads(observed_containers.stdout):
+                labels = item.get("Config", {}).get("Labels") or {}
+                created = int(datetime.datetime.fromisoformat(
+                    item["Created"].replace("Z", "+00:00"),
+                ).timestamp())
+                if str(labels.get("com.docker.compose.project", "")).startswith("dlrestore-") \
+                        and created >= cutoff:
+                    return False
+            for item in json.loads(observed_volumes.stdout):
+                labels = item.get("Labels") or {}
+                created = int(datetime.datetime.fromisoformat(
+                    item["CreatedAt"].replace("Z", "+00:00"),
+                ).timestamp())
+                if str(labels.get("com.docker.compose.project", "")).startswith("dlrestore-") \
+                        and created >= cutoff:
+                    return False
+        except (ValueError, KeyError, TypeError, UnicodeError):
+            return False
+        return True
+
+    def _expected_restart_policies(self) -> dict[str, str]:
+        release_digest = (self.root / ".active-release").read_text(encoding="ascii").strip()
+        if release_digest != self.expected_release_manifest:
+            raise CutoverBlocked("source release selector changed during recovery")
+        compose_file = self.root / "releases" / release_digest / "compose.yaml"
+        manifest = self.root / "releases" / release_digest / "release-manifest.json"
+        if (compose_file.is_symlink() or not compose_file.is_file()
+                or manifest.is_symlink() or not manifest.is_file()
+                or hashlib.sha256(manifest.read_bytes()).hexdigest() != release_digest):
+            raise CutoverBlocked("immutable source release inputs cannot be verified")
+        command = subprocess.run(
+            ["docker", "compose", "--env-file", ".env", "--project-name",
+             sibling("maintenance").installation_identity(self.root),
+             "-f", str(compose_file), "config", "--format", "json"],
+            cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=30, check=False,
+        )
+        if command.returncode:
+            raise CutoverBlocked("source Compose release configuration cannot be read")
+        try:
+            services = json.loads(command.stdout)["services"]
+        except (ValueError, KeyError, TypeError):
+            raise CutoverBlocked("source Compose service configuration is malformed")
+        expected = {}
+        for service in (*VALIDATION_SERVICES, "frontend"):
+            restart = services.get(service, {}).get("restart")
+            if not isinstance(restart, str) or not restart:
+                raise CutoverBlocked("source release does not define a restart policy for every service")
+            expected[service] = restart
+        return expected
+
+    def observe(self, original: dict, recovery: dict | None) -> dict:
+        historical = sibling("historical_migration")
+        binding = original["binding"]
+        installation = binding["installationId"]
+        rows = historical._target_service_rows(installation)
+        current_identity = container_identity(rows)
+        if recovery is None:
+            identity_matches = legacy_container_identity_matches(
+                rows, binding["sourceContainersSha256"],
+            )
+        else:
+            authorized = next((event["evidence"].get("sourceContainerIdentitySha256")
+                               for event in recovery["events"]
+                               if event["stage"] == "AUTHORIZED"), None)
+            identity_matches = current_identity == authorized or legacy_container_identity_matches(
+                rows, binding["sourceContainersSha256"],
+            )
+        expected_services = {*VALIDATION_SERVICES, "frontend"}
+        by_service = {row["Config"]["Labels"]["com.docker.compose.service"]: row for row in rows}
+        if set(by_service) != expected_services:
+            identity_matches = False
+        policies = self._expected_restart_policies()
+        state_safe = set(by_service) == expected_services and all(
+            row["State"]["Restarting"] is False
+            and row["State"]["Status"] not in {"paused", "removing", "dead"}
+            and row["HostConfig"]["RestartPolicy"]["Name"] in {"no", policies.get(name)}
+            for name, row in by_service.items()
+        )
+        historical.verify_no_storage_users({"components": {
+            row["Id"]: {"containerId": row["Id"], "mounts": [
+                mount for entry in row["Mounts"] for mount in (
+                    {"type": entry["Type"], "name": entry.get("Name"), "source": entry.get("Source")},
+                    {"type": "bind", "name": None, "source": entry.get("Source")},
+                )
+            ]} for row in rows
+        }}, historical.running_container_inspect())
+        recovery_module = sibling("recovery")
+        release_digest = (self.root / ".active-release").read_text(encoding="ascii").strip()
+        historical.verified_release_provenance(self.root, release_digest)
+        historical._require_maintenance_compose_profile(self.root, release_digest)
+        current_volumes = {
+            name: volume_identity(f"{installation}_{name}")
+            for name in sorted(historical.TARGET_PERSISTENT_VOLUMES)
+        }
+        source_configuration = configuration_digest(self.root, recovery_module)
+        all_stopped = all(row["State"]["Running"] is False for row in rows)
+        return {
+            "observedAt": int(time.time()),
+            "operationId": original["operationId"],
+            "containerIdentityMatches": identity_matches,
+            "sourceContainerIdentitySha256": current_identity,
+            "sourceVolumeIdentity": current_volumes.get("postgres-data"),
+            "sourceVolumeIdentities": current_volumes,
+            "sourceVolumeIdentitiesMatch": current_volumes == self.source_volume_identities,
+            "sourceConfigurationSha256": source_configuration,
+            "sourceReleaseVerified": (
+                release_digest == self.expected_release_manifest
+                and re.fullmatch(r"[0-9a-f]{64}", release_digest) is not None
+            ),
+            "allSourceServicesStopped": all_stopped,
+            "sourceStateSafe": state_safe,
+        }
+
+    def authorization_challenge(self, original: dict, observation: dict,
+                                recovery: dict | None) -> str:
+        binding = original["binding"]
+        journal_sha = hashlib.sha256(
+            (self.root / JOURNAL_NAME).read_bytes()
+        ).hexdigest()
+        evidence = {
+            "operationId": original["operationId"],
+            "recoveryId": recovery["recoveryId"] if recovery else "NEW",
+            "journalSha256": journal_sha,
+            "sourceContainerIdentitySha256": observation["sourceContainerIdentitySha256"],
+            "sourceConfigurationSha256": observation["sourceConfigurationSha256"],
+            "sourceVolumeIdentities": observation["sourceVolumeIdentities"],
+            "releaseManifestSha256": self.expected_release_manifest,
+            "targetDestinationSha256": binding["targetDestinationSha256"],
+            "backupOutput": str(self.backup_output),
+            "targetDestination": str(self.target_destination),
+        }
+        return "RECOVER SOURCE " + original["operationId"] + " " + digest(evidence)
+
+    def display_observation(self, original: dict, observation: dict, recovery: dict | None):
+        print(json.dumps({
+            "operationId": original["operationId"],
+            "failedOutcome": original["outcome"],
+            "lastProvenStage": original["stages"][-1]["stage"],
+            "boundaryCrossed": _boundary_crossed(original),
+            "sourceContainerIdentityMatches": observation["containerIdentityMatches"],
+            "currentContainerIdentitySha256": observation["sourceContainerIdentitySha256"],
+            "sourceVolumeIdentities": observation["sourceVolumeIdentities"],
+            "sourceConfigurationSha256": observation["sourceConfigurationSha256"],
+            "sourceReleaseManifestSha256": self.expected_release_manifest,
+            "allSourceServicesStopped": observation["allSourceServicesStopped"],
+            "sourceRecoveryResumption": recovery is not None,
+            "targetAndBackupAbsent": True,
+        }, sort_keys=True))
+
+    def start_source(self, descriptor, recovery):
+        env = dict(os.environ)
+        env["DEVLOG_COMPOSE_PROJECT"] = sibling("maintenance").installation_identity(self.root)
+        env["DEVLOG_MAINTENANCE_FD"] = str(descriptor)
+        env["DEVLOG_SOURCE_RECOVERY"] = "true"
+        env["DEVLOG_RECOVERY_SAFE_MODE"] = "false"
+        os.set_inheritable(descriptor, True)
+        started = subprocess.run(
+            [str(self.root / "compose.sh"), "up", "-d", "--no-recreate",
+             "--wait", "--wait-timeout", "300"],
+            cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            pass_fds=(descriptor,), timeout=360, check=False,
+        )
+        if started.returncode:
+            raise CutoverBlocked("source Compose start did not complete; recovery remains resumable")
+        historical = sibling("historical_migration")
+        rows = historical._target_service_rows(recovery["events"][0]["evidence"]["installationId"])
+        by_service = {row["Config"]["Labels"]["com.docker.compose.service"]: row for row in rows}
+        expected = self._expected_restart_policies()
+        if set(by_service) != set(expected):
+            raise CutoverBlocked("source service inventory changed during recovery")
+        for service in sorted(expected):
+            if expected[service] != "no":
+                docker("update", "--restart", expected[service], by_service[service]["Id"])
+
+    def verify_source(self, original: dict, recovery: dict) -> dict:
+        deadline = time.monotonic() + 300
+        historical = sibling("historical_migration")
+        expected_ids = set()
+        for event in recovery["events"]:
+            if event["stage"] == "AUTHORIZED":
+                expected_ids.add(event["evidence"]["sourceContainerIdentitySha256"])
+        while time.monotonic() < deadline:
+            observation = self.observe(original, recovery)
+            if (not _observation_fresh(observation, time.time())
+                    or observation["sourceVolumeIdentitiesMatch"] is not True
+                    or observation["sourceConfigurationSha256"] != original["binding"]["sourceConfigurationSha256"]
+                    or observation["sourceReleaseVerified"] is not True):
+                raise CutoverBlocked("source recovery integrity changed during startup")
+            rows = historical._target_service_rows(original["binding"]["installationId"])
+            if (container_identity(rows) not in expected_ids
+                    or any(row["State"]["Running"] is not True
+                           or row["State"].get("Health", {}).get("Status") != "healthy"
+                           for row in rows)):
+                time.sleep(2)
+                continue
+            expected_policies = self._expected_restart_policies()
+            if any(row["HostConfig"]["RestartPolicy"]["Name"] != expected_policies[
+                row["Config"]["Labels"]["com.docker.compose.service"]] for row in rows):
+                raise CutoverBlocked("source restart policy differs from the selected release")
+            return {
+                "sourceHealthy": True,
+                "sourceContainerIdentitySha256": container_identity(rows),
+                "sourceConfigurationSha256": observation["sourceConfigurationSha256"],
+                "sourceVolumeIdentities": observation["sourceVolumeIdentities"],
+                "releaseManifestSha256": (self.root / ".active-release").read_text(
+                    encoding="ascii").strip(),
+                "servicesHealthy": len(rows),
+            }
+        raise CutoverBlocked("original source services did not all become healthy")
+
+
 def _journal_path(root: Path) -> Path:
     path = root / JOURNAL_NAME
     if path.is_symlink():
@@ -804,8 +1404,11 @@ def _current(root: Path, record: dict) -> dict:
 
 def start(root: Path, evidence: dict, operation_id: str | None = None) -> dict:
     with _journal_lock(root):
-        if read_journal(root) is not None:
-            raise CutoverBlocked("a cutover journal already exists; reconcile it before starting another")
+        previous = read_journal(root)
+        if previous is not None:
+            if previous["outcome"] != "FAILED_PRE_BOUNDARY" or not source_recovery_succeeded(root, previous):
+                raise CutoverBlocked("a cutover journal already exists; reconcile or recover it before starting another")
+            _archive_recovered_failure(root, previous)
         operation_id = str(uuid.uuid4()) if operation_id is None else operation_id
         if not _is_uuid(operation_id):
             raise CutoverBlocked("cutover operation identity is malformed")
@@ -1069,8 +1672,9 @@ class OperatorActions:
     def preflight(self) -> dict:
         maintenance = sibling("maintenance")
         maintenance.assert_available(self.root)
-        if read_journal(self.root) is not None:
-            raise CutoverBlocked("a cutover journal already exists; reconcile it before starting another")
+        previous = read_journal(self.root)
+        if previous is not None and not source_recovery_succeeded(self.root, previous):
+            raise CutoverBlocked("a cutover journal already exists; reconcile or recover it before starting another")
         installation = maintenance.installation_identity(self.root)
         if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation) or (self.root / ".compose-project").exists():
             raise CutoverBlocked("fresh reconstruction requires the original migrated standalone source")
@@ -1354,9 +1958,61 @@ def main(argv=None) -> int:
     run_parser.add_argument("--operation-id", required=True, help="UUID for preparation and separate release")
     run_parser.add_argument("--confirm-production-run", action="store_true",
                             help="required acknowledgement; additional identity-bound prompts are mandatory")
+    recovery_parser = commands.add_parser(
+        "recover-source", help="explicitly recover the original source after a pre-boundary failure",
+    )
+    recovery_parser.add_argument("--root", required=True, type=Path)
+    recovery_parser.add_argument("--backup-output", required=True, type=Path)
+    recovery_parser.add_argument("--target-destination", required=True, type=Path)
+    recovery_parser.add_argument("--operation-id", required=True)
+    recovery_parser.add_argument("--expected-release-manifest", required=True)
+    recovery_parser.add_argument("--source-volume-identities", required=True,
+                                 help="JSON object of all four previously observed source volume digests")
+    recovery_parser.add_argument("--confirm-source-recovery", action="store_true",
+                                 help="required acknowledgement; exact identity-bound prompt is also mandatory")
     args = parser.parse_args(argv)
     if args.command == "reconcile":
         print(json.dumps(reconcile(Path(args.root).resolve(strict=True)), sort_keys=True))
+        return 0
+    if args.command == "recover-source":
+        if not args.confirm_source_recovery:
+            raise CutoverBlocked("--confirm-source-recovery is required; no production action was started")
+        if not sys.stdin.isatty():
+            raise CutoverBlocked("source recovery requires an interactive operator terminal")
+        if not _is_uuid(args.operation_id):
+            raise CutoverBlocked("source recovery operation identity is malformed")
+        root = args.root.resolve(strict=True)
+        if root != args.root.absolute():
+            raise CutoverBlocked("source recovery root must be canonical")
+        backup = args.backup_output.resolve(strict=False)
+        destination = args.target_destination.resolve(strict=False)
+        if any(path.is_symlink() for path in (args.root, args.backup_output, args.target_destination)):
+            raise CutoverBlocked("source recovery paths must not be symlinks")
+        if (root == destination or root in destination.parents or destination in root.parents
+                or root in backup.parents or destination in backup.parents
+                or backup == destination or backup in destination.parents or destination in backup.parents):
+            raise CutoverBlocked("source recovery paths must be separate and non-nested")
+        try:
+            volumes = json.loads(args.source_volume_identities)
+        except ValueError as error:
+            raise CutoverBlocked("source volume identity input is malformed") from error
+        historical = sibling("historical_migration")
+        if (type(volumes) is not dict or set(volumes) != set(historical.TARGET_PERSISTENT_VOLUMES)
+                or any(not _is_sha256(value) for value in volumes.values())
+                or not _is_sha256(args.expected_release_manifest)):
+            raise CutoverBlocked("source release or complete volume identity input is invalid")
+        actions = SourceRecoveryActions(
+            root, backup_output=backup, target_destination=destination,
+            source_volume_identities=volumes,
+            expected_release_manifest=args.expected_release_manifest,
+        )
+        result = run_source_recovery(root, actions, args.operation_id, None)
+        print(json.dumps({
+            "result": result["state"],
+            "operationId": result["operationId"],
+            "recoveryId": result["recoveryId"],
+            "lastStage": result["events"][-1]["stage"],
+        }, sort_keys=True))
         return 0
     if args.command == "run" and not args.confirm_production_run:
         raise CutoverBlocked("--confirm-production-run is required; no production action was started")

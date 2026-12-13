@@ -684,8 +684,11 @@ class PublicationContractTest(unittest.TestCase):
     def test_only_listed_operations_predecessors_resolve(self):
         resolve = self.predecessors.resolve
         self.assertEqual(resolve(self.OPS1), [(self.OPS1, "ops-1")])
+        ops8 = "9e83005b692f54526da916aad958f0f1f27287ce0eaa732c62ffa5bb126dd8b8"
+        self.assertEqual(resolve(ops8), [(ops8, "ops-8")])
         self.assertEqual(resolve(""), [])
-        for declared in ("*", "0" * 64, "75BC" + self.OPS1[4:], self.OPS1[:-1], f"{self.OPS1},{self.OPS1}"):
+        for declared in ("*", "0" * 64, "75BC" + self.OPS1[4:], self.OPS1[:-1],
+                         f"{self.OPS1},{self.OPS1}", ops8[:-1]):
             with self.subTest(declared=declared):
                 with self.assertRaises(SystemExit):
                     resolve(declared)
@@ -710,6 +713,9 @@ class PublicationContractTest(unittest.TestCase):
         self.assertTrue(result["checks"]["undeclaredPredecessorRefused"])
         self.assertTrue(result["checks"]["applicationSelectionUnchanged"])
         self.assertTrue(result["checks"]["installedManagerPreservesInventory"])
+        self.assertTrue(result["checks"]["failedPreBoundaryActivation"]["failedPreBoundaryActivation"])
+        self.assertEqual(result["checks"]["failedPreBoundaryActivation"]["sourceServicesStopped"], 5)
+        self.assertEqual(result["checks"]["failedPreBoundaryActivation"]["sourceContainerCommandsIssued"], 0)
 
     def test_the_gate_refuses_a_candidate_whose_installed_manager_writes_into_its_own_directory(self):
         # The ops-7 defect: without the bytecode guard, running the installed manager without -B

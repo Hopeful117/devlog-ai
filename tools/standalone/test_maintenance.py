@@ -62,6 +62,34 @@ class HistoricalManagerProcessTest(unittest.TestCase):
                 child.kill()
                 child.wait()
 
+    def test_source_recovery_invocation_is_recognised(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(10)",
+                 "deploy.py", "fresh-cutover", "recover-source"],
+                cwd=temporary,
+            )
+            try:
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    argv = Path(f"/proc/{child.pid}/cmdline").read_bytes().split(b"\0")
+                    if b"recover-source" in argv:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(maintenance.is_fresh_cutover_manager(child.pid))
+            finally:
+                child.kill()
+                child.wait()
+
+    def test_operations_install_invocation_is_recognised(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            child = self.spawn("deploy.py", "install-operations", temporary)
+            try:
+                self.assertTrue(maintenance.is_operations_activation_manager(child.pid))
+            finally:
+                child.kill()
+                child.wait()
+
     def test_other_scripts_and_non_manager_subcommands_are_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             other = self.spawn("other_tool.py", "migrate-destination", temporary)
@@ -80,6 +108,69 @@ class MaintenanceTest(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         (self.root / ".project").write_text("devlog-test-install\n")
+
+    def test_only_staged_operations_activation_can_cross_a_fenced_preboundary_journal(self):
+        failed = {
+            "outcome": "FAILED_PRE_BOUNDARY",
+            "stages": [{"stage": "AUTHORIZED"}, {"stage": "SOURCE_FENCED"}],
+        }
+        self.assertTrue(maintenance.is_recoverable_pre_boundary_failure(failed))
+        for invalid in (
+            {"outcome": "FAILED_PRE_BOUNDARY",
+             "stages": [{"stage": "SOURCE_BACKUP_VERIFIED"}]},
+            {"outcome": "FAILED_PRE_BOUNDARY",
+             "stages": [{"stage": "SOURCE_FENCED"}, {"stage": "WRITE_BOUNDARY_INTENT"}]},
+            {"outcome": "SUCCEEDED", "stages": [{"stage": "SOURCE_FENCED"}]},
+        ):
+            self.assertFalse(maintenance.is_recoverable_pre_boundary_failure(invalid))
+
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "is_operations_activation_manager", return_value=True):
+            descriptor = maintenance.acquire(self.root, timeout=0)
+        os.close(descriptor)
+
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "is_operations_activation_manager", return_value=False):
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "unresolved fresh cutover"):
+                maintenance.acquire(self.root, timeout=0)
+
+    def test_compose_start_exception_is_scoped_to_journaled_recovery_manager(self):
+        failed = {"operationId": "12345678-1234-1234-1234-123456789abc",
+                  "outcome": "FAILED_PRE_BOUNDARY"}
+        recovery = {
+            "operationId": failed["operationId"],
+            "state": "IN_PROGRESS",
+            "events": [{"stage": "SOURCE_START_REQUESTED"}],
+        }
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "read_source_recovery_record", return_value=recovery), \
+                mock.patch.object(maintenance, "read_historical_record", return_value=None), \
+                mock.patch.object(maintenance, "read_fresh_target_record", return_value=None), \
+                mock.patch.object(maintenance, "validate_inherited", return_value=42), \
+                mock.patch.object(maintenance, "lock_owner_pid", return_value=os.getpid()), \
+                mock.patch.object(maintenance, "is_fresh_cutover_manager", return_value=True), \
+                mock.patch.object(maintenance, "has_manager_ancestor", return_value=True), \
+                mock.patch.dict(os.environ, {"DEVLOG_SOURCE_RECOVERY": "true"}), \
+                mock.patch.object(sys, "argv", [
+                    "maintenance.py", "compose-guard", str(self.root),
+                    "--compose-command", "up", "--fd", "42",
+                ]):
+            maintenance.main()
+
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "read_source_recovery_record", return_value=recovery), \
+                mock.patch.object(maintenance, "read_historical_record", return_value=None), \
+                mock.patch.object(maintenance, "validate_inherited", return_value=42), \
+                mock.patch.object(maintenance, "lock_owner_pid", return_value=os.getpid()), \
+                mock.patch.object(maintenance, "is_fresh_cutover_manager", return_value=False), \
+                mock.patch.object(maintenance, "has_manager_ancestor", return_value=False), \
+                mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(sys, "argv", [
+                    "maintenance.py", "compose-guard", str(self.root),
+                    "--compose-command", "up", "--fd", "42",
+                ]):
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "unresolved fresh cutover"):
+                maintenance.main()
 
     def test_lock_excludes_independent_operator_and_releases_at_exit(self):
         fd = maintenance.acquire(self.root, timeout=0.1)

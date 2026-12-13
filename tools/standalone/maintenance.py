@@ -169,6 +169,8 @@ def is_fresh_cutover_manager(pid: int) -> bool:
     return (
         b"fresh_cutover.py" in names and b"run" in command
         or b"deploy.py" in names and b"fresh-cutover" in command and b"run" in command
+        or b"fresh_cutover.py" in names and b"recover-source" in command
+        or b"deploy.py" in names and b"fresh-cutover" in command and b"recover-source" in command
     )
 
 
@@ -180,6 +182,28 @@ def is_fresh_release_manager(pid: int) -> bool:
     return (any(os.path.basename(arg) == b"historical_migration.py" for arg in command)
             and b"--fresh-backup" in command
             and (b"authorize-cutover" in command or b"release-target" in command))
+
+
+def is_operations_activation_manager(pid: int) -> bool:
+    """Recognize only the official staged Operations activation entry point."""
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    names = {os.path.basename(item) for item in command if item}
+    return b"deploy.py" in names and b"install-operations" in command
+
+
+def is_recoverable_pre_boundary_failure(record: dict | None) -> bool:
+    """Allow Operations tooling activation only for a terminal, pre-write source failure."""
+    return bool(
+        record
+        and record.get("outcome") == "FAILED_PRE_BOUNDARY"
+        and record.get("stages")
+        and record["stages"][-1].get("stage") == "SOURCE_FENCED"
+        and not any(stage.get("stage") == "WRITE_BOUNDARY_INTENT"
+                    for stage in record["stages"])
+    )
 
 
 def _fresh_cutover_module():
@@ -245,6 +269,21 @@ def read_fresh_cutover_record(root: Path) -> dict | None:
         raise MaintenanceError("fresh cutover journal is malformed; Compose changes are blocked") from error
 
 
+def read_source_recovery_record(root: Path) -> dict | None:
+    try:
+        return _fresh_cutover_module().read_source_recovery_journal(root)
+    except Exception as error:
+        raise MaintenanceError("source recovery journal is malformed; Compose changes are blocked") from error
+
+
+def source_recovery_succeeded(root: Path, fresh_cutover: dict | None) -> bool:
+    if fresh_cutover is None or fresh_cutover.get("outcome") != "FAILED_PRE_BOUNDARY":
+        return False
+    recovery = read_source_recovery_record(root)
+    return bool(recovery and recovery.get("state") == "SUCCEEDED"
+                and recovery.get("operationId") == fresh_cutover.get("operationId"))
+
+
 def canonical_root(value: str | Path) -> Path:
     root = Path(value)
     if root.is_symlink() or not root.is_dir():
@@ -268,8 +307,16 @@ def installation_identity(root: Path) -> str:
 def acquire(root: Path, timeout: float = 3.0) -> int:
     identity = installation_identity(root)
     fresh_cutover = read_fresh_cutover_record(root)
-    if fresh_cutover is not None and not (is_fresh_cutover_manager(os.getpid())
-                                          or is_fresh_release_manager(os.getpid())):
+    recovery_tool_activation = (
+        is_operations_activation_manager(os.getpid())
+        and is_recoverable_pre_boundary_failure(fresh_cutover)
+    )
+    if fresh_cutover is not None and not (
+        is_fresh_cutover_manager(os.getpid())
+        or is_fresh_release_manager(os.getpid())
+        or source_recovery_succeeded(root, fresh_cutover)
+        or recovery_tool_activation
+    ):
         raise MaintenanceError("an unresolved fresh cutover blocks other maintenance operations")
     path = root / LOCK_NAME
     if path.is_symlink():
@@ -600,8 +647,20 @@ def main() -> None:
             fd = validate_inherited(root, args.fd or "")
         historical = read_historical_record(root)
         fresh_cutover = read_fresh_cutover_record(root)
-        if fresh_cutover is not None and command not in {"ps", "stop", "config"}:
-            raise MaintenanceError("an unresolved fresh cutover blocks Compose changes")
+        if fresh_cutover is not None and not source_recovery_succeeded(root, fresh_cutover):
+            recovery = read_source_recovery_record(root)
+            source_recovery_start = (
+                command == "up"
+                and os.environ.get("DEVLOG_SOURCE_RECOVERY") == "true"
+                and recovery is not None and recovery["state"] == "IN_PROGRESS"
+                and recovery["operationId"] == fresh_cutover["operationId"]
+                and recovery["events"][-1]["stage"] == "SOURCE_START_REQUESTED"
+                and fd is not None
+                and is_fresh_cutover_manager(lock_owner_pid(fd, installation_identity(root)))
+                and has_manager_ancestor(os.getppid(), is_fresh_cutover_manager)
+            )
+            if command not in {"ps", "stop", "config"} and not source_recovery_start:
+                raise MaintenanceError("an unresolved fresh cutover blocks Compose changes")
         fresh_target = read_fresh_target_record(root)
         if fresh_target is not None:
             stage = fresh_target["stages"][-1]["stage"]
@@ -730,7 +789,7 @@ def main() -> None:
         record = read_record(root)
         historical = read_historical_record(root)
         fresh_cutover = read_fresh_cutover_record(root)
-        if fresh_cutover is not None:
+        if fresh_cutover is not None and not source_recovery_succeeded(root, fresh_cutover):
             print("maintenance")
             return
         fresh_target = read_fresh_target_record(root)
