@@ -392,6 +392,387 @@ class FakeActions:
         self.calls.append("close")
 
 
+class ContainerIdentityTest(unittest.TestCase):
+    def rows(self):
+        mounts = [
+            {"Type": "volume", "Name": "data", "Source": "/vol/data", "Destination": "/data"},
+            {"Type": "bind", "Name": None, "Source": "/host/a", "Destination": "/a"},
+            {"Type": "bind", "Name": None, "Source": "/host/b", "Destination": "/b"},
+        ]
+        return [
+            {"Id": format(index + 1, "064x"), "Image": f"sha256:{index:064x}",
+             "Mounts": mounts if index == 0 else [],
+             "Config": {"Labels": {"com.docker.compose.service": name}}}
+            for index, name in enumerate((*cutover.VALIDATION_SERVICES, "frontend"))
+        ]
+
+    def test_mount_order_does_not_change_identity(self):
+        rows = self.rows()
+        identity = cutover.container_identity(rows)
+        rows[0]["Mounts"].reverse()
+        self.assertEqual(cutover.container_identity(rows), identity)
+
+    def test_mount_change_changes_identity(self):
+        rows = self.rows()
+        identity = cutover.container_identity(rows)
+        rows[0]["Mounts"][0]["Source"] = "/other/data"
+        self.assertNotEqual(cutover.container_identity(rows), identity)
+
+    def test_failed_legacy_digest_is_matched_across_mount_permutations(self):
+        rows = self.rows()
+        legacy = cutover.digest(sorted((row["Id"], row["Image"], row["Mounts"]) for row in rows))
+        rows[0]["Mounts"].reverse()
+        self.assertTrue(cutover.legacy_container_identity_matches(rows, legacy))
+
+
+class SourceRecoveryTest(ChainMixin, unittest.TestCase):
+    class Actions:
+        def __init__(self, *, target_absent=True, observation=None, interrupt=False):
+            self.closed = False
+            self.started = False
+            self.target_is_absent = target_absent
+            self.interrupt = interrupt
+            self.observation = dict({
+                "observedAt": NOW,
+                "operationId": UUID,
+                "containerIdentityMatches": True,
+                "sourceContainerIdentitySha256": SHA,
+                "sourceVolumeIdentity": SHA,
+                "sourceVolumeIdentities": dict.fromkeys(
+                    ("postgres-data", "keycloak-data", "ai-data", "core-workspaces"), SHA,
+                ),
+                "sourceVolumeIdentitiesMatch": True,
+                "sourceConfigurationSha256": SHA,
+                "sourceReleaseVerified": True,
+                "allSourceServicesStopped": True,
+                "sourceStateSafe": True,
+            }, **(observation or {}))
+
+        def acquire_lock(self):
+            return 42
+
+        def close(self, descriptor):
+            self.closed = descriptor == 42
+
+        def target_absent(self, original):
+            return self.target_is_absent
+
+        def observe(self, original, recovery):
+            return self.observation
+
+        def authorization_challenge(self, original, observation, recovery):
+            return "RECOVER SOURCE " + original["operationId"] + " exact"
+
+        def start_source(self, descriptor, recovery):
+            self.started = True
+            if self.interrupt:
+                self.interrupt = False
+                raise RuntimeError("interrupted during source start")
+
+        def verify_source(self, original, recovery):
+            return {
+                "sourceHealthy": True,
+                "servicesHealthy": 5,
+                "sourceContainerIdentitySha256": self.observation["sourceContainerIdentitySha256"],
+                "sourceConfigurationSha256": self.observation["sourceConfigurationSha256"],
+                "sourceVolumeIdentities": self.observation["sourceVolumeIdentities"],
+                "releaseManifestSha256": SHA,
+            }
+
+    def failed_record(self):
+        actions = FakeActions(backup_and_verify=RuntimeError("test pre-boundary failure"))
+        with self.assertRaises(cutover.CutoverBlocked):
+            cutover.run(self.root, actions, clock=lambda: NOW, operation_id=UUID)
+        record = cutover.read_journal(self.root)
+        return record
+
+    def test_explicit_recovery_records_outcome_without_editing_failure_journal(self):
+        original = self.failed_record()
+        original_bytes = (self.root / cutover.JOURNAL_NAME).read_bytes()
+        actions = self.Actions()
+        recovery = cutover.run_source_recovery(
+            self.root, actions, UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+        )
+        self.assertEqual(recovery["state"], "SUCCEEDED")
+        self.assertEqual(recovery["events"][-1]["stage"], "SOURCE_VERIFIED")
+        self.assertTrue(actions.started)
+        self.assertTrue(actions.closed)
+        self.assertEqual((self.root / cutover.JOURNAL_NAME).read_bytes(), original_bytes)
+        self.assertEqual(cutover.read_journal(self.root), original)
+
+    def test_interruption_is_durable_and_retryable(self):
+        self.failed_record()
+        actions = self.Actions(interrupt=True)
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            cutover.run_source_recovery(
+                self.root, actions, UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+            )
+        interrupted = cutover.read_source_recovery_journal(self.root)
+        self.assertEqual(interrupted["state"], "IN_PROGRESS")
+        self.assertEqual(interrupted["events"][-1]["stage"], "SOURCE_START_REQUESTED")
+        # A partial startup is resumable: running original containers are
+        # accepted only under the already durable recovery intent.
+        partial = self.Actions(observation={"allSourceServicesStopped": False})
+        recovery = cutover.run_source_recovery(
+            self.root, partial, UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+        )
+        self.assertEqual(recovery["state"], "SUCCEEDED")
+
+    def test_unhealthy_source_never_records_success(self):
+        self.failed_record()
+
+        class Unhealthy(self.Actions):
+            def verify_source(self, original, recovery):
+                return {"sourceHealthy": False, "servicesHealthy": 4}
+
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "did not prove"):
+            cutover.run_source_recovery(
+                self.root, Unhealthy(), UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+            )
+        recovery = cutover.read_source_recovery_journal(self.root)
+        self.assertEqual(recovery["state"], "IN_PROGRESS")
+        self.assertEqual(recovery["events"][-1]["stage"], "SOURCE_START_REQUESTED")
+
+    def test_source_verification_requires_all_five_healthy_and_release_policies(self):
+        (self.root / ".active-release").write_text(SHA_B + "\n")
+        actions = cutover.SourceRecoveryActions(
+            self.root, backup_output=self.root / "backup",
+            target_destination=self.root / "target",
+            source_volume_identities=dict.fromkeys(
+                ("postgres-data", "keycloak-data", "ai-data", "core-workspaces"), SHA,
+            ),
+            expected_release_manifest=SHA_B,
+        )
+        rows = [
+            {
+                "Id": format(index + 1, "064x"),
+                "Image": f"sha256:{index:064x}",
+                "Mounts": [],
+                "Config": {"Labels": {"com.docker.compose.service": service}},
+                "State": {"Running": True, "Health": {"Status": "healthy"}},
+                "HostConfig": {"RestartPolicy": {"Name": "unless-stopped"}},
+            }
+            for index, service in enumerate((*cutover.VALIDATION_SERVICES, "frontend"))
+        ]
+        recovery = {
+            "events": [{"stage": "AUTHORIZED", "evidence": {
+                "sourceContainerIdentitySha256": cutover.container_identity(rows),
+            }}],
+        }
+        observation = {
+            "observedAt": int(time.time()),
+            "sourceVolumeIdentitiesMatch": True,
+            "sourceConfigurationSha256": SHA,
+            "sourceReleaseVerified": True,
+            "sourceVolumeIdentities": dict.fromkeys(
+                ("postgres-data", "keycloak-data", "ai-data", "core-workspaces"), SHA,
+            ),
+        }
+        history = cutover.sibling("historical_migration")
+        real_sibling = cutover.sibling
+        with patch.object(history, "_target_service_rows", return_value=rows), \
+                patch.object(actions, "observe", return_value=observation), \
+                patch.object(actions, "_expected_restart_policies", return_value=dict.fromkeys(
+                    (*cutover.VALIDATION_SERVICES, "frontend"), "unless-stopped",
+                )), \
+                patch.object(cutover, "sibling", side_effect=lambda name: (
+                    history if name == "historical_migration" else real_sibling(name))):
+            result = actions.verify_source({"binding": {
+                "installationId": INSTALLATION,
+                "sourceConfigurationSha256": SHA,
+            }}, recovery)
+        self.assertTrue(result["sourceHealthy"])
+        self.assertEqual(result["servicesHealthy"], 5)
+        self.assertEqual(result["releaseManifestSha256"], SHA_B)
+
+        rows[0]["HostConfig"]["RestartPolicy"]["Name"] = "no"
+        with patch.object(history, "_target_service_rows", return_value=rows), \
+                patch.object(actions, "observe", return_value=observation), \
+                patch.object(actions, "_expected_restart_policies", return_value=dict.fromkeys(
+                    (*cutover.VALIDATION_SERVICES, "frontend"), "unless-stopped",
+                )), \
+                patch.object(cutover, "sibling", side_effect=lambda name: (
+                    history if name == "historical_migration" else real_sibling(name))):
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "restart policy"):
+                actions.verify_source({"binding": {
+                    "installationId": INSTALLATION,
+                    "sourceConfigurationSha256": SHA,
+                }}, recovery)
+        rows[0]["HostConfig"]["RestartPolicy"]["Name"] = "unless-stopped"
+        rows[0]["State"]["Health"]["Status"] = "starting"
+        with patch.object(history, "_target_service_rows", return_value=rows), \
+                patch.object(actions, "observe", return_value=observation), \
+                patch.object(actions, "_expected_restart_policies", return_value=dict.fromkeys(
+                    (*cutover.VALIDATION_SERVICES, "frontend"), "unless-stopped",
+                )), \
+                patch.object(cutover.time, "monotonic", side_effect=[0, 301]), \
+                patch.object(cutover.time, "sleep"), \
+                patch.object(cutover, "sibling", side_effect=lambda name: (
+                    history if name == "historical_migration" else real_sibling(name))):
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "did not all become healthy"):
+                actions.verify_source({"binding": {
+                    "installationId": INSTALLATION,
+                    "sourceConfigurationSha256": SHA,
+                }}, recovery)
+
+    def test_maintenance_lock_is_held_across_start_and_health_verification(self):
+        (self.root / ".project").write_text(INSTALLATION + "\n")
+        self.failed_record()
+
+        class LockChecking(self.Actions):
+            def acquire_lock(inner):
+                return cutover.sibling("maintenance").acquire(self.root, timeout=0)
+
+            def close(inner, descriptor):
+                os.close(descriptor)
+                inner.closed = True
+
+            def assert_exclusive_lock(inner):
+                probe = os.open(self.root / cutover.sibling("maintenance").LOCK_NAME, os.O_RDWR)
+                try:
+                    import fcntl
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                finally:
+                    os.close(probe)
+
+            def start_source(inner, descriptor, recovery):
+                inner.assert_exclusive_lock()
+                inner.started = True
+
+            def verify_source(inner, original, recovery):
+                inner.assert_exclusive_lock()
+                return {
+                    "sourceHealthy": True,
+                    "servicesHealthy": 5,
+                    "sourceContainerIdentitySha256": inner.observation["sourceContainerIdentitySha256"],
+                    "sourceConfigurationSha256": inner.observation["sourceConfigurationSha256"],
+                    "sourceVolumeIdentities": inner.observation["sourceVolumeIdentities"],
+                    "releaseManifestSha256": SHA,
+                }
+
+        actions = LockChecking()
+        maintenance = cutover.sibling("maintenance")
+        real_sibling = cutover.sibling
+        with patch.object(maintenance, "is_fresh_cutover_manager", return_value=True), \
+                patch.object(cutover, "sibling", side_effect=lambda name: (
+                    maintenance if name == "maintenance" else real_sibling(name))):
+            cutover.run_source_recovery(
+                self.root, actions, UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+            )
+        self.assertTrue(actions.closed)
+
+    def test_repeating_verified_recovery_refuses_without_changing_journal(self):
+        self.failed_record()
+        actions = self.Actions()
+        cutover.run_source_recovery(
+            self.root, actions, UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+        )
+        before = (self.root / cutover.SOURCE_RECOVERY_JOURNAL_NAME).read_bytes()
+        retry = self.Actions()
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "already verified"):
+            cutover.run_source_recovery(
+                self.root, retry, UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+            )
+        self.assertFalse(retry.started)
+        self.assertEqual((self.root / cutover.SOURCE_RECOVERY_JOURNAL_NAME).read_bytes(), before)
+
+    def test_independently_started_retry_archives_original_failure_bytes(self):
+        original = self.failed_record()
+        original_bytes = (self.root / cutover.JOURNAL_NAME).read_bytes()
+        recovery = {
+            "version": 1,
+            "operationId": UUID,
+            "recoveryId": "22345678-1234-1234-1234-123456789abc",
+            "state": "IN_PROGRESS",
+            "events": [],
+        }
+        volumes = dict.fromkeys(
+            ("postgres-data", "keycloak-data", "ai-data", "core-workspaces"), SHA,
+        )
+        cutover._append_source_recovery_event(self.root, recovery, "AUTHORIZED", {
+            "authorizationSha256": SHA,
+            "installationId": INSTALLATION,
+            "observedAt": NOW,
+            "sourceContainerIdentitySha256": SHA,
+            "sourceConfigurationSha256": SHA,
+            "sourceVolumeIdentities": volumes,
+        })
+        cutover._append_source_recovery_event(self.root, recovery, "SOURCE_START_REQUESTED", {
+            "operationId": UUID,
+            "recoveryId": recovery["recoveryId"],
+            "sourceContainerIdentitySha256": SHA,
+        })
+        cutover._append_source_recovery_event(self.root, recovery, "SOURCE_VERIFIED", {
+            "sourceHealthy": True,
+            "servicesHealthy": 5,
+            "sourceContainerIdentitySha256": SHA,
+            "sourceConfigurationSha256": SHA,
+            "sourceVolumeIdentities": volumes,
+            "releaseManifestSha256": SHA,
+        })
+
+        next_operation = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        cutover.start(self.root, good_evidence("AUTHORIZED"), operation_id=next_operation)
+        archived = self.root / ".fresh-cutover-history" / f"{UUID}.json"
+        self.assertEqual(archived.read_bytes(), original_bytes)
+        self.assertEqual(cutover.read_journal(self.root)["operationId"], next_operation)
+        self.assertEqual(cutover.read_source_recovery_journal(self.root)["state"], "SUCCEEDED")
+        self.assertEqual(original["outcome"], "FAILED_PRE_BOUNDARY")
+
+    def test_stale_observation_refuses_recovery(self):
+        record = self.failed_record()
+        observation = self.Actions().observation
+        observation["observedAt"] = NOW - cutover.OBSERVATION_MAX_AGE_SECONDS - 1
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "stale"):
+            cutover.source_recovery_preconditions(
+                record, observation, target_absent=True, now=NOW,
+            )
+
+    def test_identity_change_after_operator_confirmation_prevents_start(self):
+        self.failed_record()
+
+        class ChangesAfterPrompt(self.Actions):
+            def authorization_challenge(inner, original, observation, recovery):
+                inner.observation["containerIdentityMatches"] = False
+                return "RECOVER SOURCE " + original["operationId"] + " exact"
+
+        actions = ChangesAfterPrompt()
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "identity"):
+            cutover.run_source_recovery(
+                self.root, actions, UUID, "RECOVER SOURCE " + UUID + " exact", clock=lambda: NOW,
+            )
+        self.assertFalse(actions.started)
+        self.assertIsNone(cutover.read_source_recovery_journal(self.root))
+
+    def test_conflicting_container_or_volume_identity_refuses_recovery(self):
+        record = self.failed_record()
+        for field, value in (("containerIdentityMatches", False),
+                             ("sourceVolumeIdentitiesMatch", False)):
+            observation = self.Actions().observation
+            observation[field] = value
+            with self.subTest(field=field), self.assertRaises(cutover.CutoverBlocked):
+                cutover.source_recovery_preconditions(
+                    record, observation, target_absent=True, now=NOW,
+                )
+
+    def test_target_presence_refuses_recovery(self):
+        record = self.failed_record()
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "target or backup"):
+            cutover.source_recovery_preconditions(
+                record, self.Actions().observation, target_absent=False, now=NOW,
+            )
+
+    def test_crossed_boundary_refuses_recovery(self):
+        record = self.failed_record()
+        record["stages"].append({"stage": cutover.BOUNDARY_STAGE, "evidence": {}})
+        record["outcome"] = "FORWARD_RECOVERY_REQUIRED"
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "FAILED_PRE_BOUNDARY"):
+            cutover.source_recovery_preconditions(
+                record, self.Actions().observation, target_absent=True, now=NOW,
+            )
+
+
 class RunTest(ChainMixin, unittest.TestCase):
     def outcome(self):
         return cutover.read_journal(self.root)["outcome"]

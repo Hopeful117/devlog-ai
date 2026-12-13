@@ -12,8 +12,11 @@ Checks, in order:
   4. In a disposable installation whose selected version is the official predecessor, the real installer:
      refuses an undeclared predecessor without changing anything; installs the archive; selects it, while
      the predecessor directory stays byte-identical; runs the installed manager entry points from the selected
-     version (without -B) and re-verifies its strict inventory; treats a repeated activation as already
-     selected; and leaves the application release marker untouched.
+      version (without -B) and re-verifies its strict inventory; treats a repeated activation as already
+      selected; and leaves the application release marker untouched.
+   5. Through the documented bootstrap activation path, selects the candidate from a disposable
+      FAILED_PRE_BOUNDARY/SOURCE_FENCED incident fixture while the application stack is stopped, leaves its
+      terminal journal and application selector unchanged, and performs no source-container command.
 
 Any failure exits non-zero and nothing is published. The gate never touches a real installation.
 
@@ -31,6 +34,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -38,12 +42,16 @@ sys.path.insert(0, str(HERE.parent / "standalone"))
 sys.path.insert(0, str(HERE))
 import operations  # noqa: E402
 import operations_predecessors  # noqa: E402
+import fresh_cutover  # noqa: E402
+import runtime_identity  # noqa: E402
 
 APPLICATION_MARKER = ".active-release"
 PROJECT_MARKER = ".project"
 # Python entry points of the installed version that operators run directly.
 POST_ACTIVATION_ENTRY_POINTS = ("deploy.py", "recovery.py", "maintenance.py")
 CUTOVER_ENTRY_POINTS = ("fresh_cutover.py", "historical_migration.py")
+INCIDENT_APPLICATION_MANIFEST = "2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d"
+INCIDENT_SERVICES = ("ai-engine", "core", "frontend", "keycloak", "postgres")
 
 
 class GateFailure(SystemExit):
@@ -52,6 +60,170 @@ class GateFailure(SystemExit):
 
 def fail(message: str) -> None:
     raise GateFailure(f"Prepublication gate refused: {message}")
+
+
+def prove_failed_cutover_activation(*, scratch: Path, predecessor_staged: Path,
+                                    predecessor_digest: str,
+                                    archive: Path, candidate_digest: str) -> dict:
+    """Run the staged manager through supported activation against an offline incident fixture."""
+    root = scratch / "failed-cutover-installation"
+    root.mkdir()
+    installation = "devlog-0123456789abcdef"
+    project = "dlrestore-0123456789abcdef"
+    (root / PROJECT_MARKER).write_text(installation + "\n")
+    (root / APPLICATION_MARKER).write_text(INCIDENT_APPLICATION_MANIFEST + "\n")
+    (root / "operations").mkdir()
+    shutil.copytree(predecessor_staged, root / "operations" / predecessor_digest)
+    for name in operations.ENTRY_POINTS:
+        operations._write_atomic(root / name, operations.shim_bytes(name), 0o755)
+    operations.activate(root, predecessor_digest)
+
+    # Model the production incident precisely: rc.23/V108, every source service
+    # stopped with restart disabled, and only the terminal pre-boundary journal.
+    incident_state = {
+        "applicationManifestSha256": INCIDENT_APPLICATION_MANIFEST,
+        "flywayVersion": 108,
+        "services": {name: {"status": "exited", "restartPolicy": "no"}
+                     for name in INCIDENT_SERVICES},
+    }
+    (root / ".incident-state.json").write_text(json.dumps(incident_state, sort_keys=True))
+
+    runtime_identity_file = root / runtime_identity.PROJECT_FILE
+    runtime_identity_file.write_text(project + "\n")
+    runtime_identity_file.chmod(0o600)
+    volume_rows = []
+    volume_identities = {}
+    for logical in runtime_identity.VOLUMES:
+        name = f"{project}_{logical}"
+        created = "2026-12-13T00:00:00Z"
+        mountpoint = f"/fixture/docker/volumes/{name}/_data"
+        volume_rows.append({
+            "Name": name,
+            "Driver": "local",
+            "CreatedAt": created,
+            "Mountpoint": mountpoint,
+            "Labels": {"com.docker.compose.project": project,
+                       "com.docker.compose.volume": logical},
+        })
+        volume_identities[logical] = hashlib.sha256(
+            f"{name}|{created}|{mountpoint}".encode(),
+        ).hexdigest()
+    receipt = {
+        "version": 1,
+        "operationId": "12345678-1234-1234-1234-123456789abc",
+        "installationId": installation,
+        "project": project,
+        "destinationSha256": runtime_identity.destination_digest(root),
+        "releaseManifestSha256": INCIDENT_APPLICATION_MANIFEST,
+        "volumeIdentities": volume_identities,
+    }
+    receipt_file = root / runtime_identity.RECEIPT_FILE
+    receipt_file.write_text(json.dumps(receipt, sort_keys=True) + "\n")
+    receipt_file.chmod(0o600)
+
+    operation_id = "22345678-1234-1234-1234-123456789abc"
+    failed = fresh_cutover.start(root, {
+        "operatorAuthorizationSha256": "a" * 64,
+        "targetInstallationId": installation,
+        "sourceVolumeIdentity": "b" * 64,
+        "sourceContainersSha256": "c" * 64,
+        "sourceConfigurationSha256": "d" * 64,
+        "targetDestinationSha256": "e" * 64,
+    }, operation_id=operation_id)
+    for stage, evidence in (
+        ("PREFLIGHT_PASSED", {"preflight": "PASS", "historicalOperationsResolved": True}),
+        ("MAINTENANCE_LOCKED", {"maintenanceLock": "HELD", "lockOwnerPid": os.getpid()}),
+        ("SOURCE_FENCED", {"sourceWritersFenced": True, "writersRunning": [],
+                           "sourceStoppedAt": 1797129624, "sourceVolumeIdentity": "b" * 64,
+                           "sourceFenceSha256": "f" * 64}),
+    ):
+        failed = fresh_cutover.advance(
+            root, failed, stage, dict(evidence, operationId=operation_id),
+        )
+    fresh_cutover.terminate(root, failed, "FAILED_PRE_BOUNDARY")
+    original_journal = (root / fresh_cutover.JOURNAL_NAME).read_bytes()
+
+    fixture_bin = scratch / "incident-bin"
+    fixture_bin.mkdir()
+    volumes_file = scratch / "incident-volumes.json"
+    volumes_file.write_text(json.dumps(volume_rows))
+    docker_log = scratch / "incident-docker.log"
+    docker = fixture_bin / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >> {str(docker_log)!r}\n"
+        "if [ \"$1\" = volume ] && [ \"$2\" = inspect ]; then\n"
+        f"  cat {str(volumes_file)!r}\n"
+        "  exit 0\n"
+        "fi\n"
+        "echo 'service inspection or startup is forbidden in this activation fixture' >&2\n"
+        "exit 91\n",
+    )
+    docker.chmod(0o700)
+    gh = fixture_bin / "gh"
+    gh.write_text("#!/bin/sh\ncat \"$INCIDENT_GH_OUTPUT\"\n")
+    gh.chmod(0o700)
+    release_dir = scratch / "ops-9-release"
+    release_dir.mkdir()
+    release_archive = release_dir / "devlog-operations-ops-9.tar.gz"
+    shutil.copyfile(archive, release_archive)
+    bundle = release_dir / "devlog-operations-ops-9.sigstore.jsonl"
+    bundle.write_text("{}\n")
+    with tarfile.open(archive, "r:gz") as candidate_tar:
+        candidate_manifest_raw = candidate_tar.extractfile(operations.MANIFEST_NAME).read()
+    candidate_manifest = operations.read_manifest_bytes(candidate_manifest_raw)
+    release_record = {
+        "archiveSha256": sha(release_archive.read_bytes()),
+        "controlSetSha256": candidate_manifest["controlSetSha256"],
+        "operationsManifestSha256": candidate_digest,
+        "operationsVersion": candidate_manifest["operationsVersion"],
+        "source": {"repository": candidate_manifest["source"]["repository"],
+                   "sha": candidate_manifest["source"]["sha"]},
+        "workflow": candidate_manifest["source"]["workflow"],
+    }
+    (release_dir / "operations-release.json").write_text(
+        json.dumps(release_record, sort_keys=True) + "\n",
+    )
+    verification = scratch / "incident-verification.json"
+    verification.write_text(json.dumps([{
+        "verificationResult": {"statement": {
+            "predicateType": "https://github.com/Hopeful117/devlog-ai/attestations/operations-release/v1",
+            "predicate": release_record,
+            "subject": [{"digest": {"sha256": release_record["archiveSha256"]}}],
+        }},
+    }]))
+    environment = dict(os.environ, PATH=f"{fixture_bin}:{os.environ.get('PATH', '')}")
+    environment["INCIDENT_GH_OUTPUT"] = str(verification)
+    completed = subprocess.run(
+        ["bash", str(HERE.parent / "standalone" / "bootstrap.sh"),
+         "activate-operations", str(root), str(release_dir), "ops-9"],
+        cwd=scratch, stdin=subprocess.DEVNULL, capture_output=True, env=environment,
+        timeout=120, check=False,
+    )
+    if completed.returncode:
+        fail("staged Operations manager could not activate from FAILED_PRE_BOUNDARY: "
+             + completed.stderr.decode(errors="replace")[-1000:])
+    selected = operations.classify(root)
+    if (selected.state, selected.digest) != ("SELECTED", candidate_digest):
+        fail("incident activation did not select the candidate Operations version")
+    if (root / APPLICATION_MARKER).read_text().strip() != INCIDENT_APPLICATION_MANIFEST:
+        fail("incident activation changed the selected application release")
+    if (root / fresh_cutover.JOURNAL_NAME).read_bytes() != original_journal:
+        fail("incident activation changed the terminal cutover journal")
+    calls = docker_log.read_text().splitlines()
+    if not calls or any(not call.startswith("volume inspect ") for call in calls):
+        fail("incident activation inspected or started source containers")
+    return {
+        "failedPreBoundaryActivation": True,
+        "sourceServicesStopped": len(incident_state["services"]),
+        "sourceRestartPoliciesNo": all(
+            row["restartPolicy"] == "no" for row in incident_state["services"].values()
+        ),
+        "applicationSelectionUnchanged": True,
+        "terminalJournalUnchanged": True,
+        "sourceContainerCommandsIssued": 0,
+        "releasedVolumeIdentityVerified": True,
+    }
 
 
 def sha(data: bytes) -> str:
@@ -191,6 +363,14 @@ def main(argv: list[str] | None = None) -> int:
         if (root / APPLICATION_MARKER).read_bytes() != marker:
             fail("application release selection changed")
         results["applicationSelectionUnchanged"] = True
+
+        # A current source incident must be able to activate the recovery code
+        # while the original application stack remains stopped.
+        results["failedPreBoundaryActivation"] = prove_failed_cutover_activation(
+            scratch=scratch, predecessor_staged=predecessor_staged,
+            predecessor_digest=predecessor_digest,
+            archive=Path(args.archive), candidate_digest=sha(raw),
+        )
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
