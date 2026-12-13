@@ -381,18 +381,19 @@ class SelectedOperationsGateTest(unittest.TestCase):
 
 
 class ProvenanceCommandTest(unittest.TestCase):
+    manifest = {"source": {"sha": "a" * 40, "repository": deploy.REPOSITORY,
+                           "workflow": {"sha": "b" * 40, "path": deploy.OPERATIONS_WORKFLOW}}}
+
     def test_provenance_refuses_when_attestation_verification_fails(self):
-        manifest = {"source": {"sha": "a" * 40, "workflow": {"sha": "b" * 40}}}
         failed = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="no attestation")
         with patch.object(deploy.subprocess, "run", return_value=failed):
             with self.assertRaisesRegex(deploy.DeploymentBlocked, "verification failed"):
-                deploy.verify_operations_provenance(Path("/nonexistent.tar.gz"), manifest)
+                deploy.verify_operations_provenance(Path("/nonexistent.tar.gz"), self.manifest)
 
     def test_provenance_requires_the_operations_signer_and_predicate(self):
-        manifest = {"source": {"sha": "a" * 40, "workflow": {"sha": "b" * 40}}}
         ok = subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps([{"ok": True}]), stderr="")
         with patch.object(deploy.subprocess, "run", return_value=ok) as run:
-            deploy.verify_operations_provenance(Path("/x.tar.gz"), manifest)
+            deploy.verify_operations_provenance(Path("/x.tar.gz"), self.manifest)
         command = run.call_args.args[0]
         self.assertIn(f"{deploy.REPOSITORY}/{deploy.OPERATIONS_WORKFLOW}", command)
         self.assertIn(deploy.OPERATIONS_PREDICATE, command)
@@ -400,11 +401,17 @@ class ProvenanceCommandTest(unittest.TestCase):
         self.assertIn("--deny-self-hosted-runners", command)
 
     def test_an_empty_attestation_result_is_refused(self):
-        manifest = {"source": {"sha": "a" * 40, "workflow": {"sha": "b" * 40}}}
         empty = subprocess.CompletedProcess(["gh"], 0, stdout="[]", stderr="")
         with patch.object(deploy.subprocess, "run", return_value=empty):
             with self.assertRaisesRegex(deploy.DeploymentBlocked, "no attestation"):
+                deploy.verify_operations_provenance(Path("/x.tar.gz"), self.manifest)
+
+    def test_local_candidate_is_refused_before_attestation_lookup(self):
+        manifest = {"source": dict(self.manifest["source"], repository=operations.LOCAL_CANDIDATE_REPOSITORY)}
+        with patch.object(deploy.subprocess, "run") as run:
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "official release workflow"):
                 deploy.verify_operations_provenance(Path("/x.tar.gz"), manifest)
+        run.assert_not_called()
 
 
 class ImmutableVersionTest(unittest.TestCase):

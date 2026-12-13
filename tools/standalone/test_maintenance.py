@@ -135,12 +135,15 @@ class MaintenanceTest(unittest.TestCase):
                 maintenance.acquire(self.root, timeout=0)
 
     def test_compose_start_exception_is_scoped_to_journaled_recovery_manager(self):
+        fence = "a" * 64
         failed = {"operationId": "12345678-1234-1234-1234-123456789abc",
-                  "outcome": "FAILED_PRE_BOUNDARY"}
+                  "outcome": "FAILED_PRE_BOUNDARY", "stages": [{"stage": "SOURCE_FENCED"}],
+                  "binding": {"sourceFenceSha256": fence}}
         recovery = {
             "operationId": failed["operationId"],
             "state": "IN_PROGRESS",
-            "events": [{"stage": "SOURCE_START_REQUESTED"}],
+            "events": [{"stage": "AUTHORIZED", "evidence": {"sourceFenceSha256": fence}},
+                       {"stage": "SOURCE_START_REQUESTED"}],
         }
         with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
                 mock.patch.object(maintenance, "read_source_recovery_record", return_value=recovery), \
@@ -153,9 +156,13 @@ class MaintenanceTest(unittest.TestCase):
                 mock.patch.dict(os.environ, {"DEVLOG_SOURCE_RECOVERY": "true"}), \
                 mock.patch.object(sys, "argv", [
                     "maintenance.py", "compose-guard", str(self.root),
-                    "--compose-command", "up", "--fd", "42",
+                     "--compose-command", "start", "--fd", "42",
                 ]):
             maintenance.main()
+            recovery["events"][0]["evidence"]["sourceFenceSha256"] = "b" * 64
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "unresolved fresh cutover"):
+                maintenance.main()
+            recovery["events"][0]["evidence"]["sourceFenceSha256"] = fence
 
         with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
                 mock.patch.object(maintenance, "read_source_recovery_record", return_value=recovery), \
@@ -167,7 +174,7 @@ class MaintenanceTest(unittest.TestCase):
                 mock.patch.dict(os.environ, {}, clear=True), \
                 mock.patch.object(sys, "argv", [
                     "maintenance.py", "compose-guard", str(self.root),
-                    "--compose-command", "up", "--fd", "42",
+                     "--compose-command", "start", "--fd", "42",
                 ]):
             with self.assertRaisesRegex(maintenance.MaintenanceError, "unresolved fresh cutover"):
                 maintenance.main()

@@ -16,6 +16,15 @@ fi
 cd "$root"
 
 compose_command=${1:-}
+source_recovery_config=false
+if [[ "$compose_command" == source-recovery-config ]]; then
+  # Resolve the operational profile without lifting the maintenance fence.
+  [[ $# == 1 ]] || exit 1
+  source_recovery_config=true
+  compose_command=config
+  set -- config --format json
+  unset DEVLOG_COMPOSE_RELEASE_DIGEST DEVLOG_RECOVERY_SAFE_MODE DEVLOG_MAINTENANCE_FD DEVLOG_COMPOSE_PROJECT
+fi
 if [[ "$compose_command" == -* || -L "$root/.active-release" || -L "$root/releases" ]]; then
   printf 'Installation blocked: unsupported Compose invocation or unsafe release selector.\n' >&2
   exit 1
@@ -192,7 +201,10 @@ if [[ -n "$selected_release_digest" || -f "$root/.active-release" ]]; then
     exit 1
   }
   compose_file="$release_dir/compose.yaml"
-  profile=$(python3 -I -B "$ops/maintenance.py" compose-profile "$root" --compose-command "$active_digest")
+  profile=operational
+  if [[ "$source_recovery_config" == false ]]; then
+    profile=$(python3 -I -B "$ops/maintenance.py" compose-profile "$root" --compose-command "$active_digest")
+  fi
   if [[ "$profile" == maintenance ]]; then
     [[ -f "$release_dir/compose-maintenance.yaml" && ! -L "$release_dir/compose-maintenance.yaml" ]] || {
       printf 'Installation blocked: migration-safe Compose profile is missing.\n' >&2

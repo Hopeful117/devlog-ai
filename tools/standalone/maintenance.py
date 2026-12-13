@@ -304,9 +304,14 @@ def installation_identity(root: Path) -> str:
     return identity
 
 
-def acquire(root: Path, timeout: float = 3.0) -> int:
+def acquire(root: Path, timeout: float = 3.0, *, local_fixture: bool = False) -> int:
     identity = installation_identity(root)
     fresh_cutover = read_fresh_cutover_record(root)
+    if local_fixture:
+        # Only the local workflow calls this; the same lock still serializes
+        # fixture reset/replacement against the actual recovery manager.
+        import operations
+        operations.local_candidate_installation(root)
     recovery_tool_activation = (
         is_operations_activation_manager(os.getpid())
         and is_recoverable_pre_boundary_failure(fresh_cutover)
@@ -316,6 +321,7 @@ def acquire(root: Path, timeout: float = 3.0) -> int:
         or is_fresh_release_manager(os.getpid())
         or source_recovery_succeeded(root, fresh_cutover)
         or recovery_tool_activation
+        or (local_fixture and is_recoverable_pre_boundary_failure(fresh_cutover))
     ):
         raise MaintenanceError("an unresolved fresh cutover blocks other maintenance operations")
     path = root / LOCK_NAME
@@ -650,11 +656,14 @@ def main() -> None:
         if fresh_cutover is not None and not source_recovery_succeeded(root, fresh_cutover):
             recovery = read_source_recovery_record(root)
             source_recovery_start = (
-                command == "up"
+                command == "start"
                 and os.environ.get("DEVLOG_SOURCE_RECOVERY") == "true"
+                and is_recoverable_pre_boundary_failure(fresh_cutover)
                 and recovery is not None and recovery["state"] == "IN_PROGRESS"
                 and recovery["operationId"] == fresh_cutover["operationId"]
                 and recovery["events"][-1]["stage"] == "SOURCE_START_REQUESTED"
+                and recovery["events"][-2]["evidence"].get("sourceFenceSha256")
+                == fresh_cutover["binding"]["sourceFenceSha256"]
                 and fd is not None
                 and is_fresh_cutover_manager(lock_owner_pid(fd, installation_identity(root)))
                 and has_manager_ancestor(os.getppid(), is_fresh_cutover_manager)

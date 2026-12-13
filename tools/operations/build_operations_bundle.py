@@ -94,10 +94,16 @@ def build(args) -> dict:
         predecessors.append({"kind": "legacy-root-controls", "releaseVersion": found[1],
                              "manifestSha256": path.name, "controlSetSha256": found[0]})
     # Operations predecessors are explicit: each must be listed exactly (ADR-090 D20). No wildcard or arbitrary digest.
-    try:
-        declared = [digest for digest, _ in operations_predecessors.resolve(",".join(args.operations_predecessor))]
-    except operations_predecessors.PredecessorRefusal as refusal:
-        raise SystemExit(f"operations predecessor refused: {refusal.args[0]}")
+    local = getattr(args, "local_candidate", False)
+    if local:
+        declared = args.operations_predecessor
+        if args.legacy_release or len(declared) != 1 or not operations.HEX.fullmatch(declared[0]):
+            raise SystemExit("a local candidate requires one exact Operations predecessor digest")
+    else:
+        try:
+            declared = [digest for digest, _ in operations_predecessors.resolve(",".join(args.operations_predecessor))]
+        except operations_predecessors.PredecessorRefusal as refusal:
+            raise SystemExit(f"operations predecessor refused: {refusal.args[0]}")
     if len(declared) != len(args.operations_predecessor):
         raise SystemExit("operations predecessor declaration is inconsistent")
     for digest in declared:
@@ -110,9 +116,9 @@ def build(args) -> dict:
         "schemaVersion": operations.SCHEMA_VERSION,
         "operationsVersion": args.version,
         "source": {
-            "repository": REPOSITORY,
+            "repository": operations.LOCAL_CANDIDATE_REPOSITORY if local else REPOSITORY,
             "sha": args.source_sha,
-            "workflow": {"path": args.workflow_path, "sha": args.workflow_sha},
+            "workflow": {"path": "local-working-tree" if local else args.workflow_path, "sha": args.workflow_sha},
         },
         "files": files,
         "controlSetSha256": control,
@@ -132,6 +138,7 @@ def build(args) -> dict:
         "operationsManifestSha256": hashlib.sha256(manifest_bytes).hexdigest(),
         "controlSetSha256": control,
         "files": len(files),
+        **({"kind": operations.LOCAL_CANDIDATE_REPOSITORY, "productionAuthorization": False} if local else {}),
     }
 
 
@@ -161,6 +168,7 @@ def main() -> None:
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--workflow-path", default=".github/workflows/operations-release.yml")
     parser.add_argument("--workflow-sha", required=True)
+    parser.add_argument("--local-candidate", action="store_true")
     parser.add_argument("--legacy-release", action="append", default=[])
     parser.add_argument("--operations-predecessor", action="append", default=[])
     parser.add_argument("--application-target", action="append", default=[])
