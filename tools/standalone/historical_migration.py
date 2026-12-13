@@ -32,6 +32,7 @@ import zlib
 import uuid
 from contextlib import ExitStack, contextmanager
 
+sys.dont_write_bytecode = True  # Preserve the selected Operations inventory.
 
 PROJECT = "devlog-ai"  # default historical source; any other source must be explicit
 SOURCE_PROJECT_PATTERN = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}")

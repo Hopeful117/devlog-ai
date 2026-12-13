@@ -27,6 +27,8 @@ from ipaddress import IPv4Address
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, ProxyHandler, HTTPRedirectHandler, Request
 
+sys.dont_write_bytecode = True  # Preserve the selected Operations inventory.
+
 JOURNAL_NAME = ".fresh-cutover.json"
 TARGET_BINDING_NAME = ".fresh-cutover-target.json"
 LOCK_NAME = ".fresh-cutover.lock"
