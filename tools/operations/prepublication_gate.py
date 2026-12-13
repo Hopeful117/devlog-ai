@@ -43,6 +43,7 @@ APPLICATION_MARKER = ".active-release"
 PROJECT_MARKER = ".project"
 # Python entry points of the installed version that operators run directly.
 POST_ACTIVATION_ENTRY_POINTS = ("deploy.py", "recovery.py", "maintenance.py")
+CUTOVER_ENTRY_POINTS = ("fresh_cutover.py", "historical_migration.py")
 
 
 class GateFailure(SystemExit):
@@ -163,7 +164,10 @@ def main(argv: list[str] | None = None) -> int:
         # from the installed directory deliberately without -B, the invocation that wrote bytecode beside
         # ops-7's modules in production; the strict inventory is then verified again.
         installed = root / operations.VERSIONS_DIR / sha(raw)
-        for entry in POST_ACTIVATION_ENTRY_POINTS:
+        entry_points = POST_ACTIVATION_ENTRY_POINTS + tuple(
+            name for name in CUTOVER_ENTRY_POINTS if name in manifest["files"]
+        )
+        for entry in entry_points:
             completed = subprocess.run([sys.executable, "-I", str(installed / entry), "--help"],
                                        cwd=scratch, capture_output=True, env={"PATH": os.environ.get("PATH", "")})
             if completed.returncode != 0:

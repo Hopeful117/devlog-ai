@@ -24,6 +24,7 @@ so it depends on the standard library alone.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -477,13 +478,16 @@ def postgres_container(installation: str) -> str:
     return ids[0]
 
 
-def verify_container_identity(installation: str, issuer: str) -> dict:
+def verify_container_identity(installation: str, issuer: str, *, compose_project: str | None = None) -> dict:
     """Verify the running core and postgres containers belong to this installation and issuer."""
+    project = installation if compose_project is None else compose_project
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}", project):
+        raise IdentityBlocked("Compose project identity is malformed")
     services = {}
     for service in ("core", "postgres"):
         listed = subprocess.run(
             ["docker", "container", "ls", "--quiet", "--filter",
-             f"label=com.docker.compose.project={installation}",
+             f"label=com.docker.compose.project={project}",
              "--filter", f"label=com.docker.compose.service={service}"],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
         )
@@ -497,6 +501,10 @@ def verify_container_identity(installation: str, issuer: str) -> dict:
         row = json.loads(inspected.stdout)[0]
         if row.get("State", {}).get("Running") is not True:
             raise IdentityBlocked(f"{service} container is not running")
+        if project != installation and service == "postgres" and not any(
+                mount.get("Type") == "volume" and mount.get("Name") == f"{project}_postgres-data"
+                and mount.get("Destination") == "/var/lib/postgresql/data" for mount in row.get("Mounts", [])):
+            raise IdentityBlocked("running PostgreSQL is not attached to its bound data volume")
         services[service] = {"id": ids[0][:12], "env": dict(
             item.split("=", 1) for item in row.get("Config", {}).get("Env", []) if "=" in item)}
     core_env = services["core"]["env"]
@@ -574,8 +582,18 @@ def main(argv: list[str] | None = None) -> int:
         installation = (root / ".project").read_text(encoding="ascii").strip()
     except (OSError, UnicodeError) as error:
         raise IdentityBlocked("installation root or identity file is missing or unreadable") from error
-    container = postgres_container(installation)
-    verify_container_identity(installation, ISSUER)
+    project = installation
+    if any(os.path.lexists(root / name) for name in (".compose-project", ".fresh-cutover-target.json")):
+        spec = importlib.util.spec_from_file_location(
+            "devlog_ownership_runtime", Path(__file__).with_name("runtime_identity.py"))
+        runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runtime)
+        try:
+            project = runtime.released_binding(root, installation, verify_volumes=True)["project"]
+        except runtime.RuntimeIdentityError as error:
+            raise IdentityBlocked(str(error)) from error
+    container = postgres_container(project)
+    verify_container_identity(installation, ISSUER, compose_project=project)
     run_sql = psql_runner(root, container, read_bootstrap_password(root))
     if args.command == "assess":
         result = plan(run_sql, installation, ISSUER)

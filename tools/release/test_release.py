@@ -643,6 +643,8 @@ class ReleaseContractTest(unittest.TestCase):
                 "tools/standalone/compose.sh", "tools/standalone/compose.yaml",
                 "tools/standalone/deploy.py", "tools/standalone/deploy.sh",
                 "tools/standalone/historical_migration.py", "tools/standalone/installation_identity.py",
+                "tools/standalone/fresh_cutover.py", "tools/standalone/operations.py",
+                "tools/standalone/runtime_identity.py",
                 "tools/standalone/maintenance.py", "tools/standalone/recover.sh", "tools/standalone/recovery.py",
                 "tools/standalone/verify_manifest.py",
             }
@@ -1129,6 +1131,9 @@ class BuildIsolationTest(unittest.TestCase):
                 "maintenance.py": "print('maintenance')\n",
                 "deploy.py": "print('deployment')\n",
                 "historical_migration.py": "print('historical migration')\n",
+                "fresh_cutover.py": "print('fresh reconstruction')\n",
+                "operations.py": "print('operations')\n",
+                "runtime_identity.py": "print('runtime identity')\n",
                 "installation_identity.py": "print('identity')\n",
                 "deploy.sh": "#!/bin/bash\n",
             }.items():

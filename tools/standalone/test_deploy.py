@@ -1,13 +1,17 @@
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import deploy
+import recovery
+import runtime_identity
 
 
 class Fixture(unittest.TestCase):
@@ -335,6 +339,163 @@ class PreflightRefusalTest(Fixture):
         (self.root / "secrets").symlink_to(outside, target_is_directory=True)
         with self.assertRaisesRegex(deploy.DeploymentBlocked, "secret directory.*unsafe"):
             deploy.check_installation(self.root)
+
+
+class ReleasedRuntimeTest(Fixture):
+    runtime = "dlrestore-0123456789abcdef"
+
+    def setUp(self):
+        super().setUp()
+        self.run_process = subprocess.run
+        self.marker = self.root / runtime_identity.RECEIPT_FILE
+        self.project_file = self.root / runtime_identity.PROJECT_FILE
+        self.project_file.write_text(self.runtime + "\n")
+        self.project_file.chmod(0o600)
+        self.rows = [
+            {"Name": f"{self.runtime}_{volume}", "Driver": "local", "CreatedAt": "2026-12-12T12:00:00Z",
+             "Mountpoint": f"/docker/volumes/{self.runtime}_{volume}/_data",
+             "Labels": {"com.docker.compose.project": self.runtime, "com.docker.compose.volume": volume}}
+            for volume in runtime_identity.VOLUMES
+        ]
+        self.docker = self.enterContext(patch.object(runtime_identity.subprocess, "run",
+                                                    side_effect=self.inspect_volumes))
+        self.record = {
+            "version": 1, "operationId": "12345678-1234-1234-1234-123456789abc",
+            "installationId": self.project, "project": self.runtime,
+            "destinationSha256": runtime_identity.destination_digest(self.root),
+            "releaseManifestSha256": "a" * 64,
+            "volumeIdentities": runtime_identity.volume_inventory(self.runtime),
+        }
+        self.write_receipt(self.record)
+        (self.root / "secrets").mkdir()
+        self.enter("validate_secret_files")
+
+    def inspect_volumes(self, args, **_kwargs):
+        self.assertEqual(args, ["docker", "volume", "inspect", *(row["Name"] for row in self.rows)])
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(self.rows).encode())
+
+    def write_receipt(self, record):
+        self.marker.write_text(json.dumps(record))
+        self.marker.chmod(0o600)
+
+    def test_updater_preflight_resolves_runtime_mounts_and_rejects_source_project_override(self):
+        image = "fixture@sha256:" + "a" * 64
+        self.enter("release_images", return_value={"postgres": image})
+        status = self.enter("compose_status", return_value={"postgres": {
+            "ID": "a" * 12, "Image": image, "Project": self.runtime, "State": "running", "Health": "healthy",
+        }})
+        destination = deploy.VOLUME_MOUNTS["postgres"][1]
+        local_id = "sha256:" + "b" * 64
+        command = self.enter("run_command", side_effect=[
+            json.dumps([local_id, [{"Name": f"{self.runtime}_postgres-data", "Type": "volume",
+                                    "Destination": destination}], "unless-stopped",
+                        str(self.root), str(self.root / ".env")]),
+            local_id,
+            json.dumps(self.rows[0]["Labels"]),
+        ])
+        self.assertEqual(deploy.check_installation(self.root)["INSTALL_ROOT"], str(self.root))
+        self.assertEqual(deploy.observe_runtime(self.root, {})["postgres"]["RestartPolicy"], "unless-stopped")
+        self.assertEqual(command.call_args.args[0][-1], f"{self.runtime}_postgres-data")
+        status.return_value["postgres"]["Project"] = self.project
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "container project"):
+            deploy.observe_runtime(self.root, {})
+        with patch.dict(os.environ, {"DEVLOG_COMPOSE_PROJECT": self.project}):
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not match"):
+                deploy.check_installation(self.root)
+
+    def test_new_release_does_not_change_runtime_or_backup_installation_identity(self):
+        (self.root / ".active-release").write_text("b" * 64 + "\n")
+        self.assertEqual(deploy.maintenance.runtime_project(self.root, verify_volumes=True), self.runtime)
+        self.assertEqual(recovery.backup_compose_project(self.root, self.project), self.runtime)
+        self.assertEqual(deploy.reconcile(str(self.root)), {
+            "result": "NO_PENDING_OPERATION", "installationId": self.project, "composeProject": self.runtime,
+        })
+
+    def test_replaced_volume_is_rejected_even_with_the_original_name_and_labels(self):
+        self.rows[0]["CreatedAt"] = "2026-12-12T13:00:00Z"
+        with self.assertRaisesRegex(deploy.maintenance.MaintenanceError, "runtime identity"):
+            deploy.maintenance.runtime_project(self.root, verify_volumes=True)
+        with self.assertRaisesRegex(recovery.RecoveryError, "differ"):
+            recovery.backup_compose_project(self.root, self.project)
+
+    def test_pending_or_conflicting_binding_never_grants_lifecycle_access(self):
+        for record in (
+            {"operationId": self.record["operationId"], "project": self.runtime, "source": "/retained-source"},
+            dict(self.record, installationId="devlog-1111111111111111"),
+            dict(self.record, destinationSha256="b" * 64),
+        ):
+            with self.subTest(record=record), self.assertRaises(deploy.maintenance.MaintenanceError):
+                self.write_receipt(record)
+                deploy.check_installation(self.root)
+
+    def test_identity_checks_use_runtime_postgres_and_preserve_application_identity(self):
+        identity = deploy.installation_identity
+        self.enter("require_selected_operations")
+        postgres = self.enterContext(patch.object(identity, "postgres_container", return_value="pg-test"))
+        match = self.enterContext(patch.object(identity, "verify_container_identity"))
+        self.enterContext(patch.object(identity, "read_bootstrap_password"))
+        self.enterContext(patch.object(identity, "psql_runner"))
+        check = self.enterContext(patch.object(identity, "plan", return_value={"action": "NOOP"}))
+        self.assertEqual(deploy.identity_assess(str(self.root))["installationId"], self.project)
+        postgres.assert_called_once_with(self.runtime)
+        match.assert_called_once_with(self.project, identity.ISSUER, compose_project=self.runtime)
+        self.assertEqual(check.call_args.args[1], self.project)
+
+    def test_owner_selection_reads_from_released_runtime(self):
+        identity = deploy.installation_identity
+        postgres = self.enterContext(patch.object(identity, "postgres_container", return_value="pg-test"))
+        match = self.enterContext(patch.object(identity, "verify_container_identity"))
+        self.enterContext(patch.object(identity, "read_bootstrap_password"))
+        self.enterContext(patch.object(identity, "psql_runner"))
+        check = self.enterContext(patch.object(identity, "owner_selection_conflicts"))
+        identity.main(["owner-selection", str(self.root), self.record["operationId"]])
+        postgres.assert_called_once_with(self.runtime)
+        match.assert_called_once_with(self.project, identity.ISSUER, compose_project=self.runtime)
+        self.assertEqual(check.call_args.args[1], [self.record["operationId"]])
+
+    def test_operations_candidate_must_resolve_the_same_runtime_before_selection(self):
+        archive = self.root / "fixture.tar.gz"
+        archive.touch()
+        manifest = {"files": {}}
+        self.enterContext(patch.object(deploy.operations, "extract_archive", return_value=b"{}"))
+        self.enterContext(patch.object(deploy.operations, "read_manifest_bytes", return_value=manifest))
+        activate = self.enterContext(patch.object(deploy.operations, "install", return_value={"result": "INSTALLED"}))
+        self.enterContext(patch.object(deploy.maintenance, "assert_available"))
+        command = self.enter("run_command", return_value=self.project)
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not support"):
+            deploy.install_operations(str(self.root), str(archive), verify_provenance=lambda *_: None)
+        manifest["files"]["runtime_identity.py"] = "a" * 64
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not resolve"):
+            deploy.install_operations(str(self.root), str(archive), verify_provenance=lambda *_: None)
+        activate.assert_not_called()
+        command.return_value = self.runtime
+        report = deploy.install_operations(str(self.root), str(archive), verify_provenance=lambda *_: None)
+        self.assertEqual(report["installationId"], self.project)
+        activate.assert_called_once()
+
+    def test_normal_compose_restart_uses_sealed_runtime_without_the_source(self):
+        for name in ("compose.sh", "maintenance.py", "runtime_identity.py"):
+            shutil.copy2(Path(deploy.__file__).with_name(name), self.root / name)
+        (self.root / "compose.sh").chmod(0o700)
+        for name in deploy.SECRET_CONTRACT["secrets"]:
+            value = "A" * 43 + "=" if name == "devlog-credential-encryption" else "a" * 64
+            (self.root / "secrets" / name).write_text(value + "\n")
+        (self.root / "compose.yaml").write_text("services: {}\n")
+        binary = self.root.parent / "docker"
+        binary.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = volume ]; then\n"
+            f"  printf '%s\\n' '{json.dumps(self.rows)}'\n"
+            "else\n"
+            "  printf '%s\\n' \"$DEVLOG_STANDALONE_INSTALLATION_ID\" \"$*\"\n"
+            "fi\n"
+        )
+        binary.chmod(0o700)
+        result = self.run_process([str(self.root / "compose.sh"), "restart", "core"], capture_output=True,
+                                  env={"PATH": f"{binary.parent}:/usr/bin:/bin"}, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.decode().splitlines()[0], self.project)
+        self.assertIn(f"--project-name {self.runtime}", result.stdout.decode())
 
 
 class IdentityConvergenceTest(Fixture):

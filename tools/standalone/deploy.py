@@ -268,7 +268,7 @@ def compose_status(root: Path) -> dict[str, dict]:
 
 def observe_runtime(root: Path, manifest: dict, *, stopped: bool | None = False) -> dict[str, dict]:
     rows = compose_status(root)
-    project = maintenance.installation_identity(root)
+    project = maintenance.runtime_project(root, verify_volumes=True)
     for service, image in release_images(manifest).items():
         row = rows[service]
         if (row.get("Project") != project or row.get("Image") != image
@@ -314,9 +314,10 @@ def observe_runtime(root: Path, manifest: dict, *, stopped: bool | None = False)
 
 
 def check_installation(root: Path) -> dict:
-    project = maintenance.installation_identity(root)
-    if not re.fullmatch(r"devlog-[0-9a-f]{16}", project):
+    installation = maintenance.installation_identity(root)
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation):
         raise DeploymentBlocked("installation identity is not a supported Story 0293 project")
+    project = maintenance.runtime_project(root)
     if (os.environ.get("DEVLOG_COMPOSE_PROJECT", project) != project
             or os.environ.get("DEVLOG_RECOVERY_SAFE_MODE", "false") == "true"
             or os.environ.get("DEVLOG_COMPOSE_RELEASE_DIGEST")):
@@ -458,6 +459,16 @@ def install_operations(root_value: str, archive_value: str, *, bundle_value: str
         try:
             maintenance.assert_available(root, fd)
             assert_no_pending_operation(root)
+            runtime = maintenance.released_runtime(root, verify_volumes=True)
+            if runtime is not None:
+                if "runtime_identity.py" not in manifest["files"]:
+                    raise DeploymentBlocked("this Operations bundle does not support the released Compose runtime")
+                project = run_command(
+                    [sys.executable, "-I", "-B", str(staged / "maintenance.py"), "runtime-project", str(root)],
+                    cwd=root, timeout=60,
+                )
+                if project != runtime["project"]:
+                    raise DeploymentBlocked("incoming Operations does not resolve the released Compose runtime")
             try:
                 result = operations.install(root, staged, manifest_bytes, manifest)
             except operations.OperationsError as error:
@@ -470,7 +481,9 @@ def install_operations(root_value: str, archive_value: str, *, bundle_value: str
 
 def protected_configuration(root: Path) -> dict[str, str]:
     names = (".env", ".project", "keycloak/devlog-realm.json",
-             *(f"secrets/{name}" for name in SECRET_CONTRACT["secrets"]))
+              *(f"secrets/{name}" for name in SECRET_CONTRACT["secrets"]))
+    if maintenance.has_runtime_binding(root):
+        names += (".compose-project", ".fresh-cutover-target.json")
     hashes = {}
     for name in names:
         path = root / name
@@ -1213,19 +1226,23 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
 def reconcile(root_value: str) -> dict:
     root = maintenance.canonical_root(root_value)
     installation = maintenance.installation_identity(root)
+    project = maintenance.runtime_project(root)
     if maintenance.read_record(root) is None:
-        return {"result": "NO_PENDING_OPERATION", "installationId": installation}
+        return {"result": "NO_PENDING_OPERATION", "installationId": installation, "composeProject": project}
     fd = maintenance.acquire_observation_lock(root)
     try:
         record = maintenance.read_record(root)
         if record is None:
-            return {"result": "NO_PENDING_OPERATION", "installationId": installation}
+            return {"result": "NO_PENDING_OPERATION", "installationId": installation, "composeProject": project}
         try:
             observed_operations = operations.classify(root).as_dict()
         except operations.OperationsError as error:
             observed_operations = {"state": "UNKNOWN", "reason": str(error)}
         try:
             runtime = compose_status(root)
+            if maintenance.runtime_project(root, verify_volumes=True) != project or (
+                    maintenance.has_runtime_binding(root) and any(row.get("Project") != project for row in runtime.values())):
+                raise DeploymentBlocked("runtime differs from the verified Compose binding")
             observed = {
                 name: {
                     "state": row.get("State", "UNKNOWN"),
@@ -1257,6 +1274,7 @@ def reconcile(root_value: str) -> dict:
                        else "READ_ONLY_RECONCILIATION_REQUIRED"),
             "operationId": record.get("operationId"),
             "installationId": record.get("installationId"),
+            "composeProject": project,
             "lastProvenStage": record.get("lastProvenStage"),
             "migration": record.get("migration"),
             "outcome": record.get("outcome"),
@@ -1290,8 +1308,10 @@ def identity_assess(root_value: str) -> dict:
     check_installation(root)
     require_selected_operations(root)
     installation = maintenance.installation_identity(root)
-    container = installation_identity.postgres_container(installation)
-    installation_identity.verify_container_identity(installation, installation_identity.ISSUER)
+    project = maintenance.runtime_project(root, verify_volumes=True)
+    container = installation_identity.postgres_container(project)
+    installation_identity.verify_container_identity(installation, installation_identity.ISSUER,
+                                                    compose_project=project)
     run_sql = installation_identity.psql_runner(
         root, container, installation_identity.read_bootstrap_password(root))
     observed = installation_identity.plan(run_sql, installation, installation_identity.ISSUER)
@@ -1328,7 +1348,7 @@ def identity_converge(root_value: str, backup_value: str, identity_value: str, *
         validate_backup_prerequisites(root, backup, identity_file)
         verified = verify_backup(root, backup, identity_file, {
             "installationId": installation, "runtime": current["runtime"],
-            "source": {"manifestSha256": current["record"]["target"]["manifestSha256"]},
+            "source": {"manifestSha256": current["manifestSha256"]},
         }, fd)
         outcome = installation_identity.converge(current["run_sql"], installation, installation_identity.ISSUER)
         return _identity_evidence(root, installation, current, outcome["result"], verified, outcome)
@@ -1366,7 +1386,7 @@ def harden_roles(root_value: str, backup_value: str, identity_value: str, *,
         validate_backup_prerequisites(root, backup, identity_file)
         verified = verify_backup(root, backup, identity_file, {
             "installationId": installation, "runtime": current["runtime"],
-            "source": {"manifestSha256": current["record"]["target"]["manifestSha256"]},
+            "source": {"manifestSha256": current["manifestSha256"]},
         }, fd)
         outcome = installation_identity.harden_roles(current["run_sql"])
         return _roles_evidence(root, installation, current, outcome["result"], verified, outcome)
@@ -1392,19 +1412,29 @@ def _roles_observe(root: Path, installation: str) -> dict:
 def _observe(root: Path, installation: str) -> dict:
     """Verified deployment record, runtime images and a bootstrap SQL runner. Requires the maintenance lock."""
     record = maintenance.read_record(root)
-    if not record or record["outcome"] != "SUCCEEDED":
+    released = maintenance.released_runtime(root)
+    if record and record["outcome"] == "SUCCEEDED":
+        manifest_sha256 = record["target"]["manifestSha256"]
+    elif record is None and released is not None:
+        manifest_sha256 = released["releaseManifestSha256"]
+    else:
         raise DeploymentBlocked("database convergence requires a verified successful deployment")
-    path = root / "releases" / record["target"]["manifestSha256"] / "release-manifest.json"
+    path = root / "releases" / manifest_sha256 / "release-manifest.json"
     target = verify_manifest_with_release_tool(path, artifacts=False)
-    if identity_from_manifest(target, path.read_bytes()) != record["target"]:
+    observed_release = identity_from_manifest(target, path.read_bytes())
+    if (observed_release["manifestSha256"] != manifest_sha256
+            or record is not None and observed_release != record["target"]
+            or released is not None and (root / ".active-release").read_text().strip() != manifest_sha256):
         raise DeploymentBlocked("selected target identity differs from the verified deployment record")
     rows = observe_runtime(root, target, stopped=False)
     runtime = {name: rows[name]["Image"] for name in SERVICES}
-    container = installation_identity.postgres_container(installation)
-    installation_identity.verify_container_identity(installation, installation_identity.ISSUER)
+    project = maintenance.runtime_project(root)
+    container = installation_identity.postgres_container(project)
+    installation_identity.verify_container_identity(installation, installation_identity.ISSUER,
+                                                    compose_project=project)
     run_sql = installation_identity.psql_runner(
         root, container, installation_identity.read_bootstrap_password(root))
-    return {"record": record, "runtime": runtime, "run_sql": run_sql}
+    return {"manifestSha256": manifest_sha256, "runtime": runtime, "run_sql": run_sql}
 
 
 def _confirm_role_hardening(installation: str, observed: dict, input_stream, output_stream) -> None:
@@ -1472,6 +1502,11 @@ def _identity_evidence(root: Path, installation: str, observed: dict, result: st
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
+    cutover_parser = subparsers.add_parser(
+        "fresh-cutover",
+        help="run or read-only reconcile the separately journaled fresh-cluster cutover",
+    )
+    cutover_parser.add_argument("cutover_args", nargs=argparse.REMAINDER)
     preflight_parser = subparsers.add_parser("preflight")
     preflight_parser.add_argument("root")
     preflight_parser.add_argument("target_directory")
@@ -1505,6 +1540,20 @@ def main() -> None:
     operations_parser.add_argument("--bundle", default=None,
                                    help="attestation bundle for offline provenance verification")
     args = parser.parse_args()
+    if args.command == "fresh-cutover":
+        path = Path(__file__).with_name("fresh_cutover.py")
+        spec = importlib.util.spec_from_file_location("devlog_fresh_cutover", path)
+        if spec is None or spec.loader is None:
+            raise DeploymentBlocked("fresh cutover operations are unavailable")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        try:
+            status = module.main(args.cutover_args)
+        except module.CutoverBlocked as error:
+            raise DeploymentBlocked(str(error)) from error
+        if status:
+            raise DeploymentBlocked("fresh cutover did not complete")
+        return
     if args.command == "preflight":
         result = preflight(args.root, args.target_directory)
         if bool(args.backup_path) != bool(args.recovery_identity):

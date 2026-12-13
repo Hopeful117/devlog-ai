@@ -564,6 +564,55 @@ source or backup.
    client entries are switched only after their own Story 0294 checks.
    Declining cutover leaves the target closed.
 
+### Fresh-cluster handoff for an already migrated installation
+
+This is the bounded follow-up for an already migrated, identity-converged
+standalone V108 installation. It does not replace the historical H2 migration.
+Use the selected, verified Operations package and a separately authorized
+maintenance window. The original source and authenticated archive are retained.
+
+1. Use `python3 -I -B deploy.py fresh-cutover preflight --root SOURCE --backup-output
+   BACKUP.age --recovery-identity IDENTITY --target-destination DESTINATION`
+   to check the source, paths, required capacity, and current port assignments
+   without entering preparation. Then, only after maintenance is authorized,
+   run `python3 -I -B deploy.py fresh-cutover run --root SOURCE --backup-output
+   BACKUP.age --recovery-identity IDENTITY --target-destination DESTINATION
+   --operation-id UUID --confirm-production-run` from the verified tooling. The
+   preparation prompt binds the exact source and destination. Use a new
+   destination and an archive path outside both installations.
+2. During validation, the frontend stays stopped. Open the generated sign-in
+   URL in a private browser **on the migration host**. No container publishes a
+   port. A temporary loopback relay forwards only the Keycloak login routes to
+   the isolated target, and a loopback handler on the configured frontend port
+   accepts the authorization callback. The helper uses the resulting token in memory to
+   check read access to one existing project and denial to a second existing
+   project. Do not complete credential resets, enrolment or other account changes
+   during this check. If login, the callback, or either access check fails, the
+   helper stops the target and records no validation pass.
+3. Use `python3 -I -B deploy.py fresh-cutover reconcile SOURCE` for read-only
+   status. `READY_FOR_SEPARATE_CUTOVER` means both stacks are stopped and the
+   source journal holds the validated destination binding. Use the existing
+   `historical_migration.py authorize-cutover` and `release-target` commands
+   with `--target DESTINATION --operation-id UUID --fresh-backup BACKUP.age
+   --confirm STATEMENT`. An empty statement prints the exact required statement
+   without proceeding. Authorization records the decision alone; release
+   rechecks the backup and both fences, records the new-write boundary, and
+   uses the existing operational network transition.
+
+Keep the source journal and original volumes with the retained source.
+Operational startup keeps automatic restarts disabled until release verification
+is durable. A completed release records a local binding to the same application
+installation ID, the new Compose project, and the exact volumes. Ordinary
+Compose restart, backup, ownership checks, Operations installation, and
+standalone updates then use that binding without consulting the source.
+Backups exclude that machine-local binding; recovery proves its own destination.
+Future updates still require the normal signed compatibility declarations.
+
+An interruption after the write boundary requires read-only reconciliation and
+forward recovery. If the source journal already says `SUCCEEDED` but the local
+binding could not be published, retrying the same authorized `release-target`
+command verifies the completed release and finishes that publication only.
+
 ### Failure and recovery boundaries
 
 - Failures while stopping the source or creating the backup (before any target

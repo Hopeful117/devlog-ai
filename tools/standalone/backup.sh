@@ -32,7 +32,12 @@ if [[ -z "${DEVLOG_MAINTENANCE_FD:-}" ]]; then
 fi
 backup_mode=$(python3 -I -B "$ops/maintenance.py" backup-guard "$root" \
   --fd "${DEVLOG_MAINTENANCE_FD:-}")
-if [[ "${DEVLOG_COMPOSE_PROJECT:-$(<"$root/.project")}" != "$(<"$root/.project")" \
+project=$(<"$root/.project")
+if [[ -e "$root/.compose-project" || -L "$root/.compose-project" ||
+      -e "$root/.fresh-cutover-target.json" || -L "$root/.fresh-cutover-target.json" ]]; then
+  project=$(python3 -I -B "$ops/maintenance.py" runtime-project "$root")
+fi
+if [[ "${DEVLOG_COMPOSE_PROJECT:-$project}" != "$project" \
       || "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" ]]; then
   printf 'Backup blocked: Compose execution does not match the installation identity.\n' >&2
   exit 2

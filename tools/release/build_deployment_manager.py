@@ -17,11 +17,14 @@ FILES = (
     "tools/standalone/compose.yaml",
     "tools/standalone/deploy.py",
     "tools/standalone/deploy.sh",
+    "tools/standalone/fresh_cutover.py",
     "tools/standalone/historical_migration.py",
     "tools/standalone/installation_identity.py",
     "tools/standalone/maintenance.py",
+    "tools/standalone/operations.py",
     "tools/standalone/recover.sh",
     "tools/standalone/recovery.py",
+    "tools/standalone/runtime_identity.py",
     "tools/standalone/verify_manifest.py",
 )
 

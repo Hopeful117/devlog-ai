@@ -126,14 +126,48 @@ fi
   printf 'Installation blocked: invalid Compose project identity.\n' >&2
   exit 1
 }
-compose_project=${DEVLOG_COMPOSE_PROJECT:-$installation_id}
+compose_project_identity=$installation_id
+if [[ -e "$root/.compose-project" || -L "$root/.compose-project" ]]; then
+  [[ ! -L "$root/.compose-project" && -f "$root/.compose-project" ]] || {
+    printf 'Installation blocked: Compose project binding is unsafe.\n' >&2
+    exit 1
+  }
+  read -r binding_uid binding_mode binding_links < <(stat -c '%u %a %h' -- "$root/.compose-project") || {
+    printf 'Installation blocked: Compose project binding metadata is unavailable.\n' >&2
+    exit 1
+  }
+  [[ "$binding_uid" == "$EUID" && "$binding_mode" == "600" && "$binding_links" == "1" ]] || {
+    printf 'Installation blocked: Compose project binding ownership or permissions are unsafe.\n' >&2
+    exit 1
+  }
+  compose_project_identity=$(<"$root/.compose-project")
+  [[ "$compose_project_identity" =~ ^dlrestore-[0-9a-f]{16}$ ]] || {
+    printf 'Installation blocked: Compose project binding is malformed.\n' >&2
+    exit 1
+  }
+fi
+compose_project=${DEVLOG_COMPOSE_PROJECT:-$compose_project_identity}
 [[ "$compose_project" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$ ]] || {
   printf 'Installation blocked: invalid Compose project identity.\n' >&2
   exit 1
 }
-if [[ "${DEVLOG_RECOVERY_SAFE_MODE:-false}" != "true" && "$compose_project" != "$installation_id" ]]; then
-  printf 'Installation blocked: Compose project override does not match .project identity.\n' >&2
+if [[ "$compose_project" != "$compose_project_identity" &&
+      ( "$compose_project_identity" != "$installation_id" || "${DEVLOG_RECOVERY_SAFE_MODE:-false}" != "true" ) ]]; then
+  printf 'Installation blocked: Compose project override does not match the installation binding.\n' >&2
   exit 1
+fi
+if [[ -f "$root/.fresh-cutover-target.json" && "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" && "$compose_command" == up ]]; then
+  # A bare up starts every service. The preparer must name its closed service set.
+  case "${@: -1}" in
+    postgres|keycloak|ai-engine|core) ;;
+    *) printf 'Recovery blocked: fresh validation must name backend services.\n' >&2; exit 1 ;;
+  esac
+  for arg in "${@:2}"; do
+    if [[ "$arg" == frontend ]]; then
+      printf 'Recovery blocked: frontend must remain stopped during fresh validation.\n' >&2
+      exit 1
+    fi
+  done
 fi
 export DEVLOG_STANDALONE_INSTALLATION_ID="$installation_id"
 compose_file="$root/compose.yaml"

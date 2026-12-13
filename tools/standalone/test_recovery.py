@@ -6,6 +6,7 @@ from pathlib import Path
 import contextlib
 import shutil
 import subprocess
+import stat
 import sys
 import tarfile
 import tempfile
@@ -1230,3 +1231,35 @@ class StreamHelpersTest(unittest.TestCase):
     def test_stream_into_tar_rejects_changed_content(self):
         with self.assertRaises(recovery.RecoveryError):
             self._tar_with_stream(hashlib.sha256(b"other").hexdigest())
+
+
+class RecoveryComposeProjectBindingTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+
+    def test_binding_is_owner_only_and_cannot_be_replaced(self):
+        path = self.root / ".compose-project"
+        recovery.bind_recovery_compose_project(self.root, "dlrestore-aaaaaaaaaaaaaaaa")
+        recovery.bind_recovery_compose_project(self.root, "dlrestore-aaaaaaaaaaaaaaaa")
+        with self.assertRaisesRegex(recovery.RecoveryError, "different destination"):
+            recovery.bind_recovery_compose_project(self.root, "dlrestore-bbbbbbbbbbbbbbbb")
+        self.assertEqual(path.read_text(), "dlrestore-aaaaaaaaaaaaaaaa\n")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+    def test_symlinked_binding_is_refused(self):
+        target = self.root / "other"
+        target.write_text("dlrestore-aaaaaaaaaaaaaaaa\n")
+        (self.root / ".compose-project").symlink_to(target)
+        with self.assertRaisesRegex(recovery.RecoveryError, "unsafe"):
+            recovery.bind_recovery_compose_project(self.root, "dlrestore-bbbbbbbbbbbbbbbb")
+
+    def test_malformed_binding_or_project_is_refused(self):
+        path = self.root / ".compose-project"
+        path.write_text("not-a-project\n")
+        path.chmod(0o600)
+        with self.assertRaisesRegex(recovery.RecoveryError, "malformed"):
+            recovery.bind_recovery_compose_project(self.root, "dlrestore-bbbbbbbbbbbbbbbb")
+        with self.assertRaisesRegex(recovery.RecoveryError, "malformed"):
+            recovery.bind_recovery_compose_project(self.root, "other")

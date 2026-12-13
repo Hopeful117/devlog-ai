@@ -1092,7 +1092,7 @@ if __name__ == "__main__":
 class TargetComposeWrapperTest(unittest.TestCase):
     """compose.sh passes provider credentials only from optional secret files."""
 
-    def run_wrapper(self, *, optional=None, environment=None):
+    def run_wrapper(self, *, optional=None, environment=None, project_binding=None, command=("config",)):
         here = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "install"
@@ -1103,6 +1103,10 @@ class TargetComposeWrapperTest(unittest.TestCase):
             (root / "recovery.override.yaml").write_text("services: {}\n")
             (root / ".env").write_text("LLM_PROVIDER=openai\n")
             (root / ".project").write_text("devlog-0123456789abcdef")
+            if project_binding is not None:
+                (root / ".compose-project").write_text(project_binding + "\n")
+                (root / ".compose-project").chmod(0o600)
+                (root / ".fresh-cutover-target.json").write_text("{}")
             for name in ("postgres-bootstrap", "devlog-db", "keycloak-db",
                          "keycloak-admin", "devlog-service-auth"):
                 (root / "secrets" / name).write_text("a" * 64)
@@ -1117,12 +1121,14 @@ class TargetComposeWrapperTest(unittest.TestCase):
                 "for k in LLM_PROVIDER LLM_API_KEY EMBEDDING_API_KEY CHATGPT_OAUTH_ENABLED; do\n"
                 "  eval \"v=\\${$k-UNSET}\"; printf '%s=%s\\n' \"$k\" \"$v\"\n"
                 "done\n"
+                "printf 'INSTALLATION_ID=%s\\n' \"${DEVLOG_STANDALONE_INSTALLATION_ID-UNSET}\"\n"
+                "printf 'COMPOSE_PROJECT=%s\\n' \"${DEVLOG_COMPOSE_PROJECT-UNSET}\"\n"
             )
             fake.chmod(0o755)
             env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": temporary,
                    "LLM_PROVIDER": "ambient", "LLM_API_KEY": "ambient",
                    "EMBEDDING_API_KEY": "ambient", **(environment or {})}
-            result = subprocess.run(["bash", str(root / "compose.sh"), "config"],
+            result = subprocess.run(["bash", str(root / "compose.sh"), *command],
                                     capture_output=True, env=env, timeout=30)
             values = dict(line.split("=", 1) for line in result.stdout.decode().splitlines()
                           if "=" in line)
@@ -1151,6 +1157,35 @@ class TargetComposeWrapperTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"secrets/embedding-api-key has an invalid format", result.stderr)
         self.assertNotIn(b"has space", result.stderr)
+
+    def test_isolated_compose_binding_preserves_application_installation_identity(self):
+        project = "dlrestore-0123456789abcdef"
+        result, values = self.run_wrapper(
+            project_binding=project,
+            environment={"DEVLOG_COMPOSE_PROJECT": project},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values["INSTALLATION_ID"], "devlog-0123456789abcdef")
+        self.assertEqual(values["COMPOSE_PROJECT"], project)
+
+    def test_isolated_compose_binding_rejects_mismatched_runtime_project(self):
+        result, _ = self.run_wrapper(
+            project_binding="dlrestore-0123456789abcdef",
+            environment={"DEVLOG_COMPOSE_PROJECT": "dlrestore-fedcba9876543210"},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"installation binding", result.stderr)
+
+    def test_fresh_validation_refuses_implicit_start_and_explicit_frontend(self):
+        project = "dlrestore-0123456789abcdef"
+        environment = {"DEVLOG_RECOVERY_SAFE_MODE": "true", "DEVLOG_MAINTENANCE_FD": "42"}
+        for command in (("up", "-d"), ("up", "-d", "frontend", "core")):
+            with self.subTest(command=command):
+                result, _ = self.run_wrapper(project_binding=project, environment=environment, command=command)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"Recovery blocked:", result.stderr)
+        result, _ = self.run_wrapper(project_binding=project, environment=environment, command=("up", "-d", "core"))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 def write_realm(directory: Path, name: str = "devlog", **fields) -> Path:
