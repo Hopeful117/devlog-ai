@@ -251,19 +251,6 @@ def local_candidate_installation(root: Path) -> str:
         raise OperationsError("local Operations requires a marked private rehearsal installation") from error
 
 
-def verify_local_candidate_containers(root: Path, release: str, rows: list[dict], volumes: dict):
-    installation = local_candidate_installation(root)
-    config = str(root / "releases" / release / "compose.yaml")
-    names = {f"{installation}_{name}" for name in volumes}
-    for row in rows:
-        labels = row["Config"]["Labels"]
-        if (labels.get("com.docker.compose.project") != installation
-                or labels.get("com.docker.compose.project.config_files") != config
-                or row["HostConfig"]["PortBindings"]
-                or any(item["Type"] != "volume" or item["Name"] not in names for item in row["Mounts"])):
-            raise OperationsError("fixture containers do not belong exclusively to this rehearsal")
-
-
 def release_control_set(directory: Path) -> tuple[str, str] | None:
     """(control-set digest, release version) of one official release directory, or None.
 

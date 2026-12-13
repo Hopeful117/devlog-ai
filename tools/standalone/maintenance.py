@@ -304,14 +304,9 @@ def installation_identity(root: Path) -> str:
     return identity
 
 
-def acquire(root: Path, timeout: float = 3.0, *, local_fixture: bool = False) -> int:
+def acquire(root: Path, timeout: float = 3.0) -> int:
     identity = installation_identity(root)
     fresh_cutover = read_fresh_cutover_record(root)
-    if local_fixture:
-        # Only the local workflow calls this; the same lock still serializes
-        # fixture reset/replacement against the actual recovery manager.
-        import operations
-        operations.local_candidate_installation(root)
     recovery_tool_activation = (
         is_operations_activation_manager(os.getpid())
         and is_recoverable_pre_boundary_failure(fresh_cutover)
@@ -321,9 +316,13 @@ def acquire(root: Path, timeout: float = 3.0, *, local_fixture: bool = False) ->
         or is_fresh_release_manager(os.getpid())
         or source_recovery_succeeded(root, fresh_cutover)
         or recovery_tool_activation
-        or (local_fixture and is_recoverable_pre_boundary_failure(fresh_cutover))
     ):
         raise MaintenanceError("an unresolved fresh cutover blocks other maintenance operations")
+    return _acquire_lock(root, identity, timeout)
+
+
+def _acquire_lock(root: Path, identity: str, timeout: float) -> int:
+    """Take and identify the physical lock after the caller has checked its policy."""
     path = root / LOCK_NAME
     if path.is_symlink():
         raise MaintenanceError("maintenance lock path is a symlink")

@@ -1194,7 +1194,7 @@ class SourceRecoveryObservation:
         historical._require_maintenance_compose_profile(self.root, release_digest)
         current_volumes = sibling("runtime_identity").volume_inventory(installation)
         if selected.manifest["source"]["repository"] == operations.LOCAL_CANDIDATE_REPOSITORY:
-            operations.verify_local_candidate_containers(self.root, release_digest, rows, current_volumes)
+            sibling("operations_candidate").verify_containers(self.root, release_digest, rows, current_volumes, operations)
         source_configuration, historical_operations, transitions = recovery_configuration(
             self.root, binding["sourceConfigurationSha256"], operations, selected,
         )

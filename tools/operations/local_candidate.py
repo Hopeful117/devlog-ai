@@ -20,6 +20,7 @@ import prepublication_gate as gate
 import fresh_cutover as cutover
 import maintenance
 import operations
+import operations_candidate
 import runtime_identity
 
 
@@ -41,6 +42,19 @@ def release_digest(root):
 
 def baseline(root):
     return operations.read_regular(root.parent / "predecessor").decode("ascii").strip()
+
+
+def fixture_lock(root: Path):
+    installation = operations.local_candidate_installation(root)
+    fd = maintenance._acquire_lock(root, installation, 3.0)
+    try:
+        record = maintenance.read_fresh_cutover_record(root)
+        if record is not None and not maintenance.is_recoverable_pre_boundary_failure(record):
+            raise operations.OperationsError("local fixture is outside the recoverable pre-boundary state")
+    except Exception:
+        os.close(fd)
+        raise
+    return fd
 
 
 def init(workspace: Path, app_release: Path, predecessor_release: Path, image: str):
@@ -118,12 +132,12 @@ def reset(root: Path):
     project = operations.local_candidate_installation(root)
     historical = cutover.sibling("historical_migration")
     release = root / "releases" / release_digest(root)
-    fd = maintenance.acquire(root, local_fixture=True)
+    fd = fixture_lock(root)
     try:
         rows = historical._target_service_rows(project)
         identity = cutover.container_identity(rows)
         volumes = runtime_identity.volume_inventory(project)
-        operations.verify_local_candidate_containers(root, release.name, rows, volumes)
+        operations_candidate.verify_containers(root, release.name, rows, volumes, operations)
         selected = operations.classify(root)
         predecessor = baseline(root)
         if selected.digest != predecessor and selected.manifest["source"]["repository"] != operations.LOCAL_CANDIDATE_REPOSITORY:
@@ -189,7 +203,7 @@ def replace(root: Path):
         started = time.monotonic()
         staged = Path(directory) / "staged"
         raw = operations.extract_archive(Path(result["archive"]), staged)
-        fd = maintenance.acquire(root, local_fixture=True)
+        fd = fixture_lock(root)
         try:
             current = operations.classify(root)
             if current.digest == result["operationsManifestSha256"]:

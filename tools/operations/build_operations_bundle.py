@@ -74,10 +74,14 @@ def build(args) -> dict:
     if not operations.OPERATIONS_VERSION.fullmatch(args.version):
         raise SystemExit("operations version must look like ops-N")
 
+    local = getattr(args, "local_candidate", False)
+    sources = dict(SOURCES)
+    if local:
+        sources["operations_candidate.py"] = Path(__file__).with_name("operations_candidate.py")
     files = {}
     contents = {}
-    for name in operations.FILES:
-        data = SOURCES[name].read_bytes()
+    for name, path in sources.items():
+        data = path.read_bytes()
         contents[name] = data
         files[name] = hashlib.sha256(data).hexdigest()
     control = operations.control_set_digest({name: files[name] for name in operations.ENTRY_POINTS})
@@ -94,7 +98,6 @@ def build(args) -> dict:
         predecessors.append({"kind": "legacy-root-controls", "releaseVersion": found[1],
                              "manifestSha256": path.name, "controlSetSha256": found[0]})
     # Operations predecessors are explicit: each must be listed exactly (ADR-090 D20). No wildcard or arbitrary digest.
-    local = getattr(args, "local_candidate", False)
     if local:
         declared = args.operations_predecessor
         if args.legacy_release or len(declared) != 1 or not operations.HEX.fullmatch(declared[0]):

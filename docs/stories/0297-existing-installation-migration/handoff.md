@@ -796,3 +796,13 @@ Promotion check: the pinned ops-9 predecessor was independently verified
 against the official archive attestation. The local ops-10 package passed the
 prepublication gate, including activation over ops-9 on the disposable fenced
 fixture, with no change to the application selector or failed journal.
+
+Protected integration for PR #376 stopped at the Fast Validation Gate in
+run `49095046068`: the inventory test refused fixture-specific code in the
+shipped Operations modules. The local correction confines fixture ownership
+checks to the local archive and fixture locking to the local workflow. The
+inventory test and 35 other focused tests passed, the fixture reached
+`SOURCE_VERIFIED` in 7.64 s, and the corrected local ops-10 prepublication gate
+passed over ops-9. A fresh read-only production diagnosis returned
+`COMPATIBLE`. The correction is local pending authorization for another CI run;
+production remains fenced on ops-9.
