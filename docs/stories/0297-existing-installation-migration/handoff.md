@@ -806,3 +806,61 @@ inventory test and 35 other focused tests passed, the fixture reached
 passed over ops-9. A fresh read-only production diagnosis returned
 `COMPATIBLE`. The correction is local pending authorization for another CI run;
 production remains fenced on ops-9.
+
+## Pre-fence reconciliation and full local lifecycle (2026-12-13)
+
+The official ops-10 source recovery succeeded. The next production preparation,
+`84942b15-df32-4bdb-aa2e-69298cabab4c`, ended `FAILED_PRE_BOUNDARY` at
+`MAINTENANCE_LOCKED`. All five original services stayed healthy. No source
+fence, backup, fresh destination, or write-boundary intent was recorded. The
+prior failed journal was archived byte-for-byte; the new failure and the prior
+recovery journal remain in place.
+
+The local correction binds preparation to effective installation configuration
+and verified selected release/Operations inputs. Container, mount and volume
+identities and the running source observation are bound independently. Archive
+and recovery records remain in the authenticated backup inventory and have
+their own validation; creating them does not change the configuration digest.
+Failures record the failed check and safe detail. For a terminal pre-fence
+failure, reconciliation verifies continuous source runtime and original restart
+policies, identity/configuration, absent backup and destination, and absence of
+new restore resources. For ops-10 journals without a running observation it
+requires the prior successful recovery, its matching preserved fence, and
+container start times preceding that recovery's completion. The installed
+`reconcile-pre-fence` command requires `--confirm-pre-fence-reconciliation` and
+records a separate receipt bound to the exact failed journal; it does not edit
+that journal or start services. A new preparation requires its own operation
+ID and interactive confirmation.
+
+Use the existing local candidate workflow to exercise both boundaries:
+
+```sh
+python3 -B tools/operations/local_candidate.py lifecycle "$WORKSPACE" \
+  --application-release "$APP_RELEASE_DIR" --predecessor-release "$OPS_RELEASE_DIR" \
+  --image "$CACHED_IMAGE"
+
+python3 -B tools/operations/local_candidate.py diagnose --pre-fence \
+  --root "$SOURCE" --operation-id "$FAILED_OPERATION" \
+  --expected-release-manifest "$APP_MANIFEST" \
+  --backup-output "$BACKUP_PATH" --target-destination "$DESTINATION"
+```
+
+`lifecycle` uses a new private `rehearsal-*` workspace and disposable
+containers. It exercises locking, journal archival, authenticated encrypted
+backup and restore transport, closed validation, separate cutover
+authorization, network replacement, runtime publication and final
+reconciliation. PostgreSQL reconstruction and application/browser checks use
+fixture observations; this supplements the existing actual reconstruction
+rehearsal and is not new database or production validation evidence. The
+fresh release path recreates only the identified destination containers when
+replacing their recovery network, preserving the bound volumes. The
+`diagnose --pre-fence` command is read-only and does not apply the receipt or
+authorize another production attempt.
+
+Local operation `274fd967-a8e3-4121-a6bd-4c15b2b5c232` reached
+`CUTOVER_COMPLETE`: the final fixture receipt verified four volume identities
+and five healthy services with restored restart policies. The prior fixture
+journal was byte-identical after archival. The staged candidate returned
+`COMPATIBLE` for the production failure and verified four source volume
+identities; production selectors, journals, lock bytes, and source container
+IDs remained unchanged. The corrected Operations tooling is local only.

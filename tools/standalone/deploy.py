@@ -1554,6 +1554,11 @@ def main() -> None:
             status = module.main(args.cutover_args)
         except module.CutoverBlocked as error:
             raise DeploymentBlocked(str(error)) from error
+        except (Exception, KeyboardInterrupt) as error:
+            # A preflight or diagnostic can fail before the operation journal exists.
+            # Keep raw child process arguments and exception payloads out of the CLI.
+            detail = module.failure_diagnostic("PREFLIGHT_PASSED", error)["detail"]
+            raise DeploymentBlocked(f"fresh cutover command failed: {detail}") from error
         if status:
             raise DeploymentBlocked("fresh cutover did not complete")
         return

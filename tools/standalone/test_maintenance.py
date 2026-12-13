@@ -134,6 +134,15 @@ class MaintenanceTest(unittest.TestCase):
             with self.assertRaisesRegex(maintenance.MaintenanceError, "unresolved fresh cutover"):
                 maintenance.acquire(self.root, timeout=0)
 
+    def test_pre_fence_failure_allows_only_activation_or_reconciliation_under_the_lock(self):
+        failed = {"outcome": "FAILED_PRE_BOUNDARY", "stages": [{"stage": "MAINTENANCE_LOCKED"}]}
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed):
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "unresolved fresh cutover"):
+                maintenance.acquire(self.root, timeout=0)
+            for entry_point in ("is_operations_activation_manager", "is_pre_fence_reconciliation_manager"):
+                with mock.patch.object(maintenance, entry_point, return_value=True):
+                    os.close(maintenance.acquire(self.root, timeout=0))
+
     def test_compose_start_exception_is_scoped_to_journaled_recovery_manager(self):
         fence = "a" * 64
         failed = {"operationId": "12345678-1234-1234-1234-123456789abc",

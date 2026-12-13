@@ -6153,6 +6153,15 @@ def _verify_resumable_target(installation_id: str) -> list:
     return rows
 
 
+def _operational_compose_entry(root: Path, *, fresh: bool) -> Path:
+    # Fresh restore installs the selected guarded wrapper even in a disposable
+    # Operations rehearsal. The historical candidate wrapper is a different contract.
+    script = root / ("compose.sh" if fresh else compose_entry_name(root))
+    if script.is_symlink() or not script.is_file() or not os.access(script, os.X_OK):
+        raise MigrationBlocked("verified target Compose entry point is unavailable")
+    return script
+
+
 def _reconcile_operational_network(root: Path, installation_id: str, previous_network_id: str,
                                    lock_fd: int, *, resume: bool = False, fresh: bool = False) -> None:
     """Stop only identified target services, replace the recovery network, restart normally.
@@ -6164,6 +6173,7 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
     resume: an authorized reconciliation already proved the recovery network is
     gone and every target service is stopped; only the operational start remains.
     """
+    compose_script = _operational_compose_entry(root, fresh=fresh)
     network_name = f"{installation_id}_default"
     if resume:
         _verify_resumable_target(installation_id)
@@ -6171,10 +6181,6 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
         _replace_recovery_network(installation_id, previous_network_id, network_name, stopped_allowed=True)
     else:
         _replace_recovery_network(installation_id, previous_network_id, network_name)
-    compose_script = root / compose_entry_name(root)
-    if (compose_script.is_symlink() or not compose_script.is_file()
-            or not os.access(compose_script, os.X_OK)):
-        raise MigrationBlocked("verified target Compose entry point is unavailable")
     os.set_inheritable(lock_fd, True)
     environment = os.environ.copy()
     environment.update({
@@ -6186,13 +6192,21 @@ def _reconcile_operational_network(root: Path, installation_id: str, previous_ne
         environment.pop("DEVLOG_INSTALL_ROOT", None)
 
     def compose_up(services: list[str], *extra: str) -> None:
+        # A stopped container keeps the old Docker network ID. Compose may
+        # otherwise reuse it when its own service configuration did not change.
+        # Keep the second batch from recreating the already verified infrastructure.
+        replace_containers = ("--force-recreate", "--no-deps") if fresh else ()
         started = subprocess.run(
-            [str(compose_script), "up", "--pull", "never", "-d", *extra, *services],
+            [str(compose_script), "up", "--pull", "never", "-d", *replace_containers, *extra, *services],
             cwd=root, env=environment, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             timeout=900, check=False, pass_fds=(lock_fd,),
         )
         if started.returncode:
+            if fresh:
+                scope = "infrastructure services" if "frontend" not in services else "frontend and Core"
+                raise MigrationBlocked(
+                    f"operational Compose startup of {scope} failed: {_recovery_module().compose_failure(started)}")
             # The compose output is the only record of why the start was refused.
             # Keep its bounded, secret-redacted tail as operation evidence; the
             # failure detail itself is length-capped, so it cannot carry the tail.
@@ -6291,8 +6305,8 @@ def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statem
         network = validated["recoveryNetworkId"]
         if (fresh.backup_digest(backup) != binding["sourceIntegritySha256"]
                 or fresh.observe_fence(sys.modules[__name__], binding) != binding["sourceFenceSha256"]
-                or fresh.configuration_digest(source, _recovery_module()) != binding["sourceConfigurationSha256"]
-                or fresh.configuration_digest(root, _recovery_module()) != validated["targetConfigurationSha256"]):
+                or not fresh.preparation_configuration_matches(source, _recovery_module(), record)
+                or not fresh.preparation_configuration_matches(root, _recovery_module(), record, target=True)):
             raise MigrationBlocked("fresh handoff backup, source fence, or stopped destination changed")
         if publication_pending:
             # The prior release completed; resume only the durable local binding publication.
@@ -6318,6 +6332,7 @@ def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statem
         if not _HEX64.fullmatch(manifest_sha256):
             raise MigrationBlocked("fresh operational release selector is malformed")
         _require_maintenance_compose_profile(root, manifest_sha256)
+        _operational_compose_entry(root, fresh=True)
         fresh.advance(source, record, fresh.BOUNDARY_STAGE, {
             "operationId": operation_id, "writeBoundary": "NEW_AUTHORITATIVE_TARGET_WRITE",
             "intentRecordedBeforeActivation": True,
@@ -6343,17 +6358,23 @@ def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statem
                 "operationId": operation_id, "finalVerification": "PASS",
                 "releaseManifestSha256": manifest_sha256, "volumeIdentities": volumes,
                 "containerIds": {name: state[0] for name, state in containers.items()},
-            })
-            fresh.terminate(source, record, "SUCCEEDED")
-        except (Exception, KeyboardInterrupt):
+            }, complete=True)
+        except (Exception, KeyboardInterrupt) as error:
             target_fence = "UNKNOWN"
             try:
                 fence = _fence_target_services(project)
                 if fence.get("stopped") is True and fence.get("restartDisabled") is True:
                     fresh.assert_target_stopped(sys.modules[__name__], project)
                     target_fence = "STOPPED"
+            except Exception:
+                # The original failure and the lack of verified fencing are independent.
+                pass
             finally:
-                fresh.terminate(source, record, "FORWARD_RECOVERY_REQUIRED", target_fence=target_fence)
+                check = "CUTOVER_COMPLETE" if record["stages"][-1]["stage"] in {
+                    "TARGET_ACTIVATED", "CUTOVER_COMPLETE",
+                } else "TARGET_ACTIVATED"
+                fresh.terminate(source, record, "FORWARD_RECOVERY_REQUIRED", target_fence=target_fence,
+                                failure=fresh.failure_diagnostic(check, error))
             raise
         _complete_fresh_runtime_binding(fresh, root, source, record)
         return {"result": "TARGET_RELEASED_FOR_OPERATOR_CUTOVER", "operationId": operation_id,

@@ -35,6 +35,8 @@ JOURNAL_NAME = ".fresh-cutover.json"
 TARGET_BINDING_NAME = ".fresh-cutover-target.json"
 LOCK_NAME = ".fresh-cutover.lock"
 SOURCE_RECOVERY_JOURNAL_NAME = ".fresh-cutover-recovery.json"
+HISTORY_DIRECTORY = ".fresh-cutover-history"
+HISTORY_DIRECTORY = ".fresh-cutover-history"
 JOURNAL_VERSION = 2
 VALIDATION_SERVICES = ("postgres", "keycloak", "ai-engine", "core")
 ISSUER_ORIGIN = "http://devlog.localhost:18084"
@@ -118,6 +120,19 @@ def _is_pass(value) -> bool:
 
 def _is_true(value) -> bool:
     return value is True
+
+
+def _volume_identities(value):
+    return (type(value) is dict and set(value) == {"postgres-data", "keycloak-data", "ai-data", "core-workspaces"}
+            and all(_is_sha256(identity) for identity in value.values()))
+
+
+def _preparation_evidence(value):
+    return (type(value) is dict
+            and set(value) == {"runningIdentitySha256", "backupPathSha256", "volumeIdentities", "observedAt"}
+            and _is_sha256(value["runningIdentitySha256"]) and _is_sha256(value["backupPathSha256"])
+            and _is_int(value["observedAt"]) and value["observedAt"] > 0
+            and _volume_identities(value["volumeIdentities"]))
 
 
 # Evidence every stage must carry before it is journaled. Identity fields are checked against the binding.
@@ -343,23 +358,78 @@ def observe_fence(historical, binding):
     identities = {name: volume_identity(name) for name in sorted(names)}
     if identities.get(f"{installation}_postgres-data") != binding["sourceVolumeIdentity"]:
         raise CutoverBlocked("source PostgreSQL volume identity changed")
+    if "preparation" in binding and identities != {
+            f"{installation}_{name}": value for name, value in binding["preparation"]["volumeIdentities"].items()}:
+        raise CutoverBlocked("source persistent volume identities changed")
     return source_fence_digest(rows, identities)
 
 
 def configuration_digest(root, recovery):
+    """Fingerprint effective installation inputs, independently of state and evidence.
+
+    The release and Operations selectors identify immutable content; their inventories
+    are verified separately. Backup still retains the complete installation inventory.
+    """
+    operations = sibling("operations")
+    release = operations.read_regular(root / ".active-release").decode("ascii").strip()
+    selected = operations.selected_digest(root)
+    if not _is_sha256(release) or selected is None:
+        raise CutoverBlocked("configuration requires selected application and Operations manifests")
+    release_dir = root / "releases" / release
+    operations.verify_directory(root / operations.VERSIONS_DIR / selected, selected)
+    inputs = [
+        root / ".env",
+        root / "postgres-init.sh",
+        root / "keycloak-secrets.sh",
+        root / "keycloak/devlog-realm.json",
+        release_dir / "release-manifest.json",
+        release_dir / "compose.yaml",
+        release_dir / "compose-maintenance.yaml",
+    ]
+    override = root / "recovery.override.yaml"
+    if os.path.lexists(override):
+        inputs.append(override)
+    secrets_dir = root / "secrets"
+    if secrets_dir.is_symlink() or not secrets_dir.is_dir():
+        raise CutoverBlocked("configuration secret directory is missing or unsafe")
+    inputs.extend(sorted(secrets_dir.iterdir()))
+    for path in inputs:
+        if not path.is_file() or path.is_symlink() or any(
+                parent.is_symlink() for parent in path.parents if parent.is_relative_to(root)):
+            raise CutoverBlocked("an installation configuration input is missing or unsafe")
+    files = [(str(path.relative_to(root)), recovery.digest_file(path)[1]) for path in inputs]
+    if dict(files)[str((release_dir / "release-manifest.json").relative_to(root))] != release:
+        raise CutoverBlocked("selected application manifest does not match its digest")
+    return digest([release, selected, files])
+
+
+def legacy_configuration_digest(root, recovery):
     files = recovery.installation_files(root, root / "recovery-reports")
-    # Bind the actual selected configuration and tooling, including protected files.
-    # Only the outer digest is persisted.
     return digest([(name, recovery.digest_file(path)[1]) for name, path in files])
 
 
-def recovery_configuration(root, expected, operations, selected):
+def preparation_configuration_matches(root, recovery, record, *, target=False):
+    """Keep reading already-prepared handoffs using the digest they authorized."""
+    calculate = configuration_digest if "preparation" in record["binding"] else legacy_configuration_digest
+    expected = (next(stage["evidence"]["targetConfigurationSha256"] for stage in record["stages"]
+                     if stage["stage"] == "TARGET_VALIDATED") if target else record["binding"]["sourceConfigurationSha256"])
+    return calculate(root, recovery) == expected
+
+
+def running_identity(rows):
+    return digest(sorted((row["Id"], row["State"]["StartedAt"], row["State"]["FinishedAt"],
+                          row["RestartCount"], row["HostConfig"]["RestartPolicy"]) for row in rows))
+
+
+def recovery_configuration(root, expected, operations, selected, *, excluded=None):
     """Prove the old byte inventory by reversing only verified Operations selections in memory."""
     recovery = sibling("recovery")
+    if excluded is None:
+        excluded = {root / SOURCE_RECOVERY_JOURNAL_NAME}
     files = {
         name: recovery.digest_file(path)[1]
         for name, path in recovery.installation_files(root, root / "recovery-reports")
-        if name != f"installation/{SOURCE_RECOVERY_JOURNAL_NAME}"
+        if path not in excluded
     }
     current = digest(list(files.items()))
     observed = current
@@ -394,7 +464,7 @@ def previous_operations_files(files, version, predecessor, operations):
     return previous
 
 
-def verify_installed_guard(root):
+def verify_installed_guard(root, *, executing=True):
     operations = sibling("operations")
     selected = operations.selected_digest(root)
     if selected is None:
@@ -404,9 +474,10 @@ def verify_installed_guard(root):
     for name in operations.ENTRY_POINTS:
         if operations.read_regular(root / name) != operations.shim_bytes(name):
             raise CutoverBlocked("the installation entry point does not enforce the selected Operations guard")
-    for name in ("maintenance.py", "compose.sh", "recovery.py", "fresh_cutover.py", "runtime_identity.py"):
-        if operations.read_regular(directory / name) != Path(__file__).with_name(name).read_bytes():
-            raise CutoverBlocked("selected Operations do not match the fresh-cluster guard being invoked")
+    if executing:
+        for name in ("maintenance.py", "compose.sh", "recovery.py", "fresh_cutover.py", "runtime_identity.py"):
+            if operations.read_regular(directory / name) != Path(__file__).with_name(name).read_bytes():
+                raise CutoverBlocked("selected Operations do not match the fresh-cluster guard being invoked")
 
 
 def validation_rows(historical, project, network_id):
@@ -696,6 +767,13 @@ def _validate_record(record) -> None:
         raise CutoverBlocked("cutover journal binding is malformed")
     if record.get("outcome") not in {"IN_PROGRESS", *TERMINAL_OUTCOMES}:
         raise CutoverBlocked("cutover journal outcome is unknown")
+    if "failure" in record:
+        failure = record["failure"]
+        if (record["outcome"] not in {"FAILED_PRE_BOUNDARY", "FORWARD_RECOVERY_REQUIRED"}
+                or type(failure) is not dict or set(failure) != {"check", "detail"}
+                or failure["check"] not in STAGES or not isinstance(failure["detail"], str)
+                or not failure["detail"].isprintable() or len(failure["detail"]) > 300):
+            raise CutoverBlocked("cutover journal failure diagnostic is malformed")
     if "targetFence" in record and (
         record["outcome"] != "FORWARD_RECOVERY_REQUIRED" or record["targetFence"] not in {"STOPPED", "UNKNOWN"}
     ):
@@ -719,6 +797,11 @@ def _validate_record(record) -> None:
                 or binding.get("sourceVolumeIdentity") != auth.get("sourceVolumeIdentity")
                 or binding.get("targetDestinationSha256") != auth.get("targetDestinationSha256")):
             raise CutoverBlocked("cutover journal authorization binding conflicts with its evidence")
+        if ("preparation" in auth or "preparation" in binding) and (
+                not _preparation_evidence(auth.get("preparation"))
+                or auth["preparation"] != binding.get("preparation")
+                or auth["preparation"]["volumeIdentities"]["postgres-data"] != binding["sourceVolumeIdentity"]):
+            raise CutoverBlocked("cutover journal source observation conflicts with its authorization")
     by_stage = {entry["stage"]: entry["evidence"] for entry in stages}
     checks = (
         ("SOURCE_FENCED", "sourceVolumeIdentity", "sourceVolumeIdentity"),
@@ -803,8 +886,15 @@ def source_recovery_preconditions(record: dict, observation: dict, *, target_abs
         raise CutoverBlocked("source container state or restart policy is conflicting")
 
 
+def source_recovery_journal_path(root, *, create=False):
+    record = read_journal(root)
+    if record and "preparation" in record["binding"]:
+        return history_directory(root, create=create) / f"{record['operationId']}.recovery.json"
+    return root / SOURCE_RECOVERY_JOURNAL_NAME
+
+
 def read_source_recovery_journal(root: Path) -> dict | None:
-    path = root / SOURCE_RECOVERY_JOURNAL_NAME
+    path = source_recovery_journal_path(root)
     if path.is_symlink():
         raise CutoverBlocked("source recovery journal path is a symlink")
     if not path.exists():
@@ -936,7 +1026,8 @@ def _append_source_recovery_event(root: Path, record: dict, stage: str, evidence
         raise CutoverBlocked("source recovery authorization evidence is incomplete")
     updated["events"].append({"stage": stage, "evidence": evidence})
     updated["state"] = "SUCCEEDED" if stage == "SOURCE_VERIFIED" else "IN_PROGRESS"
-    _write(root, updated, SOURCE_RECOVERY_JOURNAL_NAME)
+    path = source_recovery_journal_path(root, create=True)
+    _write(path.parent, updated, path.name)
     record.clear()
     record.update(updated)
     return record
@@ -950,33 +1041,83 @@ def source_recovery_succeeded(root: Path, record: dict | None) -> bool:
                 and recovery["operationId"] == record["operationId"])
 
 
+def is_pre_fence_failure(record):
+    return bool(record and record["outcome"] == "FAILED_PRE_BOUNDARY" and record["stages"]
+                and record["stages"][-1]["stage"] == "MAINTENANCE_LOCKED")
+
+
+def pre_fence_receipt_path(root, record):
+    return history_directory(root) / f"{record['operationId']}.pre-fence.json"
+
+
+def source_failure_resolved(root, record):
+    if not is_pre_fence_failure(record):
+        return source_recovery_succeeded(root, record)
+    path = pre_fence_receipt_path(root, record)
+    if not os.path.lexists(path):
+        return False
+    try:
+        receipt = json.loads(read_private_evidence(path))
+        if (receipt["version"] != 1 or receipt["operationId"] != record["operationId"]
+                or receipt["result"] != "SOURCE_NEVER_FENCED"
+                or receipt["failedJournalSha256"] != hashlib.sha256(read_private_evidence(root / JOURNAL_NAME)).hexdigest()
+                or not _is_sha256(receipt["configurationSha256"])
+                or not _preparation_evidence(receipt["sourceObservation"])
+                or receipt["sourceObservation"]["volumeIdentities"]["postgres-data"]
+                != record["binding"]["sourceVolumeIdentity"]):
+            raise ValueError
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise CutoverBlocked("pre-fence reconciliation evidence does not match the retained failure") from error
+    return True
+
+
 def _archive_recovered_failure(root: Path, record: dict) -> None:
     """Preserve the exact terminal journal before a separately authorized retry replaces it."""
-    if not source_recovery_succeeded(root, record) or _boundary_crossed(record):
-        raise CutoverBlocked("the previous terminal journal has no verified source recovery")
-    history = root / ".fresh-cutover-history"
+    if not source_failure_resolved(root, record) or _boundary_crossed(record):
+        raise CutoverBlocked("the previous terminal journal has no verified reconciliation")
+    history = history_directory(root, create=True)
+    archived = history / f"{record['operationId']}.json"
+    original = read_private_evidence(root / JOURNAL_NAME)
+    if not os.path.lexists(archived):
+        write_new_evidence(archived, original)
+    if read_private_evidence(archived) != original or read_journal(root) != record:
+        raise CutoverBlocked("terminal journal preservation could not be verified")
+
+
+def history_directory(root, *, create=False):
+    history = root / HISTORY_DIRECTORY
     if history.is_symlink():
         raise CutoverBlocked("fresh cutover history path is a symlink")
-    history.mkdir(mode=0o700, exist_ok=True)
-    info = history.stat(follow_symlinks=False)
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
-            or stat.S_IMODE(info.st_mode) & 0o077):
-        raise CutoverBlocked("fresh cutover history directory permissions or ownership are unsafe")
-    source = root / JOURNAL_NAME
-    archived = history / f"{record['operationId']}.json"
-    if archived.exists() or archived.is_symlink():
-        raise CutoverBlocked("the terminal cutover journal is already archived")
-    original = source.read_bytes()
-    descriptor, temporary = tempfile.mkstemp(prefix=".journal.", dir=history)
+    if create:
+        history.mkdir(mode=0o700, exist_ok=True)
+    if history.exists():
+        info = history.stat(follow_symlinks=False)
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
+            raise CutoverBlocked("fresh cutover history directory permissions or ownership are unsafe")
+    return history
+
+
+def read_private_evidence(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) & 0o077):
+            raise CutoverBlocked("fresh cutover evidence permissions or ownership are unsafe")
+        return stream.read()
+
+
+def write_new_evidence(path, payload):
+    descriptor, temporary = tempfile.mkstemp(prefix=".journal.", dir=path.parent)
     try:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "wb") as stream:
-            stream.write(original)
+            stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())
-        os.link(temporary, archived, follow_symlinks=False)
+        os.link(temporary, path, follow_symlinks=False)
         os.unlink(temporary)
-        directory = os.open(history, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        directory = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         try:
             os.fsync(directory)
         finally:
@@ -984,8 +1125,6 @@ def _archive_recovered_failure(root: Path, record: dict) -> None:
     finally:
         if os.path.exists(temporary):
             os.unlink(temporary)
-    if archived.read_bytes() != original or read_journal(root) != record:
-        raise CutoverBlocked("terminal journal preservation could not be verified")
 
 
 def run_source_recovery(root: Path, actions, operation_id: str, confirmation: str,
@@ -1074,16 +1213,21 @@ class SourceRecoveryObservation:
         self.compose = compose or self.root / "compose.sh"
 
     def target_absent(self, original: dict) -> bool:
+        binding = original["binding"]
         if any(path.exists() or path.is_symlink() for path in (
             self.backup_output, self.target_destination,
             self.root / TARGET_BINDING_NAME,
-        )) or destination_digest(self.target_destination) != \
-                original["binding"].get("targetDestinationSha256"):
+        )) or destination_digest(self.target_destination) != binding.get("targetDestinationSha256"):
+            return False
+        if ("preparation" in binding
+                and destination_digest(self.backup_output) != binding["preparation"]["backupPathSha256"]):
             return False
         # A restore project is randomly named. The journal's last stage proves
         # this operation never invoked reconstruction; also reject any fresh
         # isolated-restore containers or volumes created after its source fence.
-        cutoff = original["binding"].get("sourceStoppedAt")
+        return self.no_restore_resources_since(original["binding"].get("sourceStoppedAt"))
+
+    def no_restore_resources_since(self, cutoff):
         if not _is_int(cutoff):
             return False
         containers = subprocess.run(
@@ -1195,9 +1339,15 @@ class SourceRecoveryObservation:
         current_volumes = sibling("runtime_identity").volume_inventory(installation)
         if selected.manifest["source"]["repository"] == operations.LOCAL_CANDIDATE_REPOSITORY:
             sibling("operations_candidate").verify_containers(self.root, release_digest, rows, current_volumes, operations)
-        source_configuration, historical_operations, transitions = recovery_configuration(
-            self.root, binding["sourceConfigurationSha256"], operations, selected,
-        )
+        if "preparation" in binding:
+            source_configuration = configuration_digest(self.root, sibling("recovery"))
+            if source_configuration != binding["sourceConfigurationSha256"]:
+                raise CutoverBlocked("source configuration differs from the failed operation")
+            historical_operations, transitions = selected.digest, []
+        else:
+            source_configuration, historical_operations, transitions = recovery_configuration(
+                self.root, binding["sourceConfigurationSha256"], operations, selected,
+            )
         all_stopped = all(row["State"]["Running"] is False for row in rows)
         # Starting containers replaces their stop timestamps. After a recorded
         # start intent the original fence is recoverable only from the last
@@ -1227,8 +1377,10 @@ class SourceRecoveryObservation:
             "sourceContainerIdentitySha256": current_identity,
             "sourceVolumeIdentity": current_volumes.get("postgres-data"),
             "sourceVolumeIdentities": current_volumes,
-            "sourceVolumeIdentitiesMatch": (self.source_volume_identities is None
-                                            or current_volumes == self.source_volume_identities),
+            "sourceVolumeIdentitiesMatch": (
+                (self.source_volume_identities is None or current_volumes == self.source_volume_identities)
+                and ("preparation" not in binding or current_volumes == binding["preparation"]["volumeIdentities"])
+            ),
             "sourceFenceSha256": fence,
             "sourceConfigurationSha256": source_configuration,
             "sourceHistoricalConfigurationSha256": binding["sourceConfigurationSha256"],
@@ -1241,6 +1393,86 @@ class SourceRecoveryObservation:
             "allSourceServicesStopped": all_stopped,
             "sourceStateSafe": state_safe,
         }
+
+
+def observe_pre_fence_failure(observer, record):
+    """Prove that the source never stopped, so no later preparation step could run."""
+    if not is_pre_fence_failure(record):
+        raise CutoverBlocked("pre-fence reconciliation requires a terminal MAINTENANCE_LOCKED failure")
+    root = observer.root
+    binding = record["binding"]
+    historical = sibling("historical_migration")
+    recovery = sibling("recovery")
+    installation = sibling("maintenance").installation_identity(root)
+    if installation != binding["installationId"] or os.path.lexists(root / TARGET_BINDING_NAME):
+        raise CutoverBlocked("pre-fence source installation identity differs")
+    if (destination_digest(observer.target_destination) != binding["targetDestinationSha256"]
+            or any(os.path.lexists(path) for path in (observer.backup_output, observer.target_destination))):
+        raise CutoverBlocked("pre-fence destination identity differs or a backup or destination exists")
+    if (not observer.backup_output.parent.is_dir() or not observer.target_destination.parent.is_dir()
+            or any(path.name.startswith(f".{observer.backup_output.name}.") and path.name.endswith(".partial")
+                   for path in observer.backup_output.parent.iterdir())):
+        raise CutoverBlocked("pre-fence artifact paths are unavailable or a partial backup exists")
+    historical.verified_release_provenance(root, observer.expected_release_manifest)
+    historical._require_maintenance_compose_profile(root, observer.expected_release_manifest)
+    policies = observer._expected_restart_policies()
+    rows = historical._target_service_rows(installation)
+    volumes = sibling("runtime_identity").volume_inventory(installation)
+    containers = container_identity(rows)
+    configuration = configuration_digest(root, recovery)
+    if containers != binding["sourceContainersSha256"] or volumes["postgres-data"] != binding["sourceVolumeIdentity"]:
+        raise CutoverBlocked("pre-fence source containers or PostgreSQL volume changed")
+    for row in rows:
+        service = row["Config"]["Labels"]["com.docker.compose.service"]
+        if (row["State"]["Status"] != "running" or row["State"]["Health"]["Status"] != "healthy"
+                or row["HostConfig"]["RestartPolicy"]["Name"] != policies[service]):
+            raise CutoverBlocked("pre-fence source is not fully healthy with its released restart policies")
+    verify_no_storage_users(historical, rows, original_services_allowed=True)
+    source_observation = {
+        "runningIdentitySha256": running_identity(rows), "volumeIdentities": volumes,
+        "backupPathSha256": destination_digest(observer.backup_output), "observedAt": int(time.time()),
+    }
+    if "preparation" in binding:
+        expected = binding["preparation"]
+        cutoff = expected["observedAt"]
+        if configuration != binding["sourceConfigurationSha256"] or any(
+                source_observation[key] != expected[key] for key in expected if key != "observedAt"):
+            raise CutoverBlocked("pre-fence configuration, paths, volumes or continuous runtime differ from authorization")
+    else:
+        # ops-10 had no running observation in the authorization. The retained,
+        # earlier successful recovery proves all five original containers were
+        # started before this attempt and binds their configuration and volumes.
+        prior = read_source_recovery_journal(root)
+        if not prior or prior["state"] != "SUCCEEDED" or prior["operationId"] == record["operationId"]:
+            raise CutoverBlocked("legacy pre-fence failure has no earlier verified source recovery")
+        proof = prior["events"][-1]["evidence"]
+        archived = history_directory(root) / f"{prior['operationId']}.json"
+        previous = json.loads(read_private_evidence(archived))
+        _validate_record(previous)
+        verified_at = (root / SOURCE_RECOVERY_JOURNAL_NAME).stat().st_mtime
+        if (previous["operationId"] != prior["operationId"]
+                or previous["outcome"] != "FAILED_PRE_BOUNDARY" or previous["stages"][-1]["stage"] != "SOURCE_FENCED"
+                or _boundary_crossed(previous) or previous["binding"]["installationId"] != installation
+                or proof["sourceContainerIdentitySha256"] != containers or proof["sourceVolumeIdentities"] != volumes
+                or proof["releaseManifestSha256"] != observer.expected_release_manifest
+                or prior["events"][0]["evidence"].get("sourceFenceSha256") != previous["binding"]["sourceFenceSha256"]
+                or verified_at >= (root / JOURNAL_NAME).stat().st_mtime):
+            raise CutoverBlocked("legacy pre-fence journal, archived fence or prior recovery evidence differs")
+        operations = sibling("operations")
+        recovery_configuration(root, binding["sourceConfigurationSha256"], operations, operations.classify(root),
+                               excluded={archived, pre_fence_receipt_path(root, record)})
+        for row in rows:
+            started = datetime.datetime.fromisoformat(row["State"]["StartedAt"].replace("Z", "+00:00")).timestamp()
+            if not previous["binding"]["sourceStoppedAt"] <= started < verified_at:
+                raise CutoverBlocked("an original source container restarted after the earlier recovery")
+        cutoff = int(verified_at)
+    if not observer.no_restore_resources_since(cutoff):
+        raise CutoverBlocked("cannot exclude isolated reconstruction resources since the proven source observation")
+    return {
+        "version": 1, "operationId": record["operationId"], "result": "SOURCE_NEVER_FENCED",
+        "failedJournalSha256": hashlib.sha256(read_private_evidence(root / JOURNAL_NAME)).hexdigest(),
+        "configurationSha256": configuration, "sourceObservation": source_observation,
+    }
 
 
 class SourceRecoveryActions(SourceRecoveryObservation):
@@ -1489,18 +1721,22 @@ def start(root: Path, evidence: dict, operation_id: str | None = None) -> dict:
     with _journal_lock(root):
         previous = read_journal(root)
         if previous is not None:
-            if previous["outcome"] != "FAILED_PRE_BOUNDARY" or not source_recovery_succeeded(root, previous):
+            if not source_failure_resolved(root, previous):
                 raise CutoverBlocked("a cutover journal already exists; reconcile or recover it before starting another")
-            _archive_recovered_failure(root, previous)
         operation_id = str(uuid.uuid4()) if operation_id is None else operation_id
         if not _is_uuid(operation_id):
             raise CutoverBlocked("cutover operation identity is malformed")
+        if (previous and previous["operationId"] == operation_id
+                or os.path.lexists(history_directory(root) / f"{operation_id}.json")):
+            raise CutoverBlocked("fresh cutover requires an unused operation identity")
+        if previous is not None:
+            _archive_recovered_failure(root, previous)
         record = {"version": JOURNAL_VERSION, "operationId": operation_id, "stages": [],
                   "revision": 0, "binding": {}, "outcome": "IN_PROGRESS"}
         return _append(root, record, "AUTHORIZED", dict(evidence, operationId=record["operationId"]))
 
 
-def _append(root: Path, record: dict, stage: str, evidence: dict) -> dict:
+def _append(root: Path, record: dict, stage: str, evidence: dict, *, complete=False) -> dict:
     expected = STAGES[len(record["stages"])] if len(record["stages"]) < len(STAGES) else None
     if stage != expected:
         raise CutoverBlocked(f"stage {stage} cannot follow the journaled sequence")
@@ -1517,6 +1753,8 @@ def _append(root: Path, record: dict, stage: str, evidence: dict) -> dict:
         binding["sourceContainersSha256"] = evidence["sourceContainersSha256"]
         binding["sourceConfigurationSha256"] = evidence["sourceConfigurationSha256"]
         binding["targetDestinationSha256"] = evidence["targetDestinationSha256"]
+        if "preparation" in evidence:
+            binding["preparation"] = evidence["preparation"]
     elif stage == "SOURCE_FENCED":
         if evidence["sourceVolumeIdentity"] != binding.get("sourceVolumeIdentity"):
             raise CutoverBlocked("source volume identity changed after operator authorization")
@@ -1555,25 +1793,30 @@ def _append(root: Path, record: dict, stage: str, evidence: dict) -> dict:
     record["stages"].append({"stage": stage, "evidence": {
         "operationId": record["operationId"],
         **{key: evidence[key] for key in EVIDENCE_RULES[stage]},
+        **({"preparation": evidence["preparation"]} if stage == "AUTHORIZED" and "preparation" in evidence else {}),
     }})
     record["revision"] = len(record["stages"])
+    if complete:
+        if stage != "CUTOVER_COMPLETE":
+            raise CutoverBlocked("success requires the final verification stage")
+        record["outcome"] = "SUCCEEDED"
     _validate_record(record)
     _write(root, record)
     return record
 
 
-def advance(root: Path, record: dict, stage: str, evidence: dict) -> dict:
+def advance(root: Path, record: dict, stage: str, evidence: dict, *, complete=False) -> dict:
     with _journal_lock(root):
         current = _current(root, record)
         if current["outcome"] != "IN_PROGRESS":
             raise CutoverBlocked("operation is terminal; no further stage can be journaled")
-        updated = _append(root, json.loads(json.dumps(current)), stage, evidence)
+        updated = _append(root, json.loads(json.dumps(current)), stage, evidence, complete=complete)
         record.clear()
         record.update(updated)
         return record
 
 
-def terminate(root: Path, record: dict, outcome: str, *, target_fence=None) -> dict:
+def terminate(root: Path, record: dict, outcome: str, *, target_fence=None, failure=None) -> dict:
     with _journal_lock(root):
         current = _current(root, record)
         if outcome not in TERMINAL_OUTCOMES:
@@ -1589,6 +1832,8 @@ def terminate(root: Path, record: dict, outcome: str, *, target_fence=None) -> d
         current["outcome"] = outcome
         if target_fence is not None:
             current["targetFence"] = target_fence
+        if failure is not None:
+            current["failure"] = failure
         _validate_record(current)
         _write(root, current)
         record.clear()
@@ -1651,12 +1896,35 @@ def reconcile(root: Path) -> dict:
             state = "INTERRUPTED_BEFORE_BOUNDARY"
     else:
         state = record["outcome"]
+    resolved = source_failure_resolved(root, record)
+    if resolved and is_pre_fence_failure(record):
+        state = "RECONCILED_PRE_FENCE"
     result = {"state": state, "operationId": record["operationId"], "lastStage": last,
               "outcome": record["outcome"], "boundaryCrossed": _boundary_crossed(record),
-              "blocksNewOperation": True}
+              "blocksNewOperation": not resolved}
+    if "failure" in record:
+        result["failure"] = record["failure"]
     if result["boundaryCrossed"] and record["outcome"] != "SUCCEEDED":
         result["targetFence"] = record.get("targetFence", "UNKNOWN")
     return result
+
+
+def failure_diagnostic(check, error):
+    # CutoverBlocked explicitly carries operator-safe check messages. In particular,
+    # do not stringify subprocess exceptions: argv and output can contain credentials.
+    if isinstance(error, CutoverBlocked):
+        detail = str(error)
+    elif type(error).__name__ in {"MigrationBlocked", "RecoveryError"}:
+        detail = sibling("historical_migration")._diagnostic_message(error)
+    elif isinstance(error, KeyboardInterrupt):
+        detail = "operator interrupted the check"
+    elif isinstance(error, subprocess.TimeoutExpired):
+        detail = "subprocess timed out"
+    elif isinstance(error, subprocess.CalledProcessError):
+        detail = f"subprocess exited with status {error.returncode}"
+    else:
+        detail = f"{type(error).__name__} (raw details withheld)"
+    return {"check": check, "detail": " ".join(detail.split())[:300] or "check refused"}
 
 
 def run(root: Path, actions, *, clock=time.time, operation_id: str | None = None) -> dict:
@@ -1666,18 +1934,24 @@ def run(root: Path, actions, *, clock=time.time, operation_id: str | None = None
     if bind is not None:
         bind(op)
     preflight = actions.preflight()
-    record = start(root, actions.authorization(), operation_id=op)
+    authorization = actions.authorization()
+    record = None
+    check = "MAINTENANCE_LOCKED"
 
     def step(stage, action):
+        nonlocal check
+        check = stage
         evidence = action()
         evidence = dict(evidence, operationId=op)
         return advance(root, record, stage, evidence)
 
     try:
-        step("PREFLIGHT_PASSED", lambda: preflight)
-        step("MAINTENANCE_LOCKED", actions.acquire_lock)
-        if record["stages"][-1]["evidence"]["lockOwnerPid"] != actions.own_pid():
+        lock_evidence = actions.acquire_lock()
+        if lock_evidence["lockOwnerPid"] != actions.own_pid():
             raise CutoverBlocked("maintenance lock is not owned by this process")
+        record = start(root, authorization, operation_id=op)
+        step("PREFLIGHT_PASSED", lambda: preflight)
+        step("MAINTENANCE_LOCKED", lambda: lock_evidence)
         step("SOURCE_FENCED", actions.fence_writers)
         observation = actions.observe_source()
         if (not _observation_fresh(observation, clock())
@@ -1688,10 +1962,15 @@ def run(root: Path, actions, *, clock=time.time, operation_id: str | None = None
         step("SOURCE_BACKUP_VERIFIED", actions.backup_and_verify)
         step("TARGET_RECONSTRUCTED", actions.reconstruct)
         step("TARGET_VALIDATED", actions.validate_target)
-    except (Exception, KeyboardInterrupt) as error:
-        with contextlib.suppress(CutoverBlocked):
-            terminate(root, record, "FAILED_PRE_BOUNDARY")
-        raise CutoverBlocked("preparation stopped; reconcile before any further action") from error
+    except (Exception, SystemExit, KeyboardInterrupt) as error:
+        failure = failure_diagnostic(check, error)
+        if record is not None:
+            try:
+                terminate(root, record, "FAILED_PRE_BOUNDARY", failure=failure)
+            except (OSError, CutoverBlocked):
+                raise CutoverBlocked(f"preparation stopped at {check}: {failure['detail']}; "
+                                     "could not record terminal state, reconcile before further action") from error
+        raise CutoverBlocked(f"preparation stopped at {check}: {failure['detail']}") from error
     finally:
         actions.close()
     return record
@@ -1708,21 +1987,8 @@ class OperatorActions:
         self.descriptor = None
         self.bound: dict = {}
 
-    def _env(self) -> dict:
-        env = dict(os.environ)
-        env.pop("DEVLOG_MAINTENANCE_FD", None)
-        env.pop("DEVLOG_INSTALL_ROOT", None)
-        env["DEVLOG_COMPOSE_PROJECT"] = self.bound["installationId"]
-        env["DEVLOG_RECOVERY_SAFE_MODE"] = "false"
-        if self.descriptor is not None:
-            env["DEVLOG_MAINTENANCE_FD"] = str(self.descriptor)
-        return env
-
     def _volume_identity(self, volume: str) -> str:
         return volume_identity(volume)
-
-    def _source_volume(self) -> str:
-        return f"{self._env()['DEVLOG_COMPOSE_PROJECT']}_postgres-data"
 
     def authorization(self) -> dict:
         installation_id = self.bound["installationId"]
@@ -1732,9 +1998,10 @@ class OperatorActions:
         challenge = (
             f"PREPARE FRESH CLUSTER {self.bound['operationId']} {installation_id} "
             f"{source_volume_identity} {destination_sha256} {self.bound['sourceContainersSha256']} "
-            f"{self.bound['sourceConfigurationSha256']}"
+            f"{self.bound['sourceConfigurationSha256']} {digest(self.bound['preparation'])}"
         )
-        print(f"Source: {self.root}\nDestination: {self.target_destination}\nType exactly:\n{challenge}")
+        print(f"Source: {self.root}\nBackup: {self.backup_output}\n"
+              f"Destination: {self.target_destination}\nType exactly:\n{challenge}")
         if not sys.stdin.isatty() or input("> ") != challenge:
             raise CutoverBlocked("operator did not authorize preparation for the exact source and destination")
         return {
@@ -1744,6 +2011,7 @@ class OperatorActions:
             "targetDestinationSha256": destination_sha256,
             "sourceContainersSha256": self.bound["sourceContainersSha256"],
             "sourceConfigurationSha256": self.bound["sourceConfigurationSha256"],
+            "preparation": self.bound["preparation"],
         }
 
     def bind_operation(self, operation_id: str) -> None:
@@ -1756,7 +2024,7 @@ class OperatorActions:
         maintenance = sibling("maintenance")
         maintenance.assert_available(self.root)
         previous = read_journal(self.root)
-        if previous is not None and not source_recovery_succeeded(self.root, previous):
+        if previous is not None and not source_failure_resolved(self.root, previous):
             raise CutoverBlocked("a cutover journal already exists; reconcile or recover it before starting another")
         installation = maintenance.installation_identity(self.root)
         if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation) or (self.root / ".compose-project").exists():
@@ -1774,6 +2042,8 @@ class OperatorActions:
                 or not os.access(self.target_destination.parent, os.W_OK)):
             raise CutoverBlocked("backup and target must have distinct, unused writable destinations")
         historical = sibling("historical_migration")
+        if historical._memory_available_bytes() < historical.MIN_TARGET_START_MEMORY_BYTES:
+            raise CutoverBlocked("insufficient memory for controlled target startup")
         verify_installed_guard(self.root)
         release_digest = (self.root / ".active-release").read_text(encoding="ascii").strip()
         historical.verified_release_provenance(self.root, release_digest)
@@ -1795,10 +2065,17 @@ class OperatorActions:
             if disk.f_bavail * disk.f_frsize < reconstruction_minimum:
                 raise CutoverBlocked("insufficient space for the retained backup, reconstruction and scratch")
         self.bound["installationId"] = installation
-        self.bound["sourceVolumeIdentity"] = self._volume_identity(self._source_volume())
         rows = historical._target_service_rows(installation)
+        volumes = sibling("runtime_identity").volume_inventory(installation)
+        self.bound["sourceVolumeIdentity"] = volumes["postgres-data"]
         self.bound["sourceContainersSha256"] = container_identity(rows)
         self.bound["sourceConfigurationSha256"] = configuration_digest(self.root, recovery)
+        if any(row["State"]["Status"] != "running" or row["State"]["Health"]["Status"] != "healthy" for row in rows):
+            raise CutoverBlocked("the source must have five running, healthy services before preparation")
+        self.bound["preparation"] = {
+            "runningIdentitySha256": running_identity(rows), "volumeIdentities": volumes,
+            "backupPathSha256": destination_digest(self.backup_output), "observedAt": int(time.time()),
+        }
         published = {int(port) for row in rows for _, ip, port in historical._published_bindings(row)
                      if ip in {"127.0.0.1", "0.0.0.0"}}
         historical._host_ports_available([("127.0.0.1", port) for port in (callback_port, ISSUER_PORT)
@@ -1823,10 +2100,20 @@ class OperatorActions:
     def fence_writers(self) -> dict:
         historical = sibling("historical_migration")
         rows = historical._target_service_rows(self.bound["installationId"])
-        if (container_identity(rows) != self.bound["sourceContainersSha256"]
-                or self._volume_identity(self._source_volume()) != self.bound["sourceVolumeIdentity"]
-                or configuration_digest(self.root, sibling("recovery")) != self.bound["sourceConfigurationSha256"]):
-            raise CutoverBlocked("source changed after preparation authorization")
+        if container_identity(rows) != self.bound["sourceContainersSha256"]:
+            raise CutoverBlocked("source container or mount identity changed after preparation authorization")
+        if sibling("runtime_identity").volume_inventory(self.bound["installationId"]) != self.bound["preparation"]["volumeIdentities"]:
+            raise CutoverBlocked("source volume identities changed after preparation authorization")
+        if configuration_digest(self.root, sibling("recovery")) != self.bound["sourceConfigurationSha256"]:
+            raise CutoverBlocked("installation configuration changed after preparation authorization")
+        if (running_identity(rows) != self.bound["preparation"]["runningIdentitySha256"] or any(
+                row["State"]["Status"] != "running" or row["State"]["Health"]["Status"] != "healthy" for row in rows)):
+            raise CutoverBlocked("source runtime changed or became unhealthy after preparation authorization")
+        if any(os.path.lexists(path) for path in (self.backup_output, self.target_destination)):
+            raise CutoverBlocked("backup or destination appeared after preparation authorization")
+        if historical._memory_available_bytes() < historical.MIN_TARGET_START_MEMORY_BYTES:
+            raise CutoverBlocked("insufficient memory for controlled target startup")
+        verify_no_storage_users(historical, rows, original_services_allowed=True)
         by_service = {row["Config"]["Labels"]["com.docker.compose.service"]: row["Id"] for row in rows}
         docker("update", "--restart", "no", *by_service.values())
         for service in ("frontend", "core", "ai-engine", "keycloak", "postgres"):
@@ -1842,30 +2129,26 @@ class OperatorActions:
         if fence != self.bound["sourceFenceSha256"]:
             raise CutoverBlocked("source fence was interrupted")
         return {"observedAt": int(time.time()), "writersRunning": [],
-                 "postgresRunning": False, "sourceFenceSha256": fence,
-                 "sourceVolumeIdentity": self._volume_identity(self._source_volume())}
+                "postgresRunning": False, "sourceFenceSha256": fence,
+                "sourceVolumeIdentity": self.bound["sourceVolumeIdentity"]}
 
     def backup_and_verify(self) -> dict:
-        import subprocess
-        recovery = str(Path(__file__).with_name("recovery.py"))
-        identity = str(self.identity)
-        env = self._env()
+        recovery = sibling("recovery")
         self.observe_source()
-        subprocess.run(["python3", "-I", "-B", recovery, "backup", "--installation", str(self.root),
-                        "--output", str(self.backup_output), "--identity", identity],
-                       env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True,
-                       pass_fds=(self.descriptor,))
-        verified = subprocess.run(["python3", "-I", "-B", recovery, "verify", "--backup",
-                                   str(self.backup_output), "--identity", identity],
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=True)
-        result = json.loads(verified.stdout.decode("utf-8"))
-        if result.get("result") != "VERIFIED" or result.get("installationId") != self.bound["installationId"]:
-            raise CutoverBlocked("backup did not verify")
+        recovery.check_backup_guard(self.root, self.descriptor)
+        recovery.backup(Namespace(installation=self.root, output=self.backup_output, identity=self.identity))
         archive_digest = backup_digest(self.backup_output)
+        with recovery.secure_identity(self.identity) as (_, age_identity, _):
+            manifest = recovery.verify_file(self.backup_output, age_identity)
+        recovery.assert_restore_inventory(manifest)
+        if manifest["installationId"] != self.bound["installationId"]:
+            raise CutoverBlocked("verified backup does not match the authorized source installation")
+        if backup_digest(self.backup_output) != archive_digest:
+            raise CutoverBlocked("the archive changed during backup verification")
         self.observe_source()
-        self.bound["backupSetId"] = result["backupSetId"]
+        self.bound["backupSetId"] = manifest["backupSetId"]
         self.bound["sourceIntegritySha256"] = archive_digest
-        return {"backupSetId": result["backupSetId"], "backupVerification": "VERIFIED",
+        return {"backupSetId": manifest["backupSetId"], "backupVerification": "VERIFIED",
                 "backupSourceStoppedAt": self.bound["sourceStoppedAt"],
                 "sourceVolumeIdentity": self.bound["sourceVolumeIdentity"],
                 "sourceIntegritySha256": archive_digest}
@@ -1925,11 +2208,12 @@ class OperatorActions:
         network_id = network["Id"]
         historical.verify_recovery_network(target, network_id)
         validated_configuration = configuration_digest(root, recovery)
+        validation_error = None
         try:
             database = recovery.compose_cli(root, target, "up", "-d", "--no-build", "--pull", "never",
                                             "--wait", "--wait-timeout", "300", "postgres")
             if database.returncode:
-                raise CutoverBlocked("target PostgreSQL did not start in isolation")
+                raise CutoverBlocked(f"target PostgreSQL did not start in isolation: {recovery.compose_failure(database)}")
             postgres = identity.postgres_container(target)
             password = identity.read_bootstrap_password(root)
             core_image = recovery.effective_release_values(root)["CORE_IMAGE"]
@@ -1942,7 +2226,7 @@ class OperatorActions:
             up = recovery.compose_cli(root, target, "up", "-d", "--no-build", "--pull", "never", "--wait",
                                       "--wait-timeout", "300", *VALIDATION_SERVICES)
             if up.returncode:
-                raise CutoverBlocked("target validation stack did not start healthy")
+                raise CutoverBlocked(f"target validation stack did not start healthy: {recovery.compose_failure(up)}")
             rows = validation_rows(historical, target, network_id)
             identity.verify_container_identity(self.bound["installationId"], ISSUER, compose_project=target)
             if recovery.verify_restored_installation_identity(root, target, self.bound["installationId"]) != "PRESENT_EXACT":
@@ -1974,10 +2258,19 @@ class OperatorActions:
             historical.compare_logical_inventories(before, after, [])
             validation_rows(historical, target, network_id)
             self.observe_source()
+        except (Exception, KeyboardInterrupt) as error:
+            validation_error = error
+            raise
         finally:
-            outcome = historical._fence_target_services(target)
-            if not outcome["stopped"] or not outcome["restartDisabled"]:
-                raise CutoverBlocked("target could not be fenced after controlled validation")
+            try:
+                outcome = historical._fence_target_services(target)
+                if not outcome["stopped"] or not outcome["restartDisabled"]:
+                    raise CutoverBlocked("target could not be fenced after controlled validation")
+            except Exception:
+                if validation_error is not None:
+                    detail = failure_diagnostic("TARGET_VALIDATED", validation_error)["detail"]
+                    raise CutoverBlocked(f"{detail}; target fencing could not be verified") from validation_error
+                raise
         target_fence = assert_target_stopped(historical, target)
         if configuration_digest(root, recovery) != validated_configuration:
             raise CutoverBlocked("target configuration changed during validation")
@@ -2088,6 +2381,68 @@ def diagnose_source_recovery(root, backup, destination, operation_id, release_di
         os.close(descriptor)
 
 
+def reconcile_pre_fence(root, backup, destination, operation_id, release_digest, *, diagnose):
+    operations = sibling("operations")
+    maintenance = sibling("maintenance")
+    deploy = sibling("deploy")
+    directory = Path(__file__).resolve().parent
+    candidate_digest = hashlib.sha256(operations.read_regular(directory / operations.MANIFEST_NAME)).hexdigest()
+    _, manifest = operations.verify_directory(directory, candidate_digest)
+    selected = operations.classify(root)
+    local = manifest["source"]["repository"] == operations.LOCAL_CANDIDATE_REPOSITORY
+    if local and diagnose:
+        if (selected.state != "SELECTED" or release_digest not in manifest["applicationTargets"]
+                or {"kind": "operations", "operationsManifestSha256": selected.digest} not in manifest["predecessors"]):
+            raise CutoverBlocked("diagnostic candidate does not bind the selected Operations and application release")
+    else:
+        deploy.require_selected_operations(root, release_digest)
+        if directory != root / operations.VERSIONS_DIR / selected.digest or candidate_digest != selected.digest:
+            raise CutoverBlocked("reconciliation requires the selected Operations manager")
+        if local:
+            operations.local_candidate_installation(root)
+            if any(path.parent != root.parent for path in (backup, destination)):
+                raise CutoverBlocked("local reconciliation paths must belong to the rehearsal workspace")
+        elif (os.path.lexists(root / operations.LOCAL_CANDIDATE_MARKER)
+              or manifest["source"]["repository"] != deploy.REPOSITORY
+              or manifest["source"]["workflow"]["path"] != deploy.OPERATIONS_WORKFLOW):
+            raise CutoverBlocked("reconciliation requires an official Operations distribution")
+    descriptor = maintenance.acquire_observation_lock(root) if diagnose else maintenance.acquire(root)
+    try:
+        if maintenance.historical_operation_pending(root):
+            raise CutoverBlocked("unresolved historical migration requires reconciliation")
+        deploy.assert_no_pending_operation(root)
+        record = read_journal(root)
+        if not is_pre_fence_failure(record) or record["operationId"] != operation_id:
+            raise CutoverBlocked("operation does not match the retained pre-fence failure")
+        verify_installed_guard(root, executing=not diagnose)
+        observer = SourceRecoveryObservation(
+            root, backup_output=backup, target_destination=destination,
+            source_volume_identities=None, expected_release_manifest=release_digest,
+        )
+        observation = observe_pre_fence_failure(observer, record)
+        if not diagnose:
+            with _journal_lock(root):
+                _current(root, record)
+                if not source_failure_resolved(root, record):
+                    history_directory(root, create=True)
+                    write_new_evidence(pre_fence_receipt_path(root, record),
+                                       (json.dumps(observation, sort_keys=True) + "\n").encode())
+                    source_failure_resolved(root, record)
+        return {
+            "result": "COMPATIBLE" if diagnose else "RECONCILED_PRE_FENCE",
+            "operationId": operation_id,
+            "sourceNeverFenced": True,
+            "backupAndDestinationAbsent": True,
+            "noReconstructionResources": True,
+            "boundaryCrossed": False,
+            "failedJournalSha256": observation["failedJournalSha256"],
+            "nextPreparationConfigurationSha256": observation["configurationSha256"],
+            "sourceVolumesVerified": len(observation["sourceObservation"]["volumeIdentities"]),
+        }
+    finally:
+        os.close(descriptor)
+
+
 def main(argv=None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -2113,6 +2468,11 @@ def main(argv=None) -> int:
     recovery_inputs.add_argument("--expected-release-manifest", required=True)
     commands.add_parser("diagnose-source-recovery", parents=[recovery_inputs],
                         help="read-only recovery compatibility with a local candidate or selected official Operations")
+    commands.add_parser("diagnose-pre-fence", parents=[recovery_inputs],
+                        help="read-only proof that a terminal preparation failure never fenced the source")
+    reconcile_parser = commands.add_parser("reconcile-pre-fence", parents=[recovery_inputs],
+                                          help="record verified pre-fence reconciliation without touching services")
+    reconcile_parser.add_argument("--confirm-pre-fence-reconciliation", action="store_true")
     recovery_parser = commands.add_parser(
         "recover-source", parents=[recovery_inputs],
         help="explicitly recover the original source after a pre-boundary failure",
@@ -2125,7 +2485,7 @@ def main(argv=None) -> int:
     if args.command == "reconcile":
         print(json.dumps(reconcile(Path(args.root).resolve(strict=True)), sort_keys=True))
         return 0
-    if args.command in {"recover-source", "diagnose-source-recovery"}:
+    if args.command in {"recover-source", "diagnose-source-recovery", "diagnose-pre-fence", "reconcile-pre-fence"}:
         if not _is_uuid(args.operation_id):
             raise CutoverBlocked("source recovery operation identity is malformed")
         root = args.root.resolve(strict=True)
@@ -2141,6 +2501,13 @@ def main(argv=None) -> int:
             raise CutoverBlocked("source recovery paths must be separate and non-nested")
         if not _is_sha256(args.expected_release_manifest):
             raise CutoverBlocked("source release identity is invalid")
+        if args.command in {"diagnose-pre-fence", "reconcile-pre-fence"}:
+            diagnose = args.command == "diagnose-pre-fence"
+            if not diagnose and not args.confirm_pre_fence_reconciliation:
+                raise CutoverBlocked("pre-fence reconciliation requires explicit confirmation")
+            print(json.dumps(reconcile_pre_fence(root, backup, destination, args.operation_id,
+                                                args.expected_release_manifest, diagnose=diagnose), sort_keys=True))
+            return 0
         if args.command == "diagnose-source-recovery":
             result = diagnose_source_recovery(root, backup, destination, args.operation_id, args.expected_release_manifest)
             print(json.dumps(result, sort_keys=True))
@@ -2208,4 +2575,8 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (Exception, KeyboardInterrupt) as error:
+        detail = failure_diagnostic("PREFLIGHT_PASSED", error)["detail"]
+        sys.exit(f"Fresh cutover blocked: {detail}")

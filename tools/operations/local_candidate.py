@@ -4,15 +4,18 @@ See the Operations local workflow in the Story 0297 handoff.
 """
 
 import argparse
+from contextlib import ExitStack, nullcontext
 import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 import build_operations_bundle as builder
@@ -57,7 +60,7 @@ def fixture_lock(root: Path):
     return fd
 
 
-def init(workspace: Path, app_release: Path, predecessor_release: Path, image: str):
+def init(workspace: Path, app_release: Path, predecessor_release: Path, image: str, *, lifecycle=False):
     if workspace != workspace.resolve() or not workspace.name.startswith("rehearsal-"):
         raise operations.OperationsError("use a new canonical rehearsal-* workspace")
     app = app_release.name
@@ -100,7 +103,7 @@ def init(workspace: Path, app_release: Path, predecessor_release: Path, image: s
         for name in (*cutover.VALIDATION_SERVICES, "frontend"):
             services[name] = {
                 "image": image_id, "restart": "unless-stopped",
-                "entrypoint": ["/bin/sh", "-c", "exec sleep 86400"],
+                "entrypoint": ["/bin/sh", "-c", "trap 'exit 0' TERM; sleep 86400 & wait"],
                 "environment": {"FIXTURE_INSTALLATION": "${DEVLOG_STANDALONE_INSTALLATION_ID:?required}",
                                 "FIXTURE_SECRET": "${DEVLOG_DB_PASSWORD:?required}"},
                 "healthcheck": {"test": ["CMD", "true"], "interval": "1s", "timeout": "1s", "retries": 3},
@@ -109,6 +112,8 @@ def init(workspace: Path, app_release: Path, predecessor_release: Path, image: s
                 services[name]["volumes"] = [f"{volumes[name]}:/fixture-state"]
         model = {"services": services, "volumes": {name: {} for name in volumes.values()},
                  "networks": {"default": {"internal": True}}}
+        if lifecycle:
+            configure_lifecycle_fixture(root, services, model)
         # Compose accepts JSON as a YAML document; use the existing exact
         # maintenance-profile transformation for the restart lines.
         config = json.dumps(model, indent=2).replace('"restart": "unless-stopped"',
@@ -118,14 +123,51 @@ def init(workspace: Path, app_release: Path, predecessor_release: Path, image: s
         write(release / "compose-maintenance.yaml", config.replace('restart: unless-stopped', 'restart: "no"') + "\n")
         write(root / "compose.yaml", config + "\n")
         create_env = dict(os.environ, DEVLOG_STANDALONE_INSTALLATION_ID=project, DEVLOG_DB_PASSWORD="fixture")
-        subprocess.run(["docker", "compose", "--project-name", project, "-f", str(release / "compose.yaml"),
-                        "create", "--pull", "never", "--no-build"],
-                       env=create_env, stdout=subprocess.DEVNULL, check=True, timeout=60)
+        subprocess.run(["docker", "compose", "--env-file", str(root / ".env"), "--project-name", project,
+                        "-f", str(release / "compose.yaml"),
+                        *(["up", "-d", "--wait", "--wait-timeout", "30"] if lifecycle else ["create"]),
+                        "--pull", "never", "--no-build"],
+                        env=create_env, stdout=subprocess.DEVNULL, check=True, timeout=60)
         fd = maintenance.acquire(root)
         os.close(fd)
     finally:
         shutil.rmtree(staged)
+    if lifecycle:
+        return {"sourceProject": project}
     return reset(root)
+
+
+def configure_lifecycle_fixture(root, services, model):
+    recovery = cutover.sibling("recovery")
+    identity = root.parent / "fixture.agekey"
+    command(str(recovery.persistent_executable("age-keygen")), "-o", str(identity))
+    with recovery.secure_identity(identity) as (_, _, recipient):
+        pass
+    with ExitStack() as stack:
+        addresses = [stack.enter_context(socket.socket()) for _ in range(2)]
+        for address in addresses:
+            address.bind(("127.0.0.1", 0))
+        frontend, issuer = (address.getsockname()[1] for address in addresses)
+    write(root.parent / "issuer-port", f"{issuer}\n")
+    values = recovery.effective_release_values(root)
+    values.update(INSTALL_ROOT=str(root), KEYCLOAK_ISSUER_URI=cutover.ISSUER,
+                  KEYCLOAK_ISSUER_ORIGIN=cutover.ISSUER_ORIGIN, FRONTEND_PORT=str(frontend),
+                  BACKUP_AGE_RECIPIENT=recipient)
+    write(root / ".env", "".join(f"{key}={value}\n" for key, value in values.items()))
+    (root / "keycloak").mkdir()
+    write(root / "keycloak/devlog-realm.json", "{}\n")
+    for script in ("postgres-init.sh", "keycloak-secrets.sh"):
+        write(root / script, "#!/bin/sh\nexit 0\n", 0o755)
+    services["postgres"]["volumes"] = ["postgres-data:/var/lib/postgresql/data"]
+    services["core"]["environment"].update(
+        DEVLOG_STANDALONE_INSTALLATION_ID="${DEVLOG_STANDALONE_INSTALLATION_ID}",
+        KEYCLOAK_ISSUER_URI="${KEYCLOAK_ISSUER_URI}",
+        DEVLOG_RECOVERY_SAFE_MODE="${DEVLOG_RECOVERY_SAFE_MODE:-false}",
+        REPOSITORY_OBSERVATION_ENABLED="${REPOSITORY_OBSERVATION_ENABLED:-false}",
+        RETRIEVAL_BACKFILL_ENABLED="${RETRIEVAL_BACKFILL_ENABLED:-false}",
+        RETRIEVAL_ADR_INDEXING_ENABLED="${RETRIEVAL_ADR_INDEXING_ENABLED:-false}",
+    )
+    model["networks"]["default"]["internal"] = False
 
 
 def reset(root: Path):
@@ -258,7 +300,8 @@ def diagnose(args):
         staged = Path(directory) / "staged"
         operations.extract_archive(Path(candidate["archive"]), staged)
         result = subprocess.run(
-            [sys.executable, "-I", "-B", str(staged / "deploy.py"), "fresh-cutover", "diagnose-source-recovery",
+            [sys.executable, "-I", "-B", str(staged / "deploy.py"), "fresh-cutover",
+             "diagnose-pre-fence" if args.pre_fence else "diagnose-source-recovery",
              "--root", str(root), "--operation-id", args.operation_id, "--backup-output", str(args.backup_output),
              "--target-destination", str(args.target_destination),
              "--expected-release-manifest", args.expected_release_manifest],
@@ -269,17 +312,200 @@ def diagnose(args):
         return json.loads(result.stdout)
 
 
+def fixture_phase(manager, workspace, args):
+    """Run the staged entry point with only database and browser probes substituted."""
+    root = workspace / "installation"
+    project = operations.local_candidate_installation(root)
+    if manager.parent != root / operations.VERSIONS_DIR / operations.selected_digest(root):
+        raise operations.OperationsError("lifecycle fixture requires its selected candidate")
+    destination = workspace / "destination"
+    release = release_digest(root)
+    historical = cutover.sibling("historical_migration")
+    operations_candidate.verify_containers(
+        root, release, historical._target_service_rows(project), runtime_identity.volume_inventory(project), operations)
+    # Load the actual candidate, not modules from the checkout.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("fixture_cutover", manager.parent / "fresh_cutover.py")
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    recovery = fresh.sibling("recovery")
+    historical = fresh.sibling("historical_migration")
+    identity = fresh.sibling("installation_identity")
+    sys.modules[historical.__name__] = historical
+    phase = args[0]
+    allowed_paths = (
+        {"--root": root, "--backup-output": workspace / "backup.age",
+         "--target-destination": destination, "--recovery-identity": workspace / "fixture.agekey"}
+        if phase == "run" else {"--target": destination, "--fresh-backup": workspace / "backup.age"}
+    )
+    if any(Path(args[args.index(option) + 1]).resolve() != path for option, path in allowed_paths.items()):
+        raise operations.OperationsError("fixture cannot operate outside its rehearsal paths")
+    if phase in {"authorize-cutover", "release-target"}:
+        binding = runtime_identity.read_binding(destination)
+        if (binding is None or binding.get("source") != str(root)
+                or binding.get("operationId") != args[args.index("--operation-id") + 1]):
+            raise operations.OperationsError("fixture destination does not belong to this rehearsal operation")
+    sys.argv = [str(manager), *args]
+    issuer_port = int((workspace / "issuer-port").read_text())
+
+    def database_reconstruction(target, target_project, manifest):
+        if target != destination or not target_project.startswith("dlrestore-"):
+            raise operations.OperationsError("fixture reconstruction is outside the rehearsal")
+        # The real restore created and populated this temporary source volume.
+        command("docker", "volume", "rm", f"{target_project}_{recovery.FRESH_SOURCE_VOLUME}")
+        reports = target / "recovery-reports"
+        reports.mkdir(mode=0o700, exist_ok=True)
+        write(reports / "fresh-cluster-reconstruction.json", json.dumps({
+            "method": "LOCAL_FIXTURE", "backupSetId": manifest["backupSetId"],
+            "isolatedComposeProject": target_project, "catalogFingerprintIdentical": True,
+            "rowCountsIdentical": True, "bootstrapRoleRecreatedAsApplicationRole": False,
+            "roleModel": "LEAST_PRIVILEGED", "functionalChecks": {"applicationRoleDeniedKeycloakDatabase": True},
+        }))
+
+    modules = {"recovery": recovery, "historical_migration": historical, "installation_identity": identity}
+    original_sibling = fresh.sibling
+    original_print = print
+    challenge = []
+
+    def capture_challenge(*values, **kwargs):
+        for value in values:
+            if isinstance(value, str) and "\nType exactly:\nPREPARE FRESH CLUSTER " in value:
+                challenge.append(value.splitlines()[-1])
+        original_print(*values, **kwargs)
+
+    run_process = subprocess.run
+
+    def observe_fixture_compose(argv, *values, **kwargs):
+        if argv[0] != str(destination / "compose.sh"):
+            return run_process(argv, *values, **kwargs)
+        if kwargs.get("stderr") == subprocess.DEVNULL:
+            kwargs["stderr"] = subprocess.PIPE
+        result = run_process(argv, *values, **kwargs)
+        if result.returncode:
+            output = (result.stdout or b"") + (result.stderr or b"")
+            write(workspace / "fixture-compose-failure.log", output.decode(errors="replace"))
+        return result
+
+    with ExitStack() as stack:
+        def substitute(module, **values):
+            for name, value in values.items():
+                stack.enter_context(patch.object(module, name, value))
+
+        substitute(fresh, sibling=lambda name: modules[name] if name in modules else original_sibling(name),
+                   ISSUER_PORT=issuer_port)
+        substitute(subprocess, run=observe_fixture_compose)
+        if phase in {"authorize-cutover", "release-target"}:
+            substitute(historical, _fresh_cutover_module=lambda: fresh, OPERATIONAL_ISSUER_PORT=issuer_port,
+                       TOOLING_IDENTITY_PROVIDER=lambda *unused: None, _operational_host_bindings=lambda _: set())
+            return historical.main()
+        if phase != "run" or Path(args[args.index("--root") + 1]) != root:
+            raise operations.OperationsError("invalid candidate fixture entry point")
+        substitute(recovery, validate_postgres_volume=lambda *_: None, validate_ai_volume=lambda *_: None,
+                   reconstruct_fresh_cluster=database_reconstruction,
+                   verify_restored_installation_identity=lambda *_: "PRESENT_EXACT",
+                   verify_restored_role_model=lambda *_: "LEAST_PRIVILEGED",
+                   recovery_credential_check=lambda *_: (True, 1))
+        substitute(identity, plan=lambda *_: {"action": "NOOP"})
+        substitute(historical, target_image_flyway_migrations=lambda *_: {"108": 108},
+                   flyway_history_from_target=lambda *_: [
+                       {"type": "SQL", "version": "108", "checksum": 108, "success": True}],
+                   postgres_logical_inventory=lambda *_: {"tables": {"public.projects": {"rows": 1}}},
+                   _psql=lambda *values: ["true"] if values[-1] == fresh.RESERVATION_SQL else ["1|1"])
+        substitute(fresh, keycloak_login_relay=lambda *_: nullcontext(),
+                   verify_browser_access=lambda *_: fresh.digest("fixture-browser-result"),
+                   VALIDATION_OVERRIDE=fresh.VALIDATION_OVERRIDE.replace(
+                       "bash -c 'echo > /dev/tcp/127.0.0.1/18084'", "true"))
+        if not (root / fresh.JOURNAL_NAME).exists():
+            def refuse_fence(*unused, **kwargs):
+                raise fresh.CutoverBlocked("fixture deliberately refused source fencing")
+            substitute(fresh, verify_no_storage_users=refuse_fence)
+        stack.enter_context(patch("builtins.print", capture_challenge))
+        stack.enter_context(patch("builtins.input", lambda _: challenge[-1]))
+        stack.enter_context(patch.object(sys.stdin, "isatty", return_value=True))
+        return fresh.main(args)
+
+
+def lifecycle(args):
+    workspace = args.workspace.absolute()
+    init(workspace, args.application_release, args.predecessor_release, args.image, lifecycle=True)
+    root = workspace / "installation"
+    replace(root)
+    manager = root / operations.VERSIONS_DIR / operations.selected_digest(root)
+    backup = workspace / "backup.age"
+    destination = workspace / "destination"
+    failed, operation = str(uuid.uuid4()), str(uuid.uuid4())
+    paths = ["--root", str(root), "--backup-output", str(backup), "--target-destination", str(destination)]
+    inputs = [*paths, "--recovery-identity", str(workspace / "fixture.agekey")]
+    bootstrap = ("import sys; sys.path.insert(0,sys.argv.pop(1)); import local_candidate; "
+                 "from pathlib import Path; raise SystemExit(local_candidate.fixture_phase("
+                 "Path(sys.argv[1]), Path(sys.argv.pop(2)), sys.argv[2:]))")
+
+    def fixture(entry, *values, expect_failure=False):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", bootstrap, str(Path(__file__).parent),
+             str(manager / entry), str(workspace), *values],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=360, check=False,
+        )
+        if bool(result.returncode) != expect_failure:
+            message = result.stderr.decode(errors="replace").strip().splitlines()
+            raise operations.OperationsError(f"fixture {values[0]} returned {result.returncode}: {message[-1:]}")
+        return result.stdout.decode()
+
+    fixture("fresh_cutover.py", "run", *inputs, "--operation-id", failed, "--confirm-production-run",
+            expect_failure=True)
+    failure = (root / cutover.JOURNAL_NAME).read_bytes()
+    if json.loads(failure).get("failure") != {
+            "check": "SOURCE_FENCED", "detail": "fixture deliberately refused source fencing"}:
+        raise operations.OperationsError("fixture did not preserve the failing check before fencing")
+    reconciled = json.loads(command(
+        sys.executable, "-I", "-B", str(manager / "deploy.py"), "fresh-cutover", "reconcile-pre-fence", *paths,
+        "--operation-id", failed, "--expected-release-manifest", release_digest(root),
+        "--confirm-pre-fence-reconciliation",
+    ))
+    if reconciled["result"] != "RECONCILED_PRE_FENCE" or (root / cutover.JOURNAL_NAME).read_bytes() != failure:
+        raise operations.OperationsError("fixture did not reconcile without rewriting its failed journal")
+    fixture("fresh_cutover.py", "run", *inputs, "--operation-id", operation, "--confirm-production-run")
+    record = cutover.read_journal(root)
+    if (cutover.reconcile(root)["state"] != "READY_FOR_SEPARATE_CUTOVER"
+            or cutover.reconcile(root)["boundaryCrossed"]
+            or (root / cutover.HISTORY_DIRECTORY / f"{failed}.json").read_bytes() != failure
+            or record["binding"]["sourceConfigurationSha256"] != reconciled["nextPreparationConfigurationSha256"]):
+        raise operations.OperationsError("prepared fixture does not match the reconciled authorization and archive")
+    refused = subprocess.run([str(destination / "compose.sh"), "exec", "-T", "core", "true"],
+                             capture_output=True, check=False, timeout=30)
+    if not refused.returncode or b"fresh destination is closed" not in refused.stderr:
+        raise operations.OperationsError("fixture destination was not guarded before cutover authorization")
+    validated = record["stages"][-1]["evidence"]
+    handoff = (f"operation={operation} target={record['binding']['targetProject']} "
+               f"backup={record['binding']['backupSetId']} handoff={cutover.digest([record['binding'], validated])}")
+    historical = cutover.sibling("historical_migration")
+    for phase, prefix in (("authorize-cutover", historical.CUTOVER_PREFIX), ("release-target", historical.RELEASE_PREFIX)):
+        fixture("historical_migration.py", phase, "--target", str(destination), "--operation-id", operation,
+                "--fresh-backup", str(backup), "--confirm", f"{prefix} {handoff}")
+        expected = "CUTOVER_AUTHORIZED" if phase == "authorize-cutover" else "SUCCEEDED"
+        if cutover.reconcile(root)["state"] != expected:
+            raise operations.OperationsError(f"fixture did not reach {expected}")
+    receipt = runtime_identity.released_binding(destination, record["binding"]["installationId"], verify_volumes=True)
+    final = cutover.read_journal(root)
+    return {
+        "result": final["outcome"], "failedOperationId": failed, "operationId": operation,
+        "archivePreserved": True, "fixtureTargetProject": receipt["project"], "databaseAndBrowserEvidence": "FIXTURE",
+        "stages": [stage["stage"] for stage in final["stages"]],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("init", "replace", "reset", "recover"):
+    for action in ("init", "replace", "reset", "recover", "lifecycle"):
         sub = commands.add_parser(action)
         sub.add_argument("workspace", type=Path)
-        if action == "init":
+        if action in {"init", "lifecycle"}:
             sub.add_argument("--application-release", required=True, type=Path)
             sub.add_argument("--predecessor-release", required=True, type=Path)
             sub.add_argument("--image", required=True)
-    sub = commands.add_parser("diagnose", help="read-only candidate compatibility against a stopped source")
+    sub = commands.add_parser("diagnose", help="read-only candidate compatibility against the source")
+    sub.add_argument("--pre-fence", action="store_true", help="diagnose a failure before source fencing")
     sub.add_argument("--root", required=True, type=Path)
     sub.add_argument("--operation-id", required=True)
     sub.add_argument("--expected-release-manifest", required=True)
@@ -292,6 +518,8 @@ def main():
             result = init(args.workspace.absolute(), args.application_release, args.predecessor_release, args.image)
         elif args.action == "diagnose":
             result = diagnose(args)
+        elif args.action == "lifecycle":
+            result = lifecycle(args)
         else:
             result = {"replace": replace, "reset": reset, "recover": recover}[args.action](
                 args.workspace.absolute() / "installation",

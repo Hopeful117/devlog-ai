@@ -832,13 +832,18 @@ class RunTest(ChainMixin, unittest.TestCase):
         self.assertNotIn("backup_and_verify", actions.calls)
 
     def test_backup_failure_is_pre_boundary_and_not_journaled(self):
-        actions = FakeActions(backup_and_verify=RuntimeError("verification failed"))
+        raw_secret = "this value must never enter failure evidence"
+        actions = FakeActions(backup_and_verify=RuntimeError(raw_secret))
         with self.assertRaises(cutover.CutoverBlocked):
             cutover.run(self.root, actions, clock=lambda: NOW)
         self.assertEqual(self.outcome(), "FAILED_PRE_BOUNDARY")
         stages = [entry["stage"] for entry in cutover.read_journal(self.root)["stages"]]
         self.assertNotIn("SOURCE_BACKUP_VERIFIED", stages)
         self.assertNotIn("WRITE_BOUNDARY_INTENT", stages)
+        self.assertEqual(cutover.reconcile(self.root)["failure"], {
+            "check": "SOURCE_BACKUP_VERIFIED", "detail": "RuntimeError (raw details withheld)",
+        })
+        self.assertNotIn(raw_secret, (self.root / cutover.JOURNAL_NAME).read_text())
 
     def test_target_validation_failure_is_pre_boundary_and_blocks_activation(self):
         bad = {"keycloakUserAuthentication": "NOT_RUN"}
@@ -910,12 +915,17 @@ class OperatorEnvironmentTest(unittest.TestCase):
                                           identity=Path("/identity"), target_destination=Path("/target"))
         actions.descriptor = 73
         actions.bound.update(sourceStoppedAt=NOW, sourceVolumeIdentity=SHA, installationId=INSTALLATION)
-        verified = subprocess.CompletedProcess([], 0, stdout=json.dumps(
-            {"result": "VERIFIED", "backupSetId": UUID, "installationId": INSTALLATION}).encode())
-        with patch.object(actions, "observe_source"), patch("subprocess.run", side_effect=[None, verified]) as run:
+        from contextlib import nullcontext
+        recovery = cutover.sibling("recovery")
+        manifest = {"backupSetId": UUID, "installationId": INSTALLATION}
+        with patch.object(actions, "observe_source"), patch.object(cutover, "sibling", return_value=recovery), \
+                patch.object(recovery, "backup"), patch.object(recovery, "assert_restore_inventory"), \
+                patch.object(recovery, "secure_identity", return_value=nullcontext((None, None, None))), \
+                patch.object(recovery, "verify_file", return_value=manifest), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run:
             evidence = actions.backup_and_verify()
         self.assertEqual(evidence["backupSetId"], UUID)
-        self.assertEqual(run.call_args_list[0].kwargs["pass_fds"], (73,))
+        self.assertEqual(run.call_args.kwargs["pass_fds"], (73,))
         self.assertEqual(evidence["sourceVolumeIdentity"], SHA)
 
 
@@ -939,7 +949,7 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
         mocks.enter_context(patch.object(cutover, "observe_fence", return_value=SHA_B))
         mocks.enter_context(patch.object(cutover, "assert_target_stopped", return_value=SHA_B))
         mocks.enter_context(patch.object(cutover, "volume_identity", return_value=SHA_B))
-        mocks.enter_context(patch.object(cutover, "configuration_digest", return_value=SHA))
+        mocks.enter_context(patch.object(cutover, "legacy_configuration_digest", return_value=SHA))
         mocks.enter_context(patch.object(migration, "verify_recovery_network"))
         mocks.enter_context(patch.object(migration, "_verify_target_volume_ownership"))
         mocks.enter_context(patch.object(migration, "_verify_target_membership"))
@@ -967,6 +977,8 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
         mocks.enter_context(patch.object(runtime_identity, "volume_inventory", return_value=VOLUME_IDENTITIES))
         (self.target / ".env").write_text("FRONTEND_PORT=18083\n")
         (self.target / ".active-release").write_text(SHA + "\n")
+        (self.target / "compose.sh").write_text("#!/bin/sh\nexit 0\n")
+        (self.target / "compose.sh").chmod(0o700)
         self.real_sibling = cutover.sibling
         self.maintenance = self.real_sibling("maintenance")
         self.maintenance.is_fresh_release_manager = lambda _pid: True
