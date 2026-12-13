@@ -184,6 +184,15 @@ def is_fresh_release_manager(pid: int) -> bool:
             and (b"authorize-cutover" in command or b"release-target" in command))
 
 
+def is_pre_fence_reconciliation_manager(pid: int) -> bool:
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return (any(os.path.basename(arg) == b"deploy.py" for arg in command)
+            and b"fresh-cutover" in command and b"reconcile-pre-fence" in command)
+
+
 def is_operations_activation_manager(pid: int) -> bool:
     """Recognize only the official staged Operations activation entry point."""
     try:
@@ -309,11 +318,14 @@ def acquire(root: Path, timeout: float = 3.0) -> int:
     fresh_cutover = read_fresh_cutover_record(root)
     recovery_tool_activation = (
         is_operations_activation_manager(os.getpid())
-        and is_recoverable_pre_boundary_failure(fresh_cutover)
+        and (is_recoverable_pre_boundary_failure(fresh_cutover)
+             or _fresh_cutover_module().is_pre_fence_failure(fresh_cutover))
     )
     if fresh_cutover is not None and not (
         is_fresh_cutover_manager(os.getpid())
         or is_fresh_release_manager(os.getpid())
+        or (is_pre_fence_reconciliation_manager(os.getpid())
+            and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover))
         or source_recovery_succeeded(root, fresh_cutover)
         or recovery_tool_activation
     ):

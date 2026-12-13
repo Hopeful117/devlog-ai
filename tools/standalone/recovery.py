@@ -424,6 +424,17 @@ def backup_compose_project(root: Path, installation: str) -> str:
     return record["project"]
 
 
+def check_backup_guard(root, fd):
+    if not str(fd).isdecimal():
+        fail("backup requires a held installation lock; use backup.sh")
+    check = subprocess.run(
+        [sys.executable, "-I", "-B", str(root / "maintenance.py"), "backup-guard", str(root), "--fd", str(fd)],
+        pass_fds=(int(fd),), stdout=subprocess.DEVNULL, check=False,
+    )
+    if check.returncode:
+        fail("installation maintenance guard refused backup at the current stage")
+
+
 def backup(args):
     age = age_binary()
     root = Path(args.installation).resolve(strict=True)
@@ -934,7 +945,21 @@ def compose_cli(root: Path, project: str, *args, recovery=True, input_bytes=None
     env["DEVLOG_RECOVERY_SAFE_MODE"] = "true" if recovery else "false"
     command = [str(root / "compose.sh"), *args]
     return subprocess.run(command, cwd=root, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, input=input_bytes, check=False)
+                          stderr=subprocess.PIPE, input=input_bytes, check=False)
+
+
+def compose_failure(result):
+    """Classify a small set of actionable Compose failures without relaying output."""
+    output = (result.stdout or b"") + (result.stderr or b"")
+    if b"all predefined address pools have been fully subnetted" in output:
+        return "Docker has no available subnet in its default address pools"
+    if b"failed to set up container networking: network " in output and b" not found" in output:
+        return "a container refers to a Docker network that no longer exists"
+    if b"fresh destination is closed pending its separate cutover" in output:
+        return "the destination guard refused Compose at the current stage"
+    if b"a valid held maintenance lock descriptor is required" in output:
+        return "the installation guard could not verify the inherited maintenance lock"
+    return f"Compose exited with status {result.returncode} (raw output withheld)"
 
 
 RECOVERY_OVERRIDE = (
@@ -1006,7 +1031,7 @@ def prepare_restore_compose(root: Path, project: str, manifest: dict, *, overrid
     write_recovery_override(root, override)
     created = compose_cli(root, project, "create", "--no-build", "--pull", "never")
     if created.returncode:
-        fail("could not create isolated recovery containers; check pinned images and Docker")
+        fail(f"could not create isolated recovery containers: {compose_failure(created)}")
 
 
 def extract_volume_member(payload, root: Path, project: str, name: str, fresh_source: bool = False):
@@ -1895,16 +1920,7 @@ def main():
     try:
         if args.command == "backup":
             root = Path(args.installation).resolve(strict=True)
-            fd = os.environ.get("DEVLOG_MAINTENANCE_FD", "")
-            if not fd.isdecimal():
-                fail("backup requires a held installation lock; use backup.sh")
-            check = subprocess.run(
-                [sys.executable, "-I", "-B", str(root / "maintenance.py"), "backup-guard",
-                 str(root), "--fd", fd],
-                pass_fds=(int(fd),), stdout=subprocess.DEVNULL, check=False,
-            )
-            if check.returncode:
-                fail("backup requires a held installation lock; use backup.sh")
+            check_backup_guard(root, os.environ.get("DEVLOG_MAINTENANCE_FD", ""))
         args.func(args)
     except RecoveryError as error:
         print(f"Recovery blocked: {error}", file=sys.stderr)
