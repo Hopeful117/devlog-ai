@@ -24,4 +24,6 @@ jobs:
           persist-credentials: false
 
       - name: Run deterministic release validation
+        env:
+          DEVLOG_EXPECTED_SOURCE_SHA: ${{ inputs.source_sha }}
         run: bash tools/release/fast-validation.sh

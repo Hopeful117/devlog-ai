@@ -1,6 +1,7 @@
 """Focused tests for the Story 0297 fresh-cluster cutover transition rules, rollback decision, journal and run."""
 
 import json
+import base64
 from contextlib import ExitStack
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -1107,19 +1108,76 @@ class OperatorAuthenticationTest(unittest.TestCase):
                                     "/realms/devlog/protocol/openid-connect/auth"])
 
     def test_existing_user_must_get_access_and_denial_from_core(self):
-        with patch("builtins.input", side_effect=["visible", "restricted"]), \
-                patch.object(cutover, "operator_token", return_value=("ephemeral-test-token", SHA)), \
+        allowed = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        denied = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        token = self.browser_token()
+        with patch("builtins.input", side_effect=[UUID, "visible", "restricted"]), \
+                patch.object(cutover, "operator_token", return_value=(token, SHA)), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"200\n404\n")) as run:
-            cutover.verify_browser_access(lambda _: ["2"], "ai-test", 18092)
-        self.assertNotIn("ephemeral-test-token", run.call_args.args[0])
-        self.assertEqual(run.call_args.kwargs["input"], b"ephemeral-test-token")
+            proof = cutover.verify_browser_access(self.membership_rows, "ai-test", 18092)
+        self.assertEqual(proof, cutover.digest([
+            "agent-sessions", SHA, cutover.ISSUER, UUID, allowed, denied, [200, 404],
+        ]))
+        self.assertNotIn(token, run.call_args.args[0])
+        self.assertIn("/api/v1/projects/", run.call_args.args[0][6])
+        self.assertIn("/agent-sessions?page=0&size=1", run.call_args.args[0][6])
+        self.assertEqual(run.call_args.args[0][-2:], [allowed, denied])
+        self.assertEqual(run.call_args.kwargs["input"], token.encode())
 
     def test_wrong_project_permissions_do_not_pass_validation(self):
-        with patch("builtins.input", side_effect=["visible", "restricted"]), \
-                patch.object(cutover, "operator_token", return_value=("ephemeral-test-token", SHA)), \
+        with patch("builtins.input", side_effect=[UUID, "visible", "restricted"]), \
+                patch.object(cutover, "operator_token", return_value=(self.browser_token(), SHA)), \
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"200\n200\n")):
             with self.assertRaisesRegex(cutover.CutoverBlocked, "expected Core access and denial"):
-                cutover.verify_browser_access(lambda _: ["2"], "ai-test", 18092)
+                cutover.verify_browser_access(self.membership_rows, "ai-test", 18092)
+
+    def test_project_expectations_must_be_verified_before_browser_login(self):
+        cases = (
+            (["visible|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|t"],
+             "do not both exist"),
+            (["visible|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|t",
+              "restricted|cccccccc-cccc-cccc-cccc-cccccccccccc|t"],
+             "expected allow and deny pair"),
+        )
+        for rows, reason in cases:
+            with self.subTest(reason=reason), \
+                    patch("builtins.input", side_effect=[UUID, "visible", "restricted"]), \
+                    patch.object(cutover, "operator_token") as login:
+                with self.assertRaisesRegex(cutover.CutoverBlocked, reason):
+                    cutover.verify_browser_access(lambda _: rows, "ai-test", 18092)
+                login.assert_not_called()
+
+    def test_browser_subject_must_match_the_membership_expectations(self):
+        with patch("builtins.input", side_effect=[UUID, "visible", "restricted"]), \
+                patch.object(cutover, "operator_token",
+                             return_value=(self.browser_token("another-user"), SHA)), \
+                patch.object(subprocess, "run") as run:
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "confirmed Keycloak subject"):
+                cutover.verify_browser_access(self.membership_rows, "ai-test", 18092)
+            run.assert_not_called()
+
+    def test_denied_project_ids_are_not_interpolated_into_read_only_sql(self):
+        with patch("builtins.input", side_effect=[UUID, "visible", "restricted' OR '1'='1"]), \
+                patch.object(cutover, "operator_token") as login:
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "two distinct existing project slugs"):
+                cutover.verify_browser_access(
+                    lambda _: self.fail("SQL must not run"), "ai-test", 18092,
+                )
+            login.assert_not_called()
+
+    @staticmethod
+    def browser_token(subject=UUID):
+        payload = base64.urlsafe_b64encode(
+            json.dumps({"iss": cutover.ISSUER, "sub": subject}).encode(),
+        )
+        return "header." + payload.decode().rstrip("=") + ".signature"
+
+    @staticmethod
+    def membership_rows(_):
+        return [
+            "visible|bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb|t",
+            "restricted|cccccccc-cccc-cccc-cccc-cccccccccccc|f",
+        ]
 
 
 if __name__ == "__main__":

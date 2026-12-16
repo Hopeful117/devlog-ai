@@ -287,7 +287,7 @@ class HistoricalInventoryTest(unittest.TestCase):
             str(compose_call[1]["pass_fds"][0]),
         )
 
-    def test_flyway_checksums_match_line_normalized_crc_and_validate_v1_to_v106(self):
+    def test_flyway_checksums_match_line_normalized_crc_and_validate_versions_through_v108(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             sql = root / "V1__fixture.sql"
@@ -323,6 +323,79 @@ class HistoricalInventoryTest(unittest.TestCase):
                 Path(migration.__file__).resolve().parents[2]
                 / "backend/src/main/resources/db/migration"
             ))
+
+    def test_flyway_history_can_be_validated_at_v108(self):
+        migrations = migration.flyway_migration_inventory(
+            Path(migration.__file__).resolve().parents[2]
+            / "backend/src/main/resources/db/migration",
+        )
+        rows = [
+            {"version": version, "checksum": checksum, "type": "SQL", "success": True}
+            for version, checksum in migrations.items()
+        ]
+        result = migration.validate_flyway_history(
+            rows, migrations, expected_latest="108",
+        )
+        self.assertEqual(result["latestVersion"], "108")
+        self.assertEqual(result["migrationCount"], 108)
+        self.assertTrue(result["v106Applied"])
+
+    def test_v107_v108_history_and_additive_tables_are_supported(self):
+        migrations = {
+            "1": 11, "105": 15, "106": 16, "107": 17, "108": 18,
+        }
+        history = [
+            {"version": version, "checksum": checksum, "type": "SQL", "success": True}
+            for version, checksum in migrations.items()
+        ]
+        result = migration.validate_flyway_history(
+            history, migrations, expected_latest="108",
+        )
+        self.assertEqual(result["latestVersion"], "108")
+        self.assertEqual(result["migrationCount"], 5)
+
+        original = {"rows": 2, "digest": "original"}
+        history_before = {"rows": 105, "digest": "history-before"}
+        before = {
+            "tables": {
+                "public.projects": original,
+                "public.flyway_schema_history": history_before,
+            },
+            "extensions": ["vector"],
+        }
+        added = {
+            "public.standalone_first_project": {"rows": 0, "digest": "empty"},
+            "public.project_owner_recoveries": {"rows": 0, "digest": "empty"},
+            "public.project_owner_recovery_changes": {"rows": 0, "digest": "empty"},
+            "public.project_ownership_grants": {"rows": 0, "digest": "empty"},
+            "public.project_ownership_grant_changes": {"rows": 0, "digest": "empty"},
+        }
+        after = {
+            "tables": {
+                **before["tables"],
+                "public.flyway_schema_history": {"rows": 108, "digest": "history-after"},
+                **added,
+            },
+            "extensions": ["vector"],
+        }
+        comparison = migration.compare_logical_inventories(
+            before, after, ["106", "107", "108"],
+        )
+        self.assertEqual(comparison["result"], "LOGICAL_DATA_PRESERVED")
+        self.assertEqual(set(comparison["addedEmptyTables"]), set(added))
+
+        after["tables"]["public.project_ownership_grants"]["rows"] = 1
+        with self.assertRaisesRegex(migration.MigrationBlocked, "differs"):
+            migration.compare_logical_inventories(
+                before, after, ["106", "107", "108"],
+            )
+
+        after["tables"]["public.project_ownership_grants"]["rows"] = 0
+        after["tables"]["public.unapproved_table"] = {"rows": 0, "digest": "empty"}
+        with self.assertRaisesRegex(migration.MigrationBlocked, "differs"):
+            migration.compare_logical_inventories(
+                before, after, ["106", "107", "108"],
+            )
 
     def containers(self):
         services = ("backend", "ai-engine", "frontend", "postgres", "keycloak")
