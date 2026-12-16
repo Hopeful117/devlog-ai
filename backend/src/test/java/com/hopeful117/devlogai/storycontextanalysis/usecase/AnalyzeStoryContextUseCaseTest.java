@@ -413,9 +413,18 @@ class AnalyzeStoryContextUseCaseTest {
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent);
         when(engineeringContextFacade.getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId)).thenReturn(null);
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
+                "human-1", PrincipalKind.HUMAN, "test");
+        when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
+                eq("human-1"), eq(projectId), any())).thenReturn(true);
 
         assertThrows(IllegalStateException.class,
-                () -> useCase.execute(PROJECT_SLUG, storyId, List.of(), null));
+                () -> useCase.execute(
+                        PROJECT_SLUG, storyId, INTENT_ID, List.of(), null, null, principal, "test-provider"));
+        verify(membershipRepository).existsByPrincipalIdAndProjectIdAndRoleIn(
+                eq("human-1"), eq(projectId), any());
+        verify(engineeringContextFacade).getCanonicalEngineeringContext(
+                PROJECT_SLUG, INTENT_ID, List.of(), storyId);
         verify(engineeringContextFacade, never()).getEngineeringContext(any(), any(), any(), any());
         verify(aiTaskService, never()).createForStoryContextAnalysisEntity(
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
@@ -432,12 +441,19 @@ class AnalyzeStoryContextUseCaseTest {
         lenient().when(storyRepository.findDetailedById(storyId)).thenReturn(Optional.of(story));
         lenient().when(storyRepository.findById(storyId)).thenReturn(Optional.of(story));
         when(intentCatalog.resolve(INTENT_ID, "v1")).thenReturn(intent());
+        AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
+                "human-1", PrincipalKind.HUMAN, "test");
+        when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
+                eq("human-1"), eq(projectId), any())).thenReturn(true);
         IllegalStateException error = assertThrows(
                 IllegalStateException.class,
-                () -> useCase.execute(PROJECT_SLUG, storyId, List.of(), null));
+                () -> useCase.execute(
+                        PROJECT_SLUG, storyId, INTENT_ID, List.of(), null, null, principal, "test-provider"));
 
         assertEquals("Canonical EngineeringContext is required for Story Context Analysis", error.getMessage());
 
+        verify(membershipRepository).existsByPrincipalIdAndProjectIdAndRoleIn(
+                eq("human-1"), eq(projectId), any());
         verify(engineeringContextFacade).getCanonicalEngineeringContext(
                 PROJECT_SLUG, INTENT_ID, List.of(), storyId);
         verify(engineeringContextFacade, never()).getEngineeringContext(any(), any(), any(), any());
@@ -734,14 +750,15 @@ class AnalyzeStoryContextUseCaseTest {
         UUID projectId = UUID.randomUUID();
         Project project = project(projectId);
         AuthenticatedPrincipal agent = new AuthenticatedPrincipal(
-                "opencode-agent", PrincipalKind.AI_AGENT, "test", "mcp-actor",
-                null, null, null);
+                "opencode-agent", PrincipalKind.AI_AGENT, "test");
         when(projectRepository.findBySlug(PROJECT_SLUG)).thenReturn(Optional.of(project));
         when(membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
                 eq("opencode-agent"), eq(projectId), any())).thenReturn(false);
 
         assertThrows(EntityNotFoundException.class, () -> useCase.execute(
                 PROJECT_SLUG, null, INTENT_ID, List.of(), null, null, agent, "chatgpt"));
+        verify(membershipRepository).existsByPrincipalIdAndProjectIdAndRoleIn(
+                eq("opencode-agent"), eq(projectId), any());
         verifyNoInteractions(storyRepository, engineeringContextFacade, analysisRepository);
     }
 
