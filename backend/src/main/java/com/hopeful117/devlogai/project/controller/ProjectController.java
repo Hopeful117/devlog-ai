@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.project.controller;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
 import com.hopeful117.devlogai.authorization.ProjectOwnershipEligibility;
+import com.hopeful117.devlogai.authorization.UnauthenticatedPrincipalException;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.dto.request.UpdateProjectRequest;
 import com.hopeful117.devlogai.project.dto.response.ProjectResponse;
@@ -10,9 +11,11 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.net.URI;
 import java.util.List;
@@ -30,14 +33,15 @@ public class ProjectController {
             Authentication authentication,
             HttpServletRequest httpRequest) {
 
-        // Fail closed: an unknown or ambiguous caller creates an ownerless project.
-        String initialOwner = principalResolver.resolve(httpRequest)
-                .flatMap(principal -> ProjectOwnershipEligibility.initialOwner(
+        var principal = principalResolver.resolve(httpRequest)
+                .orElseThrow(UnauthenticatedPrincipalException::new);
+        String initialOwner = ProjectOwnershipEligibility.initialOwner(
                         principal,
                         authentication instanceof JwtAuthenticationToken jwtAuthentication
-                                ? jwtAuthentication.getToken() : null))
-                .orElse(null);
-        ProjectResponse response = projectService.create(request, initialOwner);
+                                ? jwtAuthentication.getToken() : null)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.FORBIDDEN, "Only an eligible human caller may create a project."));
+        ProjectResponse response = projectService.create(request, principal, initialOwner);
 
         URI location = URI.create("/api/v1/projects/" + response.getSlug());
 
@@ -47,41 +51,49 @@ public class ProjectController {
     }
 
     @GetMapping
-    public ResponseEntity <List<ProjectResponse>> getAll() {
-        return ResponseEntity.ok( projectService.getAll());
+    public ResponseEntity <List<ProjectResponse>> getAll(HttpServletRequest httpRequest) {
+        var principal = principalResolver.resolve(httpRequest)
+                .orElseThrow(UnauthenticatedPrincipalException::new);
+        return ResponseEntity.ok(projectService.getAll(principal));
     }
 
     @GetMapping("/{slug}")
     public ResponseEntity<ProjectResponse> getBySlug(
-            @PathVariable String slug) {
+            @PathVariable String slug, HttpServletRequest httpRequest) {
 
-        return ResponseEntity.ok(
-                projectService.getBySlug(slug)
-        );
+        var principal = principalResolver.resolve(httpRequest)
+                .orElseThrow(UnauthenticatedPrincipalException::new);
+        return ResponseEntity.ok(projectService.getBySlug(slug, principal));
     }
 
     @PutMapping("/{slug}")
     public ResponseEntity<ProjectResponse> update(
             @PathVariable String slug,
-            @Valid @RequestBody UpdateProjectRequest request) {
+            @Valid @RequestBody UpdateProjectRequest request, HttpServletRequest httpRequest) {
 
+        var principal = principalResolver.resolve(httpRequest)
+                .orElseThrow(UnauthenticatedPrincipalException::new);
         return ResponseEntity.ok(
-                projectService.update(slug, request)
+                projectService.update(slug, request, principal)
         );
     }
 
     @PatchMapping("/{slug}/archive")
     public ResponseEntity<Void> archive(
-            @PathVariable String slug) {
+            @PathVariable String slug, HttpServletRequest httpRequest) {
 
-        projectService.archive(slug);
+        var principal = principalResolver.resolve(httpRequest)
+                .orElseThrow(UnauthenticatedPrincipalException::new);
+        projectService.archive(slug, principal);
 
         return ResponseEntity.noContent().build();
     }
 
     @DeleteMapping("/{slug}")
-    public ResponseEntity<Void> delete(@PathVariable String slug) {
-        projectService.delete(slug);
+    public ResponseEntity<Void> delete(@PathVariable String slug, HttpServletRequest httpRequest) {
+        var principal = principalResolver.resolve(httpRequest)
+                .orElseThrow(UnauthenticatedPrincipalException::new);
+        projectService.delete(slug, principal);
         return ResponseEntity.noContent().build();
     }
 }

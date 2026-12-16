@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.provisioning;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.dto.response.ProjectResponse;
 import com.hopeful117.devlogai.project.service.ProjectService;
@@ -69,7 +71,14 @@ class ProjectOwnershipPostgresIntegrationTest {
     }
 
     private ProjectResponse ownerless(String name) {
-        return projects.create(CreateProjectRequest.builder().name(name).build(), null);
+        return projects.createOwnerlessForProvisioning(
+                CreateProjectRequest.builder().name(name).build(),
+                new OwnerlessProjectProvisioningPermit());
+    }
+
+    private ProjectResponse humanOwner(String name, String subject) {
+        return projects.create(CreateProjectRequest.builder().name(name).build(),
+                new AuthenticatedPrincipal(subject, PrincipalKind.HUMAN, ISSUER), subject);
     }
 
     private Integer ownerCount(UUID project) {
@@ -96,7 +105,7 @@ class ProjectOwnershipPostgresIntegrationTest {
 
     @Test
     void humanCreationCommitsProjectOwnerAndReceiptTogether() {
-        ProjectResponse created = projects.create(CreateProjectRequest.builder().name("Owned").build(), OWNER_SUBJECT);
+        ProjectResponse created = humanOwner("Owned", OWNER_SUBJECT);
 
         assertThat(ownerCount(created.getId())).isEqualTo(1);
         assertThat(roleOf(created.getId(), OWNER_SUBJECT)).isEqualTo("PROJECT_OWNER");
@@ -107,7 +116,7 @@ class ProjectOwnershipPostgresIntegrationTest {
     }
 
     @Test
-    void creationWithoutEligibleOwnerLeavesProjectOwnerlessWithoutReceipt() {
+    void explicitProvisioningCreationLeavesProjectOwnerlessWithoutOwnershipGrantReceipt() {
         ProjectResponse created = ownerless("Pending");
 
         assertThat(ownerCount(created.getId())).isZero();
@@ -117,7 +126,7 @@ class ProjectOwnershipPostgresIntegrationTest {
     @Test
     void forcedOwnerFailureRollsBackTheProjectAndReceipt() {
         String tooLong = "x".repeat(300);
-        assertThatThrownBy(() -> projects.create(CreateProjectRequest.builder().name("Rollback").build(), tooLong))
+        assertThatThrownBy(() -> humanOwner("Rollback", tooLong))
                 .isInstanceOf(DataAccessException.class);
 
         assertThat(db.queryForObject("SELECT COUNT(*) FROM projects WHERE name = 'Rollback'", Integer.class)).isZero();
@@ -155,7 +164,7 @@ class ProjectOwnershipPostgresIntegrationTest {
 
     @Test
     void refusesAProjectThatAlreadyHasAnOwner() {
-        ProjectResponse project = projects.create(CreateProjectRequest.builder().name("Taken").build(), OWNER_SUBJECT);
+        ProjectResponse project = humanOwner("Taken", OWNER_SUBJECT);
 
         assertThatThrownBy(() -> plan(OTHER_SUBJECT, project.getId()))
                 .isInstanceOf(FirstProjectProvisioning.Blocked.class)

@@ -68,7 +68,13 @@ class ProjectDeletionPostgresIntegrationTest {
         insertChangedFile(deletedCommit, "src/deleted.java");
         insertChangedFile(retainedCommit, "src/retained.java");
 
-        projects.delete("deleted-project");
+        String owner = "deletion-test-owner";
+        jdbc.update("INSERT INTO project_memberships (id, principal_id, project_id, role) "
+                        + "VALUES (?, ?, ?, 'PROJECT_OWNER')",
+                UUID.randomUUID(), owner, deletedProject);
+        projects.delete("deleted-project",
+                new com.hopeful117.devlogai.authorization.AuthenticatedPrincipal(
+                        owner, com.hopeful117.devlogai.authorization.PrincipalKind.HUMAN, "test-issuer"));
 
         assertEquals(0, count("projects", deletedProject));
         assertEquals(0, count("sources", deletedSource));

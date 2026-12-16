@@ -1,7 +1,10 @@
 package com.hopeful117.devlogai.provisioning;
 
 import com.hopeful117.devlogai.authorization.ProjectMembership;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.ProjectMembershipRepository;
 import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
+import com.hopeful117.devlogai.authorization.McpDelegationGrantRepository;
 import com.hopeful117.devlogai.config.JpaConfig;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.mapper.ProjectMapperImpl;
@@ -14,6 +17,8 @@ import org.hibernate.boot.model.naming.PhysicalNamingStrategySnakeCaseImpl;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ComponentScan;
+import org.springframework.context.annotation.FilterType;
 import org.springframework.context.annotation.Import;
 import org.springframework.data.jpa.repository.config.EnableJpaRepositories;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,10 +34,13 @@ import java.util.Map;
 
 // Explicitly registered by the command only. No component scan, Boot auto-configuration,
 // web server, scheduling, application events or Flyway execution in this context.
-@EnableJpaRepositories(basePackageClasses = ProjectRepository.class)
+@EnableJpaRepositories(
+        basePackageClasses = {ProjectRepository.class, ProjectMembershipRepository.class},
+        excludeFilters = @ComponentScan.Filter(
+                type = FilterType.ASSIGNABLE_TYPE, classes = McpDelegationGrantRepository.class))
 @EnableTransactionManagement
 @Import({JpaConfig.class, ProjectServiceImpl.class, ProjectMapperImpl.class, SlugServiceImpl.class,
-        ProjectOwnershipGrantRecorder.class})
+        ProjectOwnershipGrantRecorder.class, CoreProjectAuthorizationService.class})
 class FirstProjectConfiguration {
     static AnnotationConfigApplicationContext open(Map<String, String> env) {
         PGSimpleDataSource dataSource = new PGSimpleDataSource();
@@ -82,9 +90,12 @@ class FirstProjectConfiguration {
 
     @Bean
     FirstProjectProvisioning firstProjectProvisioning(
-            DataSource dataSource, EntityManagerFactory factory, ProjectService projects) {
+            DataSource dataSource,
+            EntityManagerFactory factory,
+            ProjectService projects,
+            ProjectOwnershipGrantRecorder ownershipGrants) {
         return new FirstProjectProvisioning(new JdbcTemplate(dataSource),
-                SharedEntityManagerCreator.createSharedEntityManager(factory), projects);
+                SharedEntityManagerCreator.createSharedEntityManager(factory), projects, ownershipGrants);
     }
 
     private static String required(Map<String, String> env, String name) {

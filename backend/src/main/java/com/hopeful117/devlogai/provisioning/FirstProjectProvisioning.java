@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.provisioning;
 
 import com.hopeful117.devlogai.authorization.ProjectMembership;
+import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
 import com.hopeful117.devlogai.authorization.ProjectRole;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.entity.Project;
@@ -17,11 +18,17 @@ class FirstProjectProvisioning {
     private final JdbcTemplate db;
     private final EntityManager entities;
     private final ProjectService projects;
+    private final ProjectOwnershipGrantRecorder ownershipGrants;
 
-    FirstProjectProvisioning(JdbcTemplate db, EntityManager entities, ProjectService projects) {
+    FirstProjectProvisioning(
+            JdbcTemplate db,
+            EntityManager entities,
+            ProjectService projects,
+            ProjectOwnershipGrantRecorder ownershipGrants) {
         this.db = db;
         this.entities = entities;
         this.projects = projects;
+        this.ownershipGrants = ownershipGrants;
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -52,7 +59,9 @@ class FirstProjectProvisioning {
             throw new Blocked("The database already contains projects; initial setup is unavailable.");
         }
 
-        UUID project = projects.create(CreateProjectRequest.builder().name(name).build()).getId();
+        UUID project = projects.createOwnerlessForProvisioning(
+                CreateProjectRequest.builder().name(name).build(),
+                new OwnerlessProjectProvisioningPermit()).getId();
         ProjectMembership grant = ProjectMembership.builder()
                 .principalId(subject)
                 .project(entities.getReference(Project.class, project))
@@ -61,6 +70,8 @@ class FirstProjectProvisioning {
         entities.persist(grant);
         entities.flush();
         UUID operation = UUID.randomUUID();
+        ownershipGrants.recordGrant(operation, "CREATION", subject, subject, "HUMAN_CREATOR", null);
+        ownershipGrants.recordChange(operation, project, grant.getId(), "INSERTED", null);
         // The first project insert has reserved the singleton within this transaction.
         int written = db.update("""
                 UPDATE standalone_first_project

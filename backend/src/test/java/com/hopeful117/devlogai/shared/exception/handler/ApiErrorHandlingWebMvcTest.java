@@ -3,12 +3,18 @@ package com.hopeful117.devlogai.shared.exception.handler;
 import com.hopeful117.devlogai.project.controller.ProjectController;
 import com.hopeful117.devlogai.project.exception.ProjectSlugAlreadyExistsException;
 import com.hopeful117.devlogai.project.service.ProjectService;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
@@ -18,6 +24,8 @@ import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import java.time.Instant;
+import java.util.Optional;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -29,11 +37,20 @@ class ApiErrorHandlingWebMvcTest extends ControllerWebMvcTestSupport {
 
     private MockMvc mvc;
     private ProjectService projectService;
+    private AuthenticatedPrincipal principal;
+    private Authentication authentication;
 
     @BeforeEach
     void setUp() {
         projectService = mock(ProjectService.class);
-        mvc = mockMvc(new ProjectController(projectService, mock(com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver.class)),
+        principal = new AuthenticatedPrincipal("human-1", PrincipalKind.HUMAN, "https://issuer.example");
+        AuthenticatedPrincipalResolver resolver = mock(AuthenticatedPrincipalResolver.class);
+        when(resolver.resolve(any())).thenReturn(Optional.of(principal));
+        Jwt jwt = Jwt.withTokenValue("test").header("alg", "none").subject(principal.principalId())
+                .issuer(principal.authenticationSource()).issuedAt(Instant.now())
+                .expiresAt(Instant.now().plusSeconds(60)).claim("azp", "devlog-core").build();
+        authentication = new JwtAuthenticationToken(jwt);
+        mvc = mockMvc(new ProjectController(projectService, resolver),
                 new ErrorProbeController());
     }
 
@@ -93,14 +110,14 @@ class ApiErrorHandlingWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
 
-        when(projectService.create(any(), any())).thenThrow(
+        when(projectService.create(any(), any(), any())).thenThrow(
                 new ProjectSlugAlreadyExistsException(
                         "story-0007-error-contract"));
         mvc.perform(post("/api/v1/projects")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {"name":"Story 0007 Error Contract","description":"test"}
-                                """))
+                                """).principal(authentication))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code")
                         .value("PROJECT_SLUG_ALREADY_EXISTS"));
