@@ -32,7 +32,10 @@ public class CoreProjectAuthorizationService {
 
     public boolean isAuthorized(AuthenticatedPrincipal principal, Project project, String requiredScope) {
         if (principal == null) {
-            return true;
+            return false;
+        }
+        if (hasPartialDelegation(principal)) {
+            return false;
         }
         if (principal.isDelegated()) {
             return project.getId().toString().equals(principal.delegatedProjectId())
@@ -55,9 +58,43 @@ public class CoreProjectAuthorizationService {
     public boolean isProjectOwner(AuthenticatedPrincipal principal, UUID projectId) {
         return principal != null
                 && principal.kind() == PrincipalKind.HUMAN
+                && hasNoDelegationMetadata(principal)
                 && projectRepository.existsById(projectId)
                 && membershipRepository.existsByPrincipalIdAndProjectIdAndRole(
                         principal.principalId(), projectId, ProjectRole.PROJECT_OWNER);
+    }
+
+    /** Human project metadata visibility for the explicitly authorized Project CRUD contract. */
+    public boolean hasHumanProjectReadAccess(AuthenticatedPrincipal principal, Project project) {
+        return isHumanCrudPrincipal(principal)
+                && hasMembership(principal, project.getId());
+    }
+
+    /** Project mutations are owner-only; reader membership and delegated/technical identity do not suffice. */
+    public boolean isHumanProjectOwner(AuthenticatedPrincipal principal, Project project) {
+        return isHumanCrudPrincipal(principal)
+                && membershipRepository.existsByPrincipalIdAndProjectIdAndRoleIn(
+                        principal.principalId(), project.getId(),
+                        java.util.List.of(ProjectRole.PROJECT_OWNER));
+    }
+
+    public boolean isHumanCrudPrincipal(AuthenticatedPrincipal principal) {
+        return principal != null
+                && principal.kind() == PrincipalKind.HUMAN
+                && hasNoDelegationMetadata(principal);
+    }
+
+    private boolean hasNoDelegationMetadata(AuthenticatedPrincipal principal) {
+        return principal.technicalActorId() == null
+                && principal.delegationGrantId() == null
+                && principal.delegatedProjectId() == null
+                && principal.delegatedScopes() == null;
+    }
+
+    private boolean hasPartialDelegation(AuthenticatedPrincipal principal) {
+        boolean hasAny = principal.technicalActorId() != null || principal.delegationGrantId() != null
+                || principal.delegatedProjectId() != null || principal.delegatedScopes() != null;
+        return hasAny && !principal.isDelegated();
     }
 
     /**

@@ -45,7 +45,7 @@ class EngineeringContextFacadeImplTest {
         ProjectFreshnessSummary freshness = new ProjectFreshnessSummary(
                 "freshness-v1", projectId, List.of(), 0, false);
         when(project.getId()).thenReturn(projectId);
-        when(projectService.getBySlug("devlog-ai")).thenReturn(project);
+        when(projectService.getBySlugForCoreAuthorization("devlog-ai")).thenReturn(project);
         when(projectContextProvider.build(projectId)).thenReturn(projectContext);
         when(repositoryContextAdapter.buildRepositoryContext(
                 projectId, "intent", projectContext, List.of(), null)).thenReturn(repositoryContext);
@@ -82,7 +82,7 @@ class EngineeringContextFacadeImplTest {
         EngineeringContextContractMapper mapper = mock(EngineeringContextContractMapper.class);
         ProjectFreshnessSummary freshness = new ProjectFreshnessSummary("freshness-v1", projectId, List.of(), 0, false);
         when(project.getId()).thenReturn(projectId);
-        when(projectService.getBySlug("devlog-ai")).thenReturn(project);
+        when(projectService.getBySlugForCoreAuthorization("devlog-ai")).thenReturn(project);
         when(projectContextProvider.build(projectId)).thenReturn(projectContext);
         when(repositoryContextAdapter.buildRepositoryContext(
                 projectId, "intent", projectContext, List.of(), null, "question")).thenReturn(repositoryContext);

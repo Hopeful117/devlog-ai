@@ -29,7 +29,7 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
     public DocumentaryEngineeringContext getDocumentaryContext(
             String projectSlug, String intent, List<String> files, UUID storyId, String question, String revision
     ) {
-        var project = projectService.getBySlug(projectSlug);
+        var project = projectService.getBySlugForCoreAuthorization(projectSlug);
         var projectContext = projectContextProvider.build(project.getId());
         var repositoryContext = repositoryContextAdapter.buildDocumentaryContext(
                 project.getId(), intent, projectContext, files, storyId, question, revision);
@@ -46,7 +46,7 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
             List<String> files,
             UUID storyId
     ) {
-        var project = projectService.getBySlug(projectSlug);
+        var project = projectService.getBySlugForCoreAuthorization(projectSlug);
         var projectId = project.getId();
 
         var projectContext =
@@ -103,7 +103,7 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
     public CanonicalEngineeringContext getCanonicalEngineeringContext(
             String projectSlug, String intent, List<String> files, UUID storyId, String question,
             String revision, List<String> queryTerms) {
-        var project = projectService.getBySlug(projectSlug);
+        var project = projectService.getBySlugForCoreAuthorization(projectSlug);
         var projectContext = projectContextProvider.build(project.getId());
         boolean pinned = revision != null && !revision.isBlank();
         List<String> terms = queryTerms == null ? List.of() : List.copyOf(queryTerms);

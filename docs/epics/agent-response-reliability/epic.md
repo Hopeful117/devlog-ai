@@ -267,3 +267,34 @@ acceptation humaine de l'architecture ou du comportement produit.
 - [Story 0158](../../stories/0158-devlog-story-agent-response-specificity/story.md)
 - [Story 0178](../../stories/0178-story-context-loss-aware-composition/story.md)
 - [Story 0209](../../stories/0209-agent-response-quality-evidence-grounding/story.md)
+
+## Integrated Story checkpoint and canonical-status reconciliation — 2026-12-16
+
+The read-only GitHub review confirms PRs #291–#295 merged and their six
+reported checks per PR succeeded. Their implementation heads are ancestors of
+the inspected current product `main`, `c1c8f26f8c6c647c7689b24a39127aa45c073dfa`.
+This records integration only; it does not change any Story lifecycle, grant
+acceptance, establish deployment, or close the Epic.
+
+| Story | Latest status represented in repository records | Current integration fact | Disposition in this checkpoint |
+|---|---|---|---|
+| 0282 | Story header says `IN_PROGRESS`; the Epic and later 0284/0285 records say `COMPLETED`. AC-9 remains `PARTIALLY_DEMONSTRATED`. | Implementation and budget-coordination correction are in `main`. Q5 bis evidence is preserved. | Material documentary conflict remains. No lifecycle conclusion is inferred; do not change AC-9 or replay Q5 bis. |
+| 0283 | Story artifact says `IN_PROGRESS`; PR implementation report's ending still says PR open and checks pending. | PR #291 merged 2026-12-05 at `1c23cb12b02d8c22f11b34934af7ec494da403c9`; six checks succeeded. | The report's PR/open-check wording is stale. Integration does not itself close the canonical Story. |
+| 0284 | Story says technically accepted and `COMPLETED` at target `4904a20b…`; acceptance report preserves an earlier `IN_PROGRESS` integration checkpoint. | PR #292 merged 2026-12-06; six checks succeeded. | Preserve `COMPLETED` as the latest explicit Story disposition; retain the dated historical report checkpoint. |
+| 0285 | Story/report say provider-free technical acceptance accepted, lifecycle `IN_PROGRESS`, Git integration in progress. Semantic real-model quality remains `NOT RUN`; Product Value Validation `NOT EVALUATED`. | PR #293 merged 2026-12-06; six checks succeeded. | Integration wording is stale; retain technical acceptance and limitations, with no lifecycle or product-value closure inferred. |
+| 0286 | Story 0287 identifies 0286 as `COMPLETED` and ADR-088 `ACCEPTED`; its report records an earlier lifecycle read and freshness limitations. | PR #294 merged 2026-12-06; six checks succeeded. | Preserve the later repository disposition and the historical read limitations. Documentary Strict remains opt-in. |
+| 0287 | Story/acceptance report say implementation remains `IN_PROGRESS`; operational verdict `DOCUMENTARY_LOOKUP_PARTIALLY_VALIDATED`; semantic quality `NOT RUN`; Product Value Validation `NOT EVALUATED`. | PR #295 merged 2026-12-06 at `29515198a7eb910b497390d130accdce13b68828`, head `e98bc9f364f793d83afe55382ff7353b1e97481f`; six checks succeeded. | This is the latest integrated implementation checkpoint, not automatic Story or Epic closure. |
+
+The earlier status claims above are documentary snapshots. A bounded read-only
+DevLog `resolve_engineering_story` lookup for Stories 0282–0287 was attempted
+under HD-ARR-01, but DevLog returned `DevLog backend is unavailable`; no
+canonical status response was obtained. Therefore current canonical status is
+not newly verified. Preserve each last recorded status and the conflicts until
+a future successful read-only lookup or explicit human disposition. No
+DevLog lifecycle transition or knowledge write was performed.
+
+The next Epic objective is the already-listed **Project Memory Consolidation**.
+Its entry is an objective, not an authorized implementation Story. It may be
+prepared only after the accepted 0298 security correction has been reconciled
+and reviewed; this checkpoint creates no new Story and authorizes no memory
+implementation, model change, ingestion, reindexing, or AI campaign.

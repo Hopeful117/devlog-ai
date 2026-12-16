@@ -1,31 +1,33 @@
 package com.hopeful117.devlogai.project.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.dto.request.UpdateProjectRequest;
 import com.hopeful117.devlogai.project.dto.response.ProjectResponse;
+import com.hopeful117.devlogai.provisioning.OwnerlessProjectProvisioningPermit;
 
 import java.util.List;
 
 public interface ProjectService {
-   /** Creates a project with no membership (ownerless). */
-   default ProjectResponse create(CreateProjectRequest request) {
-      return create(request, null);
-   }
+   /** Human API creation: owner membership and V108 receipt commit with the project. */
+   ProjectResponse create(
+           CreateProjectRequest request, AuthenticatedPrincipal principal, String initialOwnerPrincipalId);
 
-   /**
-    * Creates a project. When {@code initialOwnerPrincipalId} is non-null the project and its
-    * PROJECT_OWNER membership and receipt commit together or not at all.
-    */
-   ProjectResponse create(CreateProjectRequest request, String initialOwnerPrincipalId);
+   /** Internal provisioning path; requires a package-issued capability and an enclosing setup transaction. */
+   ProjectResponse createOwnerlessForProvisioning(
+           CreateProjectRequest request, OwnerlessProjectProvisioningPermit permit);
 
-   ProjectResponse getBySlug(String slug);
+   ProjectResponse getBySlug(String slug, AuthenticatedPrincipal principal);
 
-   List<ProjectResponse> getAll();
+   /** Internal lookup for a caller that performs a Core-owned authorization check before disclosure. */
+   ProjectResponse getBySlugForCoreAuthorization(String slug);
 
-   ProjectResponse update(String slug, UpdateProjectRequest request);
+   List<ProjectResponse> getAll(AuthenticatedPrincipal principal);
 
-   void archive(String slug);
+   ProjectResponse update(String slug, UpdateProjectRequest request, AuthenticatedPrincipal principal);
 
-   void delete(String slug);
+   void archive(String slug, AuthenticatedPrincipal principal);
+
+   void delete(String slug, AuthenticatedPrincipal principal);
 
 }

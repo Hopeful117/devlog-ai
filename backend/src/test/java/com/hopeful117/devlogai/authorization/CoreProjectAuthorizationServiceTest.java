@@ -14,6 +14,50 @@ import static org.mockito.Mockito.when;
 
 class CoreProjectAuthorizationServiceTest {
     @Test
+    void protectedAuthorizationFailsClosedForMissingPrincipal() {
+        ProjectRepository projects = mock(ProjectRepository.class);
+        ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);
+        CoreProjectAuthorizationService service = new CoreProjectAuthorizationService(
+                projects, memberships, "opencode-agent", "devlog-ai");
+
+        assertThat(service.isAuthorized(null, project("devlog-ai"), "MCP_ENGINEERING_CONTEXT_READ")).isFalse();
+        assertThat(service.isAuthorized(null, UUID.randomUUID(), "MCP_ENGINEERING_CONTEXT_READ")).isFalse();
+        AuthenticatedPrincipal incompleteDelegation = new AuthenticatedPrincipal(
+                "reader", PrincipalKind.HUMAN, "issuer", "agent", null, null, null);
+        assertThat(service.isAuthorized(incompleteDelegation, project("devlog-ai"),
+                "MCP_ENGINEERING_CONTEXT_READ")).isFalse();
+        assertThat(service.isHumanCrudPrincipal(incompleteDelegation)).isFalse();
+        assertThat(service.isProjectOwner(incompleteDelegation, UUID.randomUUID())).isFalse();
+    }
+
+    @Test
+    void projectCrudSeparatesMembershipReadsFromOwnerMutationsAndExcludesDelegation() {
+        ProjectRepository projects = mock(ProjectRepository.class);
+        ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);
+        Project project = project("devlog-ai");
+        CoreProjectAuthorizationService service = new CoreProjectAuthorizationService(
+                projects, memberships, "opencode-agent", "devlog-ai");
+        AuthenticatedPrincipal reader = new AuthenticatedPrincipal("reader", PrincipalKind.HUMAN, "issuer");
+        AuthenticatedPrincipal delegated = new AuthenticatedPrincipal(
+                "owner", PrincipalKind.HUMAN, "issuer", "agent", "grant",
+                project.getId().toString(), "MCP_ENGINEERING_CONTEXT_READ");
+        when(memberships.existsByPrincipalIdAndProjectIdAndRoleIn(
+                "reader", project.getId(), java.util.List.of(ProjectRole.PROJECT_READER, ProjectRole.PROJECT_OWNER)))
+                .thenReturn(true);
+        when(memberships.existsByPrincipalIdAndProjectIdAndRoleIn(
+                "reader", project.getId(), java.util.List.of(ProjectRole.PROJECT_OWNER)))
+                .thenReturn(false);
+        when(memberships.existsByPrincipalIdAndProjectIdAndRoleIn(
+                "owner", project.getId(), java.util.List.of(ProjectRole.PROJECT_OWNER)))
+                .thenReturn(true);
+
+        assertThat(service.hasHumanProjectReadAccess(reader, project)).isTrue();
+        assertThat(service.isHumanProjectOwner(reader, project)).isFalse();
+        assertThat(service.isHumanProjectOwner(delegated, project)).isFalse();
+        assertThat(service.hasHumanProjectReadAccess(delegated, project)).isFalse();
+    }
+
+    @Test
     void autonomousAgentCanAccessConfiguredProjectsWithoutDelegation() {
         ProjectRepository projects = mock(ProjectRepository.class);
         ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);

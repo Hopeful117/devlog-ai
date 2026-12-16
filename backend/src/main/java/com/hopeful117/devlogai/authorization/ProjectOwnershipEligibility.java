@@ -30,7 +30,9 @@ public final class ProjectOwnershipEligibility {
         if (principal == null || jwt == null) {
             return Optional.empty();
         }
-        if (principal.kind() != PrincipalKind.HUMAN || principal.isDelegated()) {
+        if (principal.kind() != PrincipalKind.HUMAN || principal.isDelegated()
+                || principal.technicalActorId() != null || principal.delegationGrantId() != null
+                || principal.delegatedProjectId() != null || principal.delegatedScopes() != null) {
             return Optional.empty();
         }
         String subject = jwt.getSubject();

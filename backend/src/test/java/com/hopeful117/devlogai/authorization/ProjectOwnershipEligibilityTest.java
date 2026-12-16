@@ -44,6 +44,13 @@ class ProjectOwnershipEligibilityTest {
     }
 
     @Test
+    void incompleteDelegationMetadataIsNotEligible() {
+        AuthenticatedPrincipal unresolved = new AuthenticatedPrincipal(
+                SUBJECT, PrincipalKind.HUMAN, ISSUER, MCP_ACTOR, null, null, null);
+        assertThat(ProjectOwnershipEligibility.initialOwner(unresolved, jwt(Map.of()))).isEmpty();
+    }
+
+    @Test
     void agentPrincipalIsNeverEligible() {
         AuthenticatedPrincipal agent = new AuthenticatedPrincipal(SUBJECT, PrincipalKind.AI_AGENT, ISSUER,
                 MCP_ACTOR, null, null, null);

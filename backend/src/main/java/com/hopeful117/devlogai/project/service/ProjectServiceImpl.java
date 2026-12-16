@@ -1,8 +1,11 @@
 package com.hopeful117.devlogai.project.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
 import com.hopeful117.devlogai.authorization.ProjectMembership;
 import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
 import com.hopeful117.devlogai.authorization.ProjectRole;
+import com.hopeful117.devlogai.authorization.UnauthenticatedPrincipalException;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.dto.request.UpdateProjectRequest;
 import com.hopeful117.devlogai.project.dto.response.ProjectResponse;
@@ -12,15 +15,19 @@ import com.hopeful117.devlogai.project.exception.ProjectSlugAlreadyExistsExcepti
 import com.hopeful117.devlogai.project.mapper.ProjectMapper;
 import com.hopeful117.devlogai.project.repository.ProjectOwnerGrantRepository;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.provisioning.OwnerlessProjectProvisioningPermit;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
 import com.hopeful117.devlogai.shared.service.SlugService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -34,10 +41,29 @@ public class ProjectServiceImpl implements ProjectService{
     private final SlugService slugService;
     private final ProjectOwnerGrantRepository ownerGrants;
     private final ProjectOwnershipGrantRecorder grantRecorder;
+    private final com.hopeful117.devlogai.authorization.ProjectMembershipRepository memberships;
+    private final CoreProjectAuthorizationService authorization;
 
     @Override
     @Transactional
-    public ProjectResponse create(CreateProjectRequest request, String initialOwnerPrincipalId) {
+    public ProjectResponse create(
+            CreateProjectRequest request, AuthenticatedPrincipal principal, String initialOwnerPrincipalId) {
+       requireHumanPrincipal(principal);
+       if (initialOwnerPrincipalId == null || !initialOwnerPrincipalId.equals(principal.principalId())) {
+           throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Eligible human ownership is required.");
+       }
+       return createProject(request, initialOwnerPrincipalId);
+    }
+
+    @Override
+    @Transactional
+    public ProjectResponse createOwnerlessForProvisioning(
+            CreateProjectRequest request, OwnerlessProjectProvisioningPermit permit) {
+       Objects.requireNonNull(permit, "Ownerless provisioning capability is required");
+       return createProject(request, null);
+    }
+
+    private ProjectResponse createProject(CreateProjectRequest request, String initialOwnerPrincipalId) {
        String slug = slugService.generate(request.getName());
         if(projectRepository.existsBySlug(slug)){
             throw new ProjectSlugAlreadyExistsException(slug);
@@ -61,32 +87,51 @@ public class ProjectServiceImpl implements ProjectService{
     }
 
     @Override
-    public ProjectResponse getBySlug(String slug) {
+    @Transactional(readOnly = true)
+    public ProjectResponse getBySlugForCoreAuthorization(String slug) {
+        Project project = projectRepository.findBySlug(slug)
+                .orElseThrow(() -> new EntityNotFoundException(PROJECT_ENTITY, slug));
+        return projectMapper.toResponse(project);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public ProjectResponse getBySlug(String slug, AuthenticatedPrincipal principal) {
+        requireHumanPrincipal(principal);
         Project project = projectRepository.findBySlug(slug)
                 .orElseThrow(() ->
                         new EntityNotFoundException(PROJECT_ENTITY, slug)
                 );
 
+        if (!authorization.hasHumanProjectReadAccess(principal, project)) {
+            throw notFound(slug);
+        }
         return projectMapper.toResponse(project);
     }
 
     @Override
-    public List<ProjectResponse> getAll() {
-
-        return projectRepository.findAll()
+    @Transactional(readOnly = true)
+    public List<ProjectResponse> getAll(AuthenticatedPrincipal principal) {
+        requireHumanPrincipal(principal);
+        return memberships.findAllByPrincipalIdAndRoleIn(
+                        principal.principalId(),
+                        List.of(ProjectRole.PROJECT_READER, ProjectRole.PROJECT_OWNER))
                 .stream()
+                .map(ProjectMembership::getProject)
                 .map(projectMapper::toResponse)
                 .toList();
     }
 
     @Override
     @Transactional
-    public ProjectResponse update(String slug, UpdateProjectRequest request) {
+    public ProjectResponse update(String slug, UpdateProjectRequest request, AuthenticatedPrincipal principal) {
+        requireHumanPrincipal(principal);
         Project project = projectRepository.findBySlug(slug)
                 .orElseThrow(() ->
                         new EntityNotFoundException(PROJECT_ENTITY, slug)
                 );
 
+        requireOwner(principal, project, slug);
 
         if (request.getName() != null) {
             String normalizedName = request.getName().trim();
@@ -111,12 +156,14 @@ public class ProjectServiceImpl implements ProjectService{
     }
 
     @Override
-    public void archive(String slug) {
+    public void archive(String slug, AuthenticatedPrincipal principal) {
+        requireHumanPrincipal(principal);
         Project project = projectRepository.findBySlug(slug)
                 .orElseThrow(() ->
                         new EntityNotFoundException(PROJECT_ENTITY, slug)
                 );
 
+        requireOwner(principal, project, slug);
         project.setStatus(ProjectStatus.ARCHIVED);
 
         projectRepository.save(project);
@@ -125,12 +172,33 @@ public class ProjectServiceImpl implements ProjectService{
 
     @Override
     @Transactional
-    public void delete(String slug) {
+    public void delete(String slug, AuthenticatedPrincipal principal) {
+        requireHumanPrincipal(principal);
         Project project = projectRepository.findBySlug(slug)
                 .orElseThrow(() -> new EntityNotFoundException(PROJECT_ENTITY, slug));
 
+        requireOwner(principal, project, slug);
         projectRepository.delete(project);
         projectRepository.flush();
+    }
+
+    private void requireHumanPrincipal(AuthenticatedPrincipal principal) {
+        if (principal == null) {
+            throw new UnauthenticatedPrincipalException();
+        }
+        if (!authorization.isHumanCrudPrincipal(principal)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Human project authority is required.");
+        }
+    }
+
+    private void requireOwner(AuthenticatedPrincipal principal, Project project, String slug) {
+        if (!authorization.isHumanProjectOwner(principal, project)) {
+            throw notFound(slug);
+        }
+    }
+
+    private EntityNotFoundException notFound(String slug) {
+        return new EntityNotFoundException(PROJECT_ENTITY, slug);
     }
 
     private ConflictException duplicateName(String name) {

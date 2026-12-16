@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.provisioning;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.service.ProjectService;
 import jakarta.persistence.EntityManagerFactory;
@@ -20,6 +22,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -69,6 +72,17 @@ class FirstProjectProvisioningPostgresTest {
         } catch (java.io.IOException exception) {
             throw new AssertionError(exception);
         }
+        try {
+            for (String migration : List.of(
+                    "db/migration/V107__record_project_owner_recoveries.sql",
+                    "db/migration/V108__record_project_ownership_grants.sql")) {
+                try (var stream = new ClassPathResource(migration).getInputStream()) {
+                    db.execute(new String(stream.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+                }
+            }
+        } catch (java.io.IOException exception) {
+            throw new AssertionError(exception);
+        }
         context = FirstProjectConfiguration.open(dataSource);
         setup = context.getBean(FirstProjectProvisioning.class);
     }
@@ -92,6 +106,11 @@ class FirstProjectProvisioningPostgresTest {
         assertTrue(first.created());
         assertEquals("PROJECT_OWNER", db.queryForObject("SELECT role FROM project_memberships", String.class));
         assertEquals(SUBJECT, db.queryForObject("SELECT principal_id FROM project_memberships", String.class));
+        assertEquals("CREATION:HUMAN_CREATOR", db.queryForObject(
+                "SELECT grant_kind || ':' || actor_kind FROM project_ownership_grants", String.class));
+        assertEquals("INSERTED", db.queryForObject(
+                "SELECT action FROM project_ownership_grant_changes", String.class));
+        assertOwnershipReceiptCounts(1, 1);
 
         closeContext();
         context = FirstProjectConfiguration.open(dataSource);
@@ -100,6 +119,7 @@ class FirstProjectProvisioningPostgresTest {
         assertThrows(FirstProjectProvisioning.Blocked.class, () -> setup.provision(INSTALLATION, ISSUER, OTHER, NAME));
         assertThrows(FirstProjectProvisioning.Blocked.class, () -> setup.provision(INSTALLATION, ISSUER, SUBJECT, "Different"));
         assertCounts(1, 1, 1);
+        assertOwnershipReceiptCounts(1, 1);
     }
 
     @Test
@@ -132,8 +152,10 @@ class FirstProjectProvisioningPostgresTest {
         db.execute("ALTER TABLE standalone_first_project ADD CHECK (operation_id IS NULL)");
         assertThrows(RuntimeException.class, this::provision);
         assertCounts(0, 0, 0);
+        assertOwnershipReceiptCounts(0, 0);
         db.execute("ALTER TABLE standalone_first_project DROP CONSTRAINT standalone_first_project_operation_id_check");
         assertTrue(provision().created());
+        assertOwnershipReceiptCounts(1, 1);
     }
 
     @Test
@@ -150,6 +172,7 @@ class FirstProjectProvisioningPostgresTest {
             assertTrue(first.created() ^ second.created());
         }
         assertCounts(1, 1, 1);
+        assertOwnershipReceiptCounts(1, 1);
     }
 
     @Test
@@ -159,7 +182,7 @@ class FirstProjectProvisioningPostgresTest {
         try (var pool = Executors.newFixedThreadPool(2)) {
             var writes = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
             var ordinary = pool.submit(() -> writes.executeWithoutResult(status -> {
-                context.getBean(ProjectService.class).create(CreateProjectRequest.builder().name("Ordinary").build());
+                createOrdinaryProject("Ordinary", OTHER);
                 var factory = context.getBean(EntityManagerFactory.class);
                 EntityManagerFactoryUtils.getTransactionalEntityManager(factory).flush();
                 inserted.countDown();
@@ -183,17 +206,26 @@ class FirstProjectProvisioningPostgresTest {
             ordinary.get(10, TimeUnit.SECONDS);
             assertTrue(pending.get(15, TimeUnit.SECONDS).getMessage().contains("previously created"));
         }
-        assertCounts(1, 0, 1);
+        assertCounts(1, 1, 1);
+        assertOwnershipReceiptCounts(1, 1);
         db.update("DELETE FROM projects");
         assertThrows(FirstProjectProvisioning.Blocked.class, this::provision);
         assertCounts(0, 0, 1);
+        assertOwnershipReceiptCounts(1, 1);
     }
 
     @Test
     void ordinaryProjectCreationStillUsesExistingBehaviorAfterProvisioning() {
         provision();
-        context.getBean(ProjectService.class).create(CreateProjectRequest.builder().name("Second Project").build());
-        assertCounts(2, 1, 1);
+        createOrdinaryProject("Second Project", OTHER);
+        assertCounts(2, 2, 1);
+        assertOwnershipReceiptCounts(2, 2);
+    }
+
+    private void assertOwnershipReceiptCounts(int grants, int changes) {
+        assertEquals(grants, db.queryForObject("SELECT count(*) FROM project_ownership_grants", Integer.class));
+        assertEquals(changes, db.queryForObject(
+                "SELECT count(*) FROM project_ownership_grant_changes", Integer.class));
     }
 
     private void awaitBlockedProjectLock() throws InterruptedException {
@@ -211,6 +243,12 @@ class FirstProjectProvisioningPostgresTest {
 
     private FirstProjectProvisioning.Outcome provision() {
         return setup.provision(INSTALLATION, ISSUER, SUBJECT, NAME);
+    }
+
+    private void createOrdinaryProject(String name, String subject) {
+        context.getBean(ProjectService.class).create(
+                CreateProjectRequest.builder().name(name).build(),
+                new AuthenticatedPrincipal(subject, PrincipalKind.HUMAN, ISSUER), subject);
     }
 
     private void assertCounts(int projects, int memberships, int receipts) {
