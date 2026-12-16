@@ -420,7 +420,27 @@ class CoreNetwork:
         self.disco = f"ops6-disco-{uuid.uuid4().hex[:8]}"
 
     def start(self) -> None:
-        docker("network", "create", self.network)
+        # Docker's default address pools are exhausted on hosts with many
+        # retained project networks. Allocate a private, non-overlapping /24
+        # explicitly rather than depending on daemon-global pool capacity.
+        # 10.250.0.0/16 is outside the configured Docker pools used by the
+        # supported development topology; retry only subnet-collision errors.
+        start = uuid.uuid4().int % 256
+        for offset in range(256):
+            octet = (start + offset) % 256
+            subnet = f"10.250.{octet}.0/24"
+            created = subprocess.run(
+                ["docker", "network", "create", "--subnet", subnet, self.network],
+                capture_output=True, text=True, timeout=120, check=False,
+            )
+            if created.returncode == 0:
+                break
+            if "Pool overlaps with other one" not in created.stderr:
+                raise RuntimeError(
+                    f"docker network create failed: {created.stderr.strip()[-400:]}"
+                )
+        else:
+            raise RuntimeError("no non-overlapping subnet available in the test network pool")
         docker("network", "connect", self.network, self.container)
         docker("run", "-d", "--name", self.disco, "--network", self.network, "--entrypoint", "python3",
                AI_ENGINE_IMAGE, "-c", discovery_script())
