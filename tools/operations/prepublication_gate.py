@@ -255,7 +255,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archive", required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--application-target", action="append", required=True)
+    targets = parser.add_mutually_exclusive_group(required=True)
+    targets.add_argument("--application-target", action="append")
+    targets.add_argument("--development-target", action="append")
     parser.add_argument("--predecessor-release", action="append", default=[])
     parser.add_argument("--summary", required=True)
     args = parser.parse_args(argv)
@@ -284,7 +286,15 @@ def main(argv: list[str] | None = None) -> int:
         fail(refusal.args[0])
 
     # 3. Application release selection is the requested set, exactly.
-    if sorted(manifest["applicationTargets"]) != sorted(set(args.application_target)):
+    actual = manifest["applicationTargets"]
+    if args.development_target:
+        matches = (all(isinstance(item, dict) for item in actual)
+                   and sorted(item["candidateManifestSha256"] + ":" + item["releaseManifestSha256"]
+                              for item in actual) == sorted(args.development_target))
+    else:
+        matches = (all(isinstance(item, str) for item in actual)
+                   and sorted(actual) == sorted(set(args.application_target)))
+    if not matches:
         fail("archive application targets differ from the requested set")
 
     # 4. Real installer in a disposable installation selected to the official predecessor.
@@ -380,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
         "archiveSha256": sha(Path(args.archive).read_bytes()),
         "operationsManifestSha256": sha(raw),
         "predecessor": {"operationsVersion": predecessor_version, "operationsManifestSha256": predecessor_digest},
-        "applicationTargets": sorted(manifest["applicationTargets"]),
+        "applicationTargets": sorted(actual, key=lambda item: json.dumps(item, sort_keys=True)),
         "checks": results,
         "result": "PASSED",
     }

@@ -728,12 +728,13 @@ class PublicationContractTest(unittest.TestCase):
         import operations_predecessors
         self.predecessors = operations_predecessors
 
-    def build(self, name, predecessors, targets=None):
+    def build(self, name, predecessors, targets=None, development=None):
         built = build_operations_bundle.build(argparse.Namespace(
             output=str(self.tmp / name), version="ops-4", source_sha="a" * 40,
             workflow_path=".github/workflows/operations-release.yml", workflow_sha="b" * 40,
             legacy_release=[], operations_predecessor=predecessors,
-            application_target=targets or self.TARGETS))
+            application_target=[] if development else targets or self.TARGETS,
+            development_target=development or []))
         return Path(built["archive"])
 
     def predecessor_dir(self):
@@ -742,15 +743,26 @@ class PublicationContractTest(unittest.TestCase):
         shutil.copy(OPS1_FIXTURE, directory / OPS1_FIXTURE.name)
         return directory
 
-    def gate(self, archive, predecessors=None, targets=None):
+    def gate(self, archive, predecessors=None, targets=None, development=None):
         import prepublication_gate
         argv = ["--archive", str(archive), "--version", "ops-4"]
-        for target in (targets or self.TARGETS):
-            argv += ["--application-target", target]
+        for target in (development or targets or self.TARGETS):
+            argv += ["--development-target" if development else "--application-target", target]
         for directory in (self.predecessor_dir(),) if predecessors is None else predecessors:
             argv += ["--predecessor-release", str(directory)]
         argv += ["--summary", str(self.tmp / "summary.json")]
         return prepublication_gate.main(argv)
+
+    def test_development_gate_requires_exact_pairs_without_stable_fallback(self):
+        pairs = ["a" * 64 + ":" + self.TARGETS[0], "b" * 64 + ":" + self.TARGETS[1]]
+        archive = self.build("development", [self.OPS1], development=pairs)
+        self.assertEqual(self.gate(archive, development=pairs[::-1]), 0)
+        with self.assertRaisesRegex(SystemExit, "application targets differ"):
+            self.gate(archive, development=["a" * 64 + ":" + self.TARGETS[1], pairs[1]])
+        with self.assertRaisesRegex(SystemExit, "application targets differ"):
+            self.gate(archive, targets=self.TARGETS)
+        with self.assertRaisesRegex(SystemExit, "application targets differ"):
+            self.gate(self.build("stable", [self.OPS1]), development=pairs)
 
     def test_only_listed_operations_predecessors_resolve(self):
         resolve = self.predecessors.resolve

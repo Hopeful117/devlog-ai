@@ -18,9 +18,13 @@ on:
         required: true
         type: string
       application_targets:
-        description: "Comma-separated application release manifest SHA-256 values this operations version may serve"
+        description: "Comma-separated release SHA-256 values, or candidate:release SHA-256 pairs in Development-only mode"
         required: true
         type: string
+      development_only:
+        description: "Attest Development pairs only and retain run artifacts; skip permanent release and tag"
+        type: boolean
+        default: false
       operations_predecessors:
         description: "Comma-separated operations manifest SHA-256 values this version replaces; each must be listed in tools/operations/supported-operations-predecessors.json. Empty for legacy-only predecessors."
         required: false
@@ -33,6 +37,7 @@ env:
   OPERATIONS_REPOSITORY: Hopeful117/devlog-ai
   OPERATIONS_WORKFLOW: .github/workflows/operations-release.yml
   OPERATIONS_PREDICATE: https://github.com/Hopeful117/devlog-ai/attestations/operations-release/v1
+  DEVELOPMENT_ONLY: ${{ inputs.development_only }}
 
 jobs:
   validate:
@@ -108,9 +113,14 @@ jobs:
           while read -r digest _; do
             args+=(--operations-predecessor "$digest")
           done < "$RUNNER_TEMP/operations-predecessors.txt"
+          flag=--application-target
+          if [[ "$DEVELOPMENT_ONLY" == true ]]; then
+            [[ "$APPLICATION_TARGETS" =~ ^[0-9a-f]{64}:[0-9a-f]{64}(,[0-9a-f]{64}:[0-9a-f]{64})*$ ]]
+            flag=--development-target
+          fi
           IFS=',' read -ra targets <<< "$APPLICATION_TARGETS"
           for target in "${targets[@]}"; do
-            args+=(--application-target "${target//[[:space:]]/}")
+            args+=("$flag" "${target//[[:space:]]/}")
           done
           python3 tools/operations/build_operations_bundle.py \
             --output dist --version "$OPERATIONS_VERSION" \
@@ -125,9 +135,13 @@ jobs:
         run: |
           set -euo pipefail
           args=()
+          flag=--application-target
+          if [[ "$DEVELOPMENT_ONLY" == true ]]; then
+            flag=--development-target
+          fi
           IFS=',' read -ra targets <<< "$APPLICATION_TARGETS"
           for target in "${targets[@]}"; do
-            args+=(--application-target "${target//[[:space:]]/}")
+            args+=("$flag" "${target//[[:space:]]/}")
           done
           while read -r _ version; do
             args+=(--predecessor-release "$RUNNER_TEMP/operations-predecessors/$version")
@@ -233,6 +247,7 @@ jobs:
 
   publish:
     name: Publish the permanent operations release
+    if: ${{ !inputs.development_only }}
     needs: attest
     runs-on: ubuntu-latest
     timeout-minutes: 15
