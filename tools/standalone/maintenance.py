@@ -203,6 +203,46 @@ def is_operations_activation_manager(pid: int) -> bool:
     return b"deploy.py" in names and b"install-operations" in command
 
 
+def owner_manager_mode(root: Path, pid: int) -> str | None:
+    """Only the installed manager's explicit owner operation, never a flag in arbitrary argv."""
+    try:
+        selected = (root / ".active-operations").read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"[a-f0-9]{64}", selected):
+            return None
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        manager = root / "operations" / selected / "deploy.py"
+        if (args[1:6] == [b"-I", b"-B", os.fsencode(manager), b"fresh-cutover", b"owner-recovery"]
+                and args[6:7] in ([b"plan"], [b"apply"])):
+            return args[6].decode("ascii")
+    except (OSError, UnicodeError):
+        pass
+    return None
+
+
+def owner_guard(root, record, fd, command):
+    if fd is None or command not in {"recover-project-owner", "backup", "start"}:
+        return False
+    pid = lock_owner_pid(fd, installation_identity(root))
+    mode = owner_manager_mode(root, pid)
+    if not mode or not is_ancestor(pid, os.getppid()):
+        return False
+    if command != "recover-project-owner":
+        if mode != "apply":
+            return False
+        backup = Path(__file__).with_name("backup.sh")
+        def installed_backup(process):
+            try:
+                args = Path(f"/proc/{process}/cmdline").read_bytes().split(b"\0")
+                return args[1:2] == [os.fsencode(backup)] and is_ancestor(pid, process)
+            except OSError:
+                return False
+        if not has_manager_ancestor(os.getppid(), installed_backup):
+            return False
+    fresh = _fresh_cutover_module()
+    return (fresh.is_pre_fence_failure(record) and fresh.source_failure_resolved(root, record)
+            and not has_runtime_binding(root) and not historical_operation_pending(root))
+
+
 def is_recoverable_pre_boundary_failure(record: dict | None) -> bool:
     """Allow Operations tooling activation only for a terminal, pre-write source failure."""
     return bool(
@@ -326,6 +366,9 @@ def acquire(root: Path, timeout: float = 3.0) -> int:
         or is_fresh_release_manager(os.getpid())
         or (is_pre_fence_reconciliation_manager(os.getpid())
             and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover))
+        or (owner_manager_mode(root, os.getpid())
+            and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover)
+            and _fresh_cutover_module().source_failure_resolved(root, fresh_cutover))
         or source_recovery_succeeded(root, fresh_cutover)
         or recovery_tool_activation
     ):
@@ -710,7 +753,8 @@ def main() -> None:
                 and is_fresh_cutover_manager(lock_owner_pid(fd, installation_identity(root)))
                 and has_manager_ancestor(os.getppid(), is_fresh_cutover_manager)
             )
-            if command not in {"ps", "stop", "config"} and not source_recovery_start:
+            if (command not in {"ps", "stop", "config"} and not source_recovery_start
+                    and not owner_guard(root, fresh_cutover, fd, command)):
                 raise MaintenanceError("an unresolved fresh cutover blocks Compose changes")
         fresh_target = read_fresh_target_record(root)
         if fresh_target is not None:
@@ -800,7 +844,7 @@ def main() -> None:
             raise MaintenanceError("fresh destination backup is blocked pending its separate cutover")
         released_runtime(root, verify_volumes=True)
         fresh_cutover = read_fresh_cutover_record(root)
-        if fresh_cutover is not None:
+        if fresh_cutover is not None and not owner_guard(root, fresh_cutover, fd, "backup"):
             owner = lock_owner_pid(fd, installation_identity(root))
             if (not is_fresh_cutover_manager(owner) or not is_ancestor(owner, os.getppid())
                     or fresh_cutover.get("outcome") != "IN_PROGRESS"

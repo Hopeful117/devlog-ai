@@ -223,3 +223,62 @@ its production supervisor verified both external MCP artifacts against their
 embedded release records. This does not prove a Desktop session. The exact
 B1 decision was not located in the HD-IL references checked. Agent Response
 Reliability resumption remains deferred pending operational proof.
+
+## Continuation — reconciled source owner protection (2026-12-17)
+
+The preceding sections are the historical checkpoint at
+[#393](https://github.com/Hopeful117/devlog-ai/pull/393), CI `50173124984`,
+remote main `e08ed14da97ce83d5e4dccece5fe67677d2f4c91` at resumption.
+The operator confirmed the running rc.23 installation as the authoritative
+source. Its selectors still matched rc.23 and ops-11. The single enabled
+human now has verified email. Three owner rows pass the read-only orphan
+and non-agent checks; operator identification is outstanding. Do not select
+by order. The fourth owner is the configured agent and is excluded.
+
+**Correction to the earlier source instructions:** direct `compose.sh`
+recovery remains blocked on this journal. Use the dedicated selected-manager
+entry point below only after installing the corrected signed controls.
+The existing receipt is necessary, never sufficient. The manager holds the
+installation lock, verifies the retained failure, installation, configuration
+(including at most one authenticated Operations successor), original Stable
+authority, five healthy containers, restart policies, volumes, continuous
+runtime and absence of competing storage users or new restore resources.
+It checks the actual realm, orphan, configured agent and operator selection.
+Only the selected manager may invoke the existing V107 wrapper here; the
+backup and original-service restart exceptions also require its apply-mode
+backup subprocess. Neither a general Compose unlock nor a successful source
+recovery is recorded.
+
+```bash
+# S, K and CUSTODY as above. Obtain the two confirmed UUIDs locally.
+M="$S/operations/$(cat "$S/.active-operations")"
+owner=(--root "$S" --operation-id 84942b15-df32-4bdb-aa2e-69298cabab4c
+       --subject "$DESTINATION" --membership "$MEMBERSHIP_ID")
+python3 -I -B "$M/deploy.py" fresh-cutover owner-recovery plan "${owner[@]}"
+# Only after reviewing the exact plan and satisfying protection and capacity gates:
+python3 -I -B "$M/deploy.py" fresh-cutover owner-recovery apply "${owner[@]}" \
+  --plan-digest "$PLAN_DIGEST" --backup-output "$CUSTODY/owner-before.age" --recovery-identity "$K"
+```
+
+Apply replans before the identity-bound challenge, runs the installed cold
+backup and independently verifies its encrypted inventory, checks the original
+services after restart, then delegates fresh proof and transactional application
+to the existing wrapper and Core. Sign in again after service restart. A failed
+proof after restart requires reconciliation: the old continuity observation
+cannot be replayed. Never reuse this capture for cutover. The final fenced
+capture and each update still require their own protection.
+
+The Story 0297 [handoff](../stories/0297-existing-installation-migration/handoff.md)
+and operational architecture assessment bind migration freshness to the
+stopped source. Searches of tracked requirements, decisions, history, lifecycle
+and investigation records found references to Freshness B1 but no governing
+B1 text or numeric window. The unrelated repository-freshness §8-B1 is not
+a backup rule. Obtain the authoritative reference or explicit decision before
+critical mutation.
+
+At this checkpoint all six candidate image references were cached. Docker
+free space was 5,902,344,192 bytes for 1,607,761,018 source-volume bytes:
+5,319,314 bytes above preparation minimum and a projected 1,074,125,946
+byte **shortfall** after one same-size copy against the 5 GiB update floor,
+before other staging costs. External custody had 188,041,220,096 bytes free;
+it does not extend Docker storage. Recheck at every gate.

@@ -244,7 +244,16 @@ def _binding_of(record: dict) -> dict:
 def sibling(name):
     spec = importlib.util.spec_from_file_location(f"devlog_fresh_{name}", Path(__file__).with_name(f"{name}.py"))
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Dataclass annotations in deploy.py resolve against the defining module.
+    previous = sys.modules.get(spec.name)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        if previous is None:
+            del sys.modules[spec.name]
+        else:
+            sys.modules[spec.name] = previous
     return module
 
 
@@ -364,7 +373,7 @@ def observe_fence(historical, binding):
     return source_fence_digest(rows, identities)
 
 
-def configuration_digest(root, recovery):
+def configuration_digest(root, recovery, *, operations_digest=None):
     """Fingerprint effective installation inputs, independently of state and evidence.
 
     The release and Operations selectors identify immutable content; their inventories
@@ -372,7 +381,7 @@ def configuration_digest(root, recovery):
     """
     operations = sibling("operations")
     release = operations.read_regular(root / ".active-release").decode("ascii").strip()
-    selected = operations.selected_digest(root)
+    selected = operations_digest or operations.selected_digest(root)
     if not _is_sha256(release) or selected is None:
         raise CutoverBlocked("configuration requires selected application and Operations manifests")
     release_dir = root / "releases" / release
@@ -2476,10 +2485,174 @@ def reconcile_pre_fence(root, backup, destination, operation_id, release_digest,
         os.close(descriptor)
 
 
+def owner_source(root, record, *, restarted_after=None):
+    """Re-establish the reconciled live source, allowing only an authenticated tooling transition."""
+    maintenance = sibling("maintenance")
+    if (not is_pre_fence_failure(record) or _boundary_crossed(record)
+            or read_journal(root) != record or not source_failure_resolved(root, record)
+            or maintenance.has_runtime_binding(root) or maintenance.historical_operation_pending(root)):
+        raise CutoverBlocked("owner recovery requires a reconciled, never-fenced source")
+    prior = read_source_recovery_journal(root)
+    if prior and (prior["state"] != "SUCCEEDED" or prior["operationId"] == record["operationId"]):
+        raise CutoverBlocked("conflicting source recovery")
+    binding = record["binding"]
+    installation = maintenance.installation_identity(root)
+    if installation != binding["installationId"]:
+        raise CutoverBlocked("owner recovery installation mismatch")
+    receipt = json.loads(read_private_evidence(pre_fence_receipt_path(root, record)))
+    observed = receipt["sourceObservation"]
+    operations = sibling("operations")
+    selected = operations.classify(root)
+    recovery = sibling("recovery")
+    if (selected.state != "SELECTED"
+            or selected.manifest["source"]["repository"] != sibling("deploy").REPOSITORY):
+        raise CutoverBlocked("owner recovery requires selected Operations")
+    release = (root / ".active-release").read_text().strip()
+    authority = selected.manifest
+    configuration = configuration_digest(root, recovery)
+    if configuration != receipt["configurationSha256"]:
+        previous = [p["operationsManifestSha256"] for p in selected.manifest["predecessors"]
+                    if p["kind"] == "operations"]
+        if (len(previous) != 1 or configuration_digest(root, recovery, operations_digest=previous[0])
+                != receipt["configurationSha256"]):
+            raise CutoverBlocked("reconciled source configuration changed")
+        _, authority = operations.verify_directory(root / operations.VERSIONS_DIR / previous[0], previous[0])
+    if not operations.declares_application_target(authority, channel="STABLE", manifest_sha256=release):
+        raise CutoverBlocked("reconciled Operations did not authorize this exact source release")
+    historical = sibling("historical_migration")
+    historical.verified_release_provenance(root, release)
+    observer = SourceRecoveryObservation(root, backup_output=None, target_destination=None,
+                                         source_volume_identities=None, expected_release_manifest=release)
+    policies = observer._expected_restart_policies()
+    rows = historical._target_service_rows(installation)
+    if (container_identity(rows) != binding["sourceContainersSha256"]
+            or sibling("runtime_identity").volume_inventory(installation) != observed["volumeIdentities"]
+            or not observer.no_restore_resources_since(observed["observedAt"])):
+        raise CutoverBlocked("reconciled source containers, volumes or restore resources changed")
+    verify_no_storage_users(historical, rows, original_services_allowed=True)
+    if restarted_after is None and running_identity(rows) != observed["runningIdentitySha256"]:
+        raise CutoverBlocked("source runtime changed since reconciliation")
+    for row in rows:
+        service = row["Config"]["Labels"]["com.docker.compose.service"]
+        state = row["State"]
+        if (state["Status"] != "running" or state["Health"]["Status"] != "healthy"
+                or row["HostConfig"]["RestartPolicy"]["Name"] != policies[service]):
+            raise CutoverBlocked("owner recovery requires the five healthy original services")
+        if restarted_after is not None:
+            started = datetime.datetime.fromisoformat(state["StartedAt"].replace("Z", "+00:00")).timestamp()
+            if started < restarted_after or row["RestartCount"] != 0:
+                raise CutoverBlocked("source did not resume cleanly from the protected capture")
+    return configuration
+
+
+def owner_accounts(root, subject, membership):
+    if not _is_uuid(subject) or not _is_uuid(membership):
+        raise CutoverBlocked("owner recovery requires one confirmed account and one membership UUID")
+    identity = sibling("installation_identity")
+    installation = sibling("maintenance").installation_identity(root)
+    containers = identity.verify_container_identity(installation, ISSUER)
+    agent = sibling("recovery").env_values(root / ".env")["KEYCLOAK_MCP_AGENT_PRINCIPAL_ID"]
+    live = docker("exec", containers["core"], "printenv", "KEYCLOAK_MCP_AGENT_PRINCIPAL_ID").decode().strip()
+    if not agent or live != agent:
+        raise CutoverBlocked("configured agent identity is unavailable or inconsistent")
+    sql = identity.psql_runner(root, containers["postgres"], identity.read_bootstrap_password(root))
+    old = sql(f"SELECT principal_id FROM project_memberships WHERE id='{membership}' "
+              "AND role='PROJECT_OWNER';").strip()
+    if not _is_uuid(old) or agent.lower() in {old.lower(), subject.lower()}:
+        raise CutoverBlocked("only a non-agent owner membership may be selected")
+    result = docker("exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000",
+                    containers["postgres"], "psql", "-XAt", "-U", "keycloak", "-d", "keycloak", "-c",
+                    f"""SELECT count(*) FILTER (WHERE u.id='{subject}' AND u.enabled AND u.email_verified
+                            AND u.service_account_client_link IS NULL),
+                            count(*) FILTER (WHERE u.id='{old}')
+                        FROM user_entity u JOIN realm r ON r.id=u.realm_id WHERE r.name='devlog'""")
+    if result.strip() != b"1|0":
+        raise CutoverBlocked("verified human recipient and orphaned owner required")
+
+
+def recover_owner(args):
+    maintenance = sibling("maintenance")
+    root = maintenance.canonical_root(args.root)
+    if maintenance.owner_manager_mode(root, os.getpid()) != args.mode:
+        raise CutoverBlocked("use the absolute selected deploy.py with python3 -I -B")
+    if any(os.environ.get(key) for key in ("DEVLOG_COMPOSE_PROJECT", "DEVLOG_RECOVERY_SAFE_MODE",
+                                          "DEVLOG_COMPOSE_RELEASE_DIGEST", "DEVLOG_MAINTENANCE_FD")):
+        raise CutoverBlocked("owner recovery refuses inherited runtime overrides")
+    apply = args.mode == "apply"
+    if apply and (not sys.stdin.isatty() or not _is_sha256(args.plan_digest)
+                  or not args.backup_output or not args.recovery_identity):
+        raise CutoverBlocked("apply requires an interactive terminal, plan digest and fresh backup inputs")
+    fd = maintenance.acquire(root)
+    try:
+        maintenance.assert_available(root, fd)
+        verify_installed_guard(root)
+        record = read_journal(root)
+        if not record or record["operationId"] != args.operation_id:
+            raise CutoverBlocked("owner recovery requires the exact retained operation")
+        configuration = owner_source(root, record)
+        owner_accounts(root, args.subject, args.membership)
+        env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
+        command = [str(root / "compose.sh"), "recover-project-owner"]
+        plan = subprocess.run([*command, "plan", args.subject, args.membership], cwd=root,
+                              env=env, pass_fds=(fd,), stdin=subprocess.DEVNULL, capture_output=True)
+        if plan.returncode:
+            raise CutoverBlocked("Core refused the proposed owner recovery plan")
+        if not apply:
+            sys.stdout.buffer.write(plan.stdout)
+            return 0
+        if f"Plan digest: {args.plan_digest}".encode() not in plan.stdout.splitlines():
+            raise CutoverBlocked("the approved ownership plan changed")
+        backup = args.backup_output.absolute()
+        identity = args.recovery_identity.absolute()
+        if (backup.is_symlink() or identity.is_symlink() or os.path.lexists(backup)
+                or backup.resolve() != backup or identity.resolve() != identity):
+            raise CutoverBlocked("new canonical backup and private identity paths required")
+        challenge = f"PROTECT-OWNER {record['binding']['installationId']} {args.operation_id} {args.plan_digest}"
+        print(f"Stop and resume the original services for a verified cold backup at {backup}.\n{challenge}")
+        if input("> ") != challenge:
+            raise CutoverBlocked("owner protection was not confirmed")
+        if owner_source(root, record) != configuration:
+            raise CutoverBlocked("owner recovery source changed before capture")
+        started = time.time()
+        subprocess.run([str(root / "backup.sh"), str(backup), str(identity)], cwd=root, env=env,
+                       pass_fds=(fd,), stdin=subprocess.DEVNULL, check=True)
+        recovery = sibling("recovery")
+        checksum = backup_digest(backup)
+        with recovery.secure_identity(identity) as (_, private, _):
+            manifest = recovery.verify_file(backup, private)
+        recovery.assert_restore_inventory(manifest)
+        if manifest["installationId"] != record["binding"]["installationId"] or backup_digest(backup) != checksum:
+            raise CutoverBlocked("owner protection backup failed independent verification")
+        historical = sibling("historical_migration")
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            rows = historical._target_service_rows(record["binding"]["installationId"])
+            if len(rows) == 5 and all(r["State"].get("Health", {}).get("Status") == "healthy" for r in rows):
+                break
+            time.sleep(2)
+        if owner_source(root, record, restarted_after=started) != configuration:
+            raise CutoverBlocked("owner recovery source changed during capture")
+        owner_accounts(root, args.subject, args.membership)
+        print("Protection verified. Sign in again now for a fresh browser ID token.", flush=True)
+        return subprocess.run([*command, "apply", args.subject, args.plan_digest, args.membership],
+                              cwd=root, env=env, pass_fds=(fd,)).returncode
+    finally:
+        os.close(fd)
+
+
 def main(argv=None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    owner = commands.add_parser("owner-recovery", help="protected V107 recovery on a reconciled pre-fence source")
+    owner.add_argument("mode", choices=("plan", "apply"))
+    owner.add_argument("--root", required=True)
+    owner.add_argument("--operation-id", required=True)
+    owner.add_argument("--subject", required=True)
+    owner.add_argument("--membership", required=True)
+    owner.add_argument("--plan-digest")
+    owner.add_argument("--backup-output", type=Path)
+    owner.add_argument("--recovery-identity", type=Path)
     reconcile_parser = commands.add_parser("reconcile", help="read-only status of the cutover journal")
     reconcile_parser.add_argument("root")
     inputs = argparse.ArgumentParser(add_help=False)
@@ -2515,6 +2688,8 @@ def main(argv=None) -> int:
     recovery_parser.add_argument("--confirm-source-recovery", action="store_true",
                                  help="required acknowledgement; exact identity-bound prompt is also mandatory")
     args = parser.parse_args(argv)
+    if args.command == "owner-recovery":
+        return recover_owner(args)
     if args.command == "reconcile":
         print(json.dumps(reconcile(Path(args.root).resolve(strict=True)), sort_keys=True))
         return 0
