@@ -2,12 +2,12 @@
 
 **Status:** DEVELOPMENT CANDIDATE BLOCKED BEFORE PUBLICATION. All five
 authorized Development packages remain public and linked to the intended
-repository. The workflow history correction is integrated. The latest candidate
-run passed source validation, MCP tests, and shared quality checks, but failed
-compatibility rehearsal before publication on an immutable-image pull. A local
-fail-closed correction and focused test are now in progress; the image pull
-failure did not identify which reference failed. No candidate artifact was
-published and no installation has been changed.
+repository. The workflow history and local-image corrections are integrated.
+Latest run `50064451292` passed source validation, MCP tests, and shared quality,
+then failed in the compatibility rehearsal while installing the Operations
+manager: a dynamically loaded dataclass module was absent from `sys.modules`.
+A fail-closed loader correction is locally tested but not yet integrated. No
+candidate artifact was published and no installation was changed.
 
 ## Scope and authorization
 
@@ -150,15 +150,30 @@ Two later candidate runs provide additional evidence:
   metadata still shows exactly one version in each of the five Development
   packages, their original bootstrap marker.
 
-The code path rewrites an unpublished target-image reference to this run's
-Development tag and then invokes `docker pull` on that tag, despite the image
-already having been loaded locally and publication intentionally occurring only
-after rehearsal. This is the leading explanation for the generic pull failure,
-but the original helper suppressed the failed image reference, so it is not
-confirmed. The local correction verifies the mapped local image with
-`docker image inspect` instead of pulling an unpublished tag; a new test
-asserts that no registry pull is attempted. It also reports the immutable
-reference if a remaining source/infrastructure pull fails.
+The code path rewrote an unpublished target-image reference to this run's
+Development tag and invoked `docker pull` on that tag, despite the image already
+having been loaded locally and publication intentionally occurring only after
+rehearsal. This was the leading explanation for the generic pull failure. PR
+[#381](https://github.com/Hopeful117/devlog-ai/pull/381) integrated the local
+image inspection and reference-specific pull diagnostics at
+`da3d389f5a35bfce2c7fdd58274fecbe9abd5406`. Its required CI checks passed; no
+package publication resulted from the run below.
+
+Run `50064451292`, dispatched from `main` at
+`da3d389f5a35bfce2c7fdd58274fecbe9abd5406` with the same verified Stable
+predecessor, passed authorization, fast validation, MCP, and shared quality.
+The corrected local-image check advanced rehearsal beyond the prior failure.
+It then failed while installing the Operations manager with
+`AttributeError: 'NoneType' object has no attribute '__dict__'` in Python 3.14
+`dataclasses`, because `MANAGER_HARNESS` dynamically executed the manager module
+without first registering it in `sys.modules`. The repository's standalone
+credential-store test already documents this importlib/dataclasses requirement.
+The local correction registers dynamically loaded modules before execution in
+both `load_manager` and the CLI harness, and removes the temporary registration
+if module execution raises. A regression test exercises dataclass loading and
+checks harness ordering. Focused tests pass (12), and the complete release
+tooling suite passes (255 tests); this correction still requires integration
+and a fresh authorized candidate run.
 
 The earlier observation about `v0.4.0-rc.20` was a false lead: that constant
 selects the Operations-control predecessor used by the disposable fixture. The
@@ -181,10 +196,10 @@ never reached that code path, so no compatibility conclusion can yet be drawn.
 
 **PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
 destinations remain public and repository-linked, with only their bootstrap
-markers. The tooling-history correction is integrated, but the latest candidate
-run failed during compatibility rehearsal before publication. The local
-candidate-image correction requires tests, review, and integration, followed by
-a new candidate workflow run. Candidate production and attestation verification,
-acquisition, Operations authorization, and the disposable protected update
-demonstration remain outstanding. No candidate or installation was created or
-changed.
+markers. The workflow-history and candidate-image corrections are integrated.
+Run `50064451292` failed in compatibility rehearsal before publication on the
+Python 3.14 dynamic-module registration issue. Its tested correction requires
+integration and another candidate workflow run. Candidate production and
+attestation verification, acquisition, Operations authorization, and the
+disposable protected update demonstration remain outstanding. No candidate or
+installation was created or changed.
