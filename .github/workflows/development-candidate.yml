@@ -241,6 +241,7 @@ jobs:
           PREDECESSOR_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
         run: |
           set -euo pipefail
+          cp payload/*.artifact built/
           python3 tools/release/development_candidate.py create built \
             --source-sha "$SOURCE_SHA" --workflow-sha "$WORKFLOW_SHA" \
             --run-id "$GITHUB_RUN_ID" --payload-digest "$PAYLOAD_DIGEST" \

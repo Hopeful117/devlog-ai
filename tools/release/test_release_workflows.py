@@ -184,6 +184,14 @@ class DevelopmentCandidateWorkflowTest(unittest.TestCase):
         self.assertNotIn("tools/release/stage.sh", self.text)
         self.assertNotIn("github-release.sh publish", self.text)
 
+    def test_candidate_payload_artifacts_are_staged_before_manifest_creation(self):
+        steps = block(self.workflow, "build-and-validate")["steps"]
+        create = next(step for step in steps
+                      if step.get("name") == "Create and attest candidate manifest, OCI payload and images")
+        script = create["run"]
+        self.assertLess(script.index("cp payload/*.artifact built/"),
+                        script.index("development_candidate.py create built"))
+
 
 class RetryPolicyWiringTest(unittest.TestCase):
     def test_every_external_read_in_the_continuation_is_retried(self):
