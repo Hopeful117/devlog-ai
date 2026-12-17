@@ -1,0 +1,162 @@
+# HD-IL-12 — Trusted Development Distribution and Operational Validation
+
+**Status:** DEVELOPMENT CANDIDATE BLOCKED BEFORE PUBLICATION. All five
+authorized Development packages remain public and linked to the intended
+repository. Candidate workflow run `50051092236` passed the quality gates but
+failed its build job before compatibility rehearsal or publication because its
+tooling checkout lacked the full `origin/main` history. A narrowly scoped
+workflow correction is locally implemented and its focused test passes; it has
+not yet been integrated or rerun. No candidate artifact was published and no
+installation has been changed.
+
+## Scope and authorization
+
+This report records the bounded continuation of HD-IL-12. The requested report
+path was absent when inspected, so this file records the current evidence rather
+than implying that an earlier report was present in the checkout.
+
+Human authorization dated 2026-12-17 permits initializing and making public
+only these five newly initialized Development packages, plus minimal bootstrap
+workflow changes:
+
+- `ghcr.io/hopeful117/devlog-ai-development-core`
+- `ghcr.io/hopeful117/devlog-ai-development-ai-engine`
+- `ghcr.io/hopeful117/devlog-ai-development-frontend`
+- `ghcr.io/hopeful117/devlog-ai-development-candidates`
+- `ghcr.io/hopeful117/devlog-ai-development-manifests`
+
+No Stable package, general permission, existing installation, protected
+HD-IL-09 resource, or unrelated package was changed. The accepted ADR-092
+boundary and its separation of Development and Stable remain in force. ADR-090
+remains PROPOSED. Deferred permanent-installation commissioning, client
+adoption, provider calls, real-data migration, real synchronization/ingestion/
+indexing, Docker restart, pilots, and Story Agent/DevLog requests were not
+performed.
+
+## Repository and context evidence
+
+- Checkout: `/home/ludo/workspace/devlog-ai-product-ops-integration`
+- Branch: `reconcile/product-operations-integration`
+- Local HEAD: `ac4108bb6feeb0bb67eaf7b1d359d054185fa265`
+- `origin/main`: `01d996272eca66aecf7bad13b5f200fdbb15e260`
+- Worktree was clean before this report was created.
+- The existing Development workflow checks that every destination is public,
+  linked to `Hopeful117/devlog-ai`, and does not already contain the run tag.
+  It rejects missing package metadata and would currently refuse to proceed.
+- GitHub documentation identifies first publication as the package creation
+  route and the package page as the supported interface for connecting a
+  repository. First publication created the packages privately, as expected.
+- Context7 had previously reported quota exhaustion; it was not retried.
+  Current workflow and package contracts below are additionally grounded in
+  repository source and live GitHub metadata.
+
+## Confidentiality screening
+
+Before any Development runtime artifact publication, the repository's existing
+bounded `tools/release/check_content.py` scanner was run over the exact
+committed build contexts exported from `origin/main`:
+
+`01d996272eca66aecf7bad13b5f200fdbb15e260`
+
+The committed Java/Core, AI Engine, and Frontend contexts passed. This checks
+those build inputs only; it is not a substitute for the workflow's required
+screening of the exact built OCI images, MCP JAR, and standalone bundle. Those
+artifacts have not yet been built or published. The bootstrap marker content
+was separately passed through the scanner before upload. It is an 86-byte
+plain-text notice stating that it is not a release, candidate, executable, or
+runtime artifact.
+
+## Package bootstrap evidence
+
+Using authenticated GHCR publication, a single tag
+`bootstrap-hd-il-12` was initialized on each exact authorized destination.
+Initially, all five were confirmed through GitHub package metadata as
+`private`, with `repository: null`. Following the human's package-page changes,
+final read-only metadata confirms that all five are `public`, linked to
+`Hopeful117/devlog-ai`, and still have exactly one version. No other tag was
+created.
+
+| Package | Package ID | Version ID | OCI manifest digest |
+|---|---:|---:|---|
+| `devlog-ai-development-core` | 18077023 | 1786841024 | `sha256:2ca2b9b7bf5901a54ceaad8eec2f4273e5bcc00458a951d91eecd92224b525f4` |
+| `devlog-ai-development-ai-engine` | 18077026 | 1786841584 | `sha256:024b0b7b97400a67c24bbd59f5d268850e700f921b67da1ea059a869e8720f1a` |
+| `devlog-ai-development-frontend` | 18077027 | 1786841996 | `sha256:6cf468ba93693618b3a091cc15e1dd4f794b0224a18ae6f9a7c1870db1c360a7` |
+| `devlog-ai-development-candidates` | 18077028 | 1786842337 | `sha256:7816b01448ac7fd2c97d460f7f24612ef1602ae4e8e4fd4bd94c97e11eb4a892` |
+| `devlog-ai-development-manifests` | 18077031 | 1786842690 | `sha256:70ac18bdfe666cc29a6caaae4133c38e8a9abb979e9ba17e7923b4913f5024a2` |
+
+These are bootstrap marker objects only. Their OCI digests are not candidate
+identities or release evidence. No Stable package was modified.
+
+## Blocker and next authorization boundary
+
+The human completed the package-page changes. Read-only GitHub package metadata
+now confirms all five packages are `public`, each is linked to
+`Hopeful117/devlog-ai`, and each has exactly one version. The existing
+`development_candidate.py check-destinations` preflight returned
+`DESTINATIONS_READY` for an unused run tag. Anonymous manifest fetches with an
+empty ORAS home directory succeeded for all five bootstrap tags. Thus the
+package destination gate is ready. No undocumented API, alternate permission
+grant, or unrelated package mutation was used.
+
+No Development candidate workflow has yet been dispatched. As a result:
+
+- No genuine candidate, GitHub Actions attestation, public immutable payload,
+  or anonymous-public-access check has been established.
+- No Operations authorization was created for a candidate.
+- No disposable synthetic installation was prepared or updated.
+- The remote protected update, successor identity, and knowledge-preservation
+  demonstration remain unverified.
+
+**Next step:** select the exact official Stable predecessor required by the
+manual workflow inputs, then dispatch the authorized Development candidate
+workflow from `main`. Verify the completed run and all candidate subjects
+before proceeding to Operations authorization and the disposable installation
+update.
+
+## Continuation — candidate workflow attempt
+
+On 2026-12-17, workflow run
+[`50051092236`](https://github.com/Hopeful117/devlog-ai/actions/runs/50051092236)
+was dispatched from `main` at
+`01d996272eca66aecf7bad13b5f200fdbb15e260`, with official Stable predecessor
+`v0.4.0-rc.23` and manifest SHA-256
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`.
+Authorization, deterministic fast validation, shared quality checks, and MCP
+quality all succeeded. The build job constructed local artifacts but failed at
+`release.py preflight built` with:
+
+`Release validation blocked: Source SHA is absent from fetched origin/main.`
+
+The tooling checkout used the default shallow history. The job's compatibility
+rehearsal, image/payload publication, candidate-manifest creation, attestations,
+and manifest publication were all skipped. Read-only package metadata still
+shows exactly one version in each of the five Development packages (the
+existing bootstrap marker); no candidate was published.
+
+The local correction sets `fetch-depth: 0` only on the workflow-revision
+`tooling` checkout and adds a workflow-contract assertion. Focused validation
+`python3 tools/release/test_release_workflows.py` passed (24 tests); `git diff
+--check` passed. This correction still requires normal integration and a new
+authorized candidate workflow run before candidate acquisition can begin.
+
+The DevLog Story Agent preflight was attempted twice with the same bounded
+request and idempotency key, but both calls returned an execution error with no
+diagnostic or task identity. No DevLog engineering context was available; this
+report's continuation evidence is from the workflow, current repository, and
+GitHub package metadata.
+
+One separate compatibility concern remains to be resolved from actual
+workflow evidence before accepting a candidate as a successor base:
+`candidate_upgrade.py` currently uses a fixed full-transition predecessor
+(`v0.4.0-rc.20`) while the dispatch supplied `v0.4.0-rc.23`. The failed run
+never reached that code path, so no compatibility conclusion can yet be drawn.
+
+## Final disposition
+
+**PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
+destinations remain public and repository-linked, with only their bootstrap
+markers. The first candidate workflow attempt failed before compatibility
+rehearsal and publication. The local shallow-checkout correction is unintegrated.
+Candidate production and attestation verification, acquisition, Operations
+authorization, and the disposable protected update demonstration remain
+outstanding. No candidate or installation was created or changed.

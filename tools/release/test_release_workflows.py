@@ -166,6 +166,11 @@ class DevelopmentCandidateWorkflowTest(unittest.TestCase):
         self.assertIn("fast-validation", needs(self.workflow, "quality"))
         self.assertIn("fast-validation", needs(self.workflow, "mcp-quality"))
         self.assertIn("test \"$(git -C ../source rev-parse HEAD)\" = \"$SOURCE_SHA\"", self.text)
+        tooling_checkout = next(
+            step for step in block(self.workflow, "build-and-validate")["steps"]
+            if step.get("with", {}).get("path") == "tooling"
+        )
+        self.assertEqual(tooling_checkout["with"]["fetch-depth"], 0)
 
     def test_development_packages_are_precreated_and_public_and_attestations_are_distinct(self):
         self.assertIn("check-destinations", self.text)
