@@ -39,12 +39,27 @@ def _local_image_map():
         value = json.loads(raw)
     except ValueError as error:
         raise release.ReleaseError("Local candidate image map is malformed.") from error
-    release.require(type(value) is dict and all(
-        re.fullmatch(r"ghcr\.io/hopeful117/devlog-ai-release-(?:core|ai-engine|frontend)@sha256:[0-9a-f]{64}", key)
-        and re.fullmatch(r"ghcr\.io/hopeful117/devlog-ai-development-(?:core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1", item)
-        for key, item in value.items()
-    ), "Local candidate image map is outside the approved development identities.")
-    release.require(len(value) == 3, "Local candidate image map must contain all application components.")
+    components = set()
+    valid = type(value) is dict and len(value) == 3
+    if valid:
+        for key, item in value.items():
+            source = re.fullmatch(
+                r"ghcr\.io/hopeful117/devlog-ai-release-(core|ai-engine|frontend)@sha256:[0-9a-f]{64}",
+                key,
+            )
+            target = re.fullmatch(
+                r"ghcr\.io/hopeful117/devlog-ai-development-(core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1",
+                item,
+            )
+            if not source or not target or source.group(1) != target.group(1):
+                valid = False
+                break
+            components.add(source.group(1))
+    release.require(
+        valid and components == {"core", "ai-engine", "frontend"}
+        and len(set(value.values())) == 3,
+        "Local candidate image map is outside the exact approved development identities.",
+    )
     return value
 
 
@@ -68,12 +83,46 @@ def docker(arguments, *, stage, env=None, timeout=300):
 
 
 DOCKER_WRAPPER = """#!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 
 args = sys.argv[1:]
 docker = os.environ["CANDIDATE_DOCKER"]
+raw_mapping = os.environ.get("CANDIDATE_LOCAL_IMAGE_MAP", "")
+mapping = json.loads(raw_mapping) if raw_mapping else {}
+components = set()
+valid_mapping = type(mapping) is dict and len(mapping) == 3
+if valid_mapping:
+    for key, value in mapping.items():
+        source = re.fullmatch(
+            r"ghcr\\.io/hopeful117/devlog-ai-release-(core|ai-engine|frontend)@sha256:[0-9a-f]{64}",
+            key,
+        )
+        target = re.fullmatch(
+            r"ghcr\\.io/hopeful117/devlog-ai-development-(core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1",
+            value,
+        )
+        if not source or not target or source.group(1) != target.group(1):
+            valid_mapping = False
+            break
+        components.add(source.group(1))
+if mapping and (not valid_mapping or components != {"core", "ai-engine", "frontend"}
+                or len(set(mapping.values())) != 3):
+    sys.exit("Candidate local image map is invalid.")
+
+
+def pinned_reference(local_tag):
+    return next((reference for reference, tag in mapping.items() if tag == local_tag), None)
+
+
+if len(args) >= 3 and args[:2] == ["image", "inspect"]:
+    local_tag = mapping.get(args[-1])
+    if local_tag is not None:
+        args[-1] = local_tag
 if args[:2] == ["compose", "version"] and "--project-name" not in args:
     # Read-only host capability query; it touches no project.
     os.execv(docker, [docker, *args])
@@ -89,11 +138,8 @@ if args and args[0] == "compose":
             or template.name not in {"compose.yaml", "compose-maintenance.yaml"}):
         sys.exit("Candidate Compose invocation is outside its disposable project.")
     args[file_flag + 2:file_flag + 2] = ["-f", str(root.parent / "isolated.yaml")]
-    mapping = os.environ.get("CANDIDATE_LOCAL_IMAGE_MAP")
     if mapping and os.environ.get("DEVLOG_COMPOSE_RELEASE_DIGEST"):
-        import json
-        import subprocess
-        image_map = json.loads(mapping)
+        image_map = mapping
         overlay = root.parent / "isolated.yaml"
         text = overlay.read_text()
         names = {"core": "core", "ai-engine": "ai-engine"}
@@ -131,6 +177,28 @@ if args and args[0] == "compose":
                 if checked.returncode:
                     sys.exit("Candidate local image unavailable.")
             sys.exit(0)
+    if (mapping and "ps" in args[1:] and "--format" in args
+            and os.environ.get("CANDIDATE_PRESERVE_RUNTIME_IMAGE_ALIASES") != "true"):
+        # Compose reports the rehearsal-only run tag. Restore the exact
+        # digest-pinned reference that the manager is verifying, but only when
+        # that tag came from this run's validated local image map.
+        completed = subprocess.run([docker, *args], check=False, capture_output=True, text=True)
+        if completed.returncode:
+            sys.stderr.write(completed.stderr)
+            sys.exit(completed.returncode)
+        try:
+            rows = (json.loads(completed.stdout) if completed.stdout.startswith("[")
+                    else [json.loads(line) for line in completed.stdout.splitlines()])
+            for row in rows:
+                reference = pinned_reference(row.get("Image"))
+                if reference is not None:
+                    row["Image"] = reference
+            rendered = (json.dumps(rows) if completed.stdout.startswith("[")
+                        else "".join(json.dumps(row) + "\\n" for row in rows))
+        except (ValueError, TypeError, AttributeError):
+            sys.exit("Candidate Compose runtime identity output is malformed.")
+        sys.stdout.write(rendered)
+        sys.exit(0)
 os.execv(docker, [docker, *args])
 """
 
@@ -436,6 +504,76 @@ def cleanup_fixture(root):
     assert_isolation(root.name)
 
 
+def failure_evidence(root, expected_manifest):
+    """Return bounded, non-secret runtime identity evidence before fixture cleanup."""
+    evidence = {}
+    try:
+        with patch.dict(os.environ, {"CANDIDATE_PRESERVE_RUNTIME_IMAGE_ALIASES": "true"}):
+            rows = deploy.compose_status(root)
+        expected_project = deploy.maintenance.runtime_project(root)
+        expected_images = deploy.release_images(expected_manifest)
+        evidence["expected"] = {
+            "project": expected_project,
+            "images": expected_images,
+        }
+        evidence["compose"] = {
+            name: {key: row.get(key) for key in ("Project", "Service", "Image", "State", "Health", "ID")}
+            for name, row in sorted(rows.items())
+        }
+        mismatches = {}
+        for service, image in expected_images.items():
+            row = rows.get(service, {})
+            failed = []
+            if row.get("Project") != expected_project:
+                failed.append("project")
+            if row.get("Image") != image:
+                failed.append("image")
+            if not re.fullmatch(r"[a-f0-9]{12,64}", row.get("ID", "")):
+                failed.append("container-id")
+            if failed:
+                mismatches[service] = failed
+        evidence["failedIdentityAssertions"] = mismatches
+        evidence["localImageMap"] = _local_image_map()
+        details = {}
+        for name, row in sorted(rows.items()):
+            container_id = row.get("ID", "")
+            if not re.fullmatch(r"[a-f0-9]{12,64}", container_id):
+                continue
+            try:
+                details[name] = json.loads(deploy.run_command([
+                    "docker", "inspect", "--type", "container", "--format",
+                    '{"ImageConfigId":{{json .Image}},"ConfiguredImage":{{json .Config.Image}},'
+                    '"ComposeProject":{{json (index .Config.Labels "com.docker.compose.project")}},'
+                    '"WorkingDirectory":{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},'
+                    '"EnvironmentFilePath":{{json (index .Config.Labels "com.docker.compose.project.environment_file")}}}',
+                    container_id,
+                ], cwd=root, timeout=20))
+            except Exception:
+                details[name] = "unavailable"
+        evidence["containerIdentity"] = details
+    except Exception as error:
+        evidence["compose"] = f"unavailable: {type(error).__name__}"
+    try:
+        record = deploy.maintenance.read_record(root)
+        if record is not None:
+            evidence["operation"] = {
+                "lastProvenStage": record.get("lastProvenStage"),
+                "migration": record.get("migration"),
+                "outcome": record.get("outcome"),
+                "source": {
+                    key: record.get("source", {}).get(key)
+                    for key in ("manifestSha256", "releaseVersion")
+                },
+                "target": {
+                    key: record.get("target", {}).get(key)
+                    for key in ("manifestSha256", "releaseVersion")
+                },
+            }
+    except Exception as error:
+        evidence["operation"] = f"unavailable: {type(error).__name__}"
+    return evidence
+
+
 def expected_candidate_fingerprint(work, target_dir, candidate, identity_file, predecessor_dir):
     raw = (target_dir / release.MANIFEST).read_bytes()
     root, environment = isolated_fixture(work, target_dir, candidate, raw, predecessor_dir, identity_file)
@@ -630,6 +768,11 @@ def isolated_transition(work, source_dir, source, raw, target_dir, target, ident
                 }
             return {"result": "PASS", "operationsManifestSha256": built["operationsManifestSha256"],
                     "installedRelease": result["installedRelease"], "migration": result["migration"]}
+        except Exception as error:
+            print("Disposable candidate failure evidence: " + json.dumps(
+                failure_evidence(root, target), sort_keys=True, separators=(",", ":"),
+            ), file=sys.stderr)
+            raise
         finally:
             cleanup_fixture(root)
 

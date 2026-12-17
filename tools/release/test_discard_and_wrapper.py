@@ -88,6 +88,19 @@ class DiscardTest(unittest.TestCase):
 
 
 class CandidateDockerWrapperTest(unittest.TestCase):
+    def test_local_image_map_requires_each_component_to_map_to_its_matching_run_tag(self):
+        mismatched = {
+            "ghcr.io/hopeful117/devlog-ai-release-core@sha256:" + "a" * 64:
+                "ghcr.io/hopeful117/devlog-ai-development-ai-engine:run-123-1",
+            "ghcr.io/hopeful117/devlog-ai-release-ai-engine@sha256:" + "b" * 64:
+                "ghcr.io/hopeful117/devlog-ai-development-core:run-123-1",
+            "ghcr.io/hopeful117/devlog-ai-release-frontend@sha256:" + "c" * 64:
+                "ghcr.io/hopeful117/devlog-ai-development-frontend:run-123-1",
+        }
+        with patch.dict(os.environ, {"CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mismatched)}):
+            with self.assertRaisesRegex(candidate_upgrade.release.ReleaseError, "exact approved"):
+                candidate_upgrade._local_image_map()
+
     def test_dynamic_manager_loaders_register_modules_before_dataclass_execution(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = Path(directory) / "manager.py"
@@ -193,6 +206,170 @@ class CandidateDockerWrapperTest(unittest.TestCase):
             self.assertEqual(rendered.count("  ai-engine:"), 1)
             for value in mapping.values():
                 self.assertIn(value, rendered)
+
+    def test_candidate_runtime_identity_maps_only_the_exact_local_aliases_back_to_pins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "devlog-fixture"
+            project.mkdir()
+            compose = project / "compose.yaml"
+            compose.write_text("services: {}\n")
+            (root / "isolated.yaml").write_text(candidate_upgrade.ISOLATED_COMPOSE)
+            wrapper = root / "docker"
+            wrapper.write_text(candidate_upgrade.DOCKER_WRAPPER)
+            wrapper.chmod(0o700)
+            fake = root / "fake-docker"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json,sys\n"
+                "args=sys.argv[1:]\n"
+                "if 'ps' in args:\n"
+                " print(json.dumps([{'Service':'core','Project':'devlog-fixture',"
+                "'Image':'ghcr.io/hopeful117/devlog-ai-development-core:run-123-1'}]))\n"
+                "else:\n"
+                " print('sha256:local-config-id')\n"
+            )
+            fake.chmod(stat.S_IRWXU)
+            mapping = {
+                f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{letter * 64}":
+                    f"ghcr.io/hopeful117/devlog-ai-development-{name}:run-123-1"
+                for name, letter in (("core", "a"), ("ai-engine", "b"), ("frontend", "c"))
+            }
+            environment = {
+                **os.environ,
+                "CANDIDATE_DOCKER": str(fake),
+                "CANDIDATE_ROOT": str(project),
+                "CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mapping),
+            }
+            status = subprocess.run(
+                [str(wrapper), "compose", "--project-name", project.name, "-f",
+                 str(compose), "ps", "--all", "--format", "json"],
+                env=environment, capture_output=True, text=True, timeout=30, cwd=project,
+            )
+            self.assertEqual(status.returncode, 0, status.stderr)
+            row = json.loads(status.stdout)[0]
+            self.assertEqual(row["Project"], project.name)
+            self.assertEqual(row["Image"], next(key for key in mapping if "-core@" in key))
+
+            raw_status = subprocess.run(
+                [str(wrapper), "compose", "--project-name", project.name, "-f",
+                 str(compose), "ps", "--all", "--format", "json"],
+                env={**environment, "CANDIDATE_PRESERVE_RUNTIME_IMAGE_ALIASES": "true"},
+                capture_output=True, text=True, timeout=30, cwd=project,
+            )
+            self.assertEqual(raw_status.returncode, 0, raw_status.stderr)
+            self.assertEqual(json.loads(raw_status.stdout)[0]["Image"], mapping[next(
+                key for key in mapping if "-core@" in key
+            )])
+
+            inspect = subprocess.run(
+                [str(wrapper), "image", "inspect", "--format", "{{.Id}}",
+                 next(key for key in mapping if "-core@" in key)],
+                env=environment, capture_output=True, text=True, timeout=30, cwd=project,
+            )
+            self.assertEqual(inspect.returncode, 0, inspect.stderr)
+            self.assertEqual(inspect.stdout.strip(), "sha256:local-config-id")
+
+    def test_candidate_runtime_identity_does_not_translate_an_unmapped_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "devlog-fixture"
+            project.mkdir()
+            compose = project / "compose.yaml"
+            compose.write_text("services: {}\n")
+            (root / "isolated.yaml").write_text(candidate_upgrade.ISOLATED_COMPOSE)
+            wrapper = root / "docker"
+            wrapper.write_text(candidate_upgrade.DOCKER_WRAPPER)
+            wrapper.chmod(0o700)
+            fake = root / "fake-docker"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json\n"
+                "print(json.dumps([{'Service':'core','Project':'devlog-fixture',"
+                "'Image':'untrusted:mutable'}]))\n"
+            )
+            fake.chmod(stat.S_IRWXU)
+            mapping = {
+                f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{letter * 64}":
+                    f"ghcr.io/hopeful117/devlog-ai-development-{name}:run-123-1"
+                for name, letter in (("core", "a"), ("ai-engine", "b"), ("frontend", "c"))
+            }
+            environment = {
+                **os.environ,
+                "CANDIDATE_DOCKER": str(fake),
+                "CANDIDATE_ROOT": str(project),
+                "CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mapping),
+            }
+            result = subprocess.run(
+                [str(wrapper), "compose", "--project-name", project.name, "-f",
+                 str(compose), "ps", "--all", "--format", "json"],
+                env=environment, capture_output=True, text=True, timeout=30, cwd=project,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)[0]["Image"], "untrusted:mutable")
+
+    def test_failure_evidence_reports_expected_observed_mapping_and_journal_without_secrets(self):
+        mapping = {
+            f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{letter * 64}":
+                f"ghcr.io/hopeful117/devlog-ai-development-{name}:run-123-1"
+            for name, letter in (("core", "a"), ("ai-engine", "b"), ("frontend", "c"))
+        }
+        expected = {
+            **{name: reference for name, reference in (
+                ("core", next(key for key in mapping if "-core@" in key)),
+                ("ai-engine", next(key for key in mapping if "-ai-engine@" in key)),
+                ("frontend", next(key for key in mapping if "-frontend@" in key)),
+            )},
+            "postgres": "postgres@sha256:" + "d" * 64,
+            "keycloak": "keycloak@sha256:" + "e" * 64,
+        }
+        rows = {
+            service: {
+                "Project": "devlog-fixture",
+                "Service": service,
+                "Image": mapping[next(key for key in mapping if f"-{service}@" in key)]
+                if service in {"core", "ai-engine", "frontend"} else reference,
+                "State": "created",
+                "Health": "",
+                "ID": "f" * 64,
+            }
+            for service, reference in expected.items()
+        }
+        record = {
+            "lastProvenStage": "TARGET_SELECTED",
+            "migration": "POSSIBLE",
+            "outcome": "UNKNOWN",
+            "source": {"manifestSha256": "1" * 64, "releaseVersion": "v1.0.0"},
+            "target": {"manifestSha256": "2" * 64, "releaseVersion": "v1.0.1"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.dict(os.environ, {"CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mapping)}), \
+                    patch.object(candidate_upgrade.deploy, "compose_status", return_value=rows), \
+                    patch.object(candidate_upgrade.deploy.maintenance, "runtime_project",
+                                 return_value="devlog-fixture"), \
+                    patch.object(candidate_upgrade.deploy, "release_images", return_value=expected), \
+                    patch.object(candidate_upgrade.deploy.maintenance, "read_record", return_value=record), \
+                    patch.object(candidate_upgrade.deploy, "run_command", return_value=json.dumps({
+                        "ImageConfigId": "sha256:" + "9" * 64,
+                        "ConfiguredImage": rows["core"]["Image"],
+                        "ComposeProject": "devlog-fixture",
+                        "WorkingDirectory": str(root),
+                        "EnvironmentFilePath": str(root / ".env"),
+                    })):
+                evidence = candidate_upgrade.failure_evidence(root, {})
+
+        self.assertEqual(evidence["expected"]["project"], "devlog-fixture")
+        self.assertEqual(evidence["compose"]["core"]["Image"], mapping[next(
+            key for key in mapping if "-core@" in key
+        )])
+        self.assertEqual(evidence["failedIdentityAssertions"], {
+            "core": ["image"], "ai-engine": ["image"], "frontend": ["image"],
+        })
+        self.assertEqual(evidence["localImageMap"], mapping)
+        self.assertEqual(evidence["operation"]["lastProvenStage"], "TARGET_SELECTED")
+        self.assertEqual(evidence["containerIdentity"]["core"]["ImageConfigId"], "sha256:" + "9" * 64)
+        self.assertNotIn("secret", json.dumps(evidence).lower())
 
     def test_candidate_compose_pull_checks_local_images_without_registry_pull(self):
         with tempfile.TemporaryDirectory() as directory:

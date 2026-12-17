@@ -236,23 +236,77 @@ Compose pull, and that a missing local image fails closed. The focused wrapper
 suite passes (14 tests), the full release-tooling suite passes (257 tests), and
 Python compilation plus `git diff --check` pass. Run `50084167901` passed all
 quality checks and advanced through rehearsal startup, the pre-update backup,
-and target image preparation. It then failed during target activation, but the
-test harness reported only the generic terminal message
-`target activation is unresolved; run reconcile and consult Story 0295 isolated
-recovery`; its 400-character stderr tail omitted the originating cause.
-Publication and attestation steps were skipped. Read-only GHCR metadata
-confirms that all five authorized packages still contain only their original
-`bootstrap-hd-il-12` tags.
+and target image preparation. Run `50090920697` also passed all quality checks
+and reproduced the target activation failure before publication. Its retained
+redacted traceback identified the cause: after `compose create`,
+`observe_runtime` rejected the disposable target containers with
+`container project or image does not match the verified installation`
+(`tools/standalone/deploy.py:556`). The deployment manager then correctly
+recorded activation as unresolved; the generic reconciliation message was the
+wrapper, not the cause. The failure occurred before target containers were
+verified and before publication. The traceback does not distinguish whether
+Compose's reported project or image identity differed. The fixture was cleaned
+up by the harness, so this run's operation journal and container metadata were
+not retained.
+
+A diagnostic-only harness correction captures the bounded Compose service
+identity, container image/project labels, and operation-journal stage before
+fixture cleanup on subsequent failures. It does not expose container
+environments or secrets. Its focused release-tooling checks pass; the
+correction is committed as `269fcd9f`, but could not yet be submitted as a PR
+because GitHub's pull-request API returned HTTP 500 on repeated attempts.
+Publication and attestation steps remain skipped. Read-only GHCR metadata must
+be checked again before any later publication attempt.
+
+## Runtime identity mismatch follow-up
+
+The pushed branch was verified at `1f7f5837fdb55cb47150bf5ba2d4bddfcec038a9`,
+with `269fcd9f` as its parent; remote `main` remained at
+`a8f3e770d3e664f8fadf12092e5359d26d4cde1e`. No PR references either pushed
+commit. After checking branch/commit PR associations and GitHub API health, one
+additional PR creation attempt still returned HTTP 500. The manual compare URL
+is `https://github.com/Hopeful117/devlog-ai/compare/main...hd-il-12-execution`.
+
+Focused source tracing and local tests reproduced the concrete mismatch.
+`deploy.runtime_manifest`/the target manifest and `observe_runtime` expect
+digest-pinned release image references. For rehearsal only, the validated
+`CANDIDATE_LOCAL_IMAGE_MAP` translates each release digest reference to a
+Development `:run-<id>-1` local alias; the Compose overlay uses that alias so
+the unpublished image can be created without pulling from GHCR. But before
+this correction, the disposable Docker wrapper did not translate `compose ps`
+image identity back to the exact digest reference, nor did it translate the
+manager's `docker image inspect <digest-reference>` to its mapped local tag.
+Consequently, `observe_runtime` compared the reported run tag against the
+verified digest reference and rejected it before reaching the configuration
+image-ID comparison.
+
+The correction is confined to the candidate rehearsal Docker wrapper. It
+translates only exact references and tags from the validated three-component
+local map; unmapped runtime images remain unchanged and therefore fail the
+manager's strict reference comparison. The normal manager still independently
+compares the container's image configuration ID with the local mapped
+image's configuration ID. This does not equate an OCI manifest digest with
+the image configuration digest and does not change production identity checks.
+Focused tests reproduce the refusal before normalization, verify exact
+digest-to-alias round-tripping for Compose status and image inspection, reject
+unmapped image aliases, and verify failure evidence reports expected and
+observed project/image identities, local mapping and operation stage without
+secrets. These changes remain unmerged and unvalidated by CI because PR
+creation is blocked by GitHub HTTP 500. The complete release-tooling suite
+passes (260 tests), as do the two focused standalone runtime identity tests;
+Python compilation and `git diff --check` pass.
 
 ## Final disposition
 
-**PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
-destinations remain public and repository-linked, with only their bootstrap
-markers. The workflow-history, candidate-image, dynamic-module, tar-stream, and
-Compose-wrapper corrections are integrated. Run `50084167901` failed during
-target activation in the disposable rehearsal, before publication. A bounded
-increase to the harness's retained stderr is being prepared to expose the
-already-redacted underlying diagnostic before the next candidate workflow run.
-Candidate production and attestation verification, acquisition, Operations
-authorization, and the disposable protected update demonstration remain
-outstanding. No candidate was published and no installation was changed.
+**PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The workflow-history,
+candidate-image, dynamic-module, tar-stream, and Compose-wrapper corrections
+are integrated. Runs `50084167901` and `50090920697` failed during target
+activation in disposable rehearsals, before publication. The latter's failure
+was locally reproduced and traced to the mismatch between the rehearsal-only
+image tag and the verified digest reference; an exact-map-only wrapper
+translation and stronger bounded failure evidence are implemented and covered
+by focused tests, but await PR/CI because GitHub's PR API is currently
+returning HTTP 500. Candidate production and attestation verification,
+acquisition, Operations authorization, and the disposable protected update
+demonstration remain outstanding. No candidate was published and no permanent
+installation was changed.
