@@ -1,13 +1,10 @@
 # HD-IL-12 — Trusted Development Distribution and Operational Validation
 
-**Status:** First candidate published, acquired and verified (`50118235377`);
-successor rehearsal blocked before publication (`50122340310`). The earlier failed run `50107800950`
-passed authorization, source validation, MCP and shared quality, and the
-disposable compatibility rehearsal. It published the three Development image
-subjects and candidate payload, then failed while constructing the candidate
-manifest because payload artifacts were staged in `payload/` while manifest
-creation read from `built/`. No candidate manifest or attestations resulted.
-The staging correction passed all 262 local release-tooling tests.
+**Status: PASSED — disposable validation.** Both genuine Development candidates
+were published, acquired and verified. The protected update from
+`v0.0.0-dev.50118235377` to `v0.0.0-dev.50129347850` succeeded and preserved
+the synthetic knowledge baseline. Earlier blockers below are chronological
+evidence. See [protected transitions](#protected-transitions) for final results.
 
 ## Scope and authorization
 
@@ -92,31 +89,18 @@ created.
 These are bootstrap marker objects only. Their OCI digests are not candidate
 identities or release evidence. No Stable package was modified.
 
-## Blocker and next authorization boundary
+## Historical checkpoint — before the first dispatch
 
 The human completed the package-page changes. Read-only GitHub package metadata
-now confirms all five packages are `public`, each is linked to
-`Hopeful117/devlog-ai`, and each has exactly one version. The existing
+confirmed all five packages were `public`, each linked to
+`Hopeful117/devlog-ai`, with one version each at that point. The existing
 `development_candidate.py check-destinations` preflight returned
 `DESTINATIONS_READY` for an unused run tag. Anonymous manifest fetches with an
 empty ORAS home directory succeeded for all five bootstrap tags. Thus the
 package destination gate is ready. No undocumented API, alternate permission
 grant, or unrelated package mutation was used.
 
-No Development candidate workflow has yet been dispatched. As a result:
-
-- No genuine candidate, GitHub Actions attestation, public immutable payload,
-  or anonymous-public-access check has been established.
-- No Operations authorization was created for a candidate.
-- No disposable synthetic installation was prepared or updated.
-- The remote protected update, successor identity, and knowledge-preservation
-  demonstration remain unverified.
-
-**Next step:** select the exact official Stable predecessor required by the
-manual workflow inputs, then dispatch the authorized Development candidate
-workflow from `main`. Verify the completed run and all candidate subjects
-before proceeding to Operations authorization and the disposable installation
-update.
+At this checkpoint only the package destinations had been verified.
 
 ## Continuation — candidate workflow attempt
 
@@ -366,13 +350,8 @@ suite passes (262 tests), and `git diff --check` passes. The successful CI and
 rehearsal results above apply to the uncorrected `main` revision, not this
 local correction.
 
-Candidate attestations and supported acquisition, exact Operations
-authorization, the disposable initial Development installation, compatible
-successor, and protected Development update remain outstanding. No Stable
-publication, permanent installation change, or protected-resource access
-occurred. Proceeding requires integration and CI validation of the local
-correction, followed by a fresh run under the existing authorization; do not
-reuse run `50107800950` as a candidate.
+At this checkpoint candidate attestations, acquisition and operational
+validation were still outstanding. Run `50107800950` remains ineligible.
 
 ## PR #387 — pre-dispatch verification
 
@@ -440,3 +419,103 @@ The trial wrapper now translates that exact predecessor AI reference for the
 offline Python check. A mismatched digest stays unmapped. The real recovery
 check passed locally against the synthetic volume using the first Development
 image, as did all 266 release tests.
+
+PR [#389](https://github.com/Hopeful117/devlog-ai/pull/389) passed CI
+`50127070868` and merged at `ddbba248f26b1118e77a21f02e5ecde9f2135e10`.
+Fresh dispatch [50129347850](https://github.com/Hopeful117/devlog-ai/actions/runs/50129347850)
+used that revision and the same exact first Development predecessor.
+
+## Verified successor — `v0.0.0-dev.50129347850`
+
+The fresh run passed its own quality and compatibility gates, published and
+attested all five subjects, verified them and published immutable discovery.
+GHCR metadata and anonymous discovery agreed with the workflow. Supported
+acquisition and re-verification in the private store bound all five subjects
+to `50129347850/attempts/1`. The declared predecessor is exactly the first
+embedded release `b4a69b725e0b90f1c711de509b4975b7067f0f044a706cd443f3405a9611ed0d`.
+
+| Subject | SHA-256 |
+|---|---|
+| Candidate manifest content | `a87c79b9e27c25c43ad5defc84dd5e8df8c11fe8ab0bda698e82a0cf1335cf15` |
+| Discovery OCI envelope | `ebbcdbe1350970f643ab8a71942293203004d20e82992f821605c82d367f6fa5` |
+| Payload | `7badc897e92f76132aba0354e80d38b30de467e6185c0b2b0fb3d923f3e5a794` |
+| Embedded release | `a08a09c50f1e7928aacaf759f154cbdc94b6db807417b461d745086d103501cb` |
+| Compatibility report | `13ee3efbdab974383e54338d4ead1a2988c94aab3fe8624c5d092b0ba039a3cf` |
+| Core | `b3b5a40a0b698c0b61e63f2e2eeb05e6d06daa0ef1a80d4e1849f23831652fc5` |
+| AI Engine | `2e90dde9005a96850e8a6f3a00627cb1aeea199cd6dcac8a2651c8d3b411925a` |
+| Frontend | `6110ed419e9e4cbe4d8dfa308a161e67b0e9443424ced0682f840f630ed9e4da` |
+
+## Operations and disposable installation
+
+The rehearsal installer substitutes a local archive hash for Operations
+provenance. To use the official signer and unmodified installer, PR
+[#390](https://github.com/Hopeful117/devlog-ai/pull/390) added a Development-only
+mode to the Operations workflow. It accepts candidate/release pairs, runs the
+prepublication gate, retains signed run artifacts and skips permanent release
+publication. The gate rejects cross-channel and mismatched declarations.
+All 75 Operations tests, workflow lint and deterministic build passed locally.
+CI `50129403337` passed; the merge tree matched the checked head and remote
+`main` was verified at `a6d28e8fbb5c9a97d97d5a49072af8155c2b889c`.
+
+The private `DISPOSABLE` fixture started from verified `v0.4.0-rc.23` with
+`v0.4.0-rc.20` legacy controls. Docker's default pools were exhausted, so only
+the fixture's internal network received an unused /28. All five services
+were healthy with verified image identities and no published ports. The
+synthetic baseline includes a project, Unicode knowledge event, milestone,
+Keycloak user, workspace file and decryptable test credential.
+
+[Operations run 50134252724](https://github.com/Hopeful117/devlog-ai/actions/runs/50134252724)
+passed integrity, build, gate and attestation on `a6d28e8f`. Permanent publication
+was skipped; no `ops-501293` tag was present. The downloaded archive SHA-256
+was `c3c3c2f42614320890a4a667cbdf54a8a917cd4373fdd867e27cbcf6722ca5d5`.
+Online and bundled provenance checks passed. Operations manifest
+`6dcc7be9db1858a6cb7355df0809f7cad5ccc2a77255bf85f825300a68e48095`
+declared only the two exact Development candidate/embedded-release pairs
+tabulated above. Neither release matched as Stable. A direct Python call
+was refused because the lock owner was not the manager. The official
+`deploy.py install-operations --bundle` CLI verified the archive and installed
+it from `LEGACY` on `devlog-83e2c51f9908e44d`.
+
+## Protected transitions
+
+The selected manager returned `CANDIDATE_VERIFIED` with `DISPOSABLE` scope
+and `COMPATIBLE` with backup readiness `VERIFIED` before each confirmed
+`development-update`. Both used the same installation, isolated Compose
+network and signed Operations selection. No rehearsal image aliases or
+provenance substitutions were active. The second update used the first
+Development release as its observed source.
+
+| Transition | Journal operation | Verified backup set |
+|---|---|---|
+| `v0.4.0-rc.23` → `v0.0.0-dev.50118235377` | `7d47b3c8f40948c89bae6fe33816dcb2` | `7d1fd6d0-3399-42fc-825c-df2c74de666d` |
+| `v0.0.0-dev.50118235377` → `v0.0.0-dev.50129347850` | `925ec9fcb4a94ac784e0427bcb695d56` | `cc7169a2-160c-49d6-b2a5-610d1afefedd` |
+
+Both journals ended `SUCCEEDED` / `VERIFIED`, migration `SUCCEEDED`, with
+restart policy `RESTORED` and the maintenance lock available. Independent
+`recovery.py verify` checks authenticated both encrypted backups, matched
+their journal backup IDs and found the exact source manifests. Backup SHA-256
+values in transition order:
+
+- `b11ef326d3fa5f1bd51761792657f819d8a57d6c295ee24415e013ac35dfd452`
+- `e8b73e24335c8224eb1abe977241f6261bc97caa7ae00923bb4d333b5945badc`
+
+After each transition the active marker, retained verified candidate,
+release bytes and journal agreed. All five observed container IDs matched
+the journal. Docker inspection matched the pinned image contents and the
+three Development references in the corresponding candidate table. PostgreSQL
+and Keycloak retained their pinned identities. All five services were healthy
+with `unless-stopped` restored.
+
+The SHA-256 of fixture observations and the complete ordered knowledge-event
+and milestone rows was `df3c07266997b14aba552752be5c6c73d9fa37781d4a291076e508db6df4b05e`
+before the first update, after each update and before teardown. The project,
+Keycloak identity, workspace contents and synthetic credential decryption
+checks passed each time. This demonstrates synthetic preservation and backup
+verification; no restore or real-data exercise was performed.
+
+After final isolation checks, project-scoped teardown left zero fixture
+containers, volumes or networks. The private journal was retained. Stable
+publication, permanent installations and client configuration were outside
+this validation. ADR-092 remains ACCEPTED, ADR-090 PROPOSED; A3, Freshness B1
+and existing Installation & Lifecycle and Agent Response Reliability
+dispositions are unchanged.
