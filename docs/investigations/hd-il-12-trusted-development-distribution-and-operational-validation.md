@@ -2,12 +2,13 @@
 
 **Status:** DEVELOPMENT CANDIDATE BLOCKED BEFORE PUBLICATION. All five
 authorized Development packages remain public and linked to the intended
-repository. The workflow history and local-image corrections are integrated.
-Latest run `50064451292` passed source validation, MCP tests, and shared quality,
-then failed in the compatibility rehearsal while installing the Operations
-manager: a dynamically loaded dataclass module was absent from `sys.modules`.
-A fail-closed loader correction is locally tested but not yet integrated. No
-candidate artifact was published and no installation was changed.
+repository. Runs `50064451292` and `50070234067` passed source validation, MCP
+tests, and shared quality, then failed during the synthetic rehearsal before
+publication. The dynamic-manager import correction is integrated. The latest
+failure is a streaming backup verifier falsely treating buffered tar padding as
+data after the embedded manifest; a narrow parser fix and regressions now pass
+locally and require integration. No candidate artifact was published and no
+installation was changed.
 
 ## Scope and authorization
 
@@ -171,9 +172,26 @@ credential-store test already documents this importlib/dataclasses requirement.
 The local correction registers dynamically loaded modules before execution in
 both `load_manager` and the CLI harness, and removes the temporary registration
 if module execution raises. A regression test exercises dataclass loading and
-checks harness ordering. Focused tests pass (12), and the complete release
-tooling suite passes (255 tests); this correction still requires integration
-and a fresh authorized candidate run.
+checks harness ordering. PR #382 integrated this fix at
+`3dbdb5295d6d55aaf1d91ea67b06721c88f1a234`; all required PR checks passed.
+
+Run `50070234067`, dispatched from that commit with the same Stable predecessor,
+passed authorization, fast validation, MCP tests, and shared quality. It then
+advanced through manager installation and into the disposable update, but
+failed when `backup.sh` verified its newly generated encrypted archive:
+`Recovery blocked: data follows the embedded manifest`. The failure is
+reproducible with an authenticated streaming tar containing 100 payload
+members: the tar reader's internal buffering can leave valid zero padding in
+its adapter while the verifier's subsequent raw pipe read mistakes remaining
+bytes for post-manifest data. The verifier now drains through the tar adapter
+and rejects any nonzero bytes after the archive end marker; this still permits
+standard zero padding and preserves the authenticated EOF check. Regression
+tests cover both a large streaming archive and nonzero trailing data. The
+focused archive tests pass; the complete release-tooling suite passes (255
+tests) and the complete standalone suite passes (760 tests). Read-only GHCR
+metadata after the run confirms that each of the five Development packages still
+contains only its original `bootstrap-hd-il-12` tag and no candidate digest.
+No publication or candidate attestation step ran.
 
 The earlier observation about `v0.4.0-rc.20` was a false lead: that constant
 selects the Operations-control predecessor used by the disposable fixture. The
@@ -186,20 +204,21 @@ diagnostic or task identity. No DevLog engineering context was available; this
 report's continuation evidence is from the workflow, current repository, and
 GitHub package metadata.
 
-One separate compatibility concern remains to be resolved from actual
-workflow evidence before accepting a candidate as a successor base:
-`candidate_upgrade.py` currently uses a fixed full-transition predecessor
-(`v0.4.0-rc.20`) while the dispatch supplied `v0.4.0-rc.23`. The failed run
-never reached that code path, so no compatibility conclusion can yet be drawn.
+Run `50070234067` entered `validate_candidate`, verified the designated
+Operations-control predecessor `v0.4.0-rc.20`, and proceeded into the isolated
+transition. The application source used for compatibility remained the
+verified Stable predecessor `v0.4.0-rc.23`. The run then failed during
+pre-update backup verification, so it did not establish a completed
+candidate-to-candidate transition or compatibility acceptance.
 
 ## Final disposition
 
 **PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
 destinations remain public and repository-linked, with only their bootstrap
-markers. The workflow-history and candidate-image corrections are integrated.
-Run `50064451292` failed in compatibility rehearsal before publication on the
-Python 3.14 dynamic-module registration issue. Its tested correction requires
-integration and another candidate workflow run. Candidate production and
-attestation verification, acquisition, Operations authorization, and the
-disposable protected update demonstration remain outstanding. No candidate or
-installation was created or changed.
+markers. The workflow-history, candidate-image, and dynamic-module corrections
+are integrated. Run `50070234067` failed during the disposable rehearsal's
+backup verification, before publication. The locally tested tar-stream
+correction requires integration and another candidate workflow run. Candidate
+production and attestation verification, acquisition, Operations authorization,
+and the disposable protected update demonstration remain outstanding. No
+candidate was published and no installation was changed.

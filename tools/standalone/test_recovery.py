@@ -126,11 +126,12 @@ class RecoveryArchiveTest(unittest.TestCase):
         self.temp.cleanup()
 
     def make_archive(self, *, payload=True, unsafe_path=None, nested_volume=None,
-                     declare_missing=False, schema_version=1):
+                     declare_missing=False, schema_version=1, extra_payload_count=0):
         member_name = unsafe_path or "installation/.project"
         members = []
         archive_bytes = io.BytesIO()
-        with tarfile.open(fileobj=archive_bytes, mode="w") as archive:
+        # Match production, which writes the encrypted backup as a pipe.
+        with tarfile.open(fileobj=archive_bytes, mode="w|") as archive:
             if payload:
                 data = nested_volume if nested_volume is not None else self.payload
                 info = tarfile.TarInfo(member_name)
@@ -146,6 +147,17 @@ class RecoveryArchiveTest(unittest.TestCase):
                 members.append({
                     "path": member_name, "size": len(self.payload),
                     "sha256": hashlib.sha256(self.payload).hexdigest(),
+                    "mode": 0o600, "kind": "file",
+                })
+            for index in range(extra_payload_count):
+                name = f"installation/extra/{index:03d}.bin"
+                data = bytes([index % 251]) * (10 * 1024 + index)
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mode = 0o600
+                archive.addfile(info, io.BytesIO(data))
+                members.append({
+                    "path": name, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                     "mode": 0o600, "kind": "file",
                 })
             manifest = {
@@ -191,6 +203,17 @@ class RecoveryArchiveTest(unittest.TestCase):
         manifest = recovery.verify_file(path, self.identity)
         self.assertEqual(manifest["schemaVersion"], 1)
         self.assertEqual(manifest["payloads"][0]["sha256"], hashlib.sha256(self.payload).hexdigest())
+
+    def test_large_streaming_archive_consumes_tar_padding_before_authenticated_eof(self):
+        path = self.encrypt(self.make_archive(extra_payload_count=100))
+        manifest = recovery.verify_file(path, self.identity)
+        self.assertEqual(len(manifest["payloads"]), 101)
+
+    def test_nonzero_bytes_after_tar_end_marker_are_rejected(self):
+        raw = self.make_archive(extra_payload_count=100) + b"unexpected trailing bytes"
+        path = self.encrypt(raw)
+        with self.assertRaisesRegex(recovery.RecoveryError, "data follows the embedded manifest"):
+            recovery.verify_file(path, self.identity)
 
     def test_wrong_recovery_identity_fails_closed(self):
         path = self.encrypt(self.make_archive())
