@@ -1,6 +1,7 @@
 # HD-IL-12 — Trusted Development Distribution and Operational Validation
 
-**Status:** CANDIDATE MANIFEST AND ATTESTATIONS BLOCKED. Run `50107800950`
+**Status:** First candidate published, acquired and verified (`50118235377`);
+successor rehearsal blocked before publication (`50122340310`). The earlier failed run `50107800950`
 passed authorization, source validation, MCP and shared quality, and the
 disposable compatibility rehearsal. It published the three Development image
 subjects and candidate payload, then failed while constructing the candidate
@@ -298,7 +299,7 @@ creation is blocked by GitHub HTTP 500. The complete release-tooling suite
 passes (260 tests), as do the two focused standalone runtime identity tests;
 Python compilation and `git diff --check` pass.
 
-## Final disposition
+## Historical publication blockers
 
 **PARTIAL COMPLETION — CANDIDATE MANIFEST BLOCKED.** The workflow-history,
 candidate-image, dynamic-module, tar-stream, and Compose-wrapper corrections
@@ -386,3 +387,56 @@ by component, compares V3 bare hashes to candidate digest values and binds the
 flat PASS report to the nested release pair, including the exact predecessor.
 The expanded release suite passed 263 tests. These local checks establish no
 remote provenance.
+
+PR [#387](https://github.com/Hopeful117/devlog-ai/pull/387) passed CI
+`50115992938` at `a7e888b6315dad06f276537987f58771bb817342`. The merged tree
+matched the checked head and remote `main` at
+`a61315d7a0ef4574c4c230e936c551276d334042`. Fresh dispatch
+[`50118235377`](https://github.com/Hopeful117/devlog-ai/actions/runs/50118235377)
+used that revision and the pinned `v0.4.0-rc.23` predecessor above.
+
+## Development successor rehearsal
+
+The original source resolver only materialized official Stable releases.
+PR [#388](https://github.com/Hopeful117/devlog-ai/pull/388) added an optional
+Development candidate digest restricted to the Development workflow on main.
+The trial acquires and verifies that candidate, binds the embedded version,
+run, workflow revision and release hash, and observes its Development images.
+Only the disposable trial maps identical component digests to the inner V3
+names for backup consistency. This does not establish operational update proof.
+All 266 local release tests passed. CI `50119208821` passed for
+`218e687e1239651c28ec78ddaf8b1940373f5638`; the merge tree matched that head
+and remote `main` was verified at `8b304759bdfacae266cc8007af8af68cb861b88a`.
+
+## First genuine candidate — `v0.0.0-dev.50118235377`
+
+Run `50118235377` succeeded, including its own rehearsal, all five attestations,
+subject verification and immutable discovery publication. Read-only GHCR
+metadata matched all five packages. Anonymous discovery resolved the envelope.
+`development_candidate.acquire_candidate` fetched the manifest and payload into
+a private Development store. Re-verification of the stored bytes succeeded;
+all five verified SLSA statements identified `50118235377/attempts/1`. Docker
+pulled each Development image by its exact digest. SHA-256 values:
+
+| Subject | Digest |
+|---|---|
+| Candidate manifest content | `e761bf2b8e1d2c7ce42b40742497ddbe452ce2694c075f91d37cf3fe1b238b13` |
+| Discovery OCI envelope | `5dbef7c37174fad95b5c04150dc93eff88a52e3ac29642d5274f84721ed8989f` |
+| Payload | `3a704e6a52a300367bd00ee7ffb6c04ec72d4cb296790e8cdc5e70a81d99c1ef` |
+| Embedded release | `b4a69b725e0b90f1c711de509b4975b7067f0f044a706cd443f3405a9611ed0d` |
+| Compatibility report | `addcd0fe58807b1c7d307097aa86a9fe74c775212b7adcd21cab038e768e450a` |
+| Core | `45466bfe980454375a1714528186267071afd6e42be3e3fa457f615f382f6e41` |
+| AI Engine | `408b15bff9a171222ce8ebad1417c072b9e6fc58412be8ae125e56112298196a` |
+| Frontend | `ccd8cbe2f06381170da8cbdc32939a8120cb43ccfc912262a5c48b21856e7ad2` |
+
+Successor run [`50122340310`](https://github.com/Hopeful117/devlog-ai/actions/runs/50122340310)
+was dispatched from `8b304759` with the first candidate's exact version,
+candidate manifest digest and embedded release digest.
+
+The rehearsal stopped during backup: the offline AI SQLite and credential
+check used a separate `docker run --pull=never` with the inner release name.
+Only the Development reference existed at that digest. Publication was skipped.
+The trial wrapper now translates that exact predecessor AI reference for the
+offline Python check. A mismatched digest stays unmapped. The real recovery
+check passed locally against the synthetic volume using the first Development
+image, as did all 266 release tests.

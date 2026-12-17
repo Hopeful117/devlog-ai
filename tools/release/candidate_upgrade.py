@@ -136,6 +136,11 @@ if len(args) >= 3 and args[:2] == ["image", "inspect"]:
     local_tag = source_mapping.get(args[-1], mapping.get(args[-1]))
     if local_tag is not None:
         args[-1] = local_tag
+# Recovery validates the stopped AI volume with a separate offline Docker run.
+if (source_mapping and args[:5] == ["run", "--pull=never", "--rm", "--network", "none"]
+        and args[-5:-3] == ["--entrypoint", "python"] and args[-2] == "-c"
+        and args[-3].startswith(prefix + "ai-engine@")):
+    args[-3] = source_mapping.get(args[-3], args[-3])
 if args[:2] == ["compose", "version"] and "--project-name" not in args:
     # Read-only host capability query; it touches no project.
     os.execv(docker, [docker, *args])

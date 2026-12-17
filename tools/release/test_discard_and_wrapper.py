@@ -328,6 +328,16 @@ class CandidateDockerWrapperTest(unittest.TestCase):
                 )
 
             self.assertEqual(inspect().stdout.strip(), "image inspect " + images[core])
+            ai = next(key for key in images if "-ai-engine@" in key)
+            for reference in (ai, ai[:-1] + "d"):
+                result = subprocess.run(
+                    [str(wrapper), "run", "--pull=never", "--rm", "--network", "none",
+                     "--entrypoint", "python", reference, "-c", "probe"],
+                    env={**os.environ, "CANDIDATE_DOCKER": "/bin/echo",
+                         "CANDIDATE_PREDECESSOR_IMAGES": json.dumps(images)},
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertIn(f"--entrypoint python {images.get(reference, reference)} -c probe", result.stdout)
             images[core] = images[core][:-1] + "b"
             self.assertNotEqual(inspect().returncode, 0)
 
