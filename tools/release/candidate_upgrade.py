@@ -92,6 +92,7 @@ if args and args[0] == "compose":
     mapping = os.environ.get("CANDIDATE_LOCAL_IMAGE_MAP")
     if mapping and os.environ.get("DEVLOG_COMPOSE_RELEASE_DIGEST"):
         import json
+        import subprocess
         image_map = json.loads(mapping)
         overlay = root.parent / "isolated.yaml"
         text = overlay.read_text()
@@ -118,6 +119,18 @@ if args and args[0] == "compose":
                 1,
             )
             overlay.write_text(text.replace(marker, "\\n" + addition + "# CANDIDATE_DEVELOPMENT_IMAGES\\n" + marker, 1))
+        if "pull" in args[1:]:
+            # Candidate images are intentionally unpublished until rehearsal passes.
+            # Compose pull bypasses the direct-docker wrapper, so verify their exact
+            # local identities rather than attempting a registry pull.
+            for ref in image_map.values():
+                checked = subprocess.run(
+                    [docker, "image", "inspect", "--format", "{{.Id}}", ref],
+                    check=False,
+                )
+                if checked.returncode:
+                    sys.exit("Candidate local image unavailable.")
+            sys.exit(0)
 os.execv(docker, [docker, *args])
 """
 

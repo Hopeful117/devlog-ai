@@ -2,13 +2,13 @@
 
 **Status:** DEVELOPMENT CANDIDATE BLOCKED BEFORE PUBLICATION. All five
 authorized Development packages remain public and linked to the intended
-repository. Runs `50064451292` and `50070234067` passed source validation, MCP
-tests, and shared quality, then failed during the synthetic rehearsal before
-publication. The dynamic-manager import correction is integrated. The latest
-failure is a streaming backup verifier falsely treating buffered tar padding as
-data after the embedded manifest; a narrow parser fix and regressions now pass
-locally and require integration. No candidate artifact was published and no
-installation was changed.
+repository. The streaming backup-verifier fix is integrated. Run
+`50077937794` passed authorization, source validation, MCP, and shared quality,
+then failed during the disposable rehearsal's target `compose pull`: Compose
+attempted to retrieve an unpublished Development AI Engine tag from GHCR. A
+rehearsal-wrapper correction and regressions now pass locally and require
+integration. No candidate artifact was published and no installation was
+changed.
 
 ## Scope and authorization
 
@@ -211,14 +211,41 @@ verified Stable predecessor `v0.4.0-rc.23`. The run then failed during
 pre-update backup verification, so it did not establish a completed
 candidate-to-candidate transition or compatibility acceptance.
 
+The tar-stream correction was integrated in PR
+[#383](https://github.com/Hopeful117/devlog-ai/pull/383), merge commit
+`0927a92be24f3adab07936baeed83d9e34af1e39`. Run
+[`50077937794`](https://github.com/Hopeful117/devlog-ai/actions/runs/50077937794)
+was dispatched from that commit with the same exact Stable predecessor. Source
+validation, MCP, and all shared quality checks passed. The candidate build,
+local image loading, and rehearsal startup advanced past prior blockers; the
+rehearsal then failed in the protected update's target `compose pull`:
+
+`failed to resolve reference "ghcr.io/hopeful117/devlog-ai-development-ai-engine:run-50077937794-1": not found`
+
+This is expected publication ordering: the Development tags are intentionally
+not published until the compatibility rehearsal passes. The candidate-specific
+Docker wrapper already intercepted direct image pulls, but Compose's `pull`
+subcommand bypassed it and contacted GHCR for the unpublished tag. The local
+correction keeps this behavior scoped to the disposable target rehearsal: when
+the target release digest is set, the wrapper inspects all three exact
+Development image references already loaded by this run and returns success
+only if every local image exists. It does not publish or pull a Development
+image. New wrapper tests verify the three inspections occur without invoking
+Compose pull, and that a missing local image fails closed. The focused wrapper
+suite passes (14 tests), the full release-tooling suite passes (257 tests), and
+Python compilation plus `git diff --check` pass. The run failed before any
+publication or attestation step. Read-only GHCR metadata confirms that all five
+authorized packages still contain only their original
+`bootstrap-hd-il-12` tags.
+
 ## Final disposition
 
 **PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
 destinations remain public and repository-linked, with only their bootstrap
-markers. The workflow-history, candidate-image, and dynamic-module corrections
-are integrated. Run `50070234067` failed during the disposable rehearsal's
-backup verification, before publication. The locally tested tar-stream
-correction requires integration and another candidate workflow run. Candidate
-production and attestation verification, acquisition, Operations authorization,
-and the disposable protected update demonstration remain outstanding. No
-candidate was published and no installation was changed.
+markers. The workflow-history, candidate-image, dynamic-module, and tar-stream
+corrections are integrated. Run `50077937794` failed in the disposable
+rehearsal's target image pull, before publication. The locally tested Compose
+wrapper correction requires integration and another candidate workflow run.
+Candidate production and attestation verification, acquisition, Operations
+authorization, and the disposable protected update demonstration remain
+outstanding. No candidate was published and no installation was changed.

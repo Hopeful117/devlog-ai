@@ -194,6 +194,84 @@ class CandidateDockerWrapperTest(unittest.TestCase):
             for value in mapping.values():
                 self.assertIn(value, rendered)
 
+    def test_candidate_compose_pull_checks_local_images_without_registry_pull(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "devlog-x"
+            project.mkdir()
+            compose = project / "compose.yaml"
+            compose.write_text("services: {}\n")
+            (root / "isolated.yaml").write_text(candidate_upgrade.ISOLATED_COMPOSE)
+            wrapper = root / "docker"
+            wrapper.write_text(candidate_upgrade.DOCKER_WRAPPER)
+            wrapper.chmod(0o700)
+            log = root / "docker.log"
+            fake = root / "fake-docker"
+            fake.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\n' \"$*\" >> \"$DOCKER_LOG\"\n"
+                "[ \"$2\" = inspect ] && exit 0\n"
+                "exit 91\n"
+            )
+            fake.chmod(stat.S_IRWXU)
+            mapping = {
+                f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{index * 64}":
+                    f"ghcr.io/hopeful117/devlog-ai-development-{name}:run-123-1"
+                for name, index in (("core", "a"), ("ai-engine", "b"), ("frontend", "c"))
+            }
+            environment = {
+                **os.environ,
+                "CANDIDATE_DOCKER": str(fake),
+                "CANDIDATE_ROOT": str(project),
+                "CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mapping),
+                "DEVLOG_COMPOSE_RELEASE_DIGEST": "f" * 64,
+                "DOCKER_LOG": str(log),
+            }
+            result = subprocess.run(
+                [str(wrapper), "compose", "--project-name", "devlog-x", "-f",
+                 str(compose), "pull"],
+                env=environment, capture_output=True, text=True, timeout=30, cwd=project,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            commands = log.read_text().splitlines()
+            self.assertEqual(len(commands), 3)
+            self.assertTrue(all(command.startswith("image inspect ") for command in commands))
+            self.assertEqual({command.rsplit(" ", 1)[-1] for command in commands}, set(mapping.values()))
+
+    def test_candidate_compose_pull_fails_when_a_local_image_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "devlog-x"
+            project.mkdir()
+            compose = project / "compose.yaml"
+            compose.write_text("services: {}\n")
+            (root / "isolated.yaml").write_text(candidate_upgrade.ISOLATED_COMPOSE)
+            wrapper = root / "docker"
+            wrapper.write_text(candidate_upgrade.DOCKER_WRAPPER)
+            wrapper.chmod(0o700)
+            fake = root / "fake-docker"
+            fake.write_text("#!/bin/sh\n[ \"$2\" = inspect ] && exit 1\nexit 91\n")
+            fake.chmod(stat.S_IRWXU)
+            mapping = {
+                f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{index * 64}":
+                    f"ghcr.io/hopeful117/devlog-ai-development-{name}:run-123-1"
+                for name, index in (("core", "a"), ("ai-engine", "b"), ("frontend", "c"))
+            }
+            environment = {
+                **os.environ,
+                "CANDIDATE_DOCKER": str(fake),
+                "CANDIDATE_ROOT": str(project),
+                "CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mapping),
+                "DEVLOG_COMPOSE_RELEASE_DIGEST": "f" * 64,
+            }
+            result = subprocess.run(
+                [str(wrapper), "compose", "--project-name", "devlog-x", "-f",
+                 str(compose), "pull"],
+                env=environment, capture_output=True, text=True, timeout=30, cwd=project,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Candidate local image unavailable.", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
