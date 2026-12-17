@@ -6,6 +6,11 @@ were published, acquired and verified. The protected update from
 the synthetic knowledge baseline. Earlier blockers below are chronological
 evidence. See [protected transitions](#protected-transitions) for final results.
 
+**Human acceptance (2026-12-17):** Accepted for the bounded Development
+distribution and protected disposable update demonstrated here. This does
+not accept permanent commissioning, client adoption or global Operational
+Acceptance.
+
 ## Scope and authorization
 
 This report records the bounded continuation of HD-IL-12. The requested report
