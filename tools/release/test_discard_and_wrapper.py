@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import candidate_upgrade
 
@@ -87,6 +88,29 @@ class DiscardTest(unittest.TestCase):
 
 
 class CandidateDockerWrapperTest(unittest.TestCase):
+    def test_candidate_image_pull_uses_the_loaded_local_image_without_registry_access(self):
+        source = "ghcr.io/hopeful117/devlog-ai-release-core@sha256:" + "a" * 64
+        local = "ghcr.io/hopeful117/devlog-ai-development-core:run-123-1"
+        mapping = json.dumps({source: local, **{
+            f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{letter * 64}":
+                f"ghcr.io/hopeful117/devlog-ai-development-{name}:run-123-1"
+            for name, letter in (("ai-engine", "b"), ("frontend", "c"))
+        }})
+        with patch.dict(os.environ, {"CANDIDATE_LOCAL_IMAGE_MAP": mapping}):
+            with patch.object(candidate_upgrade, "_docker", return_value="sha256:local") as docker:
+                result = candidate_upgrade.docker(
+                    ["pull", "--platform", "linux/amd64", source],
+                    stage="Candidate immutable image pull failed.",
+                )
+
+        self.assertEqual(result, "sha256:local")
+        docker.assert_called_once_with(
+            ["image", "inspect", "--format", "{{.Id}}", local],
+            stage="Candidate local image unavailable.",
+            env=None,
+            timeout=300,
+        )
+
     def run_wrapper(self, arguments):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

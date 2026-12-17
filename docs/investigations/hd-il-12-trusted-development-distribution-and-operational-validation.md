@@ -2,12 +2,12 @@
 
 **Status:** DEVELOPMENT CANDIDATE BLOCKED BEFORE PUBLICATION. All five
 authorized Development packages remain public and linked to the intended
-repository. Candidate workflow run `50051092236` passed the quality gates but
-failed its build job before compatibility rehearsal or publication because its
-tooling checkout lacked the full `origin/main` history. A narrowly scoped
-workflow correction is locally implemented and its focused test passes; it has
-not yet been integrated or rerun. No candidate artifact was published and no
-installation has been changed.
+repository. The workflow history correction is integrated. The latest candidate
+run passed source validation, MCP tests, and shared quality checks, but failed
+compatibility rehearsal before publication on an immutable-image pull. A local
+fail-closed correction and focused test are now in progress; the image pull
+failure did not identify which reference failed. No candidate artifact was
+published and no installation has been changed.
 
 ## Scope and authorization
 
@@ -133,11 +133,37 @@ and manifest publication were all skipped. Read-only package metadata still
 shows exactly one version in each of the five Development packages (the
 existing bootstrap marker); no candidate was published.
 
-The local correction sets `fetch-depth: 0` only on the workflow-revision
-`tooling` checkout and adds a workflow-contract assertion. Focused validation
-`python3 tools/release/test_release_workflows.py` passed (24 tests); `git diff
---check` passed. This correction still requires normal integration and a new
-authorized candidate workflow run before candidate acquisition can begin.
+PR [#380](https://github.com/Hopeful117/devlog-ai/pull/380) integrated the
+`fetch-depth: 0` correction for only the workflow-revision `tooling` checkout
+at commit `a7923d59414afdbe55b480f009e47b7451b37cab`. Its workflow-contract
+test and all PR checks passed.
+
+Two later candidate runs provide additional evidence:
+
+- Run `50055918506` reached the MCP test job but failed before candidate build
+  because the runner could not download Maven 3.9.16. The exact MCP reactor
+  command subsequently passed locally: 202 tests, zero failures.
+- Run `50058725542` passed authorization, fast validation, MCP, and all shared
+  quality gates; build and content screening passed. It then failed during the
+  compatibility rehearsal with `Candidate immutable image pull failed`.
+  Publication, attestation, and manifest-discovery steps were skipped. Read-only
+  metadata still shows exactly one version in each of the five Development
+  packages, their original bootstrap marker.
+
+The code path rewrites an unpublished target-image reference to this run's
+Development tag and then invokes `docker pull` on that tag, despite the image
+already having been loaded locally and publication intentionally occurring only
+after rehearsal. This is the leading explanation for the generic pull failure,
+but the original helper suppressed the failed image reference, so it is not
+confirmed. The local correction verifies the mapped local image with
+`docker image inspect` instead of pulling an unpublished tag; a new test
+asserts that no registry pull is attempted. It also reports the immutable
+reference if a remaining source/infrastructure pull fails.
+
+The earlier observation about `v0.4.0-rc.20` was a false lead: that constant
+selects the Operations-control predecessor used by the disposable fixture. The
+application compatibility pair is constructed from the verified Stable
+manifest supplied to the workflow (`v0.4.0-rc.23`).
 
 The DevLog Story Agent preflight was attempted twice with the same bounded
 request and idempotency key, but both calls returned an execution error with no
@@ -155,8 +181,10 @@ never reached that code path, so no compatibility conclusion can yet be drawn.
 
 **PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
 destinations remain public and repository-linked, with only their bootstrap
-markers. The first candidate workflow attempt failed before compatibility
-rehearsal and publication. The local shallow-checkout correction is unintegrated.
-Candidate production and attestation verification, acquisition, Operations
-authorization, and the disposable protected update demonstration remain
-outstanding. No candidate or installation was created or changed.
+markers. The tooling-history correction is integrated, but the latest candidate
+run failed during compatibility rehearsal before publication. The local
+candidate-image correction requires tests, review, and integration, followed by
+a new candidate workflow run. Candidate production and attestation verification,
+acquisition, Operations authorization, and the disposable protected update
+demonstration remain outstanding. No candidate or installation was created or
+changed.
