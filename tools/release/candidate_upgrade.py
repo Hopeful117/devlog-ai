@@ -436,6 +436,46 @@ def cleanup_fixture(root):
     assert_isolation(root.name)
 
 
+def failure_evidence(root):
+    """Return bounded, non-secret runtime identity evidence before fixture cleanup."""
+    evidence = {}
+    try:
+        rows = deploy.compose_status(root)
+        evidence["compose"] = {
+            name: {key: row.get(key) for key in ("Project", "Service", "Image", "State", "Health", "ID")}
+            for name, row in sorted(rows.items())
+        }
+        details = {}
+        for name, row in sorted(rows.items()):
+            container_id = row.get("ID", "")
+            if not re.fullmatch(r"[a-f0-9]{12,64}", container_id):
+                continue
+            try:
+                details[name] = json.loads(deploy.run_command([
+                    "docker", "inspect", "--type", "container", "--format",
+                    '[{{json .Image}},{{json .Config.Image}},'
+                    '{{json (index .Config.Labels "com.docker.compose.project")}},'
+                    '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}},'
+                    '{{json (index .Config.Labels "com.docker.compose.project.environment_file")}}]',
+                    container_id,
+                ], cwd=root, timeout=20))
+            except Exception:
+                details[name] = "unavailable"
+        evidence["containerIdentity"] = details
+    except Exception as error:
+        evidence["compose"] = f"unavailable: {type(error).__name__}"
+    try:
+        record = deploy.maintenance.read_record(root)
+        if record is not None:
+            evidence["operation"] = {
+                key: record.get(key) for key in
+                ("operationId", "source", "target", "lastProvenStage", "migration", "outcome")
+            }
+    except Exception as error:
+        evidence["operation"] = f"unavailable: {type(error).__name__}"
+    return evidence
+
+
 def expected_candidate_fingerprint(work, target_dir, candidate, identity_file, predecessor_dir):
     raw = (target_dir / release.MANIFEST).read_bytes()
     root, environment = isolated_fixture(work, target_dir, candidate, raw, predecessor_dir, identity_file)
@@ -630,6 +670,11 @@ def isolated_transition(work, source_dir, source, raw, target_dir, target, ident
                 }
             return {"result": "PASS", "operationsManifestSha256": built["operationsManifestSha256"],
                     "installedRelease": result["installedRelease"], "migration": result["migration"]}
+        except Exception as error:
+            print("Disposable candidate failure evidence: " + json.dumps(
+                failure_evidence(root), sort_keys=True, separators=(",", ":"),
+            ), file=sys.stderr)
+            raise
         finally:
             cleanup_fixture(root)
 
