@@ -1145,6 +1145,30 @@ class ReleasedRuntimeTest(Fixture):
             with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not match"):
                 deploy.check_installation(self.root)
 
+    def test_runtime_identity_rejects_a_rehearsal_tag_in_place_of_the_pinned_image_reference(self):
+        expected = {
+            "core": "ghcr.io/hopeful117/devlog-ai-release-core@sha256:" + "a" * 64,
+            "ai-engine": "ghcr.io/hopeful117/devlog-ai-release-ai-engine@sha256:" + "b" * 64,
+            "frontend": "ghcr.io/hopeful117/devlog-ai-release-frontend@sha256:" + "c" * 64,
+        }
+        rows = {
+            service: {
+                "Project": self.project,
+                "Service": service,
+                "Image": f"ghcr.io/hopeful117/devlog-ai-development-{service}:run-123-1",
+                "ID": "d" * 64,
+            }
+            for service in expected
+        }
+        with patch.object(deploy, "compose_status", return_value=rows), \
+                patch.object(deploy.maintenance, "runtime_project", return_value=self.project), \
+                patch.object(deploy, "release_images", return_value=expected):
+            with self.assertRaisesRegex(
+                deploy.DeploymentBlocked,
+                "container project or image does not match the verified installation",
+            ):
+                deploy.observe_runtime(self.root, {})
+
     def test_new_release_does_not_change_runtime_or_backup_installation_identity(self):
         (self.root / ".active-release").write_text("b" * 64 + "\n")
         self.assertEqual(deploy.maintenance.runtime_project(self.root, verify_volumes=True), self.runtime)
