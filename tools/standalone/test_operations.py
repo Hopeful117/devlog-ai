@@ -69,6 +69,7 @@ def _build(output, legacy_dirs, predecessors, targets) -> dict:
         workflow_path=".github/workflows/operations-release.yml", workflow_sha="b" * 40,
         legacy_release=[str(path) for path in legacy_dirs],
         operations_predecessor=list(predecessors), application_target=list(targets),
+        development_target=[],
     ))
 
 
@@ -93,6 +94,67 @@ class OperationsTest(unittest.TestCase):
     def install(self):
         return operations.install(self.root, self.staged, self.manifest_bytes, self.manifest)
 
+    def test_application_targets_keep_stable_and_development_identities_disjoint(self):
+        manifest = dict(self.manifest)
+        candidate, embedded = "d" * 64, "e" * 64
+        manifest["applicationTargets"] = [
+            TARGET_APPLICATION,
+            {"channel": "DEVELOPMENT", "candidateManifestSha256": candidate,
+             "releaseManifestSha256": embedded},
+        ]
+        operations.validate_manifest(manifest)
+        self.assertTrue(operations.declares_application_target(
+            manifest, channel="STABLE", manifest_sha256=TARGET_APPLICATION,
+        ))
+        self.assertFalse(operations.declares_application_target(
+            manifest, channel="DEVELOPMENT", manifest_sha256=TARGET_APPLICATION,
+            candidate_sha256=candidate,
+        ))
+        self.assertTrue(operations.declares_application_target(
+            manifest, channel="DEVELOPMENT", manifest_sha256=embedded,
+            candidate_sha256=candidate,
+        ))
+        self.assertFalse(operations.declares_application_target(
+            manifest, channel="DEVELOPMENT", manifest_sha256=embedded,
+            candidate_sha256="f" * 64,
+        ))
+
+    def test_application_targets_reject_development_wildcards_and_duplicate_pairs(self):
+        manifest = dict(self.manifest)
+        target = {
+            "channel": "DEVELOPMENT", "candidateManifestSha256": "d" * 64,
+            "releaseManifestSha256": "e" * 64,
+        }
+        manifest["applicationTargets"] = [target]
+        operations.validate_manifest(manifest)
+        manifest["applicationTargets"] = [{**target, "candidateManifestSha256": "*"}]
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_manifest(manifest)
+        manifest["applicationTargets"] = [target, target]
+        with self.assertRaises(operations.OperationsError):
+            operations.validate_manifest(manifest)
+
+    def test_operations_builder_emits_exact_typed_development_target(self):
+        output = self.tmp / "development-ops"
+        args = argparse.Namespace(
+            output=str(output), version="ops-2", source_sha="a" * 40,
+            workflow_path=".github/workflows/operations-release.yml",
+            workflow_sha="b" * 40, legacy_release=[],
+            operations_predecessor=[self.digest],
+            application_target=[],
+            development_target=["d" * 64 + ":" + "e" * 64],
+            local_candidate=True,
+        )
+        built = build_operations_bundle.build(args)
+        archive = Path(built["archive"])
+        extracted = self.tmp / "development-ops-extracted"
+        raw = operations.extract_archive(archive, extracted)
+        manifest = operations.read_manifest_bytes(raw)
+        self.assertEqual(manifest["applicationTargets"], [{
+            "channel": "DEVELOPMENT",
+            "candidateManifestSha256": "d" * 64,
+            "releaseManifestSha256": "e" * 64,
+        }])
     def _fail_post_activation(self, staged, raw, manifest):
         real_activate = operations.activate
 
@@ -422,7 +484,8 @@ class ImmutableVersionTest(unittest.TestCase):
             version = Path(directory) / "operations" / "v"
             version.mkdir(parents=True)
             for name in ("deploy.py", "maintenance.py", "operations.py", "verify_manifest.py",
-                          "release.py", "ghcr.py", "check_content.py", "recovery.py",
+                          "release.py", "ghcr.py", "development_candidate.py",
+                          "check_content.py", "recovery.py",
                           "schema_contract.py", "installation_identity.py", "lazy_schema_contract.json",
                           "lazy_schema_variants.json"):
                 source = HERE / name if (HERE / name).exists() else HERE.parent / "release" / name
@@ -528,9 +591,10 @@ class InstalledOps1Test(unittest.TestCase):
         staged, raw, manifest = self.ops3()
         ops1_files = set(json.loads(self.ops1_snapshot[operations.MANIFEST_NAME])["files"])
         self.assertEqual(set(manifest["files"]) - ops1_files,
-                         {"schema_contract.py", "installation_identity.py", "lazy_schema_contract.json",
-                          "lazy_schema_variants.json", "mcp_runtime.py", "mcp_distribution.py", "mcp_status.py",
-                          "mcp_deploy.py", "fresh_cutover.py", "historical_migration.py", "runtime_identity.py"})
+                          {"schema_contract.py", "installation_identity.py", "lazy_schema_contract.json",
+                           "lazy_schema_variants.json", "mcp_runtime.py", "mcp_distribution.py", "mcp_status.py",
+                           "mcp_deploy.py", "fresh_cutover.py", "historical_migration.py", "runtime_identity.py",
+                           "development_candidate.py"})
         result = operations.install(self.root, staged, raw, manifest)
         self.assertEqual((result["result"], result["previousState"]), ("INSTALLED", "SELECTED"))
         state = operations.classify(self.root)

@@ -115,6 +115,45 @@ class CandidateDockerWrapperTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("outside its disposable project", result.stderr)
 
+    def test_candidate_images_override_the_isolated_services_without_duplicate_yaml_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            project = root / "devlog-x"
+            project.mkdir()
+            compose = project / "compose.yaml"
+            compose.write_text("services: {}\n")
+            overlay = root / "isolated.yaml"
+            overlay.write_text(candidate_upgrade.ISOLATED_COMPOSE)
+            wrapper = root / "docker"
+            wrapper.write_text(candidate_upgrade.DOCKER_WRAPPER)
+            wrapper.chmod(0o700)
+            fake = root / "fake-docker"
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(stat.S_IRWXU)
+            mapping = {
+                f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{index * 64}":
+                    f"ghcr.io/hopeful117/devlog-ai-development-{name}:run-123-1"
+                for name, index in (("core", "a"), ("ai-engine", "b"), ("frontend", "c"))
+            }
+            environment = {
+                **os.environ,
+                "CANDIDATE_DOCKER": str(fake),
+                "CANDIDATE_ROOT": str(project),
+                "CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mapping),
+                "DEVLOG_COMPOSE_RELEASE_DIGEST": "f" * 64,
+            }
+            result = subprocess.run(
+                [str(wrapper), "compose", "--project-name", "devlog-x", "-f", str(compose), "up"],
+                env=environment, capture_output=True, text=True, timeout=30, cwd=project,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rendered = overlay.read_text()
+            self.assertEqual(rendered.count("  frontend:"), 1)
+            self.assertEqual(rendered.count("  core:"), 1)
+            self.assertEqual(rendered.count("  ai-engine:"), 1)
+            for value in mapping.values():
+                self.assertIn(value, rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

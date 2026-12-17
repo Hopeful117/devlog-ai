@@ -240,6 +240,58 @@ class MaintenanceTest(unittest.TestCase):
         with self.assertRaises(maintenance.MaintenanceError):
             maintenance.write_record(self.root, record)
 
+    def test_development_journal_binds_candidate_policy_and_exact_predecessor(self):
+        source = {
+            "manifestSha256": "a" * 64, "releaseVersion": "v1.0.0-rc.1",
+            "components": {
+                "core": "1" * 64, "ai-engine": "2" * 64,
+                "frontend": "3" * 64, "mcpSha256": "4" * 64,
+                "standaloneSha256": "5" * 64, "postgresImageSha256": "6" * 64,
+                "keycloakImageSha256": "7" * 64,
+            },
+            "distribution": {
+                "channel": "DEVELOPMENT", "candidateManifestSha256": "8" * 64,
+                "payloadDigest": "sha256:" + "9" * 64,
+                "compatibilityEvidenceSha256": "a" * 64,
+                "sourceRevision": "1" * 40,
+                "verificationEvidenceSha256": "2" * 64,
+                "operationsManifestSha256": "3" * 64,
+                "installationScope": "DISPOSABLE",
+                "predecessorManifestSha256": "4" * 64,
+            },
+        }
+        target = {
+            "manifestSha256": "b" * 64, "releaseVersion": "v1.0.0-rc.2",
+            "components": {
+                "core": "5" * 64, "ai-engine": "6" * 64,
+                "frontend": "7" * 64, "mcpSha256": "8" * 64,
+                "standaloneSha256": "9" * 64, "postgresImageSha256": "a" * 64,
+                "keycloakImageSha256": "b" * 64,
+            },
+            "distribution": {
+                "channel": "DEVELOPMENT",
+                "candidateManifestSha256": "c" * 64,
+                "payloadDigest": "sha256:" + "d" * 64,
+                "compatibilityEvidenceSha256": "e" * 64,
+                "sourceRevision": "e" * 40,
+                "verificationEvidenceSha256": "f" * 64,
+                "operationsManifestSha256": "1" * 64,
+                "installationScope": "DISPOSABLE",
+                "predecessorManifestSha256": "a" * 64,
+            },
+        }
+        record = maintenance.new_record(self.root, source, target)
+        maintenance.write_record(self.root, record)
+        self.assertEqual(maintenance.read_record(self.root)["target"], target)
+        self.assertEqual(
+            maintenance.read_record(self.root)["source"]["distribution"]["channel"],
+            "DEVELOPMENT",
+        )
+        target["distribution"]["predecessorManifestSha256"] = "9" * 64
+        record["target"] = target
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "predecessor"):
+            maintenance.write_record(self.root, record)
+
     def test_unresolved_record_blocks_ordinary_service_start(self):
         record = maintenance.new_record(self.root, {}, {})
         # A nonterminal test fixture can be read even before a real release is

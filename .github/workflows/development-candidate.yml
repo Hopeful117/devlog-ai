@@ -1,0 +1,304 @@
+name: DevLog Development Candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      predecessor_release_version:
+        description: "Exact official Stable release used as the compatibility source"
+        required: true
+        type: string
+      predecessor_manifest_sha256:
+        description: "Full SHA-256 of that official Stable release manifest"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: devlog-development-candidate
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    name: Authorize main and exact predecessor
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      sha: ${{ steps.authorize.outputs.sha }}
+      version: ${{ steps.authorize.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a fresh dispatch on main and bind source to this run
+        id: authorize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ github.sha }}
+          PREDECESSOR_VERSION: ${{ inputs.predecessor_release_version }}
+          PREDECESSOR_MANIFEST_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = Hopeful117/devlog-ai
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$PREDECESSOR_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          version="v0.0.0-dev.${GITHUB_RUN_ID}"
+          python3 tools/release/development_candidate.py check-destinations "run-${GITHUB_RUN_ID}-1"
+          echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  fast-validation:
+    name: Fast Validation for exact candidate source
+    needs: authorize
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fast-validation.yml
+    with:
+      source_sha: ${{ needs.authorize.outputs.sha }}
+
+  quality:
+    name: Shared quality checks for exact candidate source
+    needs: [authorize, fast-validation]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/quality.yml
+    with:
+      source_sha: ${{ needs.authorize.outputs.sha }}
+      run_fast_validation: false
+
+  mcp-quality:
+    name: Test MCP on a read-only runner
+    needs: [authorize, fast-validation]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.authorize.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '21'
+          distribution: temurin
+          problem-matcher: true
+      - name: Test the MCP reactor module
+        run: |
+          set -euo pipefail
+          bash backend/mvnw -pl mcp-server -am \
+            '-Dtest=hopefull117/devlogai_mcp/mcp_server/**/*Test,hopefull117/devlogai_mcp/mcp_server/**/*Tests' \
+            -Dsurefire.failIfNoSpecifiedTests=false test -B
+          compgen -G 'mcp-server/target/surefire-reports/TEST-*.xml' >/dev/null
+
+  build-and-validate:
+    name: Build, rehearse and publish exact Development candidate
+    needs: [authorize, quality, mcp-quality]
+    if: ${{ github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.authorize.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Install pinned ORAS and isolated rehearsal prerequisites
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz \
+            -o oras.tar.gz
+          printf '%s  %s\n' a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6 oras.tar.gz | sha256sum -c -
+          tar -xzf oras.tar.gz oras
+          sudo install -o root -g root -m 0755 oras /usr/local/bin/oras
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz \
+            -o age.tar.gz
+          printf '%s  %s\n' 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50 age.tar.gz | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          sudo install -o root -g root -m 0755 age/age /usr/bin/age
+          sudo install -o root -g root -m 0755 age/age-keygen /usr/bin/age-keygen
+          oras version
+          age --version
+      - name: Build exact-source artifacts without using Stable publication paths
+        working-directory: tooling
+        env:
+          RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          SOURCE_SHA: ${{ needs.authorize.outputs.sha }}
+          GITHUB_REPOSITORY: Hopeful117/devlog-ai
+          GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          RELEASE_BUILD_CACHE: gha
+        run: |
+          set -euo pipefail
+          test "$(git -C ../source rev-parse HEAD)" = "$SOURCE_SHA"
+          bash tools/release/build.sh ../source built
+          python3 tools/release/release.py preflight built
+          python3 tools/release/release.py check-built built
+      - name: Load exact build images for the disposable compatibility rehearsal
+        id: image-map
+        working-directory: tooling
+        env:
+          SOURCE_SHA: ${{ needs.authorize.outputs.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess
+          from pathlib import Path
+          root = Path("built")
+          inventory = json.loads((root / "inventory.json").read_text())
+          mapping = {}
+          run_tag = f"run-{os.environ['GITHUB_RUN_ID']}-1"
+          for name, reference in inventory["images"].items():
+              stable_name, digest = reference.split("@", 1)
+              archive = root / f"{name}.tar"
+              subprocess.run(["docker", "load", "--input", str(archive)], check=True)
+              stable_tag = f"{stable_name}:run-{os.environ['GITHUB_RUN_ID']}-1"
+              development = f"ghcr.io/hopeful117/devlog-ai-development-{name}:{run_tag}"
+              subprocess.run(["docker", "tag", stable_tag, development], check=True)
+              mapping[reference] = development
+          encoded = json.dumps(mapping, sort_keys=True)
+          Path("local-image-map.json").write_text(encoded)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write("value=" + encoded + "\n")
+          PY
+      - name: Rehearse exact candidate against the designated official predecessor
+        working-directory: tooling
+        env:
+          RELEASE_VERSION: ${{ needs.authorize.outputs.version }}
+          SOURCE_SHA: ${{ needs.authorize.outputs.sha }}
+          GITHUB_REPOSITORY: Hopeful117/devlog-ai
+          GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_REF: refs/heads/main
+          GH_TOKEN: ${{ github.token }}
+          PREDECESSOR_VERSION: ${{ inputs.predecessor_release_version }}
+          PREDECESSOR_MANIFEST_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          export CANDIDATE_LOCAL_IMAGE_MAP="$(cat local-image-map.json)"
+          python3 tools/release/candidate_upgrade.py \
+            tools/standalone/deploy.py built \
+            "$PREDECESSOR_VERSION" "$PREDECESSOR_MANIFEST_SHA256"
+          python3 tools/release/release.py manifest built
+          python3 tools/release/development_candidate.py assemble-payload built \
+            built/inventory.json payload
+      - name: Publish digest-bound Development image subjects and payload
+        id: packages
+        working-directory: tooling
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for component in core ai-engine frontend; do
+            development="ghcr.io/hopeful117/devlog-ai-development-$component:run-$GITHUB_RUN_ID-1"
+            expected=$(cat "built/$component.digest")
+            docker push "$development"
+            actual=$(oras resolve "ghcr.io/hopeful117/devlog-ai-development-$component:run-$GITHUB_RUN_ID-1")
+            test "$actual" = "$expected"
+            printf '%s\n' "$actual" > "built/$component.digest"
+            output_name=${component//-/_}_digest
+            printf '%s=%s\n' "$output_name" "$actual" >> "$GITHUB_OUTPUT"
+          done
+          payload_digest=$(python3 tools/release/development_candidate.py push-payload \
+            payload "run-$GITHUB_RUN_ID-1")
+          echo "payload_digest=$payload_digest" >> "$GITHUB_OUTPUT"
+      - name: Create and attest candidate manifest, OCI payload and images
+        id: manifest
+        working-directory: tooling
+        env:
+          SOURCE_SHA: ${{ needs.authorize.outputs.sha }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          PAYLOAD_DIGEST: ${{ steps.packages.outputs.payload_digest }}
+          PREDECESSOR_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/development_candidate.py create built \
+            --source-sha "$SOURCE_SHA" --workflow-sha "$WORKFLOW_SHA" \
+            --run-id "$GITHUB_RUN_ID" --payload-digest "$PAYLOAD_DIGEST" \
+            --predecessor-digest "sha256:$PREDECESSOR_SHA256" \
+            --output candidate-manifest.json
+          identity=$(python3 -c 'from pathlib import Path; import sys; sys.path.insert(0,"tools/release"); import development_candidate as d; print(d.manifest_identity(Path("candidate-manifest.json").read_bytes()))')
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+      - name: Attest candidate manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: tooling/candidate-manifest.json
+          predicate-type: https://slsa.dev/provenance/v1
+          show-summary: false
+      - name: Attest Development payload OCI subject
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ghcr.io/hopeful117/devlog-ai-development-candidates
+          subject-digest: ${{ steps.packages.outputs.payload_digest }}
+          predicate-type: https://slsa.dev/provenance/v1
+          show-summary: false
+      - name: Attest Development Core image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ghcr.io/hopeful117/devlog-ai-development-core
+          subject-digest: ${{ steps.packages.outputs.core_digest }}
+          predicate-type: https://slsa.dev/provenance/v1
+          show-summary: false
+      - name: Attest Development AI Engine image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ghcr.io/hopeful117/devlog-ai-development-ai-engine
+          subject-digest: ${{ steps.packages.outputs.ai_engine_digest }}
+          predicate-type: https://slsa.dev/provenance/v1
+          show-summary: false
+      - name: Attest Development Frontend image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ghcr.io/hopeful117/devlog-ai-development-frontend
+          subject-digest: ${{ steps.packages.outputs.frontend_digest }}
+          predicate-type: https://slsa.dev/provenance/v1
+          show-summary: false
+      - name: Verify every exact Development subject before publication
+        working-directory: tooling
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir verified-candidate
+          cp candidate-manifest.json verified-candidate/
+          cp payload/*.artifact verified-candidate/
+          python3 tools/release/development_candidate.py verify verified-candidate
+      - name: Publish immutable manifest-package discovery reference
+        working-directory: tooling
+        env:
+          IDENTITY: ${{ steps.manifest.outputs.identity }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/development_candidate.py check-manifest-tag "$IDENTITY"
+          resolved=$(python3 tools/release/development_candidate.py publish-manifest \
+            candidate-manifest.json "$IDENTITY" "sha-${IDENTITY#sha256:}")
+          test "$resolved" != ""
+          echo "Candidate manifest content identity: $IDENTITY; OCI envelope: $resolved"

@@ -20,7 +20,7 @@ from unittest.mock import patch
 
 import artifact_store
 import release
-from smoke import docker
+from smoke import docker as _docker
 from build_deployment_manager import FILES as MANAGER_FILES
 
 STANDALONE = Path(__file__).resolve().parents[1] / "standalone"
@@ -29,6 +29,34 @@ sys.path.insert(0, str(STANDALONE))
 sys.path.insert(0, str(OPERATIONS))
 import deploy
 import build_operations_bundle
+
+
+def _local_image_map():
+    raw = os.environ.get("CANDIDATE_LOCAL_IMAGE_MAP", "")
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except ValueError as error:
+        raise release.ReleaseError("Local candidate image map is malformed.") from error
+    release.require(type(value) is dict and all(
+        re.fullmatch(r"ghcr\.io/hopeful117/devlog-ai-release-(?:core|ai-engine|frontend)@sha256:[0-9a-f]{64}", key)
+        and re.fullmatch(r"ghcr\.io/hopeful117/devlog-ai-development-(?:core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1", item)
+        for key, item in value.items()
+    ), "Local candidate image map is outside the approved development identities.")
+    release.require(len(value) == 3, "Local candidate image map must contain all application components.")
+    return value
+
+
+def docker(arguments, *, stage, env=None, timeout=300):
+    """Resolve un-published target image digests to this run's locally loaded OCI subjects."""
+    mapping = _local_image_map()
+    args = list(arguments)
+    if mapping and args[:1] == ["pull"] and args[-1] in mapping:
+        args[-1] = mapping[args[-1]]
+    elif mapping and args[:2] == ["image", "inspect"] and args[-1] in mapping:
+        args[-1] = mapping[args[-1]]
+    return _docker(args, stage=stage, env=env, timeout=timeout)
 
 
 DOCKER_WRAPPER = """#!/usr/bin/env python3
@@ -53,6 +81,35 @@ if args and args[0] == "compose":
             or template.name not in {"compose.yaml", "compose-maintenance.yaml"}):
         sys.exit("Candidate Compose invocation is outside its disposable project.")
     args[file_flag + 2:file_flag + 2] = ["-f", str(root.parent / "isolated.yaml")]
+    mapping = os.environ.get("CANDIDATE_LOCAL_IMAGE_MAP")
+    if mapping and os.environ.get("DEVLOG_COMPOSE_RELEASE_DIGEST"):
+        import json
+        image_map = json.loads(mapping)
+        overlay = root.parent / "isolated.yaml"
+        text = overlay.read_text()
+        names = {"core": "core", "ai-engine": "ai-engine"}
+        addition = ""
+        for component, service in names.items():
+            ref = next((value for key, value in image_map.items() if f"release-{component}@" in key), None)
+            if ref is None:
+                sys.exit("Candidate local image map is incomplete.")
+            addition += f"  {service}:\\n    image: {ref}\\n"
+        if "CANDIDATE_DEVELOPMENT_IMAGES" not in text:
+            marker = "\\nnetworks:\\n"
+            if marker not in text:
+                sys.exit("Candidate Compose overlay has an unsupported structure.")
+            frontend_ref = next(
+                (value for key, value in image_map.items() if "release-frontend@" in key), None,
+            )
+            frontend = "  frontend:\\n    ports: !override []"
+            if frontend_ref is None or frontend not in text:
+                sys.exit("Candidate local frontend image or overlay is incomplete.")
+            text = text.replace(
+                frontend,
+                f"  frontend:\\n    image: {frontend_ref}\\n    ports: !override []",
+                1,
+            )
+            overlay.write_text(text.replace(marker, "\\n" + addition + "# CANDIDATE_DEVELOPMENT_IMAGES\\n" + marker, 1))
 os.execv(docker, [docker, *args])
 """
 
@@ -344,6 +401,8 @@ def isolated_fixture(work, directory, manifest, raw, predecessor_dir, identity_f
         "CANDIDATE_DOCKER": local_docker,
         "CANDIDATE_ROOT": str(root),
     }
+    if "CANDIDATE_LOCAL_IMAGE_MAP" in os.environ:
+        environment["CANDIDATE_LOCAL_IMAGE_MAP"] = os.environ["CANDIDATE_LOCAL_IMAGE_MAP"]
     return root, environment
 
 

@@ -242,6 +242,112 @@ class RecoveryArchiveTest(unittest.TestCase):
             recovery.validate_release_configuration(
                 manifest, env.replace("CORE_IMAGE=fixture/core@", "CORE_IMAGE=changed/core@").encode())
 
+    def test_development_runtime_identity_uses_retained_candidate_subjects(self):
+        root = self.root / "development-install"
+        release_dir = None
+        retained = root / "development-candidates" / "candidate-staging"
+        retained.mkdir(parents=True)
+        image_digests = {
+            "core": "1" * 64, "ai-engine": "2" * 64, "frontend": "3" * 64,
+        }
+        release = {
+            "artifacts": {
+                "images": {
+                    name: f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{value}"
+                    for name, value in image_digests.items()
+                },
+            },
+            "infrastructure": {"images": {
+                "postgres": {"image": "pgvector/pg17@sha256:" + "4" * 64},
+                "keycloak": {"image": "quay.io/keycloak/keycloak:26.0@sha256:" + "5" * 64},
+            }},
+        }
+        release_raw = json.dumps(release).encode()
+        digest = hashlib.sha256(release_raw).hexdigest()
+        release_dir = root / "releases" / digest
+        release_dir.mkdir(parents=True)
+        (release_dir / "release-manifest.json").write_bytes(release_raw)
+        artifacts = {
+            name: {
+                "digest": "sha256:" + value,
+                "reference": f"ghcr.io/hopeful117/devlog-ai-development-{name}@sha256:{value}",
+            }
+            for name, value in image_digests.items()
+        }
+        for index, name in enumerate(
+                ("mcp", "standalone", "deploymentManager", "compatibilityReport", "releaseManifest"),
+                start=6):
+            payload = name.encode()
+            artifacts[name] = {"digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
+            (retained / f"{name}.artifact").write_bytes(payload)
+        artifacts["releaseManifest"]["digest"] = "sha256:" + hashlib.sha256(release_raw).hexdigest()
+        candidate_raw = (
+            json.dumps(
+                {
+                    "channel": "DEVELOPMENT", "artifacts": artifacts,
+                    "compatibility": {
+                        "evidenceSha256": artifacts["compatibilityReport"]["digest"],
+                        "predecessorManifestSha256": "sha256:" + "9" * 64,
+                    },
+                },
+                ensure_ascii=True, sort_keys=True, separators=(",", ":"),
+            ) + "\n"
+        ).encode()
+        candidate_digest = hashlib.sha256(candidate_raw).hexdigest()
+        final_retained = retained.parent / candidate_digest
+        retained.rename(final_retained)
+        retained = final_retained
+        (retained / "candidate-manifest.json").write_bytes(candidate_raw)
+        (retained / "releaseManifest.artifact").write_bytes(release_raw)
+        evidence = {
+            "candidateManifestSha256": "sha256:" + candidate_digest,
+            "attestations": [
+                {"subject": label, "verificationResult": []}
+                for label in (
+                    "candidate-manifest", "payload", "core", "ai-engine", "frontend",
+                )
+            ],
+        }
+        evidence_raw = (
+            json.dumps(evidence, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
+        ).encode()
+        (retained / "verification-evidence.json").write_bytes(evidence_raw)
+        marker = {
+            "schemaVersion": 1, "channel": "DEVELOPMENT",
+            "candidateManifestSha256": candidate_digest,
+            "releaseManifestSha256": digest,
+            "operationsManifestSha256": "c" * 64,
+            "installationScope": "DISPOSABLE",
+        }
+        root.mkdir(exist_ok=True)
+        (root / ".env").write_text("")
+        policy_raw = json.dumps({
+            "schemaVersion": 1, "enabled": True, "scope": "DISPOSABLE",
+        }).encode()
+        (root / ".development-policy.json").write_bytes(policy_raw)
+        (root / ".active-release").write_text(digest + "\n")
+        (root / ".active-development-target.json").write_text(json.dumps(marker))
+        observed = recovery.effective_release_values(root)
+        expected = {
+            f"{name.upper().replace('-', '_')}_IMAGE":
+                artifacts[name]["reference"] for name in image_digests
+        }
+        self.assertEqual({name: observed[name] for name in expected}, expected)
+        backup_manifest = {"release": {
+            **expected,
+            "POSTGRES_IMAGE": release["infrastructure"]["images"]["postgres"]["image"],
+            "KEYCLOAK_IMAGE": release["infrastructure"]["images"]["keycloak"]["image"],
+        }}
+        protected = "\n".join(f"{key}={value}" for key, value in backup_manifest["release"].items()).encode()
+        recovery.validate_release_configuration(
+            backup_manifest, protected, (digest + "\n").encode(), release_raw,
+            json.dumps(marker).encode(), candidate_raw, evidence_raw, policy_raw,
+        )
+        marker["candidateManifestSha256"] = "0" * 64
+        (root / ".active-development-target.json").write_text(json.dumps(marker))
+        with self.assertRaisesRegex(recovery.RecoveryError, "recovery evidence"):
+            recovery.effective_release_values(root)
+
     def test_nonempty_restore_destination_is_refused_without_modification(self):
         backup = self.root / "backup.age"
         backup.write_bytes(b"not read because destination preflight must fail first")

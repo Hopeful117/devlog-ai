@@ -142,6 +142,44 @@ class ContinuationReconciliationWiringTest(unittest.TestCase):
         self.assertIn("github-release.sh publish", publish["run"])
 
 
+class DevelopmentCandidateWorkflowTest(unittest.TestCase):
+    def setUp(self):
+        self.path = ROOT / "development-candidate.yml"
+        self.workflow = load(self.path)
+        self.text = self.path.read_text(encoding="utf-8")
+
+    def test_is_manual_main_only_and_does_not_accept_a_candidate_source_sha(self):
+        dispatch = self.workflow.get("on", self.workflow.get(True))
+        self.assertEqual(set(dispatch), {"workflow_dispatch"})
+        self.assertNotIn("source_sha", dispatch["workflow_dispatch"].get("inputs", {}))
+        authorize = block(self.workflow, "authorize")
+        script = next(step["run"] for step in authorize["steps"] if step.get("id") == "authorize")
+        self.assertIn('test "$GITHUB_REF" = refs/heads/main', script)
+        self.assertIn('test "$GITHUB_RUN_ATTEMPT" = 1', script)
+        self.assertIn("github.sha", self.text)
+
+    def test_build_and_publication_wait_for_all_exact_source_quality_gates(self):
+        self.assertEqual(
+            needs(self.workflow, "build-and-validate"),
+            {"authorize", "quality", "mcp-quality"},
+        )
+        self.assertIn("fast-validation", needs(self.workflow, "quality"))
+        self.assertIn("fast-validation", needs(self.workflow, "mcp-quality"))
+        self.assertIn("test \"$(git -C ../source rev-parse HEAD)\" = \"$SOURCE_SHA\"", self.text)
+
+    def test_development_packages_are_precreated_and_public_and_attestations_are_distinct(self):
+        self.assertIn("check-destinations", self.text)
+        candidate_tool = (ROOT.parents[1] / "tools" / "release" / "development_candidate.py").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("devlog-ai-development-manifests", candidate_tool)
+        self.assertIn("devlog-ai-development-candidates", candidate_tool)
+        self.assertIn("check-manifest-tag", self.text)
+        self.assertGreaterEqual(self.text.count("actions/attest@"), 5)
+        self.assertNotIn("tools/release/stage.sh", self.text)
+        self.assertNotIn("github-release.sh publish", self.text)
+
+
 class RetryPolicyWiringTest(unittest.TestCase):
     def test_every_external_read_in_the_continuation_is_retried(self):
         external = [line for line in CONTINUE.read_text(encoding="utf-8").splitlines()
