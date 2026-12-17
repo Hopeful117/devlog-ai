@@ -308,6 +308,29 @@ class CandidateDockerWrapperTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)[0]["Image"], "untrusted:mutable")
 
+    def test_trial_predecessor_requires_identical_component_and_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            wrapper = Path(directory) / "docker"
+            wrapper.write_text(candidate_upgrade.DOCKER_WRAPPER)
+            wrapper.chmod(0o700)
+            images = {
+                f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{letter * 64}":
+                    f"ghcr.io/hopeful117/devlog-ai-development-{name}@sha256:{letter * 64}"
+                for name, letter in (("core", "a"), ("ai-engine", "b"), ("frontend", "c"))
+            }
+            core = next(iter(images))
+
+            def inspect():
+                return subprocess.run(
+                    [str(wrapper), "image", "inspect", core], capture_output=True, text=True,
+                    env={**os.environ, "CANDIDATE_DOCKER": "/bin/echo",
+                         "CANDIDATE_PREDECESSOR_IMAGES": json.dumps(images)},
+                )
+
+            self.assertEqual(inspect().stdout.strip(), "image inspect " + images[core])
+            images[core] = images[core][:-1] + "b"
+            self.assertNotEqual(inspect().returncode, 0)
+
     def test_failure_evidence_reports_expected_observed_mapping_and_journal_without_secrets(self):
         mapping = {
             f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{letter * 64}":
