@@ -388,6 +388,10 @@ def effective_release_values(root: Path) -> dict[str, str]:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         images = manifest["artifacts"]["images"]
         infrastructure = manifest["infrastructure"]["images"]
+        development_marker = root / ".active-development-target.json"
+        if development_marker.exists() or development_marker.is_symlink():
+            development = development_image_references(root, digest, manifest, development_marker)
+            images = {**images, **development}
         values.update({
             "CORE_IMAGE": images["core"],
             "AI_ENGINE_IMAGE": images["ai-engine"],
@@ -398,6 +402,99 @@ def effective_release_values(root: Path) -> dict[str, str]:
     except (OSError, ValueError, KeyError, TypeError):
         fail("active release image identities are unavailable")
     return values
+
+
+def development_image_references(root: Path, release_digest: str, release: dict,
+                                 marker_path: Path) -> dict[str, str]:
+    """Resolve backup/runtime image names only from retained, identity-bound Development evidence."""
+    if marker_path.is_symlink() or not marker_path.is_file() or marker_path.stat().st_size > 4096:
+        fail("active Development target marker is unsafe")
+    try:
+        marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        fail("active Development target marker is malformed")
+    if (type(marker) is not dict or set(marker) != {
+            "schemaVersion", "channel", "candidateManifestSha256",
+            "releaseManifestSha256", "operationsManifestSha256", "installationScope",
+        } or marker["schemaVersion"] != 1 or marker["channel"] != "DEVELOPMENT"
+            or marker["releaseManifestSha256"] != release_digest
+            or marker["installationScope"] not in {"DISPOSABLE", "PERMANENT_PERSONAL"}
+            or not re.fullmatch(r"[0-9a-f]{64}", str(marker["candidateManifestSha256"]))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(marker["operationsManifestSha256"]))):
+        fail("active Development target identity is inconsistent")
+    policy_path = root / ".development-policy.json"
+    if policy_path.is_symlink() or not policy_path.is_file():
+        fail("Development installation policy is unavailable for recovery")
+    try:
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        fail("Development installation policy is malformed")
+    if (type(policy) is not dict or set(policy) != {"schemaVersion", "enabled", "scope"}
+            or policy.get("schemaVersion") != 1 or policy.get("enabled") is not True
+            or policy.get("scope") != marker["installationScope"]):
+        fail("Development installation policy differs from the active target")
+    retained = root / "development-candidates" / marker["candidateManifestSha256"]
+    candidate_path = retained / "candidate-manifest.json"
+    release_path = retained / "releaseManifest.artifact"
+    evidence_path = retained / "verification-evidence.json"
+    for path in (candidate_path, release_path, evidence_path):
+        if path.is_symlink() or not path.is_file():
+            fail("active Development recovery evidence is incomplete")
+    candidate_raw = candidate_path.read_bytes()
+    release_raw = release_path.read_bytes()
+    if (hashlib.sha256(candidate_raw).hexdigest() != marker["candidateManifestSha256"]
+            or hashlib.sha256(release_raw).hexdigest() != release_digest
+            or release_raw != (root / "releases" / release_digest / "release-manifest.json").read_bytes()):
+        fail("active Development manifests differ from their retained identities")
+    try:
+        candidate = json.loads(candidate_raw)
+        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        fail("active Development candidate evidence is malformed")
+    canonical_candidate = (
+        json.dumps(candidate, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode()
+    canonical_evidence = (
+        json.dumps(evidence, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
+    ).encode()
+    if (type(candidate) is not dict or candidate.get("channel") != "DEVELOPMENT"
+            or type(candidate.get("artifacts")) is not dict
+            or candidate_raw != canonical_candidate
+            or type(candidate.get("compatibility")) is not dict
+            or candidate["compatibility"].get("evidenceSha256")
+            != candidate["artifacts"].get("compatibilityReport", {}).get("digest")
+            or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}",
+                str(candidate["compatibility"].get("predecessorManifestSha256", "")),
+            )
+            or type(evidence) is not dict
+            or evidence.get("candidateManifestSha256") != "sha256:" + marker["candidateManifestSha256"]
+            or type(evidence.get("attestations")) is not list
+            or evidence_path.read_bytes() != canonical_evidence
+            or [item.get("subject") for item in evidence["attestations"]
+                if type(item) is dict] != [
+                    "candidate-manifest", "payload", "core", "ai-engine", "frontend",
+                ]):
+        fail("active Development verification evidence is not bound to the candidate")
+    result = {}
+    for component in ("core", "ai-engine", "frontend"):
+        artifact = candidate["artifacts"].get(component)
+        inner = release.get("artifacts", {}).get("images", {}).get(component)
+        if (type(artifact) is not dict or type(artifact.get("digest")) is not str
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"])
+                or artifact["digest"] != inner.rsplit("@", 1)[-1]
+                or artifact.get("reference")
+                != f"ghcr.io/hopeful117/devlog-ai-development-{component}@{artifact['digest']}"):
+            fail("active Development component image identity is inconsistent")
+        result[component] = artifact["reference"]
+    for name in ("mcp", "standalone", "deploymentManager", "compatibilityReport", "releaseManifest"):
+        artifact = candidate["artifacts"].get(name)
+        path = retained / f"{name}.artifact"
+        if (type(artifact) is not dict or path.is_symlink() or not path.is_file()
+                or hashlib.sha256(path.read_bytes()).hexdigest()
+                != str(artifact.get("digest", "")).removeprefix("sha256:")):
+            fail("active Development recovery artifact is missing or changed")
+    return result
 
 
 def parse_env(contents: str) -> dict[str, str]:
@@ -890,7 +987,11 @@ def read_authenticated_member(path: Path, identity: Path, member_name: str,
 
 def validate_release_configuration(manifest: dict, protected_env: bytes,
                                    active_selector: bytes | None = None,
-                                   active_manifest: bytes | None = None) -> None:
+                                   active_manifest: bytes | None = None,
+                                   active_development_marker: bytes | None = None,
+                                   candidate_manifest: bytes | None = None,
+                                   candidate_evidence: bytes | None = None,
+                                   development_policy_bytes: bytes | None = None) -> None:
     try:
         configured_images = parse_env(protected_env.decode("utf-8"))
     except UnicodeDecodeError:
@@ -913,6 +1014,57 @@ def validate_release_configuration(manifest: dict, protected_env: bytes,
             "POSTGRES_IMAGE": active["infrastructure"]["images"]["postgres"]["image"],
             "KEYCLOAK_IMAGE": active["infrastructure"]["images"]["keycloak"]["image"],
         }
+        if active_development_marker is not None:
+            marker = json.loads(active_development_marker)
+            candidate = json.loads(candidate_manifest or b"")
+            evidence = json.loads(candidate_evidence or b"")
+            policy = json.loads(development_policy_bytes or b"")
+            canonical_candidate = (
+                json.dumps(candidate, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
+            ).encode()
+            canonical_evidence = (
+                json.dumps(evidence, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
+            ).encode()
+            if (type(marker) is not dict or marker.get("channel") != "DEVELOPMENT"
+                    or marker.get("releaseManifestSha256") != digest
+                    or not re.fullmatch(r"[0-9a-f]{64}",
+                                        str(marker.get("operationsManifestSha256", "")))
+                    or marker.get("installationScope") not in {
+                        "DISPOSABLE", "PERMANENT_PERSONAL",
+                    }
+                    or type(policy) is not dict
+                    or set(policy) != {"schemaVersion", "enabled", "scope"}
+                    or policy.get("schemaVersion") != 1
+                    or policy.get("enabled") is not True
+                    or policy.get("scope") != marker["installationScope"]
+                    or hashlib.sha256(candidate_manifest or b"").hexdigest()
+                    != marker.get("candidateManifestSha256")
+                    or candidate_manifest != canonical_candidate
+                    or type(candidate) is not dict or candidate.get("channel") != "DEVELOPMENT"
+                    or type(candidate.get("artifacts")) is not dict
+                    or type(evidence) is not dict
+                    or candidate_evidence != canonical_evidence
+                    or evidence.get("candidateManifestSha256")
+                    != "sha256:" + marker["candidateManifestSha256"]
+                    or [item.get("subject") for item in evidence.get("attestations", [])
+                        if type(item) is dict] != [
+                            "candidate-manifest", "payload", "core", "ai-engine", "frontend",
+                        ]):
+                fail("backup Development candidate identity is inconsistent")
+            for component in ("core", "ai-engine", "frontend"):
+                artifact = candidate["artifacts"].get(component, {})
+                inner_image = active["artifacts"]["images"][component]
+                candidate_reference = (
+                    f"ghcr.io/hopeful117/devlog-ai-development-{component}@"
+                    f"{artifact.get('digest', '')}"
+                )
+                if (artifact.get("digest") != inner_image.rsplit("@", 1)[-1]
+                        or artifact.get("reference") != candidate_reference
+                        or not re.fullmatch(
+                            r"sha256:[0-9a-f]{64}", str(artifact.get("digest", "")),
+                        )):
+                    fail("backup Development image subjects differ from the embedded release inventory")
+                expected[f"{component.upper().replace('-', '_')}_IMAGE"] = artifact.get("reference")
     except (UnicodeDecodeError, ValueError, KeyError, TypeError):
         fail("backup active release identity is malformed")
     if any(manifest["release"].get(key) != value for key, value in expected.items()):
@@ -1695,8 +1847,51 @@ def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
                 fail("backup omits the selected immutable release manifest")
             active_manifest_bytes = read_authenticated_member(
                 original_backup, identity, release_path, release_item["sha256"])
+            development_marker_item = payload_by_path.get(
+                "installation/.active-development-target.json",
+            )
+            development_marker_bytes = None
+            candidate_manifest_bytes = None
+            candidate_evidence_bytes = None
+            development_policy_bytes = None
+            if development_marker_item is not None:
+                development_marker_bytes = read_authenticated_member(
+                    original_backup, identity, "installation/.active-development-target.json",
+                    development_marker_item["sha256"])
+                try:
+                    development_marker = json.loads(development_marker_bytes)
+                    candidate_digest = development_marker["candidateManifestSha256"]
+                except (ValueError, KeyError, TypeError):
+                    fail("backup Development candidate selector is malformed")
+                candidate_path = (
+                    "installation/development-candidates/"
+                    f"{candidate_digest}/candidate-manifest.json"
+                )
+                candidate_item = payload_by_path.get(candidate_path)
+                if (candidate_item is None
+                        or candidate_item["sha256"] != candidate_digest):
+                    fail("backup omits the exact retained Development candidate manifest")
+                candidate_manifest_bytes = read_authenticated_member(
+                    original_backup, identity, candidate_path, candidate_item["sha256"])
+                evidence_path = (
+                    "installation/development-candidates/"
+                    f"{candidate_digest}/verification-evidence.json"
+                )
+                evidence_item = payload_by_path.get(evidence_path)
+                if evidence_item is None:
+                    fail("backup omits Development candidate verification evidence")
+                candidate_evidence_bytes = read_authenticated_member(
+                    original_backup, identity, evidence_path, evidence_item["sha256"])
+                policy_item = payload_by_path.get("installation/.development-policy.json")
+                if policy_item is None:
+                    fail("backup omits the installation-owned Development designation")
+                development_policy_bytes = read_authenticated_member(
+                    original_backup, identity, "installation/.development-policy.json",
+                    policy_item["sha256"])
             validate_release_configuration(
-                manifest, protected_env, selector_bytes, active_manifest_bytes)
+                manifest, protected_env, selector_bytes, active_manifest_bytes,
+                development_marker_bytes, candidate_manifest_bytes, candidate_evidence_bytes,
+                development_policy_bytes)
         else:
             validate_release_configuration(manifest, protected_env)
         installed_images = subprocess.run(

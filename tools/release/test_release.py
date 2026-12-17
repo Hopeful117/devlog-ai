@@ -638,7 +638,8 @@ class ReleaseContractTest(unittest.TestCase):
                                      (repository / entry["path"]).read_bytes())
                     self.assertEqual(entry["sha256"], release.file_sha256(repository / entry["path"]))
             expected = {
-                "tools/release/check_content.py", "tools/release/ghcr.py",
+                "tools/release/check_content.py", "tools/release/development_candidate.py",
+                "tools/release/ghcr.py",
                 "tools/release/release.py", "tools/standalone/backup.sh",
                 "tools/standalone/compose.sh", "tools/standalone/compose.yaml",
                 "tools/standalone/deploy.py", "tools/standalone/deploy.sh",

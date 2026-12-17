@@ -38,6 +38,7 @@ SOURCES = {
     "release.py": RELEASE / "release.py",
     "check_content.py": RELEASE / "check_content.py",
     "ghcr.py": RELEASE / "ghcr.py",
+    "development_candidate.py": RELEASE / "development_candidate.py",
     "bootstrap.sh": STANDALONE / "bootstrap.sh",
     "schema_contract.py": STANDALONE / "schema_contract.py",
     "installation_identity.py": STANDALONE / "installation_identity.py",
@@ -112,8 +113,28 @@ def build(args) -> dict:
     for digest in declared:
         predecessors.append({"kind": "operations", "operationsManifestSha256": digest})
     targets = sorted(set(args.application_target))
-    if not targets or not all(re.fullmatch(r"[0-9a-f]{64}", value) for value in targets):
-        raise SystemExit("at least one application target manifest SHA-256 is required")
+    if not all(re.fullmatch(r"[0-9a-f]{64}", value) for value in targets):
+        raise SystemExit("application target manifest SHA-256 is malformed")
+    development_targets = []
+    for value in getattr(args, "development_target", []):
+        match = re.fullmatch(r"([0-9a-f]{64}):([0-9a-f]{64})", value)
+        if not match:
+            raise SystemExit(
+                "Development target must be candidate-manifest-sha256:release-manifest-sha256",
+            )
+        development_targets.append({
+            "channel": "DEVELOPMENT",
+            "candidateManifestSha256": match.group(1),
+            "releaseManifestSha256": match.group(2),
+        })
+    targets.extend(sorted(
+        development_targets,
+        key=lambda target: (
+            target["candidateManifestSha256"], target["releaseManifestSha256"],
+        ),
+    ))
+    if not targets:
+        raise SystemExit("at least one exact Stable or Development application target is required")
 
     manifest = {
         "schemaVersion": operations.SCHEMA_VERSION,
@@ -175,6 +196,10 @@ def main() -> None:
     parser.add_argument("--legacy-release", action="append", default=[])
     parser.add_argument("--operations-predecessor", action="append", default=[])
     parser.add_argument("--application-target", action="append", default=[])
+    parser.add_argument(
+        "--development-target", action="append", default=[],
+        help="exact candidate-manifest-sha256:embedded-release-manifest-sha256 pair",
+    )
     result = build(parser.parse_args())
     print(json.dumps(result, sort_keys=True))
 

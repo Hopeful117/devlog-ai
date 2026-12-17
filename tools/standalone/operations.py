@@ -45,7 +45,8 @@ SELECTOR = ".active-operations"
 VERSIONS_DIR = "operations"
 ROLLBACK_DIR = "operations-rollback"
 ENTRY_POINTS = ("maintenance.py", "recovery.py", "recover.sh", "backup.sh", "compose.sh")
-IMPLEMENTATION = ("deploy.py", "operations.py", "verify_manifest.py", "release.py", "check_content.py", "ghcr.py", "bootstrap.sh",
+IMPLEMENTATION = ("deploy.py", "operations.py", "verify_manifest.py", "release.py", "check_content.py", "ghcr.py",
+                  "development_candidate.py", "bootstrap.sh",
                   "schema_contract.py", "installation_identity.py", "lazy_schema_contract.json",
                   "lazy_schema_variants.json",
                   "fresh_cutover.py", "historical_migration.py", "runtime_identity.py",
@@ -175,10 +176,46 @@ def validate_manifest(manifest: object) -> dict:
             continue
         raise OperationsError("operations predecessor declaration is malformed")
     targets = manifest["applicationTargets"]
-    if type(targets) is not list or not targets or len(targets) > MAX_DECLARATIONS or not all(
-            isinstance(value, str) and HEX.fullmatch(value) for value in targets):
+    if type(targets) is not list or not targets or len(targets) > MAX_DECLARATIONS:
         raise OperationsError("operations application targets are malformed")
+    seen_targets = set()
+    for target in targets:
+        if isinstance(target, str) and HEX.fullmatch(target):
+            identity = ("STABLE", target)
+        elif (type(target) is dict
+              and set(target) == {
+                  "channel", "candidateManifestSha256", "releaseManifestSha256",
+              }
+              and target["channel"] == "DEVELOPMENT"
+              and isinstance(target["candidateManifestSha256"], str)
+              and HEX.fullmatch(target["candidateManifestSha256"])
+              and isinstance(target["releaseManifestSha256"], str)
+              and HEX.fullmatch(target["releaseManifestSha256"])):
+            identity = (
+                "DEVELOPMENT", target["candidateManifestSha256"],
+                target["releaseManifestSha256"],
+            )
+        else:
+            raise OperationsError("operations application target is malformed")
+        if identity in seen_targets:
+            raise OperationsError("operations application targets contain duplicates")
+        seen_targets.add(identity)
     return manifest
+
+
+def declares_application_target(manifest: dict, *, channel: str,
+                                manifest_sha256: str,
+                                candidate_sha256: str | None = None) -> bool:
+    """Match one exact channel-specific target without Stable/Development fallback."""
+    for target in manifest["applicationTargets"]:
+        if channel == "STABLE" and isinstance(target, str) and target == manifest_sha256:
+            return True
+        if (channel == "DEVELOPMENT" and type(target) is dict
+                and target.get("channel") == "DEVELOPMENT"
+                and target.get("releaseManifestSha256") == manifest_sha256
+                and target.get("candidateManifestSha256") == candidate_sha256):
+            return True
+    return False
 
 
 def read_manifest_bytes(raw: bytes) -> dict:

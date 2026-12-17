@@ -1034,7 +1034,10 @@ def validate_flyway_history(history: list[dict], migration_directory: Path | dic
             raise MigrationBlocked("Flyway history contains duplicate versioned migrations")
         observed[version] = row["checksum"]
     if observed != expected:
-        raise MigrationBlocked("source Flyway history differs from the selected target's V1–V105 SQL checksums")
+        raise MigrationBlocked(
+            "source Flyway history differs from the selected target's "
+            f"V1–V{expected_latest} SQL checksums"
+        )
     fingerprint = hashlib.sha256(canonical_bytes({
         version: {"checksum": checksum} for version, checksum in sorted(
             expected.items(), key=lambda item: version_key(item[0]),
@@ -5670,7 +5673,7 @@ def capture_pre_migration_evidence(root: Path, operation_id: str, postgres_conta
 
 
 def compare_logical_inventories(before: dict, after: dict, forward_versions: list[str]) -> dict:
-    """Allow only the evidenced V106 additions; every pre-existing table must be equal."""
+    """Allow only additive tables declared by the applied V106–V108 migrations."""
     changed = []
     for table, value in sorted(before["tables"].items()):
         observed = after["tables"].get(table)
@@ -5681,7 +5684,20 @@ def compare_logical_inventories(before: dict, after: dict, forward_versions: lis
         if observed != value:
             changed.append(table)
     added = sorted(set(after["tables"]) - set(before["tables"]))
-    allowed_new = {"public.standalone_first_project"} if "106" in forward_versions else set()
+    migration_tables = {
+        "106": {"public.standalone_first_project"},
+        "107": {
+            "public.project_owner_recoveries",
+            "public.project_owner_recovery_changes",
+        },
+        "108": {
+            "public.project_ownership_grants",
+            "public.project_ownership_grant_changes",
+        },
+    }
+    allowed_new = set().union(
+        *(migration_tables.get(version, set()) for version in forward_versions)
+    )
     unexpected = [table for table in added if table not in allowed_new]
     nonempty_new = [table for table in added if after["tables"][table]["rows"] != 0]
     if after.get("extensions") != before.get("extensions"):

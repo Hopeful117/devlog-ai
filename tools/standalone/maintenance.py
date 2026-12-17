@@ -568,9 +568,11 @@ def validate_record(root: Path, record: dict) -> None:
             raise MaintenanceError("verified deployment container identities are invalid")
     for key in ("source", "target"):
         identity = record[key]
-        if type(identity) is not dict or identity.keys() != {
-            "manifestSha256", "releaseVersion", "components",
-        }:
+        if (type(identity) is not dict
+                or not {"manifestSha256", "releaseVersion", "components"} <= identity.keys()
+                or identity.keys() - {
+                    "manifestSha256", "releaseVersion", "components", "distribution",
+                }):
             raise MaintenanceError(f"{key} release identity has an unsupported shape")
         if (not isinstance(identity["manifestSha256"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", identity["manifestSha256"])
@@ -583,9 +585,38 @@ def validate_record(root: Path, record: dict) -> None:
                     "standaloneSha256", "postgresImageSha256", "keycloakImageSha256",
                 }
                 or any(not isinstance(value, str)
-                       or not re.fullmatch(r"[0-9a-f]{64}", value)
-                       for value in identity["components"].values())):
+                        or not re.fullmatch(r"[0-9a-f]{64}", value)
+                        for value in identity["components"].values())):
             raise MaintenanceError(f"{key} release identity is invalid")
+        if "distribution" in identity:
+            distribution = identity["distribution"]
+            if (type(distribution) is not dict
+                    or set(distribution) != {
+                        "channel", "candidateManifestSha256", "payloadDigest",
+                        "compatibilityEvidenceSha256", "sourceRevision",
+                        "verificationEvidenceSha256",
+                        "operationsManifestSha256", "installationScope",
+                        "predecessorManifestSha256",
+                    }
+                    or distribution["channel"] != "DEVELOPMENT"
+                    or any(not isinstance(distribution[name], str)
+                           or not re.fullmatch(r"[0-9a-f]{64}", distribution[name])
+                           for name in (
+                               "candidateManifestSha256", "verificationEvidenceSha256",
+                               "compatibilityEvidenceSha256",
+                               "operationsManifestSha256", "predecessorManifestSha256",
+                           ))
+                    or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(distribution["payloadDigest"]))
+                    or not re.fullmatch(r"[0-9a-f]{40}", str(distribution["sourceRevision"]))
+                    or distribution["installationScope"] not in {
+                        "DISPOSABLE", "PERMANENT_PERSONAL",
+                    }):
+                raise MaintenanceError(f"{key} Development distribution identity is invalid")
+    target_distribution = record["target"].get("distribution")
+    if (target_distribution is not None
+            and target_distribution["predecessorManifestSha256"]
+            != record["source"]["manifestSha256"]):
+        raise MaintenanceError("Development target predecessor differs from the journal source identity")
 
 
 def write_record(root: Path, record: dict) -> None:

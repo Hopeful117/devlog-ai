@@ -10,6 +10,7 @@ import tempfile
 
 FILES = (
     "tools/release/check_content.py",
+    "tools/release/development_candidate.py",
     "tools/release/ghcr.py",
     "tools/release/release.py",
     "tools/standalone/backup.sh",

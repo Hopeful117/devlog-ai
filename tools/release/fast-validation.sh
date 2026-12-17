@@ -4,6 +4,10 @@ set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 
+if [[ "${DEVLOG_CANDIDATE_EVIDENCE_CHILD:-}" != "1" ]]; then
+    exec python3 tools/release/candidate_evidence.py run
+fi
+
 echo "Checking release and standalone shell syntax."
 for script in tools/release/*.sh tools/standalone/*.sh; do
     bash -n "$script"

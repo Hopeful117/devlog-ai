@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+from dataclasses import dataclass
 import hashlib
 import importlib.util
 import json
@@ -46,6 +47,16 @@ if _schema_contract_spec is None or _schema_contract_spec.loader is None:
     raise RuntimeError("verified AI Engine schema contract is unavailable")
 schema_contract = importlib.util.module_from_spec(_schema_contract_spec)
 _schema_contract_spec.loader.exec_module(schema_contract)
+_development_candidate_path = Path(__file__).with_name("development_candidate.py")
+if not _development_candidate_path.is_file():
+    _development_candidate_path = Path(__file__).resolve().parents[1] / "release" / "development_candidate.py"
+_development_candidate_spec = importlib.util.spec_from_file_location(
+    "devlog_development_candidate", _development_candidate_path,
+)
+if _development_candidate_spec is None or _development_candidate_spec.loader is None:
+    raise RuntimeError("Development candidate verification is unavailable")
+development_candidate = importlib.util.module_from_spec(_development_candidate_spec)
+_development_candidate_spec.loader.exec_module(development_candidate)
 
 
 REPOSITORY = "Hopeful117/devlog-ai"
@@ -78,10 +89,170 @@ SECRET_CONTRACT = {
         "devlog-credential-encryption": "base64-32-byte:0600",
     },
 }
+DEVELOPMENT_POLICY = ".development-policy.json"
+DEVELOPMENT_STORE = Path(os.environ.get(
+    "DEVLOG_DEVELOPMENT_STORE", Path.home() / ".local" / "share" / "devlog-ai" / "development-artifacts",
+))
 
 
 class DeploymentBlocked(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class VerifiedTarget:
+    """Channel-specific proof accepted by the shared installation lifecycle."""
+
+    channel: str
+    manifest: dict
+    manifest_bytes: bytes
+    release_manifest_sha256: str
+    candidate_manifest_sha256: str | None
+    candidate_directory: Path | None
+    payload_digest: str | None
+    verification_evidence: dict | None
+    candidate_manifest: dict | None = None
+
+
+def resolve_stable_target(directory: Path, *, artifacts: bool) -> VerifiedTarget:
+    path = directory / "release-manifest.json"
+    manifest = verify_manifest_with_release_tool(path, artifacts=artifacts)
+    raw = path.read_bytes()
+    return VerifiedTarget(
+        "STABLE", manifest, raw, hashlib.sha256(raw).hexdigest(),
+        None, None, None, None,
+    )
+
+
+def materialize_development_target(root: Path, candidate_id: str, output: Path, *,
+                                   store: Path = DEVELOPMENT_STORE,
+                                   verifier=None) -> VerifiedTarget:
+    """Verify candidate provenance, then materialize a closed view for shared staging."""
+    maintenance.assert_available(root)
+    development_policy(root)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", candidate_id):
+        raise DeploymentBlocked("Development selection must be an exact candidate-manifest digest")
+    try:
+        candidate_directory = store / "development" / "candidates" / candidate_id[7:]
+        kwargs = {} if verifier is None else {"verifier": verifier}
+        candidate, actual = development_candidate.verify_candidate(candidate_directory, **kwargs)
+        if actual != candidate_id:
+            raise development_candidate.CandidateError("candidate identity differs from selection")
+        raw = (candidate_directory / "releaseManifest.artifact").read_bytes()
+        manifest = json_file(candidate_directory / "releaseManifest.artifact")
+        development_candidate._validate_embedded_release(candidate_directory, candidate)
+        development_policy_from_candidate = candidate["channel"] == "DEVELOPMENT"
+        if not development_policy_from_candidate:
+            raise development_candidate.CandidateError("candidate channel is inconsistent")
+        identity = hashlib.sha256(raw).hexdigest()
+        require_selected_operations(
+            root, identity, channel="DEVELOPMENT",
+            candidate_sha256=actual.removeprefix("sha256:"),
+        )
+        if output.exists() or output.is_symlink():
+            raise DeploymentBlocked("Development target materialization path already exists")
+        output.mkdir(mode=0o700, parents=True)
+        (output / "release-manifest.json").write_bytes(raw)
+        declarations = manifest.get("artifacts", {})
+        mapping = {
+            "mcp": "mcp", "standalone": "standalone",
+            "deploymentManager": "deploymentManager",
+            "compatibilityReport": "compatibilityReport",
+        }
+        for release_name, candidate_name in mapping.items():
+            descriptor = declarations.get(release_name)
+            if type(descriptor) is not dict or type(descriptor.get("asset")) is not str:
+                raise development_candidate.CandidateError("embedded release asset declaration is invalid")
+            asset = descriptor["asset"]
+            if Path(asset).name != asset or asset.startswith(".") or "\\" in asset:
+                raise development_candidate.CandidateError("embedded release asset path is unsafe")
+            source = candidate_directory / f"{candidate_name}.artifact"
+            if (source.is_symlink() or not source.is_file()
+                    or development_candidate.sha256_file(source) != candidate["artifacts"][candidate_name]["digest"]):
+                raise development_candidate.CandidateError("candidate payload changed before materialization")
+            shutil.copyfile(source, output / asset)
+        retained = output / ".development-candidate"
+        retained.mkdir(mode=0o700)
+        for path in candidate_directory.iterdir():
+            if path.is_symlink() or not path.is_file():
+                raise development_candidate.CandidateError("candidate retention inventory is unsafe")
+            shutil.copyfile(path, retained / path.name)
+        return VerifiedTarget(
+            "DEVELOPMENT", manifest, raw, identity, actual, candidate_directory,
+            candidate["payload"]["digest"],
+            json.loads((candidate_directory / "verification-evidence.json").read_text())
+            if (candidate_directory / "verification-evidence.json").is_file() else None,
+            candidate,
+        )
+    except development_candidate.CandidateError as error:
+        raise DeploymentBlocked(f"Development target verification failed: {error}") from error
+
+
+def development_policy(root: Path) -> dict:
+    path = root / DEVELOPMENT_POLICY
+    if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
+        raise DeploymentBlocked("Development channel is not explicitly enabled for this installation")
+    try:
+        value = json_file(path)
+    except DeploymentBlocked as error:
+        raise DeploymentBlocked("Development installation policy is malformed") from error
+    if (set(value) != {"schemaVersion", "enabled", "scope"}
+            or value["schemaVersion"] != 1 or value["enabled"] is not True
+            or value["scope"] not in {"DISPOSABLE", "PERMANENT_PERSONAL"}):
+        raise DeploymentBlocked("Development installation policy is invalid")
+    return value
+
+
+def inspect_development_candidate(root_value: str, candidate_id: str,
+                                  store: Path = DEVELOPMENT_STORE) -> dict:
+    root = maintenance.canonical_root(root_value)
+    maintenance.assert_available(root)
+    policy = development_policy(root)
+    try:
+        identity = development_candidate.acquire_candidate(candidate_id, store)
+        candidate_dir = store / "development" / "candidates" / identity.split(":", 1)[1]
+        manifest, actual = development_candidate.verify_candidate(candidate_dir)
+    except development_candidate.CandidateError as error:
+        raise DeploymentBlocked(f"Development candidate verification failed: {error}") from error
+    if actual != candidate_id:
+        raise DeploymentBlocked("Development candidate differs from the requested identity")
+    selected = root / ".active-release"
+    if selected.is_symlink() or not selected.is_file():
+        raise DeploymentBlocked("Development candidate requires an identified active release")
+    active_digest = selected.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[a-f0-9]{64}", active_digest):
+        raise DeploymentBlocked("Active release identity is malformed")
+    active_manifest = root / "releases" / active_digest / "release-manifest.json"
+    if (active_manifest.is_symlink() or not active_manifest.is_file()
+            or hashlib.sha256(active_manifest.read_bytes()).hexdigest() != active_digest):
+        raise DeploymentBlocked("Active release evidence is missing or changed")
+    active_development = active_development_target(root, active_digest)
+    if active_development is None:
+        verify_manifest_with_release_tool(active_manifest, artifacts=False)
+    if manifest["compatibility"]["predecessorManifestSha256"] != f"sha256:{active_digest}":
+        raise DeploymentBlocked("Development candidate does not declare this exact active predecessor")
+    release_bytes = (candidate_dir / "releaseManifest.artifact").read_bytes()
+    release_manifest = json_file(candidate_dir / "releaseManifest.artifact")
+    release_digest = hashlib.sha256(release_bytes).hexdigest()
+    operations_state = require_selected_operations(
+        root, release_digest, channel="DEVELOPMENT",
+        candidate_sha256=actual.removeprefix("sha256:"),
+    )
+    return {
+        "result": "CANDIDATE_VERIFIED",
+        "channel": "DEVELOPMENT",
+        "scope": policy["scope"],
+        "candidateManifestSha256": actual,
+        "embeddedReleaseManifestSha256": release_digest,
+        "releaseVersion": release_manifest["releaseVersion"],
+        "operationsManifestSha256": operations_state["operationsManifestSha256"],
+        "payloadDigest": manifest["payload"]["digest"],
+        "compatibilityEvidenceSha256": manifest["compatibility"]["evidenceSha256"],
+        "sourceRevision": manifest["source"]["revision"],
+        "predecessorManifestSha256": active_digest,
+        "activation": "NOT_PERFORMED",
+        "runtime": "NOT_OBSERVED",
+    }
 
 
 def json_file(path: Path) -> dict:
@@ -159,6 +330,30 @@ def identity_from_manifest(manifest: dict, raw: bytes) -> dict:
     }
 
 
+def identity_for_target(target: VerifiedTarget, operations_state: dict,
+                        policy: dict | None = None) -> dict:
+    identity = identity_from_manifest(target.manifest, target.manifest_bytes)
+    if target.channel == "STABLE":
+        return identity
+    if target.candidate_manifest is None:
+        raise DeploymentBlocked("Development target envelope is unavailable for journaling")
+    evidence_bytes = development_candidate.canonical_bytes(target.verification_evidence)
+    identity["distribution"] = {
+        "channel": "DEVELOPMENT",
+        "candidateManifestSha256": target.candidate_manifest_sha256.removeprefix("sha256:"),
+        "payloadDigest": target.payload_digest,
+        "compatibilityEvidenceSha256": target.candidate_manifest["compatibility"]["evidenceSha256"]
+            .removeprefix("sha256:"),
+        "sourceRevision": target.candidate_manifest["source"]["revision"],
+        "verificationEvidenceSha256": hashlib.sha256(evidence_bytes).hexdigest(),
+        "operationsManifestSha256": operations_state["operationsManifestSha256"],
+        "installationScope": policy["scope"],
+        "predecessorManifestSha256": target.manifest["upgradeCompatibility"]["pairs"][0]
+            ["source"]["manifestSha256"],
+    }
+    return identity
+
+
 def verify_manifest_with_release_tool(path: Path, *, artifacts: bool) -> dict:
     if path.is_symlink() or not path.is_file():
         raise DeploymentBlocked("release manifest is missing or unsafe")
@@ -234,6 +429,91 @@ def release_images(manifest: dict) -> dict[str, str]:
         **manifest["artifacts"]["images"],
         **{name: image["image"] for name, image in manifest["infrastructure"]["images"].items()},
     }
+
+
+def runtime_manifest(target: dict, verified: VerifiedTarget) -> dict:
+    """Keep the signed inner manifest intact while selecting Development image subjects."""
+    if verified.channel == "STABLE":
+        return target
+    try:
+        candidate, identity = development_candidate.verify_candidate(
+            verified.candidate_directory,
+        )
+    except development_candidate.CandidateError as error:
+        raise DeploymentBlocked("Development image subjects failed provenance verification") from error
+    if identity != verified.candidate_manifest_sha256:
+        raise DeploymentBlocked("Development runtime candidate identity changed")
+    result = json.loads(json.dumps(target))
+    for component in COMPONENTS:
+        declaration = candidate["artifacts"][component]
+        if declaration["digest"] != target["artifacts"]["images"][component].rsplit("@", 1)[-1]:
+            raise DeploymentBlocked("Development image subject differs from embedded release identity")
+        result["artifacts"]["images"][component] = declaration["reference"]
+    return result
+
+
+def active_development_target(root: Path, release_digest: str) -> VerifiedTarget | None:
+    marker = root / ".active-development-target.json"
+    if not marker.exists() and not marker.is_symlink():
+        return None
+    try:
+        metadata = json_file(marker)
+    except DeploymentBlocked as error:
+        raise DeploymentBlocked("active Development target marker is malformed") from error
+    expected = {
+        "schemaVersion", "channel", "candidateManifestSha256",
+        "releaseManifestSha256", "operationsManifestSha256", "installationScope",
+    }
+    if (set(metadata) != expected or metadata["schemaVersion"] != 1
+            or metadata["channel"] != "DEVELOPMENT"
+            or metadata["releaseManifestSha256"] != release_digest
+            or metadata["installationScope"] not in {"DISPOSABLE", "PERMANENT_PERSONAL"}
+            or not re.fullmatch(r"[0-9a-f]{64}", str(metadata["candidateManifestSha256"]))
+            or not re.fullmatch(r"[0-9a-f]{64}", str(metadata["operationsManifestSha256"]))):
+        raise DeploymentBlocked("active Development target identity is inconsistent")
+    retained = root / "development-candidates" / metadata["candidateManifestSha256"]
+    try:
+        candidate, candidate_id = development_candidate.verify_candidate(retained)
+    except development_candidate.CandidateError as error:
+        raise DeploymentBlocked("active Development candidate evidence is unavailable") from error
+    manifest_path = root / "releases" / release_digest / "release-manifest.json"
+    raw = manifest_path.read_bytes()
+    record = maintenance.read_record(root)
+    declared_predecessor = candidate["compatibility"]["predecessorManifestSha256"].removeprefix("sha256:")
+    if (candidate_id != "sha256:" + metadata["candidateManifestSha256"]
+            or hashlib.sha256(raw).hexdigest() != release_digest
+            or raw != (retained / "releaseManifest.artifact").read_bytes()
+            or not record or record["outcome"] != "SUCCEEDED"
+            or record["target"]["manifestSha256"] != release_digest
+            or record["target"].get("distribution", {}).get(
+                "candidateManifestSha256",
+            ) != metadata["candidateManifestSha256"]
+            or record["target"].get("distribution", {}).get(
+                "operationsManifestSha256",
+            ) != metadata["operationsManifestSha256"]
+            or record["target"].get("distribution", {}).get(
+                "installationScope",
+            ) != metadata["installationScope"]
+            or record["target"].get("distribution", {}).get(
+                "compatibilityEvidenceSha256",
+            ) != candidate["compatibility"]["evidenceSha256"].removeprefix("sha256:")
+            or record["target"].get("distribution", {}).get(
+                "sourceRevision",
+            ) != candidate["source"]["revision"]
+            or record["target"].get("distribution", {}).get(
+                "payloadDigest",
+            ) != candidate["payload"]["digest"]
+            or record["target"].get("distribution", {}).get(
+                "predecessorManifestSha256",
+            ) != declared_predecessor):
+        raise DeploymentBlocked("active Development release does not match retained candidate evidence")
+    evidence_path = retained / "verification-evidence.json"
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    return VerifiedTarget(
+        "DEVELOPMENT", json_file(retained / "releaseManifest.artifact"),
+        raw, release_digest, candidate_id, retained, candidate["payload"]["digest"], evidence,
+        candidate,
+    )
 
 
 def verified_bundle(directory: Path, manifest: dict, output: Path) -> None:
@@ -381,7 +661,9 @@ OPERATIONS_WORKFLOW = ".github/workflows/operations-release.yml"
 OPERATIONS_PREDICATE = f"https://github.com/{REPOSITORY}/attestations/operations-release/v1"
 
 
-def require_selected_operations(root: Path, target_manifest_sha256: str | None = None) -> dict:
+def require_selected_operations(root: Path, target_manifest_sha256: str | None = None, *,
+                                channel: str = "STABLE",
+                                candidate_sha256: str | None = None) -> dict:
     """The running manager must be the selected operations version that declares the target."""
     try:
         state = operations.classify(root)
@@ -394,8 +676,13 @@ def require_selected_operations(root: Path, target_manifest_sha256: str | None =
     selected = (root / operations.VERSIONS_DIR / state.digest).resolve(strict=True)
     if Path(__file__).resolve().parent != selected:
         raise DeploymentBlocked("run the selected operations version, not another copy of the manager")
-    if target_manifest_sha256 is not None and target_manifest_sha256 not in state.manifest["applicationTargets"]:
-        raise DeploymentBlocked("selected operations version does not declare this application release")
+    if target_manifest_sha256 is not None and not operations.declares_application_target(
+            state.manifest, channel=channel, manifest_sha256=target_manifest_sha256,
+            candidate_sha256=candidate_sha256):
+        raise DeploymentBlocked(
+            "selected operations version does not declare this application target "
+            f"as this exact {channel} identity",
+        )
     return state.as_dict()
 
 
@@ -485,6 +772,8 @@ def install_operations(root_value: str, archive_value: str, *, bundle_value: str
 def protected_configuration(root: Path) -> dict[str, str]:
     names = (".env", ".project", "keycloak/devlog-realm.json",
               *(f"secrets/{name}" for name in SECRET_CONTRACT["secrets"]))
+    if os.path.lexists(root / DEVELOPMENT_POLICY):
+        names += (DEVELOPMENT_POLICY,)
     if maintenance.has_runtime_binding(root):
         names += (".compose-project", ".fresh-cutover-target.json")
     hashes = {}
@@ -533,7 +822,8 @@ def database_fingerprint(root: Path) -> str:
 
 
 def preflight(root_value: str, target_dir_value: str,
-              maintenance_fd: int | None = None) -> dict:
+              maintenance_fd: int | None = None, *,
+              verified_target: VerifiedTarget | None = None) -> dict:
     root = maintenance.canonical_root(root_value)
     maintenance.assert_available(root, maintenance_fd)
     installation_id = maintenance.installation_identity(root)
@@ -544,10 +834,42 @@ def preflight(root_value: str, target_dir_value: str,
     target_path = target_dir / "release-manifest.json"
     if target_path.is_symlink() or not target_path.is_file():
         raise DeploymentBlocked("target release manifest is missing or unsafe")
+    if verified_target is None:
+        # This branch is intentionally Stable-only. Development attestations
+        # never fall through to the official release verifier.
+        verified_target = resolve_stable_target(target_dir, artifacts=True)
+    if (target_path.read_bytes() != verified_target.manifest_bytes
+            or hashlib.sha256(verified_target.manifest_bytes).hexdigest()
+            != verified_target.release_manifest_sha256):
+        raise DeploymentBlocked("resolved target manifest bytes changed before preflight")
+    target = verified_target.manifest
+    channel_candidate = verified_target.candidate_manifest_sha256
     selected_operations = require_selected_operations(
-        root, operations.sha256_bytes(target_path.read_bytes()),
+        root, verified_target.release_manifest_sha256,
+        channel=verified_target.channel,
+        candidate_sha256=(channel_candidate.removeprefix("sha256:")
+                          if channel_candidate else None),
     )
-    target = verify_manifest_with_release_tool(target_path, artifacts=True)
+    target_policy = None
+    if verified_target.channel == "DEVELOPMENT":
+        target_policy = development_policy(root)
+        if (not channel_candidate or not verified_target.candidate_directory
+                or not verified_target.payload_digest or not verified_target.verification_evidence):
+            raise DeploymentBlocked("Development target proof is incomplete")
+        try:
+            candidate_manifest, current_candidate_id = development_candidate.verify_candidate(
+                verified_target.candidate_directory,
+            )
+        except development_candidate.CandidateError as error:
+            raise DeploymentBlocked("Development candidate failed operational re-verification") from error
+        if (current_candidate_id != channel_candidate
+                or candidate_manifest["payload"]["digest"] != verified_target.payload_digest
+                or hashlib.sha256(
+                    (verified_target.candidate_directory / "releaseManifest.artifact").read_bytes()
+                ).hexdigest() != verified_target.release_manifest_sha256):
+            raise DeploymentBlocked("Development candidate identity changed after resolution")
+    elif verified_target.channel != "STABLE":
+        raise DeploymentBlocked("deployment target channel is unknown")
     if target.get("manifestSchemaVersion") != 3:
         raise DeploymentBlocked("target release does not provide the strict v3 compatibility contract")
     contract = target.get("upgradeCompatibility", {})
@@ -555,6 +877,7 @@ def preflight(root_value: str, target_dir_value: str,
         raise DeploymentBlocked("target release compatibility declarations are invalid")
     active_digest = None
     configured = component_refs(values)
+    source_verified_target = None
     selector = root / ".active-release"
     if selector.is_symlink():
         raise DeploymentBlocked("active release selector is unsafe")
@@ -566,13 +889,28 @@ def preflight(root_value: str, target_dir_value: str,
         if (active_manifest_path.is_symlink() or not active_manifest_path.is_file()
                 or hashlib.sha256(active_manifest_path.read_bytes()).hexdigest() != active_digest):
             raise DeploymentBlocked("active verified release evidence is missing or changed")
-        active_manifest = verify_manifest_with_release_tool(active_manifest_path, artifacts=False)
+        source_verified_target = active_development_target(root, active_digest)
+        active_manifest = (
+            source_verified_target.manifest
+            if source_verified_target is not None
+            else verify_manifest_with_release_tool(active_manifest_path, artifacts=False)
+        )
         source_claim = identity_from_manifest(active_manifest, active_manifest_path.read_bytes())["components"]
     else:
         # A legacy v2 installation may not retain its manifest. These local
         # references only narrow the candidates; the candidate's signed
         # manifest and observed containers below establish identity.
         source_claim = configured
+    if (source_verified_target is not None
+            and verified_target.channel != "DEVELOPMENT"):
+        raise DeploymentBlocked("automatic Development-to-Stable channel switching is not supported")
+    if verified_target.channel == "DEVELOPMENT":
+        candidate_manifest, _ = development_candidate.verify_candidate(
+            verified_target.candidate_directory,
+        )
+        if candidate_manifest["compatibility"]["predecessorManifestSha256"] != (
+                "sha256:" + (active_digest or "")):
+            raise DeploymentBlocked("Development target does not name this exact active predecessor")
     matching = []
     for pair in contract["pairs"]:
         source = pair.get("source", {})
@@ -591,22 +929,36 @@ def preflight(root_value: str, target_dir_value: str,
     if pair["secretContractSha256"] != local_secret_contract:
         raise DeploymentBlocked("target secret contract differs from the supported unchanged secret contract")
     source_version = pair["source"]["releaseVersion"]
-    source_bytes = source_asset(source_version, "release-manifest.json", 2 * 1024**2)
-    if hashlib.sha256(source_bytes).hexdigest() != pair["source"]["manifestSha256"]:
-        raise DeploymentBlocked("official source manifest digest does not match compatibility declaration")
+    if source_verified_target is not None:
+        source_bytes = source_verified_target.manifest_bytes
+        if hashlib.sha256(source_bytes).hexdigest() != pair["source"]["manifestSha256"]:
+            raise DeploymentBlocked("retained Development predecessor differs from compatibility evidence")
+    else:
+        source_bytes = source_asset(source_version, "release-manifest.json", 2 * 1024**2)
+        if hashlib.sha256(source_bytes).hexdigest() != pair["source"]["manifestSha256"]:
+            raise DeploymentBlocked("official source manifest digest does not match compatibility declaration")
     with tempfile.TemporaryDirectory(prefix="devlog-source-manifest-") as temporary:
         source_path = Path(temporary) / "release-manifest.json"
         source_path.write_bytes(source_bytes)
-        source_manifest_value = verify_manifest_with_release_tool(source_path, artifacts=False)
+        source_manifest_value = (
+            source_verified_target.manifest
+            if source_verified_target is not None
+            else verify_manifest_with_release_tool(source_path, artifacts=False)
+        )
         if source_manifest_value["manifestSchemaVersion"] not in (2, 3):
             raise DeploymentBlocked("source is not a supported standalone release")
         bundle = source_manifest_value["artifacts"]["standalone"]["asset"]
         source_bundle = Path(temporary) / "source-bundle"
         target_bundle = Path(temporary) / "target-bundle"
-        (Path(temporary) / bundle).write_bytes(
-            source_asset(source_version, bundle, bundle_validator.MAX_BUNDLE_BYTES),
-        )
-        verified_bundle(Path(temporary), source_manifest_value, source_bundle)
+        if source_verified_target is not None:
+            verified_bundle(
+                root / "releases" / active_digest, source_manifest_value, source_bundle,
+            )
+        else:
+            (Path(temporary) / bundle).write_bytes(
+                source_asset(source_version, bundle, bundle_validator.MAX_BUNDLE_BYTES),
+            )
+            verified_bundle(Path(temporary), source_manifest_value, source_bundle)
         verified_bundle(target_dir, target, target_bundle)
         if (configuration_digest(source_bundle) != pair["configuration"]["sourceSha256"]
                 or configuration_digest(target_bundle) != pair["configuration"]["targetSha256"]):
@@ -620,16 +972,25 @@ def preflight(root_value: str, target_dir_value: str,
             or source_manifest_value["source"]["sha"] != pair["source"]["sourceSha"]
             or source_identity["components"] != pair["source"]["artifacts"]):
         raise DeploymentBlocked("official source release manifest does not match the exact declared pair")
+    if source_verified_target is not None:
+        previous_record = maintenance.read_record(root)
+        if not previous_record or previous_record["target"]["manifestSha256"] != active_digest:
+            raise DeploymentBlocked("Development predecessor operation identity is unavailable")
+        source_identity["distribution"] = previous_record["target"]["distribution"]
     if active_digest is not None and source_identity["manifestSha256"] != active_digest:
         raise DeploymentBlocked("selected active release and verified source identity differ")
 
-    by_service = observe_runtime(root, source_manifest_value)
+    observed_source_manifest = (
+        runtime_manifest(source_manifest_value, source_verified_target)
+        if source_verified_target is not None else source_manifest_value
+    )
+    by_service = observe_runtime(root, observed_source_manifest)
     current_migration = database_fingerprint(root)
     if current_migration != pair["migration"]["sourceFingerprint"]:
         raise DeploymentBlocked("observed database migration fingerprint is not the declared source state")
     if shutil.disk_usage(root).free < 5 * 1024**3:
         raise DeploymentBlocked("at least 5 GiB free disk space is required for verified staging and backup")
-    target_identity = identity_from_manifest(target, target_path.read_bytes())
+    target_identity = identity_for_target(verified_target, selected_operations, target_policy)
     if (target_identity["manifestSha256"] == source_identity["manifestSha256"]
             or target_identity["releaseVersion"] == source_identity["releaseVersion"]):
         raise DeploymentBlocked("target must be a different verified release")
@@ -639,6 +1000,9 @@ def preflight(root_value: str, target_dir_value: str,
         "operations": selected_operations,
         "source": source_identity,
         "target": target_identity,
+        "targetChannel": verified_target.channel,
+        "verifiedTarget": verified_target,
+        "targetPolicy": target_policy,
         "installedSource": source_identity,
         "selectedTarget": target_identity,
         "configured": configured,
@@ -651,6 +1015,7 @@ def preflight(root_value: str, target_dir_value: str,
         "runtime": {name: by_service[name]["Image"] for name in SERVICES},
         "sourceManifest": source_manifest_value,
         "sourceManifestBytes": source_bytes,
+        "sourceRuntimeManifest": observed_source_manifest,
         "protectedConfiguration": protected_configuration(root),
     }
 
@@ -762,7 +1127,8 @@ def make_release_compose(template: Path, output: Path, release_dir: Path,
         os.fsync(stream.fileno())
 
 
-def install_release(root: Path, target_dir: Path, target: dict, manifest_digest: str) -> None:
+def install_release(root: Path, target_dir: Path, target: dict, manifest_digest: str,
+                   verified_target: VerifiedTarget | None = None) -> None:
     releases = root / "releases"
     if releases.is_symlink():
         raise DeploymentBlocked("release directory must not be a symlink")
@@ -789,8 +1155,12 @@ def install_release(root: Path, target_dir: Path, target: dict, manifest_digest:
         extracted = temporary / "install-files"
         verified_bundle(temporary, target, extracted)
         compose_path = temporary / "compose.yaml"
+        compose_manifest = (
+            runtime_manifest(target, verified_target)
+            if verified_target is not None else target
+        )
         make_release_compose(
-            extracted / "compose.yaml", compose_path, release_dir, target,
+            extracted / "compose.yaml", compose_path, release_dir, compose_manifest,
         )
         for name in ("keycloak-secrets.sh", "postgres-init.sh"):
             shutil.copyfile(extracted / name, temporary / name)
@@ -809,13 +1179,98 @@ def install_release(root: Path, target_dir: Path, target: dict, manifest_digest:
                     raise DeploymentBlocked("staged release bytes differ from the verified release")
         else:
             os.replace(temporary, release_dir)
+        if verified_target is not None and verified_target.channel == "DEVELOPMENT":
+            retain_development_candidate(root, verified_target)
         sync_directory(releases)
         sync_directory(root)
     finally:
         shutil.rmtree(temporary, ignore_errors=True)
 
 
-def activate_release(root: Path, manifest_digest: str) -> None:
+def retain_development_candidate(root: Path, target: VerifiedTarget) -> Path:
+    if target.channel != "DEVELOPMENT" or not target.candidate_manifest_sha256:
+        raise DeploymentBlocked("Development retention requires a verified candidate identity")
+    digest = target.candidate_manifest_sha256.removeprefix("sha256:")
+    objects = root / "development-candidates"
+    if objects.is_symlink():
+        raise DeploymentBlocked("Development recovery directory is unsafe")
+    objects.mkdir(mode=0o700, exist_ok=True)
+    if objects.stat().st_mode & 0o077:
+        raise DeploymentBlocked("Development recovery directory permissions are unsafe")
+    destination = objects / digest
+    if destination.is_symlink():
+        raise DeploymentBlocked("retained Development candidate path is unsafe")
+    if destination.exists():
+        try:
+            existing, existing_id = development_candidate.verify_candidate(destination)
+        except development_candidate.CandidateError as error:
+            raise DeploymentBlocked("existing retained Development material is invalid") from error
+        if existing_id != target.candidate_manifest_sha256:
+            raise DeploymentBlocked("existing retained Development identity conflicts")
+        for source in target.candidate_directory.iterdir():
+            saved = destination / source.name
+            if source.is_symlink() or not source.is_file() or saved.is_symlink() or not saved.is_file():
+                raise DeploymentBlocked("retained Development material inventory is incomplete")
+            if source.read_bytes() != saved.read_bytes():
+                raise DeploymentBlocked("retained Development material differs from the verified candidate")
+        return destination
+    temporary = Path(tempfile.mkdtemp(prefix=f".{digest}.staging-", dir=objects))
+    try:
+        for source in target.candidate_directory.iterdir():
+            if source.is_symlink() or not source.is_file():
+                raise DeploymentBlocked("Development recovery material is unsafe")
+            saved = temporary / source.name
+            shutil.copyfile(source, saved)
+            with saved.open("rb") as stream:
+                os.fsync(stream.fileno())
+        os.chmod(temporary, 0o700)
+        try:
+            candidate, retained_id = development_candidate.verify_candidate(temporary)
+        except development_candidate.CandidateError as error:
+            raise DeploymentBlocked("staged Development recovery material failed verification") from error
+        if (retained_id != target.candidate_manifest_sha256
+                or candidate["payload"]["digest"] != target.payload_digest):
+            raise DeploymentBlocked("staged Development recovery material identity differs")
+        sync_directory(temporary)
+        os.rename(temporary, destination)
+        sync_directory(objects)
+        sync_directory(root)
+        return destination
+    finally:
+        shutil.rmtree(temporary, ignore_errors=True)
+
+
+def activate_release(root: Path, manifest_digest: str,
+                     verified_target: VerifiedTarget | None = None,
+                     operations_state: dict | None = None,
+                     policy: dict | None = None) -> None:
+    marker = root / ".active-development-target.json"
+    if verified_target is not None and verified_target.channel == "DEVELOPMENT":
+        if not operations_state or not policy or not verified_target.candidate_manifest_sha256:
+            raise DeploymentBlocked("Development activation proof is incomplete")
+        marker_data = {
+            "schemaVersion": 1,
+            "channel": "DEVELOPMENT",
+            "candidateManifestSha256": verified_target.candidate_manifest_sha256.removeprefix("sha256:"),
+            "releaseManifestSha256": manifest_digest,
+            "operationsManifestSha256": operations_state["operationsManifestSha256"],
+            "installationScope": policy["scope"],
+        }
+        temporary_marker = root / f".active-development-target.{os.getpid()}.tmp"
+        if temporary_marker.exists() or temporary_marker.is_symlink() or marker.is_symlink():
+            raise DeploymentBlocked("Development selector path is unsafe or already in use")
+        with temporary_marker.open("x", encoding="utf-8") as stream:
+            json.dump(marker_data, stream, sort_keys=True, separators=(",", ":"))
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_marker, marker)
+        sync_directory(root)
+    elif marker.exists() or marker.is_symlink():
+        if marker.is_symlink() or not marker.is_file():
+            raise DeploymentBlocked("active Development selector is unsafe")
+        marker.unlink()
+        sync_directory(root)
     temporary = root / f".active-release.{os.getpid()}.tmp"
     if temporary.exists() or temporary.is_symlink():
         raise DeploymentBlocked("temporary release selector path already exists")
@@ -836,15 +1291,93 @@ def sync_directory(path: Path) -> None:
         os.close(directory_fd)
 
 
-def observe_target(root: Path, target: dict, expected_manifest_digest: str, *, identity_only=False) -> dict:
+def observe_target(root: Path, target: dict, expected_manifest_digest: str, *,
+                  identity_only=False, candidate_manifest_sha256: str | None = None,
+                  distribution: dict | None = None) -> dict:
     selector = root / ".active-release"
     if selector.is_symlink() or not selector.is_file():
         raise DeploymentBlocked("active target selector is unavailable or unsafe")
     if selector.read_text(encoding="ascii").strip() != expected_manifest_digest:
         raise DeploymentBlocked("active release selector does not name the exact target manifest")
+    marker = root / ".active-development-target.json"
+    if candidate_manifest_sha256 is not None:
+        try:
+            active = json_file(marker)
+        except DeploymentBlocked as error:
+            raise DeploymentBlocked("active Development runtime identity is unavailable") from error
+        if (active.get("channel") != "DEVELOPMENT"
+                or active.get("candidateManifestSha256") != candidate_manifest_sha256
+                or active.get("releaseManifestSha256") != expected_manifest_digest
+                or distribution is not None
+                and (active.get("operationsManifestSha256")
+                     != distribution["operationsManifestSha256"]
+                     or active.get("installationScope") != distribution["installationScope"])):
+            raise DeploymentBlocked("active Development candidate differs from the exact operation target")
+    elif marker.exists() or marker.is_symlink():
+        raise DeploymentBlocked("Stable target observation refuses a Development selector")
     if identity_only:
         return observe_runtime(root, target, stopped=None)
     return observe_runtime(root, target)
+
+
+def target_from_operation_record(root: Path, identity: dict) -> tuple[dict, VerifiedTarget]:
+    """Re-establish channel-specific authority from the operation's retained material."""
+    digest = identity["manifestSha256"]
+    directory = root / "releases" / digest
+    path = directory / "release-manifest.json"
+    if path.is_symlink() or not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        raise DeploymentBlocked("journal target manifest is missing or changed")
+    distribution = identity.get("distribution")
+    if distribution is None:
+        manifest = verify_manifest_with_release_tool(path, artifacts=False)
+        target = VerifiedTarget("STABLE", manifest, path.read_bytes(), digest, None, None, None, None)
+        if identity_from_manifest(manifest, target.manifest_bytes) != identity:
+            raise DeploymentBlocked("Stable operation target differs from its verified journal identity")
+        return manifest, target
+    if distribution.get("channel") != "DEVELOPMENT":
+        raise DeploymentBlocked("journal target distribution policy is unknown")
+    policy = development_policy(root)
+    if policy["scope"] != distribution["installationScope"]:
+        raise DeploymentBlocked("Development installation policy differs from the original operation")
+    candidate_dir = root / "development-candidates" / distribution["candidateManifestSha256"]
+    try:
+        candidate, candidate_id = development_candidate.verify_candidate(candidate_dir)
+    except development_candidate.CandidateError as error:
+        raise DeploymentBlocked("retained Development target cannot be reverified") from error
+    raw = path.read_bytes()
+    evidence_path = candidate_dir / "verification-evidence.json"
+    if (candidate_id != "sha256:" + distribution["candidateManifestSha256"]
+            or candidate["payload"]["digest"] != distribution["payloadDigest"]
+            or hashlib.sha256(raw).hexdigest() != digest
+            or raw != (candidate_dir / "releaseManifest.artifact").read_bytes()
+            or not evidence_path.is_file()
+            or hashlib.sha256(development_candidate.canonical_bytes(
+                json.loads(evidence_path.read_text(encoding="utf-8")),
+            )).hexdigest() != distribution["verificationEvidenceSha256"]):
+        raise DeploymentBlocked("retained Development target identity differs from its journal")
+    operations_digest = distribution["operationsManifestSha256"]
+    try:
+        _, operations_manifest = operations.verify_directory(
+            root / operations.VERSIONS_DIR / operations_digest, operations_digest,
+        )
+    except operations.OperationsError as error:
+        raise DeploymentBlocked("original Development Operations authorization is unavailable") from error
+    if not operations.declares_application_target(
+            operations_manifest, channel="DEVELOPMENT", manifest_sha256=digest,
+            candidate_sha256=candidate_id.removeprefix("sha256:")):
+        raise DeploymentBlocked("retained Operations bundle does not authorize this Development target")
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    verified = VerifiedTarget(
+        "DEVELOPMENT", json_file(candidate_dir / "releaseManifest.artifact"),
+        raw, digest, candidate_id, candidate_dir, candidate["payload"]["digest"], evidence,
+        candidate,
+    )
+    rebuilt = identity_for_target(verified, {
+        "operationsManifestSha256": operations_digest,
+    }, policy)
+    if rebuilt != identity:
+        raise DeploymentBlocked("Development operation identity does not match retained evidence")
+    return runtime_manifest(verified.manifest, verified), verified
 
 
 def restore_verified_restart_policy(root: Path, target: dict, fd: int, *, healthy: bool) -> dict:
@@ -858,7 +1391,12 @@ def restore_verified_restart_policy(root: Path, target: dict, fd: int, *, health
         raise DeploymentBlocked("verified target manifest path is unsafe")
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise DeploymentBlocked("verified target manifest has changed")
-    rows = observe_target(root, target, digest, identity_only=not healthy)
+    candidate_id = record["target"].get("distribution", {}).get("candidateManifestSha256")
+    rows = observe_target(
+        root, target, digest, identity_only=not healthy,
+        candidate_manifest_sha256=candidate_id,
+        distribution=record["target"].get("distribution"),
+    )
     ids = {name: row["ID"] for name, row in rows.items()}
     if record.get("verifiedContainers", ids) != ids:
         raise DeploymentBlocked("running installation no longer matches the verified target containers")
@@ -873,7 +1411,11 @@ def restore_verified_restart_policy(root: Path, target: dict, fd: int, *, health
         # subset before returning an error or losing the client connection.
         run_command(["docker", "update", "--restart", "unless-stopped", *pending],
                     cwd=root, pass_fds=(fd,), timeout=30)
-        rows = observe_target(root, target, digest, identity_only=not healthy)
+        rows = observe_target(
+            root, target, digest, identity_only=not healthy,
+            candidate_manifest_sha256=candidate_id,
+            distribution=record["target"].get("distribution"),
+        )
     if ({name: row["ID"] for name, row in rows.items()} != ids
             or any(row["RestartPolicy"] != "unless-stopped" for row in rows.values())):
         raise DeploymentBlocked("restart policies could not be proven for the same target containers")
@@ -891,10 +1433,7 @@ def restore_restart_policy(root_value: str) -> dict:
         record = maintenance.read_record(root)
         if not record or record["outcome"] != "SUCCEEDED":
             raise DeploymentBlocked("restart policy requires a verified successful deployment")
-        path = root / "releases" / record["target"]["manifestSha256"] / "release-manifest.json"
-        target = verify_manifest_with_release_tool(path, artifacts=False)
-        if identity_from_manifest(target, path.read_bytes()) != record["target"]:
-            raise DeploymentBlocked("selected target identity differs from the verified deployment record")
+        target, _verified_target = target_from_operation_record(root, record["target"])
         rows = restore_verified_restart_policy(root, target, fd, healthy=False)
         return {"result": "RESTART_POLICY_RESTORED", "deploymentOutcome": "SUCCEEDED",
                 "restartPolicy": "RESTORED", "installationId": record["installationId"],
@@ -1043,19 +1582,26 @@ def install_legacy_controls(root: Path, manifest: dict, bundle: Path, input_stre
 
 
 def update(root_value: str, target_dir_value: str, backup_value: str,
-           identity_value: str, *, input_stream=None, output_stream=None) -> dict:
+           identity_value: str, *, input_stream=None, output_stream=None,
+           verified_target: VerifiedTarget | None = None) -> dict:
     root = maintenance.canonical_root(root_value)
     target_dir = Path(target_dir_value).resolve(strict=True)
     backup = Path(backup_value).absolute()
     identity = Path(identity_value).absolute()
     if backup.is_symlink() or identity.is_symlink():
         raise DeploymentBlocked("backup destination and recovery identity must not be symlinks")
-    plan = preflight(str(root), str(target_dir))
+    plan = preflight(str(root), str(target_dir), verified_target=verified_target)
     validate_backup_prerequisites(root, backup, identity)
     ask = input_stream or sys.stdin
     tell = output_stream or sys.stderr
+    requested_target = (
+        f"Development candidate {verified_target.candidate_manifest_sha256} "
+        f"(embedded {verified_target.release_manifest_sha256})"
+        if verified_target is not None and verified_target.channel == "DEVELOPMENT"
+        else plan["target"]["releaseVersion"]
+    )
     print(
-        f"Update {plan['source']['releaseVersion']} -> {plan['target']['releaseVersion']} "
+        f"Update {plan['source']['releaseVersion']} -> {requested_target} "
         f"for {plan['installationId']} will stop all services and create a verified backup. "
         "No automatic data rollback is possible. Proceed? [y/N] ",
         file=tell, end="", flush=True,
@@ -1065,7 +1611,7 @@ def update(root_value: str, target_dir_value: str, backup_value: str,
 
     fd = maintenance.acquire(root, timeout=3.0)
     try:
-        current = preflight(str(root), str(target_dir), fd)
+        current = preflight(str(root), str(target_dir), fd, verified_target=verified_target)
         if current != plan:
             raise DeploymentBlocked("installation or release evidence changed after confirmation")
         validate_backup_prerequisites(root, backup, identity)
@@ -1099,12 +1645,27 @@ def verify_backup(root: Path, backup: Path, identity: Path, plan: dict, fd: int)
 
 def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path,
                       plan: dict, fd: int) -> dict:
-    source = plan["sourceManifest"]
+    source = plan.get("sourceRuntimeManifest", plan["sourceManifest"])
     target_digest = plan["target"]["manifestSha256"]
     target_path = target_dir / "release-manifest.json"
     target = json_file(target_path)
     if hashlib.sha256(target_path.read_bytes()).hexdigest() != target_digest:
         raise DeploymentBlocked("target manifest changed after verification")
+    verified_target = plan["verifiedTarget"]
+    if verified_target.release_manifest_sha256 != target_digest:
+        raise DeploymentBlocked("deployment plan target channel identity changed")
+    if verified_target.channel == "DEVELOPMENT":
+        development_policy(root)
+        try:
+            candidate_manifest, candidate_id = development_candidate.verify_candidate(
+                verified_target.candidate_directory,
+            )
+        except development_candidate.CandidateError as error:
+            raise DeploymentBlocked("Development target failed verification before staging") from error
+        if (candidate_id != verified_target.candidate_manifest_sha256
+                or candidate_manifest["payload"]["digest"] != verified_target.payload_digest):
+            raise DeploymentBlocked("Development candidate changed before staging")
+    runtime_target = runtime_manifest(target, verified_target)
     original_rows = observe_runtime(root, source)
     original_ids = {name: row["ID"] for name, row in original_rows.items()}
     record = maintenance.new_record(root, plan["source"], plan["target"])
@@ -1126,7 +1687,7 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
         record["backupSetId"] = backup_verified["backupSetId"]
         durable_stage(root, record, "BACKUP_VERIFIED")
         durable_stage(root, record, "STAGING_TARGET")
-        install_release(root, target_dir, target, target_digest)
+        install_release(root, target_dir, target, target_digest, verified_target)
         durable_stage(root, record, "TARGET_STAGED")
         run_command([str(compose), "pull"], cwd=root, env=target_env, pass_fds=(fd,), timeout=1800)
         durable_stage(root, record, "TARGET_IMAGES_READY")
@@ -1138,13 +1699,16 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
         # directory sync may already have published the POSSIBLE marker.
         record["migration"] = "POSSIBLE"
         durable_stage(root, record, "MIGRATION_POSSIBLE")
-        activate_release(root, target_digest)
+        activate_release(
+            root, target_digest, verified_target,
+            plan["operations"], plan["targetPolicy"],
+        )
         durable_stage(root, record, "TARGET_SELECTED")
         run_command(
             [str(compose), "create", "--force-recreate", "--pull", "never"],
             cwd=root, env=target_env, pass_fds=(fd,), timeout=300,
         )
-        created = observe_runtime(root, target, stopped=True)
+        created = observe_runtime(root, runtime_target, stopped=True)
         if any(row["State"] != "created" or row["RestartPolicy"] != "no"
                or row["ID"] in original_ids.values() for row in created.values()):
             raise DeploymentBlocked("target containers were not newly created with restart disabled")
@@ -1154,7 +1718,12 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
             cwd=root, env=target_env, pass_fds=(fd,), timeout=360,
         )
         durable_stage(root, record, "TARGET_STARTED")
-        rows = observe_target(root, target, target_digest)
+        candidate_id = plan["target"].get("distribution", {}).get("candidateManifestSha256")
+        rows = observe_target(
+            root, runtime_target, target_digest,
+            candidate_manifest_sha256=candidate_id,
+            distribution=plan["target"].get("distribution"),
+        )
         if any(row["RestartPolicy"] != "no" or row["ID"] != created[name]["ID"]
                for name, row in rows.items()):
             raise DeploymentBlocked("running target services differ from the inspected restart-disabled containers")
@@ -1205,7 +1774,7 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
     record["verifiedContainers"] = {name: row["ID"] for name, row in rows.items()}
     durable_stage(root, record, "DEPLOYMENT_VERIFIED")
     try:
-        rows = restore_verified_restart_policy(root, target, fd, healthy=True)
+        rows = restore_verified_restart_policy(root, runtime_target, fd, healthy=True)
     except (DeploymentBlocked, maintenance.MaintenanceError, OSError, ValueError, KeyError, TypeError) as error:
         raise DeploymentBlocked(
             "deployment and migration verified; restart policy incomplete, run restore-restart-policy",
@@ -1222,6 +1791,14 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
         "migration": "SUCCEEDED",
         "restartPolicy": "RESTORED",
         "activeRelease": {name: rows[name]["Image"] for name in SERVICES},
+        "targetLifecycle": {
+            "requested": plan["target"],
+            "verified": plan["target"],
+            "staged": plan["target"],
+            "selected": plan["target"],
+            "activated": plan["target"],
+            "observedRuntimeImages": {name: rows[name]["Image"] for name in SERVICES},
+        },
         "mcpEffectiveClientState": "UNKNOWN",
     }
 
@@ -1271,6 +1848,42 @@ def reconcile(root_value: str) -> dict:
                 manifest = root / "releases" / digest / "release-manifest.json"
                 if manifest.is_file() and not manifest.is_symlink() and hashlib.sha256(manifest.read_bytes()).hexdigest() == digest:
                     selected_digest = digest
+        target_evidence = "NOT_REQUIRED_FOR_STABLE"
+        observed_candidate = None
+        runtime_identity_match = None
+        target_identity = record.get("target", {})
+        distribution = target_identity.get("distribution")
+        if distribution is not None:
+            if record["lastProvenStage"] in {
+                "TARGET_STAGED", "TARGET_IMAGES_READY", "MIGRATION_POSSIBLE",
+                "TARGET_SELECTED", "TARGET_CREATED", "TARGET_STARTED",
+                "MIGRATION_VERIFIED", "DEPLOYMENT_VERIFIED", "VERIFIED",
+            }:
+                try:
+                    runtime_target, _verified_target = target_from_operation_record(
+                        root, target_identity,
+                    )
+                    target_evidence = "VERIFIED"
+                    if selected_digest == target_identity["manifestSha256"]:
+                        marker = json_file(root / ".active-development-target.json")
+                        observed_candidate = marker["candidateManifestSha256"]
+                        rows = observe_target(
+                            root, runtime_target, target_identity["manifestSha256"],
+                            identity_only=True,
+                            candidate_manifest_sha256=distribution["candidateManifestSha256"],
+                            distribution=distribution,
+                        )
+                        runtime_identity_match = (
+                            marker.get("channel") == "DEVELOPMENT"
+                            and observed_candidate == distribution["candidateManifestSha256"]
+                            and all(
+                                rows[name]["Image"]
+                                == runtime_target["artifacts"]["images"][name]
+                                for name in COMPONENTS
+                            )
+                        )
+                except (DeploymentBlocked, OSError, ValueError, KeyError, TypeError):
+                    target_evidence = "REFUSED"
         return {
             "result": ("RESTART_POLICY_PENDING" if record["lastProvenStage"] == "DEPLOYMENT_VERIFIED"
                        else "LAST_OPERATION" if record["outcome"] in {"SUCCEEDED", "FAILED_PRE_MIGRATION"}
@@ -1291,6 +1904,9 @@ def reconcile(root_value: str) -> dict:
             "observedSelectedManifestSha256": selected_digest,
             "observedMigrationFingerprint": migration_fingerprint,
             "observedOperations": observed_operations,
+            "targetEvidence": target_evidence,
+            "observedDevelopmentCandidateManifestSha256": observed_candidate,
+            "runtimeIdentityMatchesJournal": runtime_identity_match,
         }
     finally:
         os.close(fd)
@@ -1422,13 +2038,21 @@ def _observe(root: Path, installation: str) -> dict:
         manifest_sha256 = released["releaseManifestSha256"]
     else:
         raise DeploymentBlocked("database convergence requires a verified successful deployment")
-    path = root / "releases" / manifest_sha256 / "release-manifest.json"
-    target = verify_manifest_with_release_tool(path, artifacts=False)
-    observed_release = identity_from_manifest(target, path.read_bytes())
+    if record is not None and record["target"].get("distribution") is not None:
+        target, verified_target = target_from_operation_record(root, record["target"])
+        observed_release = record["target"]
+    else:
+        path = root / "releases" / manifest_sha256 / "release-manifest.json"
+        target = verify_manifest_with_release_tool(path, artifacts=False)
+        verified_target = VerifiedTarget(
+            "STABLE", target, path.read_bytes(), manifest_sha256, None, None, None, None,
+        )
+        observed_release = identity_from_manifest(target, path.read_bytes())
     if (observed_release["manifestSha256"] != manifest_sha256
             or record is not None and observed_release != record["target"]
             or released is not None and (root / ".active-release").read_text().strip() != manifest_sha256):
         raise DeploymentBlocked("selected target identity differs from the verified deployment record")
+    target = runtime_manifest(target, verified_target)
     rows = observe_runtime(root, target, stopped=False)
     runtime = {name: rows[name]["Image"] for name in SERVICES}
     project = maintenance.runtime_project(root)
@@ -1542,6 +2166,28 @@ def main() -> None:
     operations_parser.add_argument("archive")
     operations_parser.add_argument("--bundle", default=None,
                                    help="attestation bundle for offline provenance verification")
+    development_inspect_parser = subparsers.add_parser(
+        "development-inspect",
+        help="acquire and verify an exact Development candidate without selecting or activating it",
+    )
+    development_inspect_parser.add_argument("root")
+    development_inspect_parser.add_argument("candidate_manifest_sha256")
+    development_preflight_parser = subparsers.add_parser(
+        "development-preflight",
+        help="run the existing protected update preflight for an exact Development candidate",
+    )
+    development_preflight_parser.add_argument("root")
+    development_preflight_parser.add_argument("candidate_manifest_sha256")
+    development_preflight_parser.add_argument("backup_path", nargs="?")
+    development_preflight_parser.add_argument("recovery_identity", nargs="?")
+    development_update_parser = subparsers.add_parser(
+        "development-update",
+        help="execute a confirmed, backed-up Development update through the shared lifecycle",
+    )
+    development_update_parser.add_argument("root")
+    development_update_parser.add_argument("candidate_manifest_sha256")
+    development_update_parser.add_argument("backup_path")
+    development_update_parser.add_argument("recovery_identity")
     args = parser.parse_args()
     if args.command == "fresh-cutover":
         path = Path(__file__).with_name("fresh_cutover.py")
@@ -1570,13 +2216,44 @@ def main() -> None:
             validate_backup_prerequisites(Path(args.root).resolve(), Path(args.backup_path).absolute(),
                                           Path(args.recovery_identity).absolute())
         result["backupReadiness"] = "VERIFIED" if args.backup_path else "NOT_CHECKED"
-        del result["sourceManifest"], result["sourceManifestBytes"], result["protectedConfiguration"]
+        del (result["sourceManifest"], result["sourceManifestBytes"],
+             result["sourceRuntimeManifest"], result["protectedConfiguration"],
+             result["verifiedTarget"], result["targetPolicy"])
     elif args.command == "update":
         result = update(args.root, args.target_directory, args.backup_path, args.recovery_identity)
     elif args.command == "bootstrap-controls":
         result = bootstrap_controls(args.root, args.source_directory)
     elif args.command == "install-operations":
         result = install_operations(args.root, args.archive, bundle_value=args.bundle)
+    elif args.command == "development-inspect":
+        result = inspect_development_candidate(args.root, args.candidate_manifest_sha256)
+    elif args.command in {"development-preflight", "development-update"}:
+        root = maintenance.canonical_root(args.root)
+        with tempfile.TemporaryDirectory(prefix="devlog-development-target-") as directory:
+            target_directory = Path(directory) / "target"
+            verified_target = materialize_development_target(
+                root, args.candidate_manifest_sha256, target_directory,
+            )
+            if args.command == "development-preflight":
+                result = preflight(
+                    str(root), str(target_directory), verified_target=verified_target,
+                )
+                if bool(args.backup_path) != bool(args.recovery_identity):
+                    parser.error("provide both backup path and recovery identity for backup readiness")
+                if args.backup_path:
+                    validate_backup_prerequisites(
+                        root, Path(args.backup_path).absolute(),
+                        Path(args.recovery_identity).absolute(),
+                    )
+                result["backupReadiness"] = "VERIFIED" if args.backup_path else "NOT_CHECKED"
+                del result["sourceManifest"], result["sourceManifestBytes"]
+                del result["sourceRuntimeManifest"], result["verifiedTarget"]
+                del result["targetPolicy"], result["protectedConfiguration"]
+            else:
+                result = update(
+                    str(root), str(target_directory), args.backup_path,
+                    args.recovery_identity, verified_target=verified_target,
+                )
     elif args.command == "restore-restart-policy":
         result = restore_restart_policy(args.root)
     elif args.command == "identity-assess":

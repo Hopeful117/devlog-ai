@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,652 @@ class Fixture(unittest.TestCase):
 
     def enter(self, *args, **kwargs):
         return self.enterContext(patch.object(deploy, *args, **kwargs))
+
+
+class DevelopmentCandidatePolicyTest(Fixture):
+    def enable_development(self, scope="DISPOSABLE"):
+        policy = self.root / deploy.DEVELOPMENT_POLICY
+        policy.write_text(json.dumps({
+            "schemaVersion": 1, "enabled": True, "scope": scope,
+        }, sort_keys=True) + "\n")
+        policy.chmod(0o600)
+        return policy
+
+    def make_candidate(self, store):
+        helper = deploy.development_candidate
+        candidate_dir = store / "development" / "candidates" / ("a" * 64)
+        candidate_dir.mkdir(parents=True)
+        candidate_value = {
+            "schemaVersion": 1, "channel": "DEVELOPMENT",
+            "source": {"repository": helper.REPOSITORY, "revision": "1" * 40,
+                       "ref": "refs/heads/main"},
+            "build": {"workflow": helper.WORKFLOW, "workflowSha": "2" * 40,
+                      "runId": "123", "runAttempt": 1},
+            "validation": {"workflow": helper.WORKFLOW, "runId": "123", "runAttempt": 1,
+                           "subjectRevision": "1" * 40, "result": "SUCCESS"},
+            "payload": {"reference": f"{helper.CANDIDATE_PACKAGE}@sha256:{'3' * 64}",
+                        "digest": "sha256:" + "3" * 64},
+            "artifacts": {},
+            "compatibility": {"predecessorManifestSha256": "sha256:" + "4" * 64,
+                              "evidenceSha256": "sha256:" + "5" * 64},
+        }
+        payload = {}
+        names = {
+            "mcp": "mcp.tar.gz", "standalone": "standalone.tar.gz",
+            "deploymentManager": "manager.tar.gz",
+            "compatibilityReport": "compatibility.json",
+        }
+        for component in helper.COMPONENTS:
+            data = ("synthetic-" + component).encode()
+            digest = "sha256:" + hashlib.sha256(data).hexdigest()
+            artifact = {"sourceRevision": "1" * 40, "digest": digest}
+            if component in helper.COMPONENTS[:3]:
+                artifact["reference"] = (
+                    f"ghcr.io/hopeful117/devlog-ai-development-{component}@{digest}"
+                )
+            else:
+                payload[f"{component}.artifact"] = data
+            candidate_value["artifacts"][component] = artifact
+        candidate_value["compatibility"]["evidenceSha256"] = (
+            candidate_value["artifacts"]["compatibilityReport"]["digest"]
+        )
+        release = {
+            "manifestSchemaVersion": 3, "releaseVersion": "v1.2.3-development",
+            "source": {"repository": helper.REPOSITORY, "sha": "1" * 40},
+            "artifacts": {
+                "images": {
+                    component: candidate_value["artifacts"][component]["reference"]
+                    for component in helper.COMPONENTS[:3]
+                },
+                **{
+                    key: {"asset": filename, "sha256": candidate_value["artifacts"][key]["digest"][7:]}
+                    for key, filename in names.items()
+                },
+            },
+            "infrastructure": {"images": {}},
+            "upgradeCompatibility": {"pairs": []},
+        }
+        release_raw = json.dumps(release, sort_keys=True).encode()
+        candidate_value["artifacts"]["releaseManifest"]["digest"] = (
+            "sha256:" + hashlib.sha256(release_raw).hexdigest()
+        )
+        payload["releaseManifest.artifact"] = release_raw
+        for filename, raw in payload.items():
+            (candidate_dir / filename).write_bytes(raw)
+        manifest_raw = helper.canonical_bytes(candidate_value)
+        (candidate_dir / "candidate-manifest.json").write_bytes(manifest_raw)
+        candidate_id = helper.manifest_identity(manifest_raw)
+        (candidate_dir / "verification-evidence.json").write_bytes(helper.canonical_bytes({
+            "schemaVersion": 1, "candidateManifestSha256": candidate_id,
+            "attestations": [
+                {"subject": label, "verificationResult": []}
+                for label in (
+                    "candidate-manifest", "payload", "core", "ai-engine", "frontend",
+                )
+            ],
+        }))
+        final_directory = candidate_dir.parent / candidate_id[7:]
+        candidate_dir.rename(final_directory)
+        return candidate_id, final_directory
+
+    def test_development_candidate_is_refused_without_explicit_policy(self):
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "not explicitly enabled"):
+            deploy.development_policy(self.root)
+
+    def test_development_policy_rejects_broad_permissions_and_unknown_scope(self):
+        path = self.enable_development()
+        path.chmod(0o644)
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "not explicitly enabled"):
+            deploy.development_policy(self.root)
+        path.chmod(0o600)
+        path.write_text(json.dumps({
+            "schemaVersion": 1, "enabled": True, "scope": "ANY_INSTALLATION",
+        }))
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "policy is invalid"):
+            deploy.development_policy(self.root)
+
+    def test_development_inspection_requires_exact_active_predecessor_and_never_activates(self):
+        self.enable_development("PERMANENT_PERSONAL")
+        raw = b"synthetic active manifest"
+        active = hashlib.sha256(raw).hexdigest()
+        (self.root / ".active-release").write_text(active + "\n")
+        release_dir = self.root / "releases" / active
+        release_dir.mkdir(parents=True)
+        (release_dir / "release-manifest.json").write_bytes(raw)
+        identity = "sha256:" + "7" * 64
+        store = self.root / "development-store"
+        candidate_dir = store / "development" / "candidates" / identity[7:]
+        candidate_dir.mkdir(parents=True)
+        embedded = json.dumps({"releaseVersion": "v1.2.3-development"}).encode()
+        (candidate_dir / "releaseManifest.artifact").write_bytes(embedded)
+        value = {
+            "source": {"revision": "1" * 40},
+            "compatibility": {
+                "predecessorManifestSha256": "sha256:" + active,
+                "evidenceSha256": "sha256:" + "5" * 64,
+            },
+            "payload": {"digest": "sha256:" + "6" * 64},
+        }
+        self.enterContext(patch.object(deploy.development_candidate, "acquire_candidate",
+                                       return_value=identity))
+        self.enterContext(patch.object(deploy.development_candidate, "verify_candidate",
+                                       return_value=(value, identity)))
+        self.enterContext(patch.object(
+            deploy, "require_selected_operations",
+            return_value={"operationsManifestSha256": "9" * 64},
+        ))
+        self.enterContext(patch.object(
+            deploy, "verify_manifest_with_release_tool", return_value={},
+        ))
+        observed = deploy.inspect_development_candidate(str(self.root), identity, store)
+        self.assertEqual(observed["result"], "CANDIDATE_VERIFIED")
+        self.assertEqual(observed["scope"], "PERMANENT_PERSONAL")
+        self.assertEqual(observed["activation"], "NOT_PERFORMED")
+        self.assertEqual(observed["runtime"], "NOT_OBSERVED")
+        self.assertEqual(observed["embeddedReleaseManifestSha256"], hashlib.sha256(embedded).hexdigest())
+
+    def test_development_inspection_refuses_candidate_for_another_predecessor(self):
+        self.enable_development()
+        raw = b"active"
+        active = hashlib.sha256(raw).hexdigest()
+        (self.root / ".active-release").write_text(active + "\n")
+        release_dir = self.root / "releases" / active
+        release_dir.mkdir(parents=True)
+        (release_dir / "release-manifest.json").write_bytes(raw)
+        identity = "sha256:" + "7" * 64
+        self.enterContext(patch.object(deploy.development_candidate, "acquire_candidate",
+                                       return_value=identity))
+        self.enterContext(patch.object(deploy.development_candidate, "verify_candidate", return_value=({
+            "source": {"revision": "1" * 40},
+            "compatibility": {"predecessorManifestSha256": "sha256:" + "8" * 64},
+        }, identity)))
+        self.enterContext(patch.object(
+            deploy, "verify_manifest_with_release_tool", return_value={},
+        ))
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "exact active predecessor"):
+            deploy.inspect_development_candidate(str(self.root), identity)
+
+    def test_development_inspection_requires_exact_operations_channel_target(self):
+        self.enable_development()
+        raw = b"active"
+        active = hashlib.sha256(raw).hexdigest()
+        (self.root / ".active-release").write_text(active + "\n")
+        release_dir = self.root / "releases" / active
+        release_dir.mkdir(parents=True)
+        (release_dir / "release-manifest.json").write_bytes(raw)
+        identity = "sha256:" + "7" * 64
+        store = self.root / "store"
+        candidate_dir = store / "development" / "candidates" / identity[7:]
+        candidate_dir.mkdir(parents=True)
+        (candidate_dir / "releaseManifest.artifact").write_text('{"releaseVersion":"v1.2.3-development"}')
+        self.enterContext(patch.object(deploy.development_candidate, "acquire_candidate",
+                                       return_value=identity))
+        self.enterContext(patch.object(deploy.development_candidate, "verify_candidate", return_value=({
+            "source": {"revision": "1" * 40},
+            "compatibility": {"predecessorManifestSha256": "sha256:" + active,
+                              "evidenceSha256": "sha256:" + "5" * 64},
+            "payload": {"digest": "sha256:" + "6" * 64},
+        }, identity)))
+        self.enterContext(patch.object(
+            deploy, "verify_manifest_with_release_tool", return_value={},
+        ))
+        self.enterContext(patch.object(
+            deploy, "require_selected_operations",
+            side_effect=deploy.DeploymentBlocked("selected Operations does not authorize candidate"),
+        ))
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not authorize candidate"):
+            deploy.inspect_development_candidate(str(self.root), identity, store)
+
+    def test_materializes_only_verified_development_payload_for_the_shared_stager(self):
+        self.enable_development()
+        store = self.root / "store"
+        candidate_id, candidate_dir = self.make_candidate(store)
+        (candidate_dir / "compatibilityReport.artifact").write_bytes(b"tampered")
+        with patch.object(
+            deploy.development_candidate, "_validate_embedded_release",
+        ), patch.object(
+            deploy, "require_selected_operations",
+            return_value={"operationsManifestSha256": "9" * 64},
+        ):
+            with tempfile.TemporaryDirectory() as temporary:
+                with self.assertRaisesRegex(
+                    deploy.DeploymentBlocked, "target verification failed",
+                ):
+                    deploy.materialize_development_target(
+                        self.root, candidate_id, Path(temporary) / "target",
+                        store=store, verifier=lambda *_args: [],
+                    )
+
+    def test_verified_candidate_materializes_embedded_release_assets_without_changing_identity(self):
+        self.enable_development()
+        store = self.root / "store"
+        candidate_id, _candidate_dir = self.make_candidate(store)
+        with patch.object(
+            deploy.development_candidate, "_validate_embedded_release",
+        ), patch.object(
+            deploy, "require_selected_operations",
+            return_value={"operationsManifestSha256": "9" * 64},
+        ):
+            with tempfile.TemporaryDirectory() as temporary:
+                target_dir = Path(temporary) / "target"
+                target = deploy.materialize_development_target(
+                    self.root, candidate_id, target_dir, store=store,
+                    verifier=lambda *_args: [],
+                )
+                self.assertEqual(target.channel, "DEVELOPMENT")
+                self.assertEqual(target.candidate_manifest_sha256, candidate_id)
+                self.assertEqual(
+                    hashlib.sha256(target.manifest_bytes).hexdigest(),
+                    target.release_manifest_sha256,
+                )
+                for filename in (
+                    "release-manifest.json", "mcp.tar.gz", "standalone.tar.gz",
+                    "manager.tar.gz", "compatibility.json",
+                ):
+                    self.assertTrue((target_dir / filename).is_file(), filename)
+
+    def test_stable_target_resolver_never_accepts_development_evidence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "candidate-manifest.json").write_text("{}")
+            with patch.object(
+                deploy, "verify_manifest_with_release_tool",
+                side_effect=deploy.DeploymentBlocked("official verification failed"),
+            ) as stable_verifier:
+                with self.assertRaisesRegex(deploy.DeploymentBlocked, "official verification failed"):
+                    deploy.resolve_stable_target(directory, artifacts=True)
+                stable_verifier.assert_called_once()
+
+    def test_runtime_observation_binds_candidate_selector_and_refuses_cross_channel(self):
+        manifest_digest = "a" * 64
+        candidate_digest = "b" * 64
+        distribution = {
+            "candidateManifestSha256": candidate_digest,
+            "operationsManifestSha256": "c" * 64,
+            "installationScope": "DISPOSABLE",
+        }
+        (self.root / ".active-release").write_text(manifest_digest + "\n")
+        (self.root / ".active-development-target.json").write_text(json.dumps({
+            "schemaVersion": 1, "channel": "DEVELOPMENT",
+            "candidateManifestSha256": candidate_digest,
+            "releaseManifestSha256": manifest_digest,
+            "operationsManifestSha256": distribution["operationsManifestSha256"],
+            "installationScope": "DISPOSABLE",
+        }))
+        with patch.object(deploy, "observe_runtime", return_value={"core": {"Image": "dev"}}) as observe:
+            self.assertEqual(
+                deploy.observe_target(
+                    self.root, {}, manifest_digest, identity_only=True,
+                    candidate_manifest_sha256=candidate_digest, distribution=distribution,
+                )["core"]["Image"],
+                "dev",
+            )
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "exact operation target"):
+                deploy.observe_target(
+                    self.root, {}, manifest_digest, candidate_manifest_sha256="d" * 64,
+                    distribution=distribution,
+                )
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "Stable target"):
+                deploy.observe_target(self.root, {}, manifest_digest)
+        self.assertEqual(observe.call_count, 1)
+
+    def test_active_development_predecessor_requires_journal_and_retained_candidate_identity(self):
+        source_digest = "a" * 64
+        candidate_digest = "b" * 64
+        operations_digest = "c" * 64
+        source = {
+            "manifestSha256": source_digest, "releaseVersion": "v1.0.0-rc.1",
+            "components": {
+                name: str(index) * 64 for index, name in enumerate((
+                    "core", "ai-engine", "frontend", "mcpSha256", "standaloneSha256",
+                    "postgresImageSha256", "keycloakImageSha256",
+                ), start=1)
+            },
+        }
+        release_raw = json.dumps({
+            "manifestSchemaVersion": 3, "releaseVersion": "v1.0.0-rc.2",
+            "source": {"sha": "1" * 40}, "artifacts": {},
+        }).encode()
+        release_digest = hashlib.sha256(release_raw).hexdigest()
+        release_dir = self.root / "releases" / release_digest
+        release_dir.mkdir(parents=True)
+        (release_dir / "release-manifest.json").write_bytes(release_raw)
+        retained = self.root / "development-candidates" / candidate_digest
+        retained.mkdir(parents=True)
+        (retained / "releaseManifest.artifact").write_bytes(release_raw)
+        (retained / "verification-evidence.json").write_text(json.dumps({
+            "schemaVersion": 1, "candidateManifestSha256": "sha256:" + candidate_digest,
+            "attestations": [],
+        }))
+        candidate = {
+            "source": {"revision": "1" * 40},
+            "compatibility": {
+                "predecessorManifestSha256": "sha256:" + source_digest,
+                "evidenceSha256": "sha256:" + "5" * 64,
+            },
+            "payload": {"digest": "sha256:" + "d" * 64},
+        }
+        distribution = {
+            "channel": "DEVELOPMENT", "candidateManifestSha256": candidate_digest,
+            "payloadDigest": "sha256:" + "d" * 64,
+            "compatibilityEvidenceSha256": "5" * 64,
+            "sourceRevision": "1" * 40,
+            "verificationEvidenceSha256": "e" * 64,
+            "operationsManifestSha256": operations_digest,
+            "installationScope": "DISPOSABLE",
+            "predecessorManifestSha256": source_digest,
+        }
+        target = {
+            "manifestSha256": release_digest, "releaseVersion": "v1.0.0-rc.2",
+            "components": source["components"], "distribution": distribution,
+        }
+        record = deploy.maintenance.new_record(self.root, source, target)
+        record["outcome"] = "SUCCEEDED"
+        record["migration"] = "SUCCEEDED"
+        record["lastProvenStage"] = "DEPLOYMENT_VERIFIED"
+        record["backupSetId"] = "f" * 36
+        record["verifiedContainers"] = {name: f"{index:012x}" for index, name in enumerate(
+            deploy.SERVICES, start=1,
+        )}
+        deploy.maintenance.write_record(self.root, record)
+        (self.root / ".active-release").write_text(release_digest + "\n")
+        (self.root / ".active-development-target.json").write_text(json.dumps({
+            "schemaVersion": 1, "channel": "DEVELOPMENT",
+            "candidateManifestSha256": candidate_digest,
+            "releaseManifestSha256": release_digest,
+            "operationsManifestSha256": operations_digest,
+            "installationScope": "DISPOSABLE",
+        }))
+        with patch.object(
+            deploy.development_candidate, "verify_candidate",
+            return_value=(candidate, "sha256:" + candidate_digest),
+        ):
+            active = deploy.active_development_target(self.root, release_digest)
+        self.assertEqual(active.channel, "DEVELOPMENT")
+        self.assertEqual(active.candidate_manifest_sha256, "sha256:" + candidate_digest)
+        self.assertEqual(active.manifest_bytes, release_raw)
+
+    def test_development_update_uses_shared_confirmation_backup_lock_and_execution_path(self):
+        target_directory = self.root / "resolved-target"
+        target_directory.mkdir()
+        candidate_id = "sha256:" + "b" * 64
+        verified = deploy.VerifiedTarget(
+            "DEVELOPMENT", {}, b"{}", "c" * 64, candidate_id,
+            self.root / "candidate", "sha256:" + "d" * 64, {},
+        )
+        plan = {
+            "source": {"releaseVersion": "v1.0.0-rc.1"},
+            "target": {
+                "releaseVersion": "v1.0.0-rc.2",
+                "distribution": {"candidateManifestSha256": "b" * 64},
+            },
+            "installationId": "devlog-0000000000000296",
+            "verifiedTarget": verified,
+        }
+        backup = self.root.parent / "backup.age"
+        identity = self.root.parent / "identity.txt"
+        preflights = []
+        backup_checks = []
+        executions = []
+
+        def preflight(*args, **kwargs):
+            preflights.append((args, kwargs))
+            return plan
+
+        def check_backup(*args):
+            backup_checks.append(args)
+
+        def execute(*args):
+            executions.append(args)
+            return {"result": "SUCCEEDED"}
+
+        with patch.object(deploy, "preflight", side_effect=preflight), \
+                patch.object(deploy, "validate_backup_prerequisites", side_effect=check_backup), \
+                patch.object(deploy, "deploy_under_lock", side_effect=execute):
+            output = io.StringIO()
+            result = deploy.update(
+                str(self.root), str(target_directory), str(backup), str(identity),
+                input_stream=io.StringIO("yes\n"), output_stream=output,
+                verified_target=verified,
+            )
+        self.assertEqual(result["result"], "SUCCEEDED")
+        self.assertEqual(len(preflights), 2)
+        self.assertEqual(len(backup_checks), 2)
+        self.assertEqual(len(executions), 1)
+        self.assertEqual(executions[0][4]["verifiedTarget"], verified)
+        self.assertIn(candidate_id, output.getvalue())
+        self.assertIn("verified backup", output.getvalue())
+
+    def test_declined_development_update_never_acquires_lock_or_executes(self):
+        target_directory = self.root / "resolved-target"
+        target_directory.mkdir()
+        verified = deploy.VerifiedTarget(
+            "DEVELOPMENT", {}, b"{}", "c" * 64, "sha256:" + "b" * 64,
+            self.root / "candidate", "sha256:" + "d" * 64, {},
+        )
+        plan = {
+            "source": {"releaseVersion": "v1.0.0-rc.1"},
+            "target": {"releaseVersion": "v1.0.0-rc.2"},
+            "installationId": "devlog-0000000000000296",
+        }
+        with patch.object(deploy, "preflight", return_value=plan), \
+                patch.object(deploy, "validate_backup_prerequisites"), \
+                patch.object(deploy.maintenance, "acquire") as acquire, \
+                patch.object(deploy, "deploy_under_lock") as execute:
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "operator declined"):
+                deploy.update(
+                    str(self.root), str(target_directory), str(self.root.parent / "backup"),
+                    str(self.root.parent / "identity"), input_stream=io.StringIO("no\n"),
+                    output_stream=io.StringIO(), verified_target=verified,
+                )
+        acquire.assert_not_called()
+        execute.assert_not_called()
+
+    def test_preflight_accepts_exact_development_to_development_predecessor(self):
+        self.enable_development()
+        source_components = {
+            "core": "1" * 64, "ai-engine": "2" * 64, "frontend": "3" * 64,
+            "mcpSha256": "4" * 64, "standaloneSha256": "5" * 64,
+            "postgresImageSha256": "6" * 64, "keycloakImageSha256": "7" * 64,
+        }
+        source_images = {
+            name: f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{source_components[name]}"
+            for name in deploy.COMPONENTS
+        }
+        source_manifest = {
+            "manifestSchemaVersion": 3, "releaseVersion": "v1.0.0-rc.1",
+            "source": {"sha": "1" * 40},
+            "artifacts": {
+                "images": source_images,
+                "mcp": {"sha256": source_components["mcpSha256"]},
+                "standalone": {"asset": "source.tar.gz", "sha256": source_components["standaloneSha256"]},
+                "deploymentManager": {"asset": "manager.tar.gz", "sha256": "8" * 64},
+            },
+            "infrastructure": {"images": {
+                "postgres": {"image": "pgvector/pg17@sha256:" + source_components["postgresImageSha256"]},
+                "keycloak": {"image": "quay.io/keycloak/keycloak:26.0@sha256:" +
+                             source_components["keycloakImageSha256"]},
+            }},
+        }
+        source_raw = json.dumps(source_manifest, sort_keys=True).encode()
+        source_digest = hashlib.sha256(source_raw).hexdigest()
+        source_path = self.root / "releases" / source_digest / "release-manifest.json"
+        source_path.parent.mkdir(parents=True)
+        source_path.write_bytes(source_raw)
+        (self.root / ".active-release").write_text(source_digest + "\n")
+
+        def candidate_for(manifest, refs):
+            return {
+                "source": {"revision": manifest["source"]["sha"]},
+                "payload": {"digest": "sha256:" + "d" * 64},
+                "compatibility": {
+                    "predecessorManifestSha256": "sha256:" + source_digest,
+                    "evidenceSha256": "sha256:" + "8" * 64,
+                },
+                "artifacts": {
+                    name: {"digest": "sha256:" + image.rsplit("@sha256:", 1)[1],
+                           "reference": refs[name]}
+                    for name, image in manifest["artifacts"]["images"].items()
+                },
+            }
+
+        source_dev_refs = {
+            name: f"ghcr.io/hopeful117/devlog-ai-development-{name}@sha256:{source_components[name]}"
+            for name in deploy.COMPONENTS
+        }
+        source_candidate = candidate_for(source_manifest, source_dev_refs)
+        source_candidate["compatibility"]["predecessorManifestSha256"] = "sha256:" + "9" * 64
+        source_envelope = {
+            **source_candidate,
+            "source": {"revision": source_manifest["source"]["sha"]},
+        }
+        source_evidence = {"attestations": [{"source": "synthetic"}]}
+        source_target = deploy.VerifiedTarget(
+            "DEVELOPMENT", source_manifest, source_raw, source_digest,
+            "sha256:" + "a" * 64, self.root / "source-candidate",
+            "sha256:" + "d" * 64, source_evidence, source_envelope,
+        )
+        source_distribution = {
+            "channel": "DEVELOPMENT", "candidateManifestSha256": "a" * 64,
+            "payloadDigest": "sha256:" + "d" * 64,
+            "compatibilityEvidenceSha256": "8" * 64,
+            "sourceRevision": source_manifest["source"]["sha"],
+            "verificationEvidenceSha256": hashlib.sha256(
+                deploy.development_candidate.canonical_bytes(source_evidence),
+            ).hexdigest(),
+            "operationsManifestSha256": "9" * 64,
+            "installationScope": "DISPOSABLE",
+            "predecessorManifestSha256": "9" * 64,
+        }
+        previous_target = {
+            **deploy.identity_from_manifest(source_manifest, source_raw),
+            "distribution": source_distribution,
+        }
+        previous_record = {
+            "outcome": "SUCCEEDED", "target": previous_target,
+            "lastProvenStage": "VERIFIED",
+        }
+
+        target_components = {**source_components, "core": "b" * 64, "frontend": "c" * 64}
+        target_images = {
+            name: f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{target_components[name]}"
+            for name in deploy.COMPONENTS
+        }
+        pair = {
+            "source": {
+                "manifestSha256": source_digest, "releaseVersion": source_manifest["releaseVersion"],
+                "sourceSha": source_manifest["source"]["sha"], "artifacts": source_components,
+            },
+            "configuration": {"sourceSha256": "1" * 64, "targetSha256": "1" * 64},
+            "secretContractSha256": hashlib.sha256(
+                json.dumps(deploy.SECRET_CONTRACT, sort_keys=True, separators=(",", ":")).encode(),
+            ).hexdigest(),
+            "migration": {"sourceFingerprint": "source-db", "targetFingerprint": "target-db"},
+            "result": "PASS",
+        }
+        target_manifest = {
+            "manifestSchemaVersion": 3, "releaseVersion": "v1.0.0-rc.2",
+            "source": {"sha": "2" * 40},
+            "artifacts": {
+                "images": target_images,
+                "mcp": {"sha256": target_components["mcpSha256"]},
+                "standalone": {"asset": "target.tar.gz", "sha256": target_components["standaloneSha256"]},
+                "deploymentManager": {"asset": "manager.tar.gz", "sha256": "8" * 64},
+            },
+            "infrastructure": source_manifest["infrastructure"],
+            "upgradeCompatibility": {"pairs": [pair]},
+        }
+        target_raw = json.dumps(target_manifest, sort_keys=True).encode()
+        target_directory = self.root / "candidate-target"
+        target_directory.mkdir()
+        (target_directory / "release-manifest.json").write_bytes(target_raw)
+        target_dev_refs = {
+            name: f"ghcr.io/hopeful117/devlog-ai-development-{name}@sha256:{target_components[name]}"
+            for name in deploy.COMPONENTS
+        }
+        target_envelope = candidate_for(target_manifest, target_dev_refs)
+        target_envelope["source"]["revision"] = target_manifest["source"]["sha"]
+        target_envelope["compatibility"]["evidenceSha256"] = "sha256:" + "8" * 64
+        target_identity = "sha256:" + "e" * 64
+        target_verified = deploy.VerifiedTarget(
+            "DEVELOPMENT", target_manifest, target_raw,
+            hashlib.sha256(target_raw).hexdigest(), target_identity,
+            self.root / "target-candidate", "sha256:" + "d" * 64,
+            source_evidence, target_envelope,
+        )
+        (target_verified.candidate_directory / "releaseManifest.artifact").parent.mkdir()
+        (target_verified.candidate_directory / "releaseManifest.artifact").write_bytes(target_raw)
+        (self.root / "compose.yaml").write_text("services: {}\n")
+        rows = {name: {"ID": "f" * 12, "Image": source_dev_refs.get(name, "infra")}
+                for name in deploy.SERVICES}
+        rows["postgres"]["Image"] = source_manifest["infrastructure"]["images"]["postgres"]["image"]
+        rows["keycloak"]["Image"] = source_manifest["infrastructure"]["images"]["keycloak"]["image"]
+        self.enterContext(patch.object(deploy, "check_installation", return_value={}))
+        self.enterContext(patch.object(deploy, "component_refs", return_value=source_components))
+        self.enterContext(patch.object(deploy, "require_selected_operations", return_value={
+            "operationsManifestSha256": "f" * 64,
+        }))
+        self.enterContext(patch.object(deploy, "active_development_target", return_value=source_target))
+        self.enterContext(patch.object(deploy.maintenance, "read_record", return_value=previous_record))
+        self.enterContext(patch.object(
+            deploy.development_candidate, "verify_candidate",
+            side_effect=lambda path: (
+                (source_envelope, "sha256:" + "a" * 64)
+                if Path(path) == source_target.candidate_directory
+                else (target_envelope, target_identity)
+            ),
+        ))
+        def fake_verified_bundle(_directory, _manifest, destination):
+            destination.mkdir()
+            (destination / "compose.yaml").write_text("services: {}\n")
+        self.enterContext(patch.object(deploy, "verified_bundle", side_effect=fake_verified_bundle))
+        self.enterContext(patch.object(deploy, "configuration_digest", return_value="1" * 64))
+        self.enterContext(patch.object(deploy, "observe_runtime", return_value=rows))
+        self.enterContext(patch.object(deploy, "database_fingerprint", return_value="source-db"))
+        self.enterContext(patch.object(deploy.shutil, "disk_usage", return_value=type(
+            "Usage", (), {"free": 6 * 1024**3},
+        )()))
+        self.enterContext(patch.object(deploy, "protected_configuration", return_value={}))
+        stable_verifier = self.enterContext(patch.object(
+            deploy, "verify_manifest_with_release_tool",
+            side_effect=AssertionError("Development target/source must not use Stable verifier"),
+        ))
+        plan = deploy.preflight(
+            str(self.root), str(target_directory), verified_target=target_verified,
+        )
+        self.assertEqual(plan["source"]["distribution"]["candidateManifestSha256"], "a" * 64)
+        self.assertEqual(plan["target"]["distribution"]["candidateManifestSha256"], "e" * 64)
+        self.assertEqual(plan["compatibilityPair"]["sourceManifestSha256"], source_digest)
+        stable_verifier.assert_not_called()
+
+    def test_development_preflight_cli_redacts_internal_configuration_and_manifest(self):
+        target = deploy.VerifiedTarget(
+            "DEVELOPMENT", {}, b"{}", "a" * 64, "sha256:" + "b" * 64,
+            self.root / "candidate", "sha256:" + "c" * 64, {}, {},
+        )
+        result = {
+            "result": "COMPATIBLE",
+            "sourceManifest": {"internal": "manifest"},
+            "sourceManifestBytes": b"private manifest",
+            "sourceRuntimeManifest": {"internal": "runtime"},
+            "protectedConfiguration": {"credential": "must-not-print"},
+            "verifiedTarget": target,
+            "targetPolicy": {"internal": "policy"},
+            "backupReadiness": "NOT_CHECKED",
+        }
+        output = io.StringIO()
+        with patch.object(sys, "argv", [
+            "deploy.py", "development-preflight", str(self.root), "sha256:" + "b" * 64,
+        ]), patch.object(sys, "stdout", output), \
+                patch.object(deploy, "materialize_development_target", return_value=target), \
+                patch.object(deploy, "preflight", return_value=result):
+            deploy.main()
+        rendered = output.getvalue()
+        self.assertIn('"result": "COMPATIBLE"', rendered)
+        self.assertNotIn("private manifest", rendered)
+        self.assertNotIn("must-not-print", rendered)
+        self.assertNotIn("sourceManifest", rendered)
+        self.assertNotIn("targetPolicy", rendered)
 
 
 class ControlBootstrapTest(Fixture):
@@ -106,6 +753,11 @@ class DeploymentFailureTest(Fixture):
             "compatibilityPair": {"migration": {"targetFingerprint": "expected"}},
             "protectedConfiguration": {},
             "configured": {},
+            "verifiedTarget": deploy.VerifiedTarget(
+                "STABLE", {}, b"{}", self.digest, None, None, None, None,
+            ),
+            "operations": {"operationsManifestSha256": "9" * 64},
+            "targetPolicy": None,
         }
         self.rows = {name: {"ID": name, "RestartPolicy": "no"} for name in deploy.SERVICES}
         self.created = {name: {"ID": f"{index:064x}", "State": "created", "RestartPolicy": "no",
@@ -151,6 +803,96 @@ class DeploymentFailureTest(Fixture):
             self.root, self.target, self.root.parent / "backup", self.root.parent / "identity",
             self.plan, self.fd,
         )
+
+    def test_development_execution_keeps_candidate_identity_in_journal_and_selector(self):
+        policy = self.root / deploy.DEVELOPMENT_POLICY
+        policy.write_text(json.dumps({
+            "schemaVersion": 1, "enabled": True, "scope": "DISPOSABLE",
+        }))
+        policy.chmod(0o600)
+        candidate_id = "sha256:" + "c" * 64
+        candidate_directory = self.root / "candidate-source"
+        candidate_directory.mkdir()
+        evidence = {"schemaVersion": 1, "candidateManifestSha256": candidate_id,
+                    "attestations": []}
+        artifact_digests = {
+            "core": "1" * 64, "ai-engine": "2" * 64, "frontend": "3" * 64,
+        }
+        candidate_manifest = {
+            "payload": {"digest": "sha256:" + "d" * 64},
+            "compatibility": {"predecessorManifestSha256": "sha256:" + "a" * 64},
+            "artifacts": {
+                name: {
+                    "digest": "sha256:" + digest,
+                    "reference": f"ghcr.io/hopeful117/devlog-ai-development-{name}@sha256:{digest}",
+                }
+                for name, digest in artifact_digests.items()
+            },
+        }
+        target_manifest = {
+            "manifestSchemaVersion": 3,
+            "releaseVersion": "v1.0.0-rc.2",
+            "source": {"sha": "e" * 40},
+            "artifacts": {
+                "images": {
+                    name: f"ghcr.io/hopeful117/devlog-ai-release-{name}@sha256:{digest}"
+                    for name, digest in artifact_digests.items()
+                },
+                "mcp": {"sha256": "4" * 64},
+                "standalone": {"sha256": "5" * 64},
+                "infrastructure": {},
+            },
+            "infrastructure": {"images": {
+                "postgres": {"image": "pgvector/pg17@sha256:" + "6" * 64},
+                "keycloak": {"image": "quay.io/keycloak/keycloak:26.0@sha256:" + "7" * 64},
+            }},
+            "upgradeCompatibility": {"pairs": [{
+                "source": {"manifestSha256": "a" * 64},
+            }]},
+        }
+        raw = json.dumps(target_manifest, sort_keys=True).encode()
+        self.digest = hashlib.sha256(raw).hexdigest()
+        target_path = self.target / "release-manifest.json"
+        target_path.write_bytes(raw)
+        verified = deploy.VerifiedTarget(
+            "DEVELOPMENT", target_manifest, raw, self.digest, candidate_id,
+            candidate_directory, candidate_manifest["payload"]["digest"], evidence,
+            {
+                "source": {"revision": "e" * 40},
+                "compatibility": {"evidenceSha256": "f" * 64},
+            },
+        )
+        self.plan["verifiedTarget"] = verified
+        self.plan["source"] = {**self.plan["source"], "manifestSha256": "a" * 64}
+        self.plan["targetPolicy"] = {"scope": "DISPOSABLE"}
+        self.plan["operations"] = {"operationsManifestSha256": "9" * 64}
+        self.plan["target"] = deploy.identity_for_target(
+            verified, self.plan["operations"], self.plan["targetPolicy"],
+        )
+        self.plan["target"]["releaseVersion"] = target_manifest["releaseVersion"]
+        self.plan["target"]["components"].update({
+            "core": artifact_digests["core"],
+            "ai-engine": artifact_digests["ai-engine"],
+            "frontend": artifact_digests["frontend"],
+        })
+        def retain_release(root, target_dir, _manifest, digest, _verified_target=None):
+            release_dir = root / "releases" / digest
+            release_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(target_dir / "release-manifest.json",
+                            release_dir / "release-manifest.json")
+        self.enter("install_release", side_effect=retain_release)
+        with patch.object(
+            deploy.development_candidate, "verify_candidate",
+            return_value=(candidate_manifest, candidate_id),
+        ):
+            result = self.execute()
+        record = deploy.maintenance.read_record(self.root)
+        self.assertEqual(record["target"], self.plan["target"])
+        self.assertEqual(record["lastProvenStage"], "VERIFIED")
+        self.assertEqual(result["targetLifecycle"]["verified"], self.plan["target"])
+        marker = json.loads((self.root / ".active-development-target.json").read_text())
+        self.assertEqual(marker["candidateManifestSha256"], "c" * 64)
+        self.assertEqual(marker["releaseManifestSha256"], self.digest)
 
     def assert_no_recovery_or_retry(self):
         self.assertNotIn(["start", "core"], self.commands)

@@ -719,9 +719,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 token = sys.stdin.read()
-for slug in sys.argv[1:]:
-    request = urllib.request.Request("http://core:8080/api/v1/projects/" + slug,
-                                    headers={"Authorization": "Bearer " + token})
+for project_id in sys.argv[1:]:
+    request = urllib.request.Request(
+        "http://core:8080/api/v1/projects/" + project_id + "/agent-sessions?page=0&size=1",
+        headers={"Authorization": "Bearer " + token})
     try:
         with opener.open(request, timeout=10) as response:
             print(response.status)
@@ -731,21 +732,53 @@ for slug in sys.argv[1:]:
 
 
 def verify_browser_access(sql, ai_container, callback_port):
+    subject = input("Confirmed Keycloak user subject (UUID): ").strip()
+    if not _is_uuid(subject):
+        raise CutoverBlocked("the confirmed Keycloak user subject must be a UUID")
     allowed = input("Existing project slug this user can read: ").strip()
     denied = input("Existing project slug this user cannot read: ").strip()
     if allowed == denied or not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", slug)
                                     for slug in (allowed, denied)):
         raise CutoverBlocked("two distinct existing project slugs are required")
-    if sql(f"SELECT count(*) FROM public.projects WHERE slug IN ('{allowed}', '{denied}');") != ["2"]:
+    rows = sql(f"""
+        SELECT p.slug, p.id, EXISTS (
+            SELECT FROM public.project_memberships m
+            WHERE m.project_id = p.id AND m.principal_id = '{subject}'
+              AND m.role IN ('PROJECT_READER', 'PROJECT_OWNER')
+        )
+        FROM public.projects p
+        WHERE p.slug IN ('{allowed}', '{denied}');
+    """)
+    projects = {}
+    for row in rows:
+        fields = row.split("|")
+        if len(fields) != 3 or not _is_uuid(fields[1]) or fields[2] not in {"t", "f"}:
+            raise CutoverBlocked("target project membership evidence is malformed")
+        slug, project_id, membership = fields
+        projects[slug] = (project_id, membership)
+    if set(projects) != {allowed, denied}:
         raise CutoverBlocked("the representative projects do not both exist on the target")
+    allowed_id, allowed_membership = projects[allowed]
+    denied_id, denied_membership = projects[denied]
+    if allowed_id == denied_id or (allowed_membership, denied_membership) != ("t", "f"):
+        raise CutoverBlocked("target memberships do not establish the expected allow and deny pair")
+
     token, browser_flow = operator_token(callback_port)
+    try:
+        _, payload, _ = token.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        matches_account = isinstance(claims, dict) and claims.get("iss") == ISSUER and claims.get("sub") == subject
+    except (ValueError, UnicodeError):
+        matches_account = False
+    if not matches_account:
+        raise CutoverBlocked("the browser login does not match the confirmed Keycloak subject")
     result = subprocess.run(["docker", "exec", "-i", ai_container, "python", "-c",
-                             CORE_ACCESS_PROBE, allowed, denied],
+                             CORE_ACCESS_PROBE, allowed_id, denied_id],
                             input=token.encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             timeout=30, check=False)
-    if result.returncode or result.stdout.splitlines() not in ([b"200", b"404"], [b"200", b"403"]):
+    if result.returncode or result.stdout.splitlines() != [b"200", b"404"]:
         raise CutoverBlocked("the signed-in user did not prove the expected Core access and denial")
-    return digest([browser_flow, result.stdout.decode("ascii").splitlines()])
+    return digest(["agent-sessions", browser_flow, ISSUER, subject, allowed_id, denied_id, [200, 404]])
 
 
 def _validate_record(record) -> None:
