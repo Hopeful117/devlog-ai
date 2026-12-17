@@ -258,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     targets = parser.add_mutually_exclusive_group(required=True)
     targets.add_argument("--application-target", action="append")
     targets.add_argument("--development-target", action="append")
+    parser.add_argument("--retain-source-release")
     parser.add_argument("--predecessor-release", action="append", default=[])
     parser.add_argument("--summary", required=True)
     args = parser.parse_args(argv)
@@ -287,10 +288,18 @@ def main(argv: list[str] | None = None) -> int:
 
     # 3. Application release selection is the requested set, exactly.
     actual = manifest["applicationTargets"]
+    retained = args.retain_source_release
+    if retained is not None:
+        _, predecessor = operations.verify_directory(predecessor_staged, predecessor_digest)
+        if (not args.development_target or not operations.HEX.fullmatch(retained)
+                or not operations.declares_application_target(
+                    predecessor, channel="STABLE", manifest_sha256=retained)):
+            fail("retained source must be an exact Stable target of the verified predecessor")
     if args.development_target:
-        matches = (all(isinstance(item, dict) for item in actual)
+        stable = [item for item in actual if isinstance(item, str)]
+        matches = (stable == ([retained] if retained else [])
                    and sorted(item["candidateManifestSha256"] + ":" + item["releaseManifestSha256"]
-                              for item in actual) == sorted(args.development_target))
+                              for item in actual if isinstance(item, dict)) == sorted(args.development_target))
     else:
         matches = (all(isinstance(item, str) for item in actual)
                    and sorted(actual) == sorted(set(args.application_target)))

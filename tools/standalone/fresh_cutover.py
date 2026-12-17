@@ -2508,6 +2508,8 @@ def owner_source(root, record, *, restarted_after=None):
             or selected.manifest["source"]["repository"] != sibling("deploy").REPOSITORY):
         raise CutoverBlocked("owner recovery requires selected Operations")
     release = (root / ".active-release").read_text().strip()
+    if not operations.declares_application_target(selected.manifest, channel="STABLE", manifest_sha256=release):
+        raise CutoverBlocked("selected Operations cannot recover the current Stable source")
     authority = selected.manifest
     configuration = configuration_digest(root, recovery)
     if configuration != receipt["configurationSha256"]:

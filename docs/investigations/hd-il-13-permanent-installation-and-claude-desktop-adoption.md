@@ -282,3 +282,56 @@ free space was 5,902,344,192 bytes for 1,607,761,018 source-volume bytes:
 byte **shortfall** after one same-size copy against the 5 GiB update floor,
 before other staging costs. External custody had 188,041,220,096 bytes free;
 it does not extend Docker storage. Recheck at every gate.
+
+## Continuation — preserve the exact source recovery contract (2026-12-18)
+
+[#394](https://github.com/Hopeful117/devlog-ai/pull/394) merged at
+`aefba54814e5c90b75b57074efb53a812b66d3c0` after CI `50176700299`.
+102 focused and 767 standalone tests passed locally. The source checks
+passed read-only under the observation lock; actual source recovery for
+the current failure remains false and pre-fence reconciliation true.
+Run `50178551959` attested `ops-501314`, archive
+`40cde93f09a08cd8a8b02cc0391a4fc61d2e1bbda5453bb03376d3ced4a0a785`,
+manifest `879c4b60548b0c4ce5ea90551ba350892011b32158f53d66f8181621a8628560`.
+Both provenance checks passed. **Do not install ops-501313 or ops-501314
+for this transition.** Neither declares rc.23 for `recover-source` after
+a failed fence. The earlier destination-only installation instructions
+are superseded: protective controls are needed on the source first.
+
+The Development artifact workflow now accepts an explicit
+`retain_source_release` only for an exact Stable digest already authorized
+by the single verified Operations predecessor. The gate rejects unrequested
+or additional Stable entries and still checks both typed Development pairs.
+This does not publish a Stable release. The owner manager also requires the
+selected controls to authorize source recovery. Local validation: 11 gate
+tests, 76 Operations tests, workflow lint, deterministic build and a local
+gate with official ops-11 and all three identities passed.
+
+**Capacity remains blocking.** The later measurement was 4,152,922,112
+bytes free, 1,744,102,766 below preparation and 2,823,548,026 below the
+one-copy-plus-update estimate. 36 recent anonymous dangling volumes were
+observed after testing; their individual provenance was not established.
+No global cleanup or deletion of those volumes was performed.
+
+**Desktop provisioning pending.** A private, secret-free client import
+was prepared under external `inspection/devlog-mcp-claude-desktop.json`
+from the repository realm contract. After protection is established,
+the operator imports it into realm `devlog` only if that exact ID is absent.
+It is a confidential OIDC service account, client credentials only, with
+`devlog-core` access-token audience; no blanket roles. Store the generated
+secret separately in a new private file, preserving the old one until
+verification. Core recognizes this actor and applies the existing agent
+allow-list (3 of 11 projects including `devlog-ai`, 8 outside it). No
+successful token issuance, allowed read or denial is inferred from configuration.
+
+**Strict workspace pending.** At the next sampling the active source still
+reported `e08ed14da97ce83d5e4dccece5fe67677d2f4c91` while remote main
+was already `aefba54814e5c90b75b57074efb53a812b66d3c0`. An exact GitHub
+fetch of the observed revision passed detached HEAD, origin, no alternates,
+fsck and clean status checks. The pinned rc.23 Core image as UID:GID 999:999
+also passed these Git checks at `/var/lib/devlog-ai/workspaces/<active-source-id>`
+in isolated ephemeral storage without networking. This is staging evidence,
+not the installation workspace. Recheck the authorized revision before
+commissioning, preserve the old checkout, and verify the actual installed
+path and authenticated `/api/v1/projects/devlog-ai/engineering-context/documentary-v1`
+with `executionMode=DOCUMENTARY_STRICT` and the explicit revision.
