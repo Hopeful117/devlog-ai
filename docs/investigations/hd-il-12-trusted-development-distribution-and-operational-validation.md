@@ -2,12 +2,13 @@
 
 **Status:** DEVELOPMENT CANDIDATE BLOCKED BEFORE PUBLICATION. All five
 authorized Development packages remain public and linked to the intended
-repository. The streaming backup-verifier fix is integrated. Run
-`50077937794` passed authorization, source validation, MCP, and shared quality,
-then failed during the disposable rehearsal's target `compose pull`: Compose
-attempted to retrieve an unpublished Development AI Engine tag from GHCR. A
-rehearsal-wrapper correction and regressions now pass locally and require
-integration. No candidate artifact was published and no installation was
+repository. Runs `50077937794` and `50084167901` passed authorization, source
+validation, MCP, and shared quality, then failed in the disposable rehearsal
+before publication. The local-image rehearsal correction is integrated and
+advanced the update through `compose pull`; the latest run then failed during
+target activation. Its harness output truncated the originating diagnostic, so
+a bounded diagnostic-retention adjustment is being prepared before the next
+candidate run. No candidate artifact was published and no installation was
 changed.
 
 ## Scope and authorization
@@ -233,19 +234,25 @@ only if every local image exists. It does not publish or pull a Development
 image. New wrapper tests verify the three inspections occur without invoking
 Compose pull, and that a missing local image fails closed. The focused wrapper
 suite passes (14 tests), the full release-tooling suite passes (257 tests), and
-Python compilation plus `git diff --check` pass. The run failed before any
-publication or attestation step. Read-only GHCR metadata confirms that all five
-authorized packages still contain only their original
+Python compilation plus `git diff --check` pass. Run `50084167901` passed all
+quality checks and advanced through rehearsal startup, the pre-update backup,
+and target image preparation. It then failed during target activation, but the
+test harness reported only the generic terminal message
+`target activation is unresolved; run reconcile and consult Story 0295 isolated
+recovery`; its 400-character stderr tail omitted the originating cause.
+Publication and attestation steps were skipped. Read-only GHCR metadata
+confirms that all five authorized packages still contain only their original
 `bootstrap-hd-il-12` tags.
 
 ## Final disposition
 
 **PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
 destinations remain public and repository-linked, with only their bootstrap
-markers. The workflow-history, candidate-image, dynamic-module, and tar-stream
-corrections are integrated. Run `50077937794` failed in the disposable
-rehearsal's target image pull, before publication. The locally tested Compose
-wrapper correction requires integration and another candidate workflow run.
+markers. The workflow-history, candidate-image, dynamic-module, tar-stream, and
+Compose-wrapper corrections are integrated. Run `50084167901` failed during
+target activation in the disposable rehearsal, before publication. A bounded
+increase to the harness's retained stderr is being prepared to expose the
+already-redacted underlying diagnostic before the next candidate workflow run.
 Candidate production and attestation verification, acquisition, Operations
 authorization, and the disposable protected update demonstration remain
 outstanding. No candidate was published and no installation was changed.

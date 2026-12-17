@@ -542,7 +542,7 @@ def run_manager_command(work, mode, manager, root, *arguments):
         capture_output=True, text=True, timeout=900, check=False,
     )
     release.require(completed.returncode == 0,
-                    f"Manager {mode} failed: {completed.stderr.strip()[-400:] or completed.returncode}")
+                    f"Manager {mode} failed: {completed.stderr.strip()[-3000:] or completed.returncode}")
     return json.loads(completed.stdout.splitlines()[-1])
 
 
