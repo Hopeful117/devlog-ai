@@ -22,9 +22,14 @@ on:
         required: true
         type: string
       development_only:
-        description: "Attest Development pairs only and retain run artifacts; skip permanent release and tag"
+        description: "Attest Development pairs as run artifacts; skip permanent release and tag"
         type: boolean
         default: false
+      retain_source_release:
+        description: "Optional exact Stable source digest already authorized by the verified predecessor (Development runs only)"
+        type: string
+        required: false
+        default: ""
       operations_predecessors:
         description: "Comma-separated operations manifest SHA-256 values this version replaces; each must be listed in tools/operations/supported-operations-predecessors.json. Empty for legacy-only predecessors."
         required: false
@@ -38,6 +43,7 @@ env:
   OPERATIONS_WORKFLOW: .github/workflows/operations-release.yml
   OPERATIONS_PREDICATE: https://github.com/Hopeful117/devlog-ai/attestations/operations-release/v1
   DEVELOPMENT_ONLY: ${{ inputs.development_only }}
+  RETAIN_SOURCE_RELEASE: ${{ inputs.retain_source_release }}
 
 jobs:
   validate:
@@ -114,6 +120,10 @@ jobs:
             args+=(--operations-predecessor "$digest")
           done < "$RUNNER_TEMP/operations-predecessors.txt"
           flag=--application-target
+          if [[ -n "$RETAIN_SOURCE_RELEASE" ]]; then
+            [[ "$DEVELOPMENT_ONLY" == true && "$RETAIN_SOURCE_RELEASE" =~ ^[0-9a-f]{64}$ ]]
+            args+=(--application-target "$RETAIN_SOURCE_RELEASE")
+          fi
           if [[ "$DEVELOPMENT_ONLY" == true ]]; then
             [[ "$APPLICATION_TARGETS" =~ ^[0-9a-f]{64}:[0-9a-f]{64}(,[0-9a-f]{64}:[0-9a-f]{64})*$ ]]
             flag=--development-target
@@ -136,6 +146,9 @@ jobs:
           set -euo pipefail
           args=()
           flag=--application-target
+          if [[ -n "$RETAIN_SOURCE_RELEASE" ]]; then
+            args+=(--retain-source-release "$RETAIN_SOURCE_RELEASE")
+          fi
           if [[ "$DEVELOPMENT_ONLY" == true ]]; then
             flag=--development-target
           fi

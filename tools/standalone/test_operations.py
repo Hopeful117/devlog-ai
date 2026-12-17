@@ -733,7 +733,7 @@ class PublicationContractTest(unittest.TestCase):
             output=str(self.tmp / name), version="ops-4", source_sha="a" * 40,
             workflow_path=".github/workflows/operations-release.yml", workflow_sha="b" * 40,
             legacy_release=[], operations_predecessor=predecessors,
-            application_target=[] if development else targets or self.TARGETS,
+            application_target=targets or ([] if development else self.TARGETS),
             development_target=development or []))
         return Path(built["archive"])
 
@@ -743,15 +743,32 @@ class PublicationContractTest(unittest.TestCase):
         shutil.copy(OPS1_FIXTURE, directory / OPS1_FIXTURE.name)
         return directory
 
-    def gate(self, archive, predecessors=None, targets=None, development=None):
+    def gate(self, archive, predecessors=None, targets=None, development=None, retained=None):
         import prepublication_gate
         argv = ["--archive", str(archive), "--version", "ops-4"]
+        if retained:
+            argv += ["--retain-source-release", retained]
         for target in (development or targets or self.TARGETS):
             argv += ["--development-target" if development else "--application-target", target]
         for directory in (self.predecessor_dir(),) if predecessors is None else predecessors:
             argv += ["--predecessor-release", str(directory)]
         argv += ["--summary", str(self.tmp / "summary.json")]
         return prepublication_gate.main(argv)
+
+    def test_retained_source_is_explicit_and_pinned_to_verified_predecessor(self):
+        source = "334d4724cbd533d6bc27c1b2c480a67d4cf320b7b218d7c6ad1b7529b6c4f4eb"
+        pairs = ["a" * 64 + ":" + self.TARGETS[0]]
+        archive = self.build("retain", [self.OPS1], targets=[source], development=pairs)
+        self.assertEqual(self.gate(archive, development=pairs, retained=source), 0)
+        with self.assertRaisesRegex(SystemExit, "application targets differ"):
+            self.gate(archive, development=pairs)
+        with self.assertRaisesRegex(SystemExit, "verified predecessor"):
+            self.gate(archive, development=pairs, retained=self.TARGETS[0])
+        with self.assertRaisesRegex(SystemExit, "verified predecessor"):
+            self.gate(archive, targets=[source], retained=source)
+        extra = self.build("extra", [self.OPS1], targets=[source, self.TARGETS[1]], development=pairs)
+        with self.assertRaisesRegex(SystemExit, "application targets differ"):
+            self.gate(extra, development=pairs, retained=source)
 
     def test_development_gate_requires_exact_pairs_without_stable_fallback(self):
         pairs = ["a" * 64 + ":" + self.TARGETS[0], "b" * 64 + ":" + self.TARGETS[1]]
