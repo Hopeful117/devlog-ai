@@ -4,12 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       predecessor_release_version:
-        description: "Exact official Stable release used as the compatibility source"
+        description: "Exact predecessor release version (Stable unless a Development candidate is specified)"
         required: true
         type: string
       predecessor_manifest_sha256:
-        description: "Full SHA-256 of that official Stable release manifest"
+        description: "Full SHA-256 of the predecessor release manifest"
         required: true
+        type: string
+      predecessor_candidate_sha256:
+        description: "Development only: full SHA-256 of the attested predecessor candidate manifest"
+        required: false
         type: string
 
 permissions: {}
@@ -42,6 +46,7 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
           PREDECESSOR_VERSION: ${{ inputs.predecessor_release_version }}
           PREDECESSOR_MANIFEST_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
+          PREDECESSOR_CANDIDATE: ${{ inputs.predecessor_candidate_sha256 }}
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = Hopeful117/devlog-ai
@@ -49,6 +54,7 @@ jobs:
           test "$GITHUB_RUN_ATTEMPT" = 1
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ "$PREDECESSOR_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ -z "$PREDECESSOR_CANDIDATE" || "$PREDECESSOR_CANDIDATE" =~ ^[0-9a-f]{64}$ ]]
           version="v0.0.0-dev.${GITHUB_RUN_ID}"
           python3 tools/release/development_candidate.py check-destinations "run-${GITHUB_RUN_ID}-1"
           echo "sha=$SOURCE_SHA" >> "$GITHUB_OUTPUT"
@@ -197,13 +203,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PREDECESSOR_VERSION: ${{ inputs.predecessor_release_version }}
           PREDECESSOR_MANIFEST_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
+          PREDECESSOR_CANDIDATE: ${{ inputs.predecessor_candidate_sha256 }}
         run: |
           set -euo pipefail
           CANDIDATE_LOCAL_IMAGE_MAP=$(cat local-image-map.json)
           export CANDIDATE_LOCAL_IMAGE_MAP
           python3 tools/release/candidate_upgrade.py \
             tools/standalone/deploy.py built \
-            "$PREDECESSOR_VERSION" "$PREDECESSOR_MANIFEST_SHA256"
+            "$PREDECESSOR_VERSION" "$PREDECESSOR_MANIFEST_SHA256" \
+            --development-predecessor "$PREDECESSOR_CANDIDATE"
           python3 tools/release/release.py manifest built
           python3 tools/release/development_candidate.py assemble-payload built \
             built/inventory.json payload

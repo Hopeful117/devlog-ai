@@ -37,6 +37,51 @@ class CandidateSourceTest(unittest.TestCase):
         self.assertEqual(manifest["manifestSchemaVersion"], 3)
         self.assertEqual(manifest["releaseVersion"], RC19)
 
+    def test_development_predecessor_requires_its_own_workflow_before_acquisition(self):
+        candidate = candidate_upgrade.deploy.development_candidate
+        with patch.dict(os.environ, {"GITHUB_WORKFLOW_REF": "Hopeful117/devlog-ai/.github/workflows/release.yml@refs/heads/main"}), \
+                patch.object(candidate, "acquire_candidate") as fetch:
+            with self.assertRaisesRegex(release.ReleaseError, "Development workflow"):
+                candidate_upgrade.development_source(Path("."), RC19, self.digest, "a" * 64)
+            fetch.assert_not_called()
+
+    def test_development_source_binds_both_digests_and_projects_only_runtime_images(self):
+        candidate = candidate_upgrade.deploy.development_candidate
+        workflow = self.manifest["workflow"]
+        version = f"v0.0.0-dev.{workflow['runId']}"
+        inventory = {**self.manifest["artifacts"], "infrastructure": self.manifest["infrastructure"]}
+        names = ("standalone", "deploymentManager", "compatibilityReport")
+        for name in names:
+            inventory[name]["asset"] = inventory[name]["asset"].replace(RC19, version)
+            inventory[name]["sha256"] = hashlib.sha256(name.encode()).hexdigest()
+        identity = {"source": self.manifest["source"], "workflow": workflow, "releaseVersion": version}
+        raw = canonical(release.manifest_v3_for(identity, inventory, self.manifest["upgradeCompatibility"]))
+        digest = hashlib.sha256(raw).hexdigest()
+        images = {name: ref.replace("-release-", "-development-") for name, ref in inventory["images"].items()}
+        envelope = {
+            "build": {"runId": str(workflow["runId"]), "workflowSha": workflow["sha"]},
+            "artifacts": {"releaseManifest": {"digest": "sha256:" + digest},
+                          **{name: {"reference": ref} for name, ref in images.items()}},
+        }
+        sha = "a" * 64
+        ref = f"{candidate.REPOSITORY}/{candidate.WORKFLOW}@refs/heads/main"
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"GITHUB_WORKFLOW_REF": ref}), \
+                patch.object(candidate, "acquire_candidate", return_value="sha256:" + sha), \
+                patch.object(candidate, "verify_candidate", return_value=(envelope, "sha256:" + sha)):
+            retained = Path(tmp) / "development-store" / "development" / "candidates" / sha
+            retained.mkdir(parents=True)
+            (retained / "releaseManifest.artifact").write_bytes(raw)
+            for name in names:
+                (retained / f"{name}.artifact").write_bytes(name.encode())
+            source = Path(tmp) / "source"
+            source.mkdir()
+            with self.assertRaisesRegex(release.ReleaseError, "mismatch"):
+                candidate_upgrade.development_source(source, version, "b" * 64, sha)
+            projected, original = candidate_upgrade.development_source(source, version, digest, sha)
+            self.assertEqual(projected["artifacts"]["images"], images)
+            self.assertEqual(original, raw)
+            self.assertEqual((source / release.MANIFEST).read_bytes(), raw)
+
     def test_digest_mismatch_is_rejected_before_any_schema_or_identity_decision(self):
         with self.assertRaisesRegex(release.ReleaseError, "digest mismatch"):
             candidate_upgrade.verify_source_manifest(self.manifest, self.raw, RC19, "0" * 64)

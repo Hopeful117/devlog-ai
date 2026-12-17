@@ -349,7 +349,8 @@ def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
         "REPOSITORY_OBSERVATION_ENABLED": "false", "RETRIEVAL_BACKFILL_ENABLED": "false",
         "RETRIEVAL_ADR_INDEXING_ENABLED": "false",
         **{f"{name.upper().replace('-', '_')}_IMAGE": image
-           for name, image in deploy.release_images(source).items()},
+           # Keep the immutable configuration template separate from runtime image selection.
+           for name, image in deploy.release_images(json.loads(raw)).items()},
     }
     (root / ".env").touch(mode=0o600, exist_ok=False)
     (root / ".env").write_text("".join(f"{key}={value}\n" for key, value in configuration.items()))
@@ -390,6 +391,44 @@ def verify_source(directory, version, expected_sha):
     raw = manifest_path.read_bytes()
     manifest = release.read_json(manifest_path)
     return verify_source_manifest(manifest, raw, version, expected_sha), raw
+
+
+def development_source(directory, version, expected_sha, candidate_sha):
+    """Resolve a published Development predecessor only for the isolated Development trial."""
+    candidate = deploy.development_candidate
+    release.require(os.environ.get("GITHUB_WORKFLOW_REF") ==
+                    f"{candidate.REPOSITORY}/{candidate.WORKFLOW}@refs/heads/main"
+                    and re.fullmatch(release.SHAPE, candidate_sha),
+                    "Development predecessor requires the Development workflow and an exact candidate digest.")
+    store = directory.parent / "development-store"
+    identity = "sha256:" + candidate_sha
+    release.require(candidate.acquire_candidate(identity, store) == identity,
+                    "Development acquisition did not return the selected identity.")
+    retained = store / "development" / "candidates" / candidate_sha
+    envelope, actual = candidate.verify_candidate(retained)
+    raw = (retained / "releaseManifest.artifact").read_bytes()
+    manifest = json.loads(raw)
+    release.require(actual == identity and hashlib.sha256(raw).hexdigest() == expected_sha
+                    and envelope["artifacts"]["releaseManifest"]["digest"] == "sha256:" + expected_sha
+                    and manifest["workflow"]["runId"] == int(envelope["build"]["runId"])
+                    and manifest["workflow"]["sha"] == envelope["build"]["workflowSha"]
+                    and manifest["releaseVersion"] == version == "v0.0.0-dev." + envelope["build"]["runId"]
+                    and manifest["manifestSchemaVersion"] == 3,
+                    "Development predecessor candidate, version or release digest mismatch.")
+    release.validate_manifest(manifest, {key: manifest[key] for key in ("releaseVersion", "source", "workflow")})
+    (directory / release.MANIFEST).write_bytes(raw)
+    for name in ("standalone", "deploymentManager", "compatibilityReport"):
+        asset = manifest["artifacts"][name]
+        destination = directory / asset["asset"]
+        release.require(destination.parent == directory and not destination.exists(),
+                        "Unsafe Development predecessor asset.")
+        shutil.copyfile(retained / f"{name}.artifact", destination)
+        release.require(release.file_sha256(destination) == asset["sha256"],
+                        "Development predecessor asset changed during staging.")
+    # Only the disposable runtime projection changes. Compatibility is keyed by the original bytes.
+    for name in release.COMPONENTS:
+        manifest["artifacts"]["images"][name] = envelope["artifacts"][name]["reference"]
+    return manifest, raw
 
 
 def verify_predecessor(parent, version, expected_sha):
@@ -782,7 +821,7 @@ def isolated_transition(work, source_dir, source, raw, target_dir, target, ident
 FULL_TRANSITION_PREDECESSOR = ("v0.4.0-rc.20", "1526ce3f0713422bbb10fbb9e953a38cc5b3e493d9648460b7786fcdbfe20998")
 
 
-def validate_candidate(directory, identity, inventory, version, manifest_sha):
+def validate_candidate(directory, identity, inventory, version, manifest_sha, development_predecessor=""):
     # This descriptor is private, pairless, and never attested or published.
     # Only the release runner uses it to render Compose from the candidate bytes.
     contract = release.compatibility_from_report(directory, inventory, identity)
@@ -796,7 +835,10 @@ def validate_candidate(directory, identity, inventory, version, manifest_sha):
         target_dir = work / "candidate"
         source_dir.mkdir()
         target_dir.mkdir()
-        source, raw = verify_source(source_dir, version, manifest_sha)
+        if development_predecessor:
+            source, raw = development_source(source_dir, version, manifest_sha, development_predecessor)
+        else:
+            source, raw = verify_source(source_dir, version, manifest_sha)
         for key in ("standalone", "deploymentManager", "compatibilityReport"):
             asset = inventory[key]
             destination = target_dir / asset["asset"]
@@ -834,9 +876,9 @@ def validate_candidate(directory, identity, inventory, version, manifest_sha):
         )
 
 
-def record_candidate(directory, identity, version, manifest_sha):
+def record_candidate(directory, identity, version, manifest_sha, development_predecessor=""):
     inventory = release.read_json(directory / "inventory.json")
-    result = validate_candidate(directory, identity, inventory, version, manifest_sha)
+    result = validate_candidate(directory, identity, inventory, version, manifest_sha, development_predecessor)
     # Observations are verified and kept beside the report; the report schema itself is unchanged.
     observations = result.pop("observations", None)
     release.require(isinstance(observations, dict), "Candidate rehearsal recorded no observations.")
@@ -862,17 +904,19 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("source_version")
     parser.add_argument("source_manifest_sha256")
+    parser.add_argument("--development-predecessor", default="")
     args = parser.parse_args()
     release.require(args.manager_entrypoint.resolve() == STANDALONE / "deploy.py",
                     "Candidate requires the exact deployment-manager entrypoint for inherited lock ownership.")
     record_candidate(args.directory.resolve(), release.release_identity(), args.source_version,
-                     args.source_manifest_sha256)
+                      args.source_manifest_sha256, args.development_predecessor)
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (release.ReleaseError, deploy.DeploymentBlocked, deploy.maintenance.MaintenanceError) as error:
+    except (release.ReleaseError, deploy.DeploymentBlocked, deploy.maintenance.MaintenanceError,
+            deploy.development_candidate.CandidateError) as error:
         sys.exit(f"Candidate validation blocked: {error}")
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.TimeoutExpired):
         sys.exit("Candidate validation blocked: required isolation, artifact or observation unavailable.")
