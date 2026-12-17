@@ -863,6 +863,15 @@ def read_and_verify_tar(stream):
                     manifest = json.loads(raw, object_pairs_hook=unique_json_keys)
                     if archive.next() is not None:
                         fail("manifest must be the final archive member")
+                    # In stream mode, tarfile may buffer past the end marker.
+                    # Drain through that adapter so authenticated-EOF checks do
+                    # not bypass buffered tar padding and mistake it for data.
+                    while True:
+                        trailing = archive.fileobj.read(CHUNK)
+                        if not trailing:
+                            break
+                        if any(trailing):
+                            fail("data follows the embedded manifest")
                     break
                 reader = HashingReader(payload)
                 if member.name.startswith("volumes/") and member.name.endswith(".tar"):
