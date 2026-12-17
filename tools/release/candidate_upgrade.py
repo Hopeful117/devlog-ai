@@ -115,12 +115,25 @@ if mapping and (not valid_mapping or components != {"core", "ai-engine", "fronte
     sys.exit("Candidate local image map is invalid.")
 
 
+source_mapping = json.loads(os.environ.get("CANDIDATE_PREDECESSOR_IMAGES", "{}"))
+if source_mapping:
+    prefix = "ghcr.io/hopeful117/devlog-ai-release-"
+    if (type(source_mapping) is not dict or len(source_mapping) != 3
+            or {key.split("@")[0] for key in source_mapping} !=
+               {prefix + name for name in ("core", "ai-engine", "frontend")}
+            or any(not re.fullmatch("sha256:[a-f0-9]{64}", key.partition("@")[2])
+                   or value != key.replace("-release-", "-development-")
+                   for key, value in source_mapping.items())):
+        sys.exit("Development predecessor digest mapping is invalid.")
+
+
 def pinned_reference(local_tag):
-    return next((reference for reference, tag in mapping.items() if tag == local_tag), None)
+    return next((reference for aliases in (mapping, source_mapping)
+                 for reference, tag in aliases.items() if tag == local_tag), None)
 
 
 if len(args) >= 3 and args[:2] == ["image", "inspect"]:
-    local_tag = mapping.get(args[-1])
+    local_tag = source_mapping.get(args[-1], mapping.get(args[-1]))
     if local_tag is not None:
         args[-1] = local_tag
 if args[:2] == ["compose", "version"] and "--project-name" not in args:
@@ -177,7 +190,7 @@ if args and args[0] == "compose":
                 if checked.returncode:
                     sys.exit("Candidate local image unavailable.")
             sys.exit(0)
-    if (mapping and "ps" in args[1:] and "--format" in args
+    if ((mapping or source_mapping) and "ps" in args[1:] and "--format" in args
             and os.environ.get("CANDIDATE_PRESERVE_RUNTIME_IMAGE_ALIASES") != "true"):
         # Compose reports the rehearsal-only run tag. Restore the exact
         # digest-pinned reference that the manager is verifying, but only when
@@ -770,10 +783,20 @@ def isolated_transition(work, source_dir, source, raw, target_dir, target, ident
                 release.write_json(candidate_path, trial_manifest)
                 trial_bytes = candidate_path.read_bytes()
 
+                # The unpublished target trial uses the inner V3 contract, including
+                # its backup image names. The real source was observed above under
+                # its attested names. Translate only identical component digests.
+                inner_source = json.loads(raw)
+                original_images = inner_source["artifacts"]["images"]
+                runtime_images = source["artifacts"]["images"]
+                if original_images != runtime_images:
+                    os.environ["CANDIDATE_PREDECESSOR_IMAGES"] = json.dumps({
+                        original_images[name]: runtime_images[name] for name in release.COMPONENTS
+                    })
                 fixture_spec = {
                     "candidatePath": str(candidate_path), "candidateSha256": hashlib.sha256(trial_bytes).hexdigest(),
                     "candidateManifest": trial_manifest, "sourceRawSha256": hashlib.sha256(raw).hexdigest(),
-                    "sourceManifest": source, "sourceDir": str(source_dir),
+                    "sourceManifest": inner_source, "sourceDir": str(source_dir),
                     "sourceVersion": source["releaseVersion"],
                     "standaloneAsset": source["artifacts"]["standalone"]["asset"],
                 }
