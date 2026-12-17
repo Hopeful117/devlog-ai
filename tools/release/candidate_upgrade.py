@@ -39,12 +39,27 @@ def _local_image_map():
         value = json.loads(raw)
     except ValueError as error:
         raise release.ReleaseError("Local candidate image map is malformed.") from error
-    release.require(type(value) is dict and all(
-        re.fullmatch(r"ghcr\.io/hopeful117/devlog-ai-release-(?:core|ai-engine|frontend)@sha256:[0-9a-f]{64}", key)
-        and re.fullmatch(r"ghcr\.io/hopeful117/devlog-ai-development-(?:core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1", item)
-        for key, item in value.items()
-    ), "Local candidate image map is outside the approved development identities.")
-    release.require(len(value) == 3, "Local candidate image map must contain all application components.")
+    components = set()
+    valid = type(value) is dict and len(value) == 3
+    if valid:
+        for key, item in value.items():
+            source = re.fullmatch(
+                r"ghcr\.io/hopeful117/devlog-ai-release-(core|ai-engine|frontend)@sha256:[0-9a-f]{64}",
+                key,
+            )
+            target = re.fullmatch(
+                r"ghcr\.io/hopeful117/devlog-ai-development-(core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1",
+                item,
+            )
+            if not source or not target or source.group(1) != target.group(1):
+                valid = False
+                break
+            components.add(source.group(1))
+    release.require(
+        valid and components == {"core", "ai-engine", "frontend"}
+        and len(set(value.values())) == 3,
+        "Local candidate image map is outside the exact approved development identities.",
+    )
     return value
 
 
@@ -79,17 +94,24 @@ args = sys.argv[1:]
 docker = os.environ["CANDIDATE_DOCKER"]
 raw_mapping = os.environ.get("CANDIDATE_LOCAL_IMAGE_MAP", "")
 mapping = json.loads(raw_mapping) if raw_mapping else {}
-if mapping and (type(mapping) is not dict or len(mapping) != 3 or any(
-    not re.fullmatch(
-        r"ghcr\\.io/hopeful117/devlog-ai-release-(?:core|ai-engine|frontend)@sha256:[0-9a-f]{64}",
-        key,
-    )
-    or not re.fullmatch(
-        r"ghcr\\.io/hopeful117/devlog-ai-development-(?:core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1",
-        value,
-    )
-    for key, value in mapping.items()
-)):
+components = set()
+valid_mapping = type(mapping) is dict and len(mapping) == 3
+if valid_mapping:
+    for key, value in mapping.items():
+        source = re.fullmatch(
+            r"ghcr\\.io/hopeful117/devlog-ai-release-(core|ai-engine|frontend)@sha256:[0-9a-f]{64}",
+            key,
+        )
+        target = re.fullmatch(
+            r"ghcr\\.io/hopeful117/devlog-ai-development-(core|ai-engine|frontend):run-[1-9][0-9]{0,19}-1",
+            value,
+        )
+        if not source or not target or source.group(1) != target.group(1):
+            valid_mapping = False
+            break
+        components.add(source.group(1))
+if mapping and (not valid_mapping or components != {"core", "ai-engine", "frontend"}
+                or len(set(mapping.values())) != 3):
     sys.exit("Candidate local image map is invalid.")
 
 

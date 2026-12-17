@@ -88,6 +88,19 @@ class DiscardTest(unittest.TestCase):
 
 
 class CandidateDockerWrapperTest(unittest.TestCase):
+    def test_local_image_map_requires_each_component_to_map_to_its_matching_run_tag(self):
+        mismatched = {
+            "ghcr.io/hopeful117/devlog-ai-release-core@sha256:" + "a" * 64:
+                "ghcr.io/hopeful117/devlog-ai-development-ai-engine:run-123-1",
+            "ghcr.io/hopeful117/devlog-ai-release-ai-engine@sha256:" + "b" * 64:
+                "ghcr.io/hopeful117/devlog-ai-development-core:run-123-1",
+            "ghcr.io/hopeful117/devlog-ai-release-frontend@sha256:" + "c" * 64:
+                "ghcr.io/hopeful117/devlog-ai-development-frontend:run-123-1",
+        }
+        with patch.dict(os.environ, {"CANDIDATE_LOCAL_IMAGE_MAP": json.dumps(mismatched)}):
+            with self.assertRaisesRegex(candidate_upgrade.release.ReleaseError, "exact approved"):
+                candidate_upgrade._local_image_map()
+
     def test_dynamic_manager_loaders_register_modules_before_dataclass_execution(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = Path(directory) / "manager.py"
