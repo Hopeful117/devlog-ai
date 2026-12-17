@@ -236,23 +236,37 @@ Compose pull, and that a missing local image fails closed. The focused wrapper
 suite passes (14 tests), the full release-tooling suite passes (257 tests), and
 Python compilation plus `git diff --check` pass. Run `50084167901` passed all
 quality checks and advanced through rehearsal startup, the pre-update backup,
-and target image preparation. It then failed during target activation, but the
-test harness reported only the generic terminal message
-`target activation is unresolved; run reconcile and consult Story 0295 isolated
-recovery`; its 400-character stderr tail omitted the originating cause.
-Publication and attestation steps were skipped. Read-only GHCR metadata
-confirms that all five authorized packages still contain only their original
-`bootstrap-hd-il-12` tags.
+and target image preparation. Run `50090920697` also passed all quality checks
+and reproduced the target activation failure before publication. Its retained
+redacted traceback identified the cause: after `compose create`,
+`observe_runtime` rejected the disposable target containers with
+`container project or image does not match the verified installation`
+(`tools/standalone/deploy.py:556`). The deployment manager then correctly
+recorded activation as unresolved; the generic reconciliation message was the
+wrapper, not the cause. The failure occurred before target containers were
+verified and before publication. The traceback does not distinguish whether
+Compose's reported project or image identity differed. The fixture was cleaned
+up by the harness, so this run's operation journal and container metadata were
+not retained.
+
+A diagnostic-only harness correction captures the bounded Compose service
+identity, container image/project labels, and operation-journal stage before
+fixture cleanup on subsequent failures. It does not expose container
+environments or secrets. Its focused release-tooling checks pass; the
+correction is committed as `269fcd9f`, but could not yet be submitted as a PR
+because GitHub's pull-request API returned HTTP 500 on repeated attempts.
+Publication and attestation steps remain skipped. Read-only GHCR metadata must
+be checked again before any later publication attempt.
 
 ## Final disposition
 
-**PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The five authorized
-destinations remain public and repository-linked, with only their bootstrap
-markers. The workflow-history, candidate-image, dynamic-module, tar-stream, and
-Compose-wrapper corrections are integrated. Run `50084167901` failed during
-target activation in the disposable rehearsal, before publication. A bounded
-increase to the harness's retained stderr is being prepared to expose the
-already-redacted underlying diagnostic before the next candidate workflow run.
-Candidate production and attestation verification, acquisition, Operations
-authorization, and the disposable protected update demonstration remain
-outstanding. No candidate was published and no installation was changed.
+**PARTIAL COMPLETION — CANDIDATE PRODUCTION BLOCKED.** The workflow-history,
+candidate-image, dynamic-module, tar-stream, and Compose-wrapper corrections
+are integrated. Runs `50084167901` and `50090920697` failed during target
+activation in disposable rehearsals, before publication. The latter exposed a
+project-or-image identity mismatch; a bounded pre-cleanup evidence capture is
+committed but awaits PR/CI because the GitHub PR API is currently returning
+HTTP 500. Candidate production and attestation verification, acquisition,
+Operations authorization, and the disposable protected update demonstration
+remain outstanding. No candidate was published and no permanent installation
+was changed.
