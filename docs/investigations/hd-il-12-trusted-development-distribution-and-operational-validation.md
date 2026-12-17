@@ -372,3 +372,17 @@ publication, permanent installation change, or protected-resource access
 occurred. Proceeding requires integration and CI validation of the local
 correction, followed by a fresh run under the existing authorization; do not
 reuse run `50107800950` as a candidate.
+
+## PR #387 — pre-dispatch verification
+
+The actual manifest shell step with synthetic inputs bound all five staged
+file hashes. Inspection of the pinned `actions/attest` source (`detect.ts`,
+`predicate.ts`) showed that a predicate type alone selects custom mode without
+the required predicate. The workflow now requests built-in provenance and the
+verifier still requires SLSA v1. A local OCI layout reproduced the unwanted
+`payload/` prefix; publishing from inside that directory round-tripped all five
+synthetic files flat. The verifier preserves `oci://` literally, orders evidence
+by component, compares V3 bare hashes to candidate digest values and binds the
+flat PASS report to the nested release pair, including the exact predecessor.
+The expanded release suite passed 263 tests. These local checks establish no
+remote provenance.

@@ -181,6 +181,9 @@ class DevelopmentCandidateWorkflowTest(unittest.TestCase):
         self.assertIn("devlog-ai-development-candidates", candidate_tool)
         self.assertIn("check-manifest-tag", self.text)
         self.assertGreaterEqual(self.text.count("actions/attest@"), 5)
+        for step in block(self.workflow, "build-and-validate")["steps"]:
+            if step.get("uses", "").startswith("actions/attest@"):
+                self.assertFalse({"predicate-type", "predicate", "predicate-path", "sbom-path"} & step["with"].keys())
         self.assertNotIn("tools/release/stage.sh", self.text)
         self.assertNotIn("github-release.sh publish", self.text)
 
