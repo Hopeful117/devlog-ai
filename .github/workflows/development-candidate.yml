@@ -198,7 +198,8 @@ jobs:
           PREDECESSOR_MANIFEST_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
         run: |
           set -euo pipefail
-          export CANDIDATE_LOCAL_IMAGE_MAP="$(cat local-image-map.json)"
+          CANDIDATE_LOCAL_IMAGE_MAP=$(cat local-image-map.json)
+          export CANDIDATE_LOCAL_IMAGE_MAP
           python3 tools/release/candidate_upgrade.py \
             tools/standalone/deploy.py built \
             "$PREDECESSOR_VERSION" "$PREDECESSOR_MANIFEST_SHA256"
