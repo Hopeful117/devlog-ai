@@ -143,6 +143,53 @@ class MaintenanceTest(unittest.TestCase):
                 with mock.patch.object(maintenance, entry_point, return_value=True):
                     os.close(maintenance.acquire(self.root, timeout=0))
 
+    def test_pre_fence_owner_exception_is_not_a_source_recovery_or_general_unlock(self):
+        failed = {"operationId": "failed", "outcome": "FAILED_PRE_BOUNDARY",
+                  "stages": [{"stage": "MAINTENANCE_LOCKED"}]}
+        fresh = maintenance._fresh_cutover_module()
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "_fresh_cutover_module", return_value=fresh), \
+                mock.patch.object(fresh, "source_failure_resolved", return_value=True) as resolved, \
+                mock.patch.object(maintenance, "owner_manager_mode", return_value="plan") as mode, \
+                mock.patch.object(maintenance, "validate_inherited", return_value=42), \
+                mock.patch.object(maintenance, "lock_owner_pid", return_value=123), \
+                mock.patch.object(maintenance, "is_ancestor", return_value=True) as ancestor, \
+                mock.patch.object(maintenance, "has_manager_ancestor", return_value=False) as backup:
+            def guard(command):
+                args = ["maintenance.py", "backup-guard" if command == "backup" else "compose-guard",
+                        str(self.root), "--compose-command", command, "--fd", "42"]
+                with mock.patch.object(sys, "argv", args):
+                    maintenance.main()
+
+            self.assertFalse(maintenance.source_recovery_succeeded(self.root, failed))
+            os.close(maintenance.acquire(self.root, timeout=0))
+            guard("recover-project-owner")
+            for command in ("start", "up", "exec", "assign-project-owner", "backup"):
+                with self.assertRaises(maintenance.MaintenanceError):
+                    guard(command)
+            mode.return_value = "apply"
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("start")
+            backup.return_value = True
+            guard("backup")
+            guard("start")
+            guard("recover-project-owner")
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("exec")
+            ancestor.return_value = False
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("recover-project-owner")
+            ancestor.return_value = True
+            for stage, outcome, receipt in (("SOURCE_FENCED", "FAILED_PRE_BOUNDARY", True),
+                                            ("MAINTENANCE_LOCKED", "IN_PROGRESS", True),
+                                            ("MAINTENANCE_LOCKED", "FAILED_PRE_BOUNDARY", False)):
+                failed["stages"][-1]["stage"] = stage
+                failed["outcome"] = outcome
+                resolved.return_value = receipt
+                for command in ("recover-project-owner", "backup", "start"):
+                    with self.assertRaises(maintenance.MaintenanceError):
+                        guard(command)
+
     def test_compose_start_exception_is_scoped_to_journaled_recovery_manager(self):
         fence = "a" * 64
         failed = {"operationId": "12345678-1234-1234-1234-123456789abc",

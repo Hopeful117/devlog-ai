@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import fresh_cutover as cutover
 import historical_migration as migration
@@ -100,6 +100,97 @@ class ChainMixin:
             evidence = dict(good_evidence(stage), **overrides.get(stage, {}))
             record = self.adv(record, stage, evidence)
         return record
+
+
+class ProtectedOwnerTest(ChainMixin, unittest.TestCase):
+    def test_apply_requires_matching_plan_cold_capture_and_independent_verification(self):
+        args = cutover.Namespace(mode="apply", root=str(self.root), subject=UUID, membership=UUID,
+                                 operation_id=UUID, plan_digest=SHA, backup_output=self.root / "backup",
+                                 recovery_identity=self.root / "identity")
+        module = Mock()
+        module.canonical_root.return_value = self.root
+        module.assert_available = Mock()
+        module.assert_restore_inventory = Mock()
+        module.owner_manager_mode.return_value = "apply"
+        module.acquire.side_effect = lambda _: os.open(self.root, os.O_RDONLY)
+        module.verify_file.return_value = {"installationId": INSTALLATION}
+        module.secure_identity.side_effect = lambda _: cutover.contextlib.nullcontext((None, "key", None))
+        module._target_service_rows.return_value = [{"State": {"Health": {"Status": "healthy"}}}] * 5
+        record = {"operationId": UUID, "binding": {"installationId": INSTALLATION}}
+        events = []
+
+        def run(command, **kwargs):
+            self.assertTrue(kwargs["pass_fds"])
+            if command[0].endswith("backup.sh"):
+                events.append("backup")
+                if failure == "capture":
+                    raise subprocess.CalledProcessError(1, command)
+            else:
+                events.append(command[2])
+            return subprocess.CompletedProcess(command, 0, stdout=f"Plan digest: {SHA}\n".encode())
+
+        with patch.object(cutover, "sibling", return_value=module), \
+                patch.object(cutover, "verify_installed_guard"), \
+                patch.object(cutover, "read_journal", return_value=record), \
+                patch.object(cutover, "owner_source", return_value=SHA), \
+                patch.object(cutover, "owner_accounts"), \
+                patch.object(cutover, "backup_digest", return_value=SHA), \
+                patch.object(cutover.sys.stdin, "isatty", return_value=True), \
+                patch.object(subprocess, "run", side_effect=run), \
+                patch("builtins.input", return_value=f"PROTECT-OWNER {INSTALLATION} {UUID} {SHA}"):
+            for failure in ("plan", "capture", "verification", None):
+                events.clear()
+                args.plan_digest = SHA_B if failure == "plan" else SHA
+                module.verify_file.side_effect = cutover.CutoverBlocked("bad archive") if failure == "verification" else None
+                if failure:
+                    with self.assertRaises((cutover.CutoverBlocked, subprocess.CalledProcessError)):
+                        cutover.recover_owner(args)
+                    self.assertEqual(events, ["plan"] if failure == "plan" else ["plan", "backup"])
+                else:
+                    self.assertEqual(cutover.recover_owner(args), 0)
+                    self.assertEqual(events, ["plan", "backup", "apply"])
+
+    def test_installed_manager_can_load_deployment_contract(self):
+        self.assertEqual(cutover.sibling("deploy").REPOSITORY, "Hopeful117/devlog-ai")
+
+    def test_missing_or_unbound_receipt_refuses_owner_recovery(self):
+        record = self.drive("MAINTENANCE_LOCKED")
+        record = cutover.terminate(self.root, record, "FAILED_PRE_BOUNDARY")
+        with self.assertRaises(cutover.CutoverBlocked):
+            cutover.owner_source(self.root, record)
+        cutover.history_directory(self.root, create=True)
+        receipt = cutover.pre_fence_receipt_path(self.root, record)
+        cutover.write_new_evidence(receipt, json.dumps({
+            "version": 1, "operationId": record["operationId"], "result": "SOURCE_NEVER_FENCED",
+            "failedJournalSha256": SHA_B, "configurationSha256": SHA,
+            "sourceObservation": {"volumeIdentities": dict(VOLUME_IDENTITIES, **{"postgres-data": SHA}),
+                                  "observedAt": NOW, "runningIdentitySha256": SHA, "backupPathSha256": SHA},
+        }).encode())
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "reconciliation evidence"):
+            cutover.owner_source(self.root, record)
+
+    def test_agent_or_unverified_recipient_cannot_receive_or_lose_ownership(self):
+        module = Mock()
+        agent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        human = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        module.env_values.return_value = {"KEYCLOAK_MCP_AGENT_PRINCIPAL_ID": agent}
+        module.verify_container_identity.return_value = {"postgres": "db", "core": "core"}
+        sql = module.psql_runner.return_value
+        sql.return_value = agent
+        with patch.object(cutover, "sibling", return_value=module), \
+                patch.object(cutover, "docker", return_value=agent.encode()) as docker:
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "non-agent"):
+                cutover.owner_accounts(self.root, human, UUID)
+            sql.return_value = UUID
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "non-agent"):
+                cutover.owner_accounts(self.root, agent, UUID)
+            for counts in (b"0|0", b"1|1", b"1|0"):
+                docker.side_effect = [agent.encode(), counts]
+                if counts == b"1|0":
+                    cutover.owner_accounts(self.root, human, UUID)
+                else:
+                    with self.assertRaisesRegex(cutover.CutoverBlocked, "verified human"):
+                        cutover.owner_accounts(self.root, human, UUID)
 
 
 class TransitionTest(ChainMixin, unittest.TestCase):
