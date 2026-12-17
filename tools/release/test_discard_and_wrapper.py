@@ -88,6 +88,22 @@ class DiscardTest(unittest.TestCase):
 
 
 class CandidateDockerWrapperTest(unittest.TestCase):
+    def test_dynamic_manager_loaders_register_modules_before_dataclass_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = Path(directory) / "manager.py"
+            manager.write_text(
+                "from dataclasses import dataclass\n"
+                "@dataclass\n"
+                "class ManagerFixture:\n"
+                "    value: int\n"
+            )
+            module = candidate_upgrade.load_manager(manager)
+
+        self.assertEqual(module.ManagerFixture(7).value, 7)
+        harness = candidate_upgrade.MANAGER_HARNESS
+        self.assertLess(harness.index("sys.modules[spec.name] = module"),
+                        harness.index("spec.loader.exec_module(module)"))
+
     def test_candidate_image_pull_uses_the_loaded_local_image_without_registry_access(self):
         source = "ghcr.io/hopeful117/devlog-ai-release-core@sha256:" + "a" * 64
         local = "ghcr.io/hopeful117/devlog-ai-development-core:run-123-1"

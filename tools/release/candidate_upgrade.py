@@ -442,7 +442,12 @@ def load_manager(path):
     """Load a manager from a specific directory: the selected operations version, or a bundle to install."""
     spec = importlib.util.spec_from_file_location(f"devlog_manager_{secrets.token_hex(4)}", path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
     return module
 
 
@@ -461,7 +466,12 @@ from pathlib import Path
 mode, manager, root = sys.argv[1], sys.argv[2], sys.argv[3]
 spec = importlib.util.spec_from_file_location("manager_under_test", manager)
 module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
+sys.modules[spec.name] = module
+try:
+    spec.loader.exec_module(module)
+except BaseException:
+    sys.modules.pop(spec.name, None)
+    raise
 
 
 def sha(data):
