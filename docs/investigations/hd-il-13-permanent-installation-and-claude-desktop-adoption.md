@@ -374,3 +374,133 @@ Desktop pin. Do not replay the older installation block. The current
 backup, reconstruction and scratch` with external backup storage already
 selected. Source remains active. No destination, Desktop adoption, protected
 permanent update or product resumption is evidenced.
+
+## Prerequisite resolution checkpoint — 2026-12-18
+
+Remote `main` was rechecked at
+`78bec956922b821b714d0c66f58d01b9c09f6d11`; the working branch starts from
+that exact revision. Earlier integrated corrections #394–#396 and the signed
+`ops-501315` remain intact.
+
+### Historical owner identity: bounded investigation, unresolved
+
+Read-only inspection reused the running Core and Keycloak databases, the
+accepted Story 0297 owner-identity gap and recovery procedure, and the retained
+migration/backup metadata. No database was restored. The active Core database
+has no owner-recovery or ownership-grant history yet. `project_memberships`
+has no creation timestamp or provenance column. The retained HD-IL-09
+pre/post migration inventories report table counts and content digests, not
+membership row values; the migration and backup descriptors contain no
+per-membership identity mapping. The current Keycloak realm has no user whose
+ID matches any of the three human candidates; the configured agent principal
+also remains excluded.
+
+There are limited, non-conclusive distinctions in current Core operational
+records:
+
+| Membership prefix | Read-only evidence | What it does not establish |
+|---|---|---|
+| `3d6acec1…` | Its orphan principal has one AI user-configuration record; no matching credential association/binding or human delegation record was found. | Who created or controlled that configuration. |
+| `59fb06fb…` | Its orphan principal has an AI credential association and credential bindings. | The human identity behind them; credential material was not inspected. |
+| `610f69ff…` | Its orphan principal has an AI credential association and a delegation grant involving the configured OpenCode technical actor. | Whether the grant was initiated by this operator or who controlled its human principal. |
+
+These are account-activity clues, not reliable identity attribution. Historical
+records do not permit a safe selection. Do not select or transfer any of these
+memberships by inference. The operator may recognize a candidate from their
+own historical account/configuration records and then confirm it locally; if
+not, preserve the memberships untouched and defer owner recovery (or recover
+only independently identified memberships). No identifiers beyond the
+already known UUID prefixes, private data, or secrets are needed in chat.
+
+### Freshness B1: clarified, not a blocker for want of a universal backup rule
+
+The operator clarified that B1 sets no arbitrary numeric threshold and
+requires no new production timer/configuration. Mandatory protection controls
+remain; critical operations must refuse absent, stale, or unknown evidence.
+Final writer cutover requires a consistent final capture after all applicable
+writers are fenced, and protection evidence cannot be reused after intervening
+writes invalidate its applicability. Other operations follow their own
+normative contracts.
+
+In particular, this installation's **owner-recovery** apply contract
+explicitly takes fresh backup inputs, performs its cold backup and independent
+verification, and verifies the original services after restart. The **writer
+cutover** contract requires the final fenced capture. This does not create a
+new universal cold-backup-before-every-mutation policy. The earlier request
+for an additional B1 definition and the “B1 unresolved” blocker are
+superseded.
+
+### Storage: current refusal and bounded options
+
+The official rc.23 `ops-11` read-only preflight was rerun with the external
+cold-backup destination and still refused:
+`insufficient space for the retained backup, reconstruction and scratch`.
+The internal filesystem had about 4.13 GB free; the external custody volume
+had about 187.85 GB free. External storage is suitable for the backup and
+staged checkout, but does not expand Docker's internal volume-copy space.
+
+Non-destructive Docker inspection reports `docker system df` reclaimable
+figures of 10.58 GB images, 2.84 GB stopped/created containers, 83.36 GB
+volumes, and 599 MB build cache. These are **not safe-to-delete estimates**:
+they include unrelated projects, preserved source/recovery resources, and
+volumes with unestablished ownership. Do not prune or remove them.
+Builder-specific `docker buildx du` showed cache estimates of 3.67 GB for
+`hdil08-36baa336`, 5.39 GB for `rehearsal-0297`, 1.94 GB for
+`story0292-piscina-87cbce7`, and 4.55 GB for `default`; these are also
+reclaimable cache estimates, not guaranteed filesystem gains. The builders
+serve other work and the default cache includes recent DevLog builds. No
+cache was pruned.
+
+Proportionate options for the operator's disk review are: retain the already
+available external volume for backup/staging; identify and explicitly approve
+a specific non-production BuildKit cache/builder for targeted cleanup only
+after confirming no active build depends on it; or free/extend internal
+capacity by an operator-selected host-level method. Avoid all Docker-wide
+pruning, volumes, images, containers, OpenCode history, and Docker relocation.
+Rerun the official preflight after any operator-approved change; no
+commissioning proceeds on an estimate.
+
+### Claude Desktop identity and Keycloak contract
+
+The prepared private JSON matches the repository's OIDC client pattern:
+dedicated client ID `devlog-mcp-claude-desktop`, confidential client,
+service account enabled, browser/direct-grant flows disabled, audience mapper
+for `devlog-core` on access tokens only, and `fullScopeAllowed=false`. It
+contains no credential. The Core actor and existing project allow-list are
+the authorization boundary; the service account must not be assigned broad
+realm roles or used as a human identity. The real allowed and denied reads
+remain to be demonstrated after protection and provisioning.
+
+Official [Keycloak 26.0.8 Server Administration Guide](https://www.keycloak.org/docs/26.0.8/server_admin/)
+confirms confidential-client credentials, client-credentials service-account
+tokens, and limiting/verifying token audiences. Its console import discussion
+documents importing a SAML XML descriptor; it does not establish that this
+OIDC JSON file is a supported Admin Console import format. Therefore do not
+ask the operator to import it blindly. After owner protection succeeds,
+operator-controlled provisioning should create/configure this one OIDC
+client in realm `devlog` using the prepared values (or use Import only if the
+console accepts it and its preview exactly matches them), generate and store
+its own secret privately, then verify the service-account token's exact
+`client_id` and `devlog-core` audience. No other client credentials,
+human identity, or blanket roles are acceptable. Preserve the existing
+Desktop configuration until the installation-bound launcher and
+authenticated allow/deny checks pass.
+
+### Documentary workspace refresh
+
+The newly observed active-source revision was
+`30a527096f56476a5779914a5d6d7d5bae8980a0`, an ancestor of verified remote
+`main`. An exact detached checkout was fetched to external staging and passed
+clean-status, origin, no-alternates and `git fsck` checks; its tree is
+`9d93705a4ef9688773262c84f048fb4c673f66e7`. This remains staging, not the
+installation-owned workspace. Recheck the source revision at commissioning
+and prove strict authenticated documentary retrieval from the actual
+installation path. No ingestion, indexing or provider-backed analysis was
+performed.
+
+**Current state:** commissioning remains blocked by insufficient internal
+storage and unresolved human membership identity. The clarified B1 disposition
+is no longer a blocker. No owner transfer, Keycloak client creation, human
+login, writer transition, permanent activation, Desktop configuration change,
+or permanent successor update was performed. Original databases and backups
+remain preserved.
