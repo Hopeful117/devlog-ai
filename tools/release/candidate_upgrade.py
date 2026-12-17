@@ -53,7 +53,15 @@ def docker(arguments, *, stage, env=None, timeout=300):
     mapping = _local_image_map()
     args = list(arguments)
     if mapping and args[:1] == ["pull"] and args[-1] in mapping:
-        args[-1] = mapping[args[-1]]
+        # Candidate images were loaded from this run's OCI build outputs. Their
+        # Development tags are intentionally unpublished until rehearsal passes,
+        # so verify the local image instead of asking the registry to pull it.
+        return _docker(
+            ["image", "inspect", "--format", "{{.Id}}", mapping[args[-1]]],
+            stage="Candidate local image unavailable.",
+            env=env,
+            timeout=timeout,
+        )
     elif mapping and args[:2] == ["image", "inspect"] and args[-1] in mapping:
         args[-1] = mapping[args[-1]]
     return _docker(args, stage=stage, env=env, timeout=timeout)
@@ -640,7 +648,10 @@ def validate_candidate(directory, identity, inventory, version, manifest_sha):
         release.require(config["sourceSha256"] == config["targetSha256"],
                         "Candidate requires a configuration transformation outside the supported upgrade scope.")
         for image in set(deploy.release_images(source).values()) | set(deploy.release_images(candidate).values()):
-            docker(["pull", "--platform", release.PLATFORM, image], stage="Candidate immutable image pull failed.")
+            docker(
+                ["pull", "--platform", release.PLATFORM, image],
+                stage=f"Candidate immutable image pull failed for {image}.",
+            )
         for image in inventory["images"].values():
             revision = docker(["image", "inspect", "--format",
                                '{{index .Config.Labels "org.opencontainers.image.revision"}}', image],
