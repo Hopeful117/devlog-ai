@@ -1,0 +1,225 @@
+# HD-IL-13 — Permanent installation and Claude Desktop adoption
+
+**PARTIAL — BLOCKED before writer transfer.** No permanent Development
+activation, human access proof, Desktop adoption or permanent update has been
+claimed. The existing writer remains in service. No global Operational Acceptance.
+
+## Authority and starting point
+
+On 2026-12-17 the human accepted [HD-IL-12](hd-il-12-trusted-development-distribution-and-operational-validation.md)
+for disposable validation only and authorized the 15 HD-IL-13 decisions,
+including protected inspection, commissioning, single-writer cutover, Claude
+Desktop, strict documentary readiness and a protected successor. Initial
+checkout `devlog-ai-product-ops-integration` was clean on `hd-il-12-execution`;
+HEAD and remote main were `5c062916554d209c0590883390ace11cc448e491`
+([#391](https://github.com/Hopeful117/devlog-ai/pull/391)). Work continued on
+`hd-il-13-permanent-adoption`. Direct evidence only; no Story Agent or pilot.
+ADR-092 remains ACCEPTED, ADR-090 PROPOSED. A3, Freshness B1, suspended
+Installation & Lifecycle acceptance and Agent Response Reliability obligations
+remain in force.
+
+## Data, recovery and writer selection
+
+- **PASS — identity and retention.** The stopped HD-IL-09 container, image ID,
+  internal network ID, PostgreSQL bind and read-only backup mounts correspond
+  to the [recovery record](hd-il-09-isolated-real-data-recovery.md). Offline
+  `pg_controldata` on a read-only mount showed `shut down`. The V105 dump
+  and globals hashes still match `57c90066707c3b826c868039f67a691155a4067c8fe4eadada9f5b05ef6157de`
+  and `0698ec182dfc6c5b10cd0919c77334a0e30d87aa5c50c36d8ec5ce9a0418458e`.
+  Neither that database nor the stopped legacy Compose database was started.
+- **Observed writer:** `~/devlog-standalone/target-rc19-0297`, installation
+  `devlog-cda8c6278d8748ec`, five healthy pinned services, active rc.23
+  `2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`,
+  selected `ops-11`, four installation-owned volumes. Historical cutover
+  `26fa1aefc936401096c44452cfd60c96` completed. The later failed operation
+  `84942b15-df32-4bdb-aa2e-69298cabab4c` has a `SOURCE_NEVER_FENCED`
+  receipt. Its source is running; the previous failure is not a new fence.
+  Other running DevLog groups identified as rehearsals use different storage.
+- **Do not promote the standalone database copy.** A repeatable-read,
+  read-only comparison with the retained HD-IL-09 V108 inventory matched
+  59 of 65 table counts and multiset fingerprints, including all 11 projects,
+  8 memberships, 11 sources, 301 insights, 58 decisions and 6 AI associations.
+  Differences: Flyway history, source freshness, repository sync jobs
+  (893 vs 4,335), ADR coverage, indexing queue and first-project receipt
+  (0 vs 1). The writer had 670 sync jobs created after the dump timestamp.
+  This comparison uses the historical inventory, not a second restore.
+  The recovered bind lacks the complete installation, identity, other three
+  volumes and final writer consistency. Replacing the writer with it would
+  lose state. Use the existing writer's supported fresh-cutover mechanism,
+  whose final capture requires its own fence and backup.
+- **PASS — bounded recovery checks.** Private age identity matched the
+  installed recipient. Independent verification authenticated historical set
+  `e4c9ab34-fa5f-41ba-92c0-207834f58a15` for this installation and retained
+  rc.23. Read-only offline AI store integrity and credential decryption checks
+  passed. Secrets remained private. Selected `fresh-cutover preflight` exited
+  successfully. At measurement, Docker had 5,948,198,912 bytes free against
+  5,896,877,422 required; recheck immediately before preparation and allow
+  for subsequent 5 GiB update preflight. External storage had ~176 GiB free.
+  Historical verification does not establish a fresh backup or permission to
+  ignore B1. No fresh backup, recovery drill, fence or writer intent executed.
+
+## Distribution evidence
+
+Both attempt-1 candidate inventories were reverified in private external
+storage. The [HD-IL-12 digest tables](hd-il-12-trusted-development-distribution-and-operational-validation.md#first-genuine-candidate--v000-dev50118235377)
+record the exact Core, AI Engine, Frontend, OCI envelope, compatibility and
+payload hashes for the same two immutable candidates.
+
+| Subject | Initial | Successor |
+|---|---|---|
+| Version | `v0.0.0-dev.50118235377` | `v0.0.0-dev.50129347850` |
+| Source | `a61315d7a0ef4574c4c230e936c551276d334042` | `ddbba248f26b1118e77a21f02e5ecde9f2135e10` |
+| Candidate | `e761bf2b8e1d2c7ce42b40742497ddbe452ce2694c075f91d37cf3fe1b238b13` | `a87c79b9e27c25c43ad5defc84dd5e8df8c11fe8ab0bda698e82a0cf1335cf15` |
+| Embedded release | `b4a69b725e0b90f1c711de509b4975b7067f0f044a706cd443f3405a9611ed0d` | `a08a09c50f1e7928aacaf759f154cbdc94b6db807417b461d745086d103501cb` |
+| MCP JAR | `986002c87433794fce6bdd43dc929b32e91932e2151570d0d072759adeaaa2f2` | `fca3b3521aed22e345e41599ce60fec873330d337390545b6fe0e8aa8265db5e` |
+
+The initial pair names exactly rc.23; the successor names exactly the initial
+embedded release. These are potential targets, not proof of installation.
+Reverified run `50134252724` archive `c3c3c2f42614320890a4a667cbdf54a8a917cd4373fdd867e27cbcf6722ca5d5`,
+manifest `6dcc7be9db1858a6cb7355df0809f7cad5ccc2a77255bf85f825300a68e48095`:
+both target pairs, but only ops-1 as an Operations predecessor. **Ineligible**
+to replace ops-11. Official acquisition and attestation of ops-11 matched
+the selected manifest `6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`,
+archive `a8f781dac5553c37031e2ed91d9b24f2904259f4d3d725b8e7eb151b02432c4d`.
+[#392](https://github.com/Hopeful117/devlog-ai/pull/392) pinned this predecessor
+after a local transition gate and 75 Operations tests passed. CI `50171395815`
+passed on `13c0dca64cee192adeadda1cc89ca8ae467c4263`, merged at
+`c11e6a668d0d7d0cabe630d8d34b98db169747a6`.
+
+[Run 50172208407](https://github.com/Hopeful117/devlog-ai/actions/runs/50172208407)
+built and attested `ops-501313` at that merge. Integrity, deterministic build
+and attestation passed; permanent publication was skipped. Archive
+`be21791fb3f050a2e807d10a1226675bc62000e8621313b8bd31163bfc2a085a`,
+manifest `0cd56b075f2f4e64c3e3755bcad5aaf6eb89041a3d2e6005e6164a104b44e860`.
+Online and bundled provenance checks passed. The verified inventory declares
+ops-11 and exactly the two Development pairs above. Not installed.
+
+## Identity and Desktop blockers
+
+The Core installation ID and issuer match `http://devlog.localhost:18084/realms/devlog`.
+The only enabled human account has no verified email and no direct membership
+in any project. None of four `devlog-ai` owner principals matches a realm user.
+The [owner recovery procedure](../stories/0297-existing-installation-migration/project-owner-recovery-procedure.md)
+requires the operator to identify the intended personal account and **one**
+orphaned membership for this project. V108 assignment refuses an already
+owned project. Fresh cutover requires an actual allowed and denied project
+for the same human subject plus private-browser login. Fencing now would
+leave preparation unable to pass that check.
+
+**Lifecycle conflict:** the installed ops-11 `maintenance.py compose-guard`
+refused `recover-project-owner` with `an unresolved fresh cutover blocks
+Compose changes` (guard alone, no recovery invoked). `source_recovery_succeeded`
+requires a successful recovery for that same operation. In contrast,
+`fresh_cutover.source_failure_resolved` accepts the pre-fence receipt for a
+new preparation. `backup-guard` also restricts capture with a retained cutover
+journal. A receipt does not authorize ordinary writes. An approved way to
+perform protected owner recovery before preparation is required. Do not remove
+the journal, invoke Core directly or manufacture a source recovery. Exclude
+the configured agent principal from any human transfer.
+
+Claude Desktop and Java 21 are installed; no running Claude process observed.
+Its mode-0600 configuration has one DevLog entry pointing to an OpenCode
+launcher. An exact private backup was compared before any proposed edit.
+Core accepts the configured Desktop actor in its client list, but the actor
+is absent from the `devlog` realm. The existing private secret file does not
+prove authentication. Provision the intended confidential service client
+through operator-controlled Keycloak administration and verify audience and
+project scope. Do not substitute another client's secret or a human identity.
+No client configuration changed. Desktop startup, discovery, delegation,
+authenticated reads, denial and post-update reconnect: **NOT EXECUTED**.
+
+## Documentary readiness
+
+HD-IL-09 had a database-only recovery and no installation workspace.
+`RepositoryContextAdapter` uses `GitWorkspaceManager.openDocumentaryCheckout`:
+strict reads require a detached HEAD matching any requested or Story revision.
+The active `devlog-ai` source points to the expected GitHub repository and
+main. At inspection its freshness was `STALE`, observed revision `5c062916554d209c0590883390ace11cc448e491`,
+baseline `d5a12ce57b6f4dfbb3b65d888dffc2f5c60d1cf8`, ingested revision and
+detached workspace HEAD `e51a90cb79d5548c801520292b66b4d22eb4a614`. ADR coverage
+was incomplete. Git refused the root-owned checkout under Core UID 999.
+Read-only inspection as its owner confirmed origin and HEAD, but the observed
+revision object was missing. A separate private checkout obtained exactly
+`5c062916554d209c0590883390ace11cc448e491` from GitHub and passed `git fsck`,
+detached HEAD, clean tracked tree and no-alternates checks. It is not the
+active workspace. Re-evaluate the exact revision at commissioning and use
+the installation-owned source path with correct ownership. No trust
+exception, ingestion, indexing or substitution. Authenticated strict
+retrieval remains **BLOCKED**.
+
+## Operator commands and limits
+
+These are supported command forms, not a transcript of successful commissioning.
+Keep all results local. In Bash, with `CUSTODY` a private external directory,
+the following checks are read-only:
+
+```bash
+S="$HOME/devlog-standalone/target-rc19-0297"
+T="$HOME/devlog-standalone/permanent-personal"
+K="$HOME/devlog-recovery.agekey"
+M="$S/operations/$(cat "$S/.active-operations")"
+capture=(--root "$S" --backup-output "$CUSTODY/source.age" --recovery-identity "$K" --target-destination "$T")
+python3 -I -B "$M/deploy.py" fresh-cutover reconcile "$S"
+python3 -I -B "$M/deploy.py" fresh-cutover preflight "${capture[@]}"
+```
+
+**Stop here while blocked.** After the lifecycle conflict, account, B1,
+protection, storage and membership decisions are resolved, use the linked
+owner procedure (`./compose.sh recover-project-owner plan "$DESTINATION"
+"$MEMBERSHIP_ID"` then `./compose.sh recover-project-owner apply "$DESTINATION"
+"$PLAN_DIGEST" "$MEMBERSHIP_ID"` from the source, fresh ID token only at the
+hidden prompt). Verify access and denial. Repeat preflight. Use a new UUID
+`OP` and unused backup path. Preparation, authorization and release are
+separate decisions; review each journal and its exact confirmation before
+proceeding. The two confirmation variables are operator-supplied statements.
+
+```bash
+python3 -I -B "$M/deploy.py" fresh-cutover run "${capture[@]}" --operation-id "$OP" --confirm-production-run
+python3 -I -B "$M/historical_migration.py" authorize-cutover --target "$T" --operation-id "$OP" --fresh-backup "$CUSTODY/source.age" --confirm "$AUTHORIZE"
+python3 -I -B "$M/historical_migration.py" release-target --target "$T" --operation-id "$OP" --fresh-backup "$CUSTODY/source.age" --confirm "$RELEASE"
+```
+
+Only after verifying source fencing, successful release, destination runtime,
+ownership and retained data, use the independently verified extracted manager
+under `B/verified` (`B` holds the signed Operations run artifacts). Create the
+explicit installation-owned policy once, refusing an existing path.
+
+```bash
+O=0cd56b075f2f4e64c3e3755bcad5aaf6eb89041a3d2e6005e6164a104b44e860
+python3 -I -B "$B/verified/deploy.py" install-operations "$T" "$B/devlog-operations-ops-501313.tar.gz" --bundle "$B/devlog-operations-ops-501313.sigstore.jsonl"
+test "$(cat "$T/.active-operations")" = "$O" || exit 1
+(umask 077; set -C; printf '%s\n' '{"schemaVersion":1,"enabled":true,"scope":"PERMANENT_PERSONAL"}' > "$T/.development-policy.json") || exit 1
+```
+
+Recurring, from a host with authenticated `gh`, ORAS and Docker: set `C` to
+`sha256:` plus the exact candidate digest above, initial first. Use a new
+`BACKUP` path each time. Stop on any failure. Inspect protection and confirm
+the exact interactive challenge only after reviewing the plan.
+
+```bash
+D="$T/operations/$O/deploy.py"
+python3 -I -B "$D" development-inspect "$T" "$C"
+python3 -I -B "$D" development-preflight "$T" "$C" "$BACKUP" "$K"
+python3 -I -B "$D" development-update "$T" "$C" "$BACKUP" "$K"
+python3 -I -B "$T/operations/$O/recovery.py" verify --backup "$BACKUP" --identity "$K"
+```
+
+For Desktop, install the reviewed `tools/devlog_mcp/standalone.py` and
+the authenticated `operations.py` from `B/verified` together in a private
+installation-owned directory. Replace only the existing `devlog` command
+with `/usr/bin/python3` and arguments `-I`, `-B`, absolute installed
+`standalone.py`, canonical destination root and pinned Operations digest
+(literal values, no shell expansion). Retain the dedicated actor and secret
+file settings. The launcher checks the journal, Operations selection, exact
+candidate, runtime and credential path, then delegates to the signed
+production supervisor. Reverification requires access to attestations.
+Quit and reopen Desktop after each update. Before advancing, verify its
+actual process ancestry, loaded JAR digest, initialize, tools discovery,
+authenticated bounded read and denial. No adoption inferred from unit tests.
+
+Local validation: 14 focused and 160 total MCP tests passed (non-fatal
+unclosed-stream ResourceWarnings). The extracted signed manager loaded;
+its production supervisor verified both external MCP artifacts against their
+embedded release records. This does not prove a Desktop session. The exact
+B1 decision was not located in the HD-IL references checked. Agent Response
+Reliability resumption remains deferred pending operational proof.
