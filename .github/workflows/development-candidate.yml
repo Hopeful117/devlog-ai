@@ -241,6 +241,7 @@ jobs:
           PREDECESSOR_SHA256: ${{ inputs.predecessor_manifest_sha256 }}
         run: |
           set -euo pipefail
+          cp payload/*.artifact built/
           python3 tools/release/development_candidate.py create built \
             --source-sha "$SOURCE_SHA" --workflow-sha "$WORKFLOW_SHA" \
             --run-id "$GITHUB_RUN_ID" --payload-digest "$PAYLOAD_DIGEST" \
@@ -252,35 +253,30 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: tooling/candidate-manifest.json
-          predicate-type: https://slsa.dev/provenance/v1
           show-summary: false
       - name: Attest Development payload OCI subject
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/hopeful117/devlog-ai-development-candidates
           subject-digest: ${{ steps.packages.outputs.payload_digest }}
-          predicate-type: https://slsa.dev/provenance/v1
           show-summary: false
       - name: Attest Development Core image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/hopeful117/devlog-ai-development-core
           subject-digest: ${{ steps.packages.outputs.core_digest }}
-          predicate-type: https://slsa.dev/provenance/v1
           show-summary: false
       - name: Attest Development AI Engine image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/hopeful117/devlog-ai-development-ai-engine
           subject-digest: ${{ steps.packages.outputs.ai_engine_digest }}
-          predicate-type: https://slsa.dev/provenance/v1
           show-summary: false
       - name: Attest Development Frontend image
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ghcr.io/hopeful117/devlog-ai-development-frontend
           subject-digest: ${{ steps.packages.outputs.frontend_digest }}
-          predicate-type: https://slsa.dev/provenance/v1
           show-summary: false
       - name: Verify every exact Development subject before publication
         working-directory: tooling

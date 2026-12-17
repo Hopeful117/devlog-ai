@@ -231,6 +231,20 @@ class CandidatePublicationPreflightTest(unittest.TestCase):
 
 
 class DevelopmentStoreTest(unittest.TestCase):
+    def test_push_uses_flat_payload_names_for_acquisition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            payload = Path(directory)
+            for name in candidate.PAYLOAD_FILES:
+                (payload / name).touch()
+
+            def runner(command, **kwargs):
+                if command[1] == "push":
+                    self.assertEqual(kwargs["cwd"], payload)
+                    self.assertEqual(tuple(arg.split(":")[0] for arg in command[5:]), candidate.PAYLOAD_FILES)
+                return type("Result", (), {"returncode": 0, "stdout": "sha256:" + PAYLOAD})()
+
+            candidate.push_payload(payload, "run-123-1", runner=runner)
+
     def test_stores_verified_candidate_in_separate_namespace_atomically(self):
         with tempfile.TemporaryDirectory() as temporary:
             candidate_dir = Path(temporary) / "incoming"
@@ -248,10 +262,18 @@ class DevelopmentStoreTest(unittest.TestCase):
             value["compatibility"]["evidenceSha256"] = value["artifacts"]["compatibilityReport"]["digest"]
             (candidate_dir / "candidate-manifest.json").write_bytes(candidate.canonical_bytes(value))
             store = Path(temporary) / "cache"
-            verify = lambda *_args: []
+            def verify(path, _manifest, _digest):
+                return [str(path)] if isinstance(path, str) else [path.name]
+
             with patch.object(candidate, "_validate_embedded_release"):
                 identity = candidate.store_candidate(candidate_dir, store, verifier=verify)
             self.assertTrue((store / "development" / "candidates" / identity.split(":")[1]).is_dir())
+            proof = store / "development" / "candidates" / identity[7:] / "verification-evidence.json"
+            rows = json.loads(proof.read_bytes())["attestations"]
+            for row in rows[1:]:
+                subject = row["subject"]
+                item = value["payload"] if subject == "payload" else value["artifacts"][subject]
+                self.assertEqual(row["verificationResult"], ["oci://" + item["reference"]])
             self.assertFalse((store / "official-artifacts").exists())
 
     def test_rejects_symlink_before_persistence(self):

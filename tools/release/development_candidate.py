@@ -178,16 +178,16 @@ def _verified_subject(results, digest: str, expected_name: str) -> bool:
     return False
 
 
-def verify_attestation(path: Path, manifest: dict, subject_digest: str,
+def verify_attestation(path: Path | str, manifest: dict, subject_digest: str,
                        *, runner=subprocess.run) -> dict:
-    """Verify one file subject online; caller must also verify all component subjects."""
+    """Keep OCI URIs as strings: filesystem normalization collapses the double slash."""
     if not DIGEST.fullmatch(subject_digest):
         raise CandidateError("attestation subject digest is invalid")
     subject = str(path)
     if subject.startswith("oci://"):
         expected_name = subject.removeprefix("oci://").split("@", 1)[0]
     else:
-        expected_name = path.name
+        expected_name = Path(path).name
     command = [
         "gh", "attestation", "verify", str(path), "--repo", REPOSITORY,
         "--signer-workflow", f"{REPOSITORY}/{WORKFLOW}",
@@ -225,11 +225,13 @@ def _verify_candidate(directory: Path, *, verifier=verify_attestation) -> tuple[
     identity = manifest_identity(raw)
     verified = [verifier(manifest_path, manifest, identity)]
     verified.append(verifier(
-        Path("oci://" + manifest["payload"]["reference"]), manifest, manifest["payload"]["digest"],
+        "oci://" + manifest["payload"]["reference"], manifest, manifest["payload"]["digest"],
     ))
-    for name, artifact in manifest["artifacts"].items():
+    # Evidence labels follow COMPONENTS order, not canonical JSON key order.
+    for name in COMPONENTS:
+        artifact = manifest["artifacts"][name]
         if name in COMPONENTS[:3]:
-            verified.append(verifier(Path("oci://" + artifact["reference"]), manifest, artifact["digest"]))
+            verified.append(verifier("oci://" + artifact["reference"], manifest, artifact["digest"]))
             continue
         file_name = f"{name}.artifact"
         path = directory / file_name
@@ -290,7 +292,7 @@ def _validate_embedded_release(directory: Path, candidate: dict) -> None:
     for candidate_name, release_name in payload_mapping.items():
         declaration = artifacts.get(release_name)
         if (type(declaration) is not dict
-                or declaration.get("sha256") != candidate["artifacts"][candidate_name]["digest"]):
+                or declaration.get("sha256") != candidate["artifacts"][candidate_name]["digest"][7:]):
             raise CandidateError("embedded release payload inventory differs from the candidate")
     if hashlib.sha256(release_bytes).hexdigest() != candidate["artifacts"]["releaseManifest"]["digest"][7:]:
         raise CandidateError("embedded release manifest digest differs from the candidate")
@@ -301,11 +303,34 @@ def _validate_embedded_release(directory: Path, candidate: dict) -> None:
             or report.get("targetArtifacts") != candidate_artifact_summary(candidate, release_manifest)):
         raise CandidateError("candidate compatibility report is not bound to the exact candidate")
     pairs = report.get("pairs")
-    target_pairs = release_manifest.get("upgradeCompatibility", {}).get("pairs")
+    contract = release_manifest.get("upgradeCompatibility")
+    if type(contract) is not dict or contract.get("schemaVersion") != 1:
+        raise CandidateError("candidate compatibility contract is invalid")
+    target_pairs = contract.get("pairs")
     expected_predecessor = candidate["compatibility"]["predecessorManifestSha256"][7:]
-    if (type(pairs) is not list or len(pairs) != 1 or pairs != target_pairs
-            or pairs[0].get("source", {}).get("manifestSha256") != expected_predecessor
-            or pairs[0].get("result") != "PASS"):
+    if (report.get("schemaVersion") != 1
+            or type(pairs) is not list or len(pairs) != 1 or type(pairs[0]) is not dict
+            or type(target_pairs) is not list or len(target_pairs) != 1):
+        raise CandidateError("candidate requires one compatibility pair")
+    # V3 reports flatten source fields; the release nests them and references the report.
+    result = pairs[0]
+    try:
+        pair = {
+            "source": {"manifestSha256": expected_predecessor,
+                       "releaseVersion": result["sourceReleaseVersion"],
+                       "sourceSha": result["sourceSha"], "artifacts": result["sourceArtifacts"]},
+            "configuration": result["configuration"],
+            "secretContractSha256": result["secretContractSha256"],
+            "migration": result["migration"],
+            "evidence": artifacts["compatibilityReport"],
+        }
+    except KeyError as error:
+        raise CandidateError("candidate compatibility report is incomplete") from error
+    if (target_pairs != [pair] or result.get("sourceManifestSha256") != expected_predecessor
+            or result.get("result") != "PASS" or result.get("checks") != [
+                "source-identity-and-health", "verified-quiescent-backup", "target-identity-and-health",
+                "migration-fingerprints", "authoritative-state-preserved",
+            ]):
         raise CandidateError("candidate lacks passing compatibility evidence for the declared predecessor")
 
 
@@ -478,10 +503,10 @@ def assemble_payload(build_directory: Path, inventory: dict, output: Path) -> No
         raise CandidateError("candidate compatibility evidence is not assembled")
 
 
-def _oras(command: list[str], *, runner=subprocess.run) -> str:
+def _oras(command: list[str], *, runner=subprocess.run, cwd=None) -> str:
     try:
         completed = runner(command, stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=1800, check=False)
+                           text=True, timeout=1800, check=False, cwd=cwd)
     except (OSError, subprocess.SubprocessError) as error:
         raise CandidateError("OCI candidate acquisition is unavailable") from error
     if completed.returncode:
@@ -497,9 +522,9 @@ def push_payload(directory: Path, tag: str, *, oras="oras", runner=subprocess.ru
         path = directory / filename
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ARTIFACT_BYTES:
             raise CandidateError("candidate payload is incomplete or unsafe")
-        files.append(f"{path}:{'application/vnd.devlog.' + filename.removesuffix('.artifact') + '.v1'}")
+        files.append(f"{filename}:application/vnd.devlog.{filename.removesuffix('.artifact')}.v1")
     reference = f"{CANDIDATE_PACKAGE}:{tag}"
-    _oras([oras, "push", "--artifact-type", PAYLOAD_TYPE, reference, *files], runner=runner)
+    _oras([oras, "push", "--artifact-type", PAYLOAD_TYPE, reference, *files], runner=runner, cwd=directory)
     digest = _oras([oras, "resolve", reference], runner=runner)
     if not DIGEST.fullmatch(digest):
         raise CandidateError("candidate payload did not resolve to an immutable OCI digest")

@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 import release
+import development_candidate as development
 import check_content
 
 
@@ -247,6 +248,25 @@ class ReleaseContractTest(unittest.TestCase):
         manifest = release.manifest_v3_for(self.identity, inventory, contract)
         release.validate_manifest(manifest, self.identity)
         self.assertEqual(manifest["manifestSchemaVersion"], 3)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "compatibilityReport.artifact").write_bytes(development.canonical_bytes(report))
+            raw = development.canonical_bytes(manifest)
+            (root / "releaseManifest.artifact").write_bytes(raw)
+            envelope = {
+                "source": {"revision": SOURCE},
+                "compatibility": {"predecessorManifestSha256": "sha256:" + pair["source"]["manifestSha256"]},
+                "artifacts": {
+                    **{name: {"digest": ref.split("@")[1]} for name, ref in self.images.items()},
+                    **{name: {"digest": "sha256:" + inventory[name]["sha256"]}
+                       for name in ("mcp", "standalone", "deploymentManager", "compatibilityReport")},
+                    "releaseManifest": {"digest": development.manifest_identity(raw)},
+                },
+            }
+            development._validate_embedded_release(root, envelope)
+            envelope["compatibility"]["predecessorManifestSha256"] = "sha256:" + "0" * 64
+            with self.assertRaises(development.CandidateError):
+                development._validate_embedded_release(root, envelope)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "release-manifest.json"
             path.write_text(json.dumps(manifest))
