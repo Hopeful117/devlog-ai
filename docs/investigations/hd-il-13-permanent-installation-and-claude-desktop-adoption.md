@@ -335,3 +335,42 @@ not the installation workspace. Recheck the authorized revision before
 commissioning, preserve the old checkout, and verify the actual installed
 path and authenticated `/api/v1/projects/devlog-ai/engineering-context/documentary-v1`
 with `executionMode=DOCUMENTARY_STRICT` and the explicit revision.
+
+## Signed controls checkpoint — 2026-12-18
+
+**PARTIAL — actual preflight refused insufficient storage.** [#395](https://github.com/Hopeful117/devlog-ai/pull/395)
+passed CI `50179788881` and merged at `30a527096f56476a5779914a5d6d7d5bae8980a0`.
+[Run 50181616741](https://github.com/Hopeful117/devlog-ai/actions/runs/50181616741)
+validated, built and attested `ops-501315` from that exact main revision.
+Permanent publication was skipped. Archive
+`af2b9f9c1f82e5bf82bc64ef36e7b9b43c36f12cb0bc9bdf85a75cf29279e678`,
+manifest `25e008cb137d8760bcdb542f3362db98dcd075fd35e7c455b891ae11d1cb4da7`.
+Both online and bundled provenance checks passed. The verified manifest
+declares the actual selected ops-11 predecessor, the exact rc.23 source
+and both Development pairs above. Signed owner-source checks passed against
+the running installation under the observation lock. The account check
+identified three possible human transfers and rejected the configured
+agent. No plan, confirmation, ownership transfer or cold capture was run.
+
+**Resume only after resolving storage, B1 and operator selection.** Use
+the retained `artifacts/ops-501315` directory as `B`, after reverification.
+Activate once on the source under the existing Operations lock, then verify
+the selection, source identity and application selector before the owner
+commands above:
+
+```bash
+O=25e008cb137d8760bcdb542f3362db98dcd075fd35e7c455b891ae11d1cb4da7
+python3 -I -B "$B/verified/deploy.py" install-operations "$S" \
+  "$B/devlog-operations-ops-501315.tar.gz" --bundle "$B/devlog-operations-ops-501315.sigstore.jsonl"
+test "$(cat "$S/.active-operations")" = "$O" || exit 1
+test "$(cat "$S/.active-release")" = 2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d || exit 1
+M="$S/operations/$O"
+```
+
+Verify the restored destination inherited this exact selection before
+creating the permanent policy. Use this `O` for the update commands and
+Desktop pin. Do not replay the older installation block. The current
+`ops-11` preparation check returned `insufficient space for the retained
+backup, reconstruction and scratch` with external backup storage already
+selected. Source remains active. No destination, Desktop adoption, protected
+permanent update or product resumption is evidenced.
