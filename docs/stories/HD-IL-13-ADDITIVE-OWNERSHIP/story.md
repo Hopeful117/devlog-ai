@@ -538,3 +538,20 @@ ops-13 install. The source remains on rc.23 / ops-11; no application activation
 or other commissioning mutation occurred. Global Operational Acceptance
 remains suspended pending a supported resolution of this exact legacy-manager
 maintenance refusal.
+
+## 2026-12-18 — Operations installed; one-time application path blocked
+
+The previous ordinary refusal stands, but it does not govern the signed
+`install-operations` entry point. The existing pre-fence activation branch
+worked without extending the quarantine exception. After a signed CLI
+rehearsal, the source actually transitioned ops-11 → ops-13 → ops-14.
+Both returned `INSTALLED` and reconciled as `SELECTED`. Application rc.23,
+the source writer, service identities, volumes and journals were preserved.
+
+Selected ops-14 preflight requires permanent policy before it reaches the
+ADR-093 one-time transition. Migration observation remains `UNKNOWN` under
+the retained Compose guard. Fresh validation requires V108 despite the V109
+candidate. See the [commissioning investigation](../../investigations/hd-il-13-permanent-installation-and-claude-desktop-adoption.md)
+for the exact controls and results. Protected application activation and all
+downstream demonstrations remain blocked. Global Operational Acceptance is
+suspended.
