@@ -725,8 +725,64 @@ class PublicationContractTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ops-publication-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        import prepublication_gate
+        self.prepublication_gate = prepublication_gate
         import operations_predecessors
         self.predecessors = operations_predecessors
+
+    def test_predecessor_attestation_binds_exact_archive_and_release_record(self):
+        archive = self.tmp / "archive.tar.gz"
+        archive.write_bytes(b"authenticated operations archive")
+        digest = sha(archive.read_bytes())
+        record = {"operationsVersion": "ops-11", "archiveSha256": digest}
+        statement = {
+            "predicateType": self.prepublication_gate.OPERATIONS_PREDICATE,
+            "predicate": record,
+            "subject": [{"digest": {"sha256": digest}}],
+        }
+        completed = subprocess.CompletedProcess(
+            ["gh"], 0, stdout=json.dumps([{
+                "attestation": {},
+                "verificationResult": {"statement": statement},
+            }]), stderr="",
+        )
+        manifest = {
+            "source": {
+                "repository": self.prepublication_gate.OPERATIONS_REPOSITORY,
+                "sha": "a" * 40,
+                "workflow": {
+                    "path": self.prepublication_gate.OPERATIONS_WORKFLOW,
+                    "sha": "b" * 40,
+                },
+            },
+        }
+        with patch.object(self.prepublication_gate.subprocess, "run", return_value=completed):
+            self.prepublication_gate.verify_predecessor_provenance(archive, self.tmp / "bundle", manifest, record)
+
+        statement["subject"][0]["digest"]["sha256"] = "0" * 64
+        completed.stdout = json.dumps([statement])
+        with patch.object(self.prepublication_gate.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(SystemExit, "does not bind"):
+                self.prepublication_gate.verify_predecessor_provenance(
+                    archive, self.tmp / "bundle", manifest, record,
+                )
+
+    def test_predecessor_archive_must_be_a_regular_non_symlink_file(self):
+        source = self.predecessor_dir()
+        for kind in ("symlink", "fifo"):
+            with self.subTest(kind=kind):
+                directory = self.tmp / kind
+                shutil.copytree(source, directory)
+                archive = directory / OPS1_FIXTURE.name
+                if kind == "symlink":
+                    real_archive = directory / "archive-bytes"
+                    archive.rename(real_archive)
+                    archive.symlink_to(real_archive.name)
+                else:
+                    archive.unlink()
+                    os.mkfifo(archive)
+                with self.assertRaisesRegex(SystemExit, "safe regular file"):
+                    self.prepublication_gate.supplied_predecessor(directory)
 
     def build(self, name, predecessors, targets=None, development=None):
         built = build_operations_bundle.build(argparse.Namespace(
@@ -740,7 +796,22 @@ class PublicationContractTest(unittest.TestCase):
     def predecessor_dir(self):
         directory = self.tmp / "predecessor"
         directory.mkdir(exist_ok=True)
-        shutil.copy(OPS1_FIXTURE, directory / OPS1_FIXTURE.name)
+        archive = directory / OPS1_FIXTURE.name
+        shutil.copy(OPS1_FIXTURE, archive)
+        with tarfile.open(archive, "r:gz") as packaged:
+            manifest = operations.read_manifest_bytes(
+                packaged.extractfile(operations.MANIFEST_NAME).read(),
+            )
+        (directory / "devlog-operations-ops-1.sigstore.jsonl").write_text("{}\n")
+        (directory / "operations-release.json").write_text(json.dumps({
+            "operationsVersion": "ops-1",
+            "archiveSha256": sha(archive.read_bytes()),
+            "operationsManifestSha256": OPS1_MANIFEST_SHA256,
+            "controlSetSha256": manifest["controlSetSha256"],
+            "source": {"repository": manifest["source"]["repository"],
+                       "sha": manifest["source"]["sha"]},
+            "workflow": manifest["source"]["workflow"],
+        }, sort_keys=True) + "\n")
         return directory
 
     def gate(self, archive, predecessors=None, targets=None, development=None, retained=None):
@@ -753,7 +824,15 @@ class PublicationContractTest(unittest.TestCase):
         for directory in (self.predecessor_dir(),) if predecessors is None else predecessors:
             argv += ["--predecessor-release", str(directory)]
         argv += ["--summary", str(self.tmp / "summary.json")]
-        return prepublication_gate.main(argv)
+        # Unit-test the current gate's post-boundary checks independently from
+        # historical-manager compatibility. The latter is verified against the
+        # actual signed ops-11 artifact by the release prepublication workflow.
+        with patch.object(prepublication_gate, "verify_predecessor_provenance"), \
+                patch.object(prepublication_gate, "load_predecessor_manager", return_value=(None, {})), \
+                patch.object(prepublication_gate, "exercise_predecessor_install", return_value={
+                    "authenticatedPredecessorVersion": "ops-test",
+                }):
+            return prepublication_gate.main(argv)
 
     def test_retained_source_is_explicit_and_pinned_to_verified_predecessor(self):
         source = "334d4724cbd533d6bc27c1b2c480a67d4cf320b7b218d7c6ad1b7529b6c4f4eb"
@@ -803,7 +882,7 @@ class PublicationContractTest(unittest.TestCase):
         declared = [item for item in manifest["predecessors"] if item["kind"] == "operations"]
         self.assertEqual(declared, [{"kind": "operations", "operationsManifestSha256": self.OPS1}])
 
-    def test_the_gate_proves_the_ops1_to_candidate_transition_on_the_final_archive(self):
+    def test_the_gate_proves_the_candidate_transition_after_predecessor_compatibility(self):
         summary = self.tmp / "summary.json"
         self.assertEqual(self.gate(self.build("candidate", [self.OPS1])), 0)
         result = json.loads(summary.read_text())

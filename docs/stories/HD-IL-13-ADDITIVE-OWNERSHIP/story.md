@@ -19,6 +19,14 @@ not be retried. Reconcile this record with the canonical Story registry when
 DevLog is operational; do not invent a Story number, UUID, task, synthesis, or
 registry status.
 
+On 2026-12-18, the human explicitly approved the reviewed actual-predecessor
+compatibility implementation and authorized its normal commit/PR/CI/merge
+workflow, publication and verification of the Operations-only bridge,
+registration of its exact authenticated predecessor identity, production of
+the Development-target Operations successor, and continuous continuation of
+the already approved commissioning sequence. This records authorization, not
+completion or acceptance of any operational objective.
+
 ADR-093 is accepted as a documentary decision by the human, without a claimed
 Decision registry UUID or registry transition. ADR-092 remains ACCEPTED,
 ADR-090 PROPOSED, ADR-089 DRAFT, A3 and Freshness B1 remain in force, and
@@ -274,8 +282,10 @@ data volumes, with setup/readiness failures able to bypass ordinary teardown.
 The exact 11 authorized residual `ops6-ident-*` containers were revalidated
 against the candidate ledger and removed with `docker rm -f -v`; their attached
 anonymous volumes are absent, protected volume identities were unchanged, and
-observed filesystem availability increased by 557,682,688 bytes. Current
-availability remains below the unchanged 5-GiB commissioning prerequisite.
+observed filesystem availability increased by 557,682,688 bytes. At that
+historical checkpoint availability remained below the unchanged 5-GiB
+commissioning prerequisite; the exact subsequent recovery and current evidence
+are recorded below.
 
 The fixture implementations now register ownership-scoped cleanup immediately
 before startup, verify fixture labels/image/anonymous-volume ownership and
@@ -286,18 +296,125 @@ Keycloak/collation tests also passed with the corrected fixture lifecycle. No
 residual test container or volume was observed. This does not claim cleanup
 after SIGKILL, host or daemon failure.
 
-The 1,608 historical unreferenced anonymous volumes remain untouched. The
-privileged read-only inventory classified all as **C — PostgreSQL structure,
-provenance insufficient**. All match the five marker signature of a real
-corrected-helper PostgreSQL fixture; shallow structure/logical-size comparison
-found 240 exact reference matches, one depth/type-only match, and 1,367
-marker-only matches. These observations do not identify their creating runs or
-prove contents disposable; none qualifies as class A or B. Summed allocated
-bytes are 77,689,610,240, which is not an independently reclaimable estimate
-or approval basis. No cleanup package is proposed. Exact per-volume evidence
+The historical read-only inventory classified all 1,608 unreferenced anonymous
+volumes as **C — PostgreSQL structure, provenance insufficient**. All match
+the five marker signature of a real corrected-helper PostgreSQL fixture;
+shallow structure/logical-size comparison found 240 exact reference matches,
+one depth/type-only match, and 1,367 marker-only matches. These observations do
+not identify their creating runs or prove contents disposable; none qualifies
+as class A or B. Summed allocated bytes were 77,689,610,240, which is not an
+independently reclaimable estimate or approval basis. Exact per-volume evidence
 and the verified fixture signature are kept in private files under
 `/tmp/opencode`; the investigation records the complete classification and
 limitations.
+
+### Provisional continuation — exact encrypted cohort removal
+
+This continuation supersedes the earlier read-only inventory's statement that
+no cleanup package was proposed and its contemporaneous below-threshold
+availability measurement; it does not change the class C uncertainty assigned
+to any volume.
+
+The operator subsequently authorized conditional removal of only the exact
+240-member encrypted-preservation manifest after per-volume correspondence and
+fresh Docker eligibility checks. The broad Playwright process guard was a
+temporary precaution in the one-off cleanup script, not a normative
+repository/Operations lock. Bounded process inspection identified idle
+OpenCode Playwright MCP servers rather than a running test campaign; one
+process exited during observation. A fresh inspection of all current
+containers found no mount of any approved candidate. Existing rehearsal
+containers and the unrelated 1,368 historical volumes were not stopped or
+removed.
+
+All 240 external archive hashes and exact source identities were rechecked.
+Each exact candidate was individually inspected for its local anonymous
+volume identity, current container references, and matching archive before
+ordinary non-forced `docker volume rm <exact-name>`; Docker's normal
+reference refusal remained enabled. The private execution ledger records 240
+successful removals, zero skips, all 240 names absent afterward, and all 1,368
+excluded ledger members still present. The private ledger is
+`/tmp/opencode/hdil13-preservation-private/execution-ledger.json`; it contains
+the per-volume identities and is not included in this repository.
+
+Filesystem availability increased from 2,873,356,288 to 12,586,942,464 bytes,
+an observed increase of 9,713,586,176 bytes. The unchanged 5-GiB threshold is
+now met. The official focused bootstrap preparation/capacity test passed
+(1 test). The initial full standalone discovery exceeded a 120-second command
+timeout (exit 137); a subsequent full run completed successfully with 787 tests
+in 429.330 seconds (`OK`).
+
+### Provisional continuation — current-main artifact and installed-manager gate
+
+The current-main Development candidate from
+`2bdb648e2f6a2886d54cffc4bd10c741111e6102` was acquired and independently
+verified, including its attestations and isolated compatibility rehearsal
+against the source installation's selected rc.23 release and `ops-11`.
+
+Development-only Operations workflow run
+[50358646118](https://github.com/Hopeful117/devlog-ai/actions/runs/50358646118)
+completed successfully for `ops-12`. The exact archive SHA-256 is
+`4f771912e2564a948c1ca25c71e50377e0d3d3c9f6346af6770cc705b06a1226`; its
+Operations manifest SHA-256 is
+`28d3d07066e0105a2ac1c2377622f805343a2eb727f043dc1f48d1c11e2afa95`.
+The repository installer verifier accepted the downloaded Sigstore bundle,
+and all 24 manifest-listed files verified. The artifact is bound to current
+`main`, declares the exact Development candidate/release pair, and names the
+actual source's selected `ops-11` as its sole Operations predecessor.
+
+The actual source's official fresh-cutover preflight passed read-only. However,
+the supported selected-manager `ops-11 install-operations` invocation refused
+the verified `ops-12` archive before changing the source: `ops-11` accepts only
+Stable string entries in `applicationTargets`, while `ops-12` declares the
+exact Development target as a structured entry. The current-main
+prepublication rehearsal did not establish compatibility with the actual
+installed predecessor's parser. The source remains on rc.23 / `ops-11`;
+no `ops-12` files or selector were installed, no fresh backup was created, and
+the permanent destination remains absent. Do not bypass the selected-manager
+contract or edit the source installation directly.
+
+Accordingly, successful artifact signing and internal rehearsal do not satisfy
+the actual-source Operations compatibility gate. The human subsequently
+explicitly approved the bounded actual-predecessor compatibility correction,
+the permanent Operations-only bridge and exact predecessor registration, a
+Development-target Operations successor, and continuous continuation through
+the already authorized commissioning sequence. This approval does not establish
+that any publication, installation, protected operation, ownership change,
+writer transfer, or Desktop interaction has occurred.
+
+### Compatibility-gate implementation and review
+
+The prepublication gate now verifies the supplied predecessor's exact archive,
+manifest inventory, release record and Sigstore attestation before loading and
+executing that predecessor's own manager. In its isolated installation it
+checks incoming archive acceptance, refusal of a wrong predecessor and
+malformed target, exact Stable-target acceptance, refusal of a different
+Stable identity, and preservation of the Stable application selector. The
+selected incoming manager's Development-target identity checks remain
+channel-specific. The current-manager rehearsal remains a separate check and
+does not substitute for predecessor behavior.
+
+The independent review's Stable-target coverage finding was corrected. Its
+follow-up requested focused non-regular/symlink archive tests; those tests were
+added and passed. Validation evidence: the full standalone suite passed 788
+tests before the final two focused archive-path cases were added; the
+Operations-focused suite then passed 67 tests, and the added archive-path test
+passed individually. The final local prepublication rehearsal using the exact
+authenticated `ops-11` manager passed for the `ops-13` Stable-target bundle
+(local Operations manifest
+`3d172c5e035f61e8ca6d0a70c16864483488c06228c4cbe866aed034201632b6`).
+The authenticated `ops-11` manager also continued to refuse the preserved
+signed `ops-12` Development-target archive. These are implementation and
+prepublication evidence only: `ops-13` has not yet been officially published,
+and this is not final signed-chain or actual-source commissioning evidence.
+`actionlint` and `pyflakes` were unavailable locally and are not claimed as
+passed; repository CI remains required.
+
+At this checkpoint the source remains on rc.23 / `ops-11`, the permanent
+destination is absent, and no new Operations release or registry entry,
+application activation, ownership grant, writer transfer, or Desktop
+interaction has occurred. Canonical DevLog Story/ADR registry reconciliation
+remains pending because the prior Story Agent returned a null execution error;
+no canonical identifier or status is inferred.
 
 ## Implementation exclusions and stop conditions
 
