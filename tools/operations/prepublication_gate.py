@@ -9,14 +9,17 @@ Checks, in order:
   2. The built archive extracts through the installer's own verification (its manifest, inventory and
      file digests), names the requested version and declares exactly the supplied predecessors.
   3. The application target set is exactly the requested set (application release selection is unchanged).
-  4. In a disposable installation whose selected version is the official predecessor, the real installer:
-     refuses an undeclared predecessor without changing anything; installs the archive; selects it, while
-     the predecessor directory stays byte-identical; runs the installed manager entry points from the selected
-      version (without -B) and re-verifies its strict inventory; treats a repeated activation as already
-      selected; and leaves the application release marker untouched.
-   5. Through the documented bootstrap activation path, selects the candidate from a disposable
-      FAILED_PRE_BOUNDARY/SOURCE_FENCED incident fixture while the application stack is stopped, leaves its
-      terminal journal and application selector unchanged, and performs no source-container command.
+  4. In a disposable installation whose selected version is the authenticated official predecessor, that
+     predecessor's own Operations parser and installation implementation accept and install the exact incoming
+     archive; refuse a wrong predecessor and malformed target; preserve the Stable application selector; and
+     the selected incoming manager accepts only its exact channel-specific target identities.
+  5. The current installer implementation additionally refuses an undeclared predecessor; selects the
+     candidate; leaves the predecessor directory byte-identical; runs the installed manager entry points
+     (without -B), re-verifies its strict inventory, treats repeated activation as already selected, and
+     preserves the application release marker.
+  6. Through the documented bootstrap activation path, selects the candidate from a disposable
+     FAILED_PRE_BOUNDARY/SOURCE_FENCED incident fixture while the application stack is stopped, leaves its
+     terminal journal and application selector unchanged, and performs no source-container command.
 
 Any failure exits non-zero and nothing is published. The gate never touches a real installation.
 
@@ -28,6 +31,7 @@ Usage:
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -47,6 +51,9 @@ import runtime_identity  # noqa: E402
 
 APPLICATION_MARKER = ".active-release"
 PROJECT_MARKER = ".project"
+OPERATIONS_REPOSITORY = "Hopeful117/devlog-ai"
+OPERATIONS_WORKFLOW = ".github/workflows/operations-release.yml"
+OPERATIONS_PREDICATE = "https://github.com/Hopeful117/devlog-ai/attestations/operations-release/v1"
 # Python entry points of the installed version that operators run directly.
 POST_ACTIVATION_ENTRY_POINTS = ("deploy.py", "recovery.py", "maintenance.py")
 CUTOVER_ENTRY_POINTS = ("fresh_cutover.py", "historical_migration.py")
@@ -241,6 +248,8 @@ def supplied_predecessor(directory: Path) -> tuple[str, str, Path]:
     version = archive.name[len("devlog-operations-"):-len(".tar.gz")]
     if version not in listed:
         fail(f"predecessor {version} is not on the supported list")
+    if archive.is_symlink() or not archive.is_file():
+        fail(f"predecessor archive for {version} is not a safe regular file")
     if sha(archive.read_bytes()) != listed[version]["archiveSha256"]:
         fail(f"predecessor archive digest for {version} does not match the supported list")
     staged = Path(tempfile.mkdtemp(prefix="gate-predecessor-"))
@@ -248,7 +257,265 @@ def supplied_predecessor(directory: Path) -> tuple[str, str, Path]:
     digest = sha(raw)
     if digest != listed[version]["manifestSha256"]:
         fail(f"predecessor manifest digest for {version} does not match the supported list")
+    bundle = directory / f"devlog-operations-{version}.sigstore.jsonl"
+    record_path = directory / "operations-release.json"
+    if bundle.is_symlink() or not bundle.is_file() or record_path.is_symlink() or not record_path.is_file():
+        fail(f"predecessor {version} has no safe signed distribution evidence")
+    try:
+        record = json.loads(record_path.read_bytes())
+    except ValueError:
+        fail(f"predecessor {version} release record is malformed")
+    manifest = operations.read_manifest_bytes(raw)
+    expected_record = {
+        "operationsVersion": version,
+        "archiveSha256": sha(archive.read_bytes()),
+        "operationsManifestSha256": digest,
+        "controlSetSha256": manifest["controlSetSha256"],
+        "source": {"repository": manifest["source"]["repository"], "sha": manifest["source"]["sha"]},
+        "workflow": manifest["source"]["workflow"],
+    }
+    if record != expected_record:
+        fail(f"predecessor {version} release record does not match its authenticated manifest and archive")
+    verify_predecessor_provenance(archive, bundle, manifest, record)
     return digest, version, staged
+
+
+def verify_predecessor_provenance(archive: Path, bundle: Path, manifest: dict, record: dict) -> None:
+    """Verify the exact acquired predecessor bytes and require the signed predicate to equal its record."""
+    if (manifest["source"]["repository"] != OPERATIONS_REPOSITORY
+            or manifest["source"]["workflow"]["path"] != OPERATIONS_WORKFLOW):
+        fail("Operations predecessor is not from the official release workflow")
+    command = [
+        "gh", "attestation", "verify", str(archive), "--repo", OPERATIONS_REPOSITORY,
+        "--signer-workflow", f"{OPERATIONS_REPOSITORY}/{OPERATIONS_WORKFLOW}",
+        "--signer-digest", manifest["source"]["workflow"]["sha"],
+        "--source-ref", "refs/heads/main", "--source-digest", manifest["source"]["sha"],
+        "--predicate-type", OPERATIONS_PREDICATE, "--deny-self-hosted-runners",
+        "--bundle", str(bundle), "--format", "json",
+    ]
+    try:
+        completed = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            timeout=180, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        fail(f"Operations predecessor attestation verification is unavailable: {error}")
+    if completed.returncode:
+        fail("Operations predecessor attestation verification failed")
+    try:
+        statements = json.loads(completed.stdout)
+    except ValueError:
+        fail("Operations predecessor attestation verification returned malformed evidence")
+    archive_digest = sha(archive.read_bytes())
+    def statement_for(item: dict) -> dict:
+        # `gh attestation verify --format json` has emitted both the SLSA
+        # statement directly and a verificationResult wrapper across CLI
+        # versions. Accept only those documented result shapes.
+        verification = item.get("verificationResult")
+        statement = verification.get("statement") if isinstance(verification, dict) else None
+        return statement if isinstance(statement, dict) else item
+
+    if type(statements) is not list or not any(
+        type(item) is dict
+        and statement_for(item).get("predicateType") == OPERATIONS_PREDICATE
+        and statement_for(item).get("predicate") == record
+        and any(
+            isinstance(subject, dict)
+            and subject.get("digest", {}).get("sha256") == archive_digest
+            for subject in statement_for(item).get("subject", [])
+        )
+        for item in statements
+    ):
+        fail("Operations predecessor attestation does not bind the exact release record and archive")
+
+
+def load_predecessor_manager(staged: Path, digest: str):
+    """Load executable Operations code only after checking its own official manifest inventory."""
+    try:
+        raw, manifest = operations.verify_directory(staged, digest)
+        if sha(raw) != digest:
+            fail("predecessor manifest identity changed after acquisition")
+        path = staged / "operations.py"
+        spec = importlib.util.spec_from_file_location(f"authenticated_operations_{digest}", path)
+        if spec is None or spec.loader is None:
+            fail("authenticated predecessor Operations implementation is unavailable")
+        manager = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(manager)
+        manager_raw = manager.read_regular(staged / manager.MANIFEST_NAME)
+        if manager.sha256_bytes(manager_raw) != digest:
+            fail("authenticated predecessor implementation rejects its own manifest identity")
+        manager_manifest = manager.read_manifest_bytes(manager_raw)
+    except (OSError, operations.OperationsError, AttributeError) as error:
+        fail(f"authenticated predecessor Operations implementation failed self-verification: {error}")
+    if manager_raw != raw or manager_manifest != manifest:
+        fail("predecessor and current verifiers disagree on the authenticated manager artifact")
+    return manager, manifest
+
+
+def exercise_predecessor_install(manager, predecessor_digest: str, predecessor_manifest: dict,
+                                 incoming_archive: Path, incoming_manifest: dict,
+                                 incoming_raw: bytes, scratch: Path) -> dict:
+    """Exercise exact predecessor extraction and installation code in a synthetic installation.
+
+    The incoming archive has not yet been attested at this prepublication stage. Its archive bytes,
+    manifest identity and complete file inventory are checked here; the release workflow signs the
+    bytes only after this gate passes. The later published-artifact chain rehearsal uses real Sigstore
+    bundles through the manager's complete install-operations command.
+    """
+    incoming = scratch / "predecessor-parsed-candidate"
+    try:
+        predecessor_raw = manager.extract_archive(incoming_archive, incoming)
+        predecessor_parsed = manager.read_manifest_bytes(predecessor_raw)
+    except manager.OperationsError as error:
+        fail(f"authenticated predecessor rejected the incoming Operations artifact: {error}")
+    if predecessor_raw != incoming_raw or predecessor_parsed != incoming_manifest:
+        fail("authenticated predecessor parsed different incoming Operations bytes")
+
+    malformed_targets = dict(
+        incoming_manifest,
+        applicationTargets=[{
+            "channel": "DEVELOPMENT",
+            "candidateManifestSha256": "*",
+            "releaseManifestSha256": "0" * 64,
+        }],
+    )
+    malformed_raw = (json.dumps(malformed_targets, indent=2, sort_keys=True) + "\n").encode()
+    try:
+        manager.read_manifest_bytes(malformed_raw)
+    except manager.OperationsError:
+        malformed_target_refused = True
+    else:
+        fail("authenticated predecessor accepted a malformed application target")
+
+    stable_targets = [target for target in predecessor_manifest["applicationTargets"]
+                      if isinstance(target, str)]
+    if len(stable_targets) != 1:
+        fail("the compatibility fixture needs exactly one exact Stable source identity")
+    root = scratch / "predecessor-selected-installation"
+    root.mkdir()
+    (root / PROJECT_MARKER).write_text("devlog-0123456789abcdef\n")
+    (root / APPLICATION_MARKER).write_text(stable_targets[0] + "\n")
+    operations_dir = root / manager.VERSIONS_DIR
+    operations_dir.mkdir()
+    shutil.copytree(
+        Path(manager.__file__).parent,
+        operations_dir / predecessor_digest,
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    for name in manager.ENTRY_POINTS:
+        manager._write_atomic(root / name, manager.shim_bytes(name), 0o755)
+    manager.activate(root, predecessor_digest)
+    before = manager.classify(root)
+    if (before.state, before.digest) != ("SELECTED", predecessor_digest):
+        fail("the exact authenticated predecessor is not selected in its isolated fixture")
+
+    wrong_predecessor = "0" * 64 if predecessor_digest != "0" * 64 else "1" * 64
+    rejected_manifest = dict(
+        incoming_manifest,
+        predecessors=[{"kind": "operations", "operationsManifestSha256": wrong_predecessor}],
+    )
+    rejected_raw = (json.dumps(rejected_manifest, indent=2, sort_keys=True) + "\n").encode()
+    try:
+        rejected_parsed = manager.read_manifest_bytes(rejected_raw)
+        manager.install(root, incoming, rejected_raw, rejected_parsed)
+    except manager.OperationsError as error:
+        if "does not declare" not in str(error):
+            fail(f"wrong predecessor was refused for an unexpected reason: {error}")
+    else:
+        fail("authenticated predecessor accepted an Operations artifact with the wrong predecessor")
+    if manager.selected_digest(root) != predecessor_digest or \
+            (root / manager.VERSIONS_DIR / sha(rejected_raw)).exists():
+        fail("refusing the wrong predecessor changed the isolated installation")
+
+    try:
+        installed = manager.install(root, incoming, incoming_raw, incoming_manifest)
+        selected = manager.classify(root)
+    except manager.OperationsError as error:
+        fail(f"authenticated predecessor could not install the incoming artifact: {error}")
+    if (installed.get("result"), selected.state, selected.digest) != (
+            "INSTALLED", "SELECTED", sha(incoming_raw)):
+        fail("authenticated predecessor did not select the exact incoming Operations artifact")
+    if (root / APPLICATION_MARKER).read_text().strip() != stable_targets[0]:
+        fail("Operations-only predecessor installation changed the Stable application selector")
+
+    installed_dir = root / manager.VERSIONS_DIR / selected.digest
+    deploy_spec = importlib.util.spec_from_file_location(
+        f"installed_deploy_{selected.digest}", installed_dir / "deploy.py",
+    )
+    if deploy_spec is None or deploy_spec.loader is None:
+        fail("selected incoming manager deployment entry point is unavailable")
+    installed_deploy = importlib.util.module_from_spec(deploy_spec)
+    sys.modules[deploy_spec.name] = installed_deploy
+    deploy_spec.loader.exec_module(installed_deploy)
+    stable_application_targets = [target for target in incoming_manifest["applicationTargets"]
+                                  if isinstance(target, str)]
+    development_targets = [target for target in incoming_manifest["applicationTargets"]
+                           if isinstance(target, dict)]
+    if stable_application_targets:
+        for target in stable_application_targets:
+            try:
+                installed_deploy.require_selected_operations(
+                    root, target_manifest_sha256=target, channel="STABLE",
+                )
+            except installed_deploy.DeploymentBlocked as error:
+                fail(f"selected manager rejected its exact Stable target: {error}")
+        try:
+            installed_deploy.require_selected_operations(
+                root, target_manifest_sha256="0" * 64, channel="STABLE",
+            )
+        except installed_deploy.DeploymentBlocked:
+            pass
+        else:
+            fail("selected manager accepted a different Stable application identity")
+    if development_targets:
+        if any(target["channel"] != "DEVELOPMENT" for target in development_targets):
+            fail("incoming Development target has an unexpected channel")
+        for target in development_targets:
+            try:
+                installed_deploy.require_selected_operations(
+                    root, target_manifest_sha256=target["releaseManifestSha256"],
+                    channel="DEVELOPMENT", candidate_sha256=target["candidateManifestSha256"],
+                )
+            except installed_deploy.DeploymentBlocked as error:
+                fail(f"selected manager rejected its exact Development target: {error}")
+            wrong_candidate = ("0" * 64 if target["candidateManifestSha256"] != "0" * 64
+                               else "1" * 64)
+            try:
+                installed_deploy.require_selected_operations(
+                    root, target_manifest_sha256=target["releaseManifestSha256"],
+                    channel="DEVELOPMENT", candidate_sha256=wrong_candidate,
+                )
+            except installed_deploy.DeploymentBlocked:
+                pass
+            else:
+                fail("selected manager accepted a different Development candidate identity")
+        try:
+            installed_deploy.require_selected_operations(
+                root, target_manifest_sha256=development_targets[0]["releaseManifestSha256"],
+                channel="STABLE",
+            )
+        except installed_deploy.DeploymentBlocked:
+            cross_channel_refused = True
+        else:
+            fail("selected manager accepted a Development release as a Stable target")
+    else:
+        cross_channel_refused = True
+
+    return {
+        "authenticatedPredecessorManifestSha256": predecessor_digest,
+        "authenticatedPredecessorVersion": predecessor_manifest["operationsVersion"],
+        "predecessorAcceptedIncomingManifest": True,
+        "predecessorInstalledIncomingOperations": True,
+        "predecessorRefusedIncorrectPredecessor": True,
+        "predecessorRefusedMalformedApplicationTarget": malformed_target_refused,
+        "selectedManagerRefusedUnauthorizedTargetOrCrossChannel": cross_channel_refused,
+        "selectedManagerRefusedIncorrectDevelopmentCandidate": (
+            True if development_targets else None
+        ),
+        "selectedManagerAcceptedExactStableTarget": bool(stable_application_targets),
+        "stableApplicationSelectionUnchanged": True,
+        "selectedIncomingOperationsManifestSha256": selected.digest,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -310,6 +577,14 @@ def main(argv: list[str] | None = None) -> int:
     results = {}
     scratch = Path(tempfile.mkdtemp(prefix="gate-installation-"))
     try:
+        predecessor_manager, predecessor_manifest = load_predecessor_manager(
+            predecessor_staged, predecessor_digest,
+        )
+        results["actualPredecessorTransition"] = exercise_predecessor_install(
+            predecessor_manager, predecessor_digest, predecessor_manifest,
+            Path(args.archive), manifest, raw, scratch,
+        )
+
         root = scratch / "installation"
         root.mkdir()
         (root / PROJECT_MARKER).write_text("devlog-0123456789abcdef\n")

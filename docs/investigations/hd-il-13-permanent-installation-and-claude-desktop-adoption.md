@@ -784,7 +784,9 @@ protected DevLog/Trading OS/BuildKit volume identities and metadata were
 unchanged. Filesystem available bytes on `/var/lib/docker` increased from
 2,385,829,888 to 2,943,512,576: **557,682,688 bytes observed**. This is actual
 filesystem availability, distinct from Docker's reported per-volume estimates.
-The current free space remains below the unchanged 5-GiB bootstrap gate.
+At this historical measurement, free space remained below the unchanged 5-GiB
+bootstrap gate; the later exact cleanup and recovered-capacity measurement are
+recorded in the continuation below.
 
 The three fixture families now register exact-identity cleanup before
 `docker run`, attach fixture/run ownership labels, verify image, labels,
@@ -825,18 +827,269 @@ or prove the contents are disposable; no member meets class A or B.
 The scan measured 77,689,610,240 allocated bytes summed across these volume
 paths, versus the 85,774,030,000-byte Docker estimate. The allocated sum is not
 claimed as independently reclaimable capacity, and it does not change the
-disposition. No volume from this set was removed. The exact private
+disposition. At this inventory checkpoint no volume from this set had been
+removed. The exact private
 classification ledger is `/tmp/opencode/hdil13-anonymous-volume-classification.csv`;
 the verified reference signature is
 `/tmp/opencode/hdil13-postgres-fixture-reference-structure.json`. The grouped
-cleanup approval package is **empty**; no safe exact removal set can be
-proposed without provenance and retention evidence.
+cleanup approval package was **empty at that checkpoint**; no safe exact
+removal set had yet been proposed without provenance and retention evidence.
+The later exact conditional-authorization package and its bounded execution
+are documented below.
 
 The inspection's first attempt exposed a parser defect for Docker's
 newline-separated container IDs. The script was corrected before the
 successful privileged scan. The implementation is committed and pushed in PR
-[#398](https://github.com/Hopeful117/devlog-ai/pull/398); remote CI is running,
-and no merge has occurred. Filesystem availability remains below 5 GiB, so
-operational cutover remains suspended. The DevLog context lookup previously
-failed with a null tool error; the Story Agent was not retried. Canonical
-registry reconciliation remains pending.
+[#398](https://github.com/Hopeful117/devlog-ai/pull/398), whose nine CI checks
+passed on head `59b80f13e7e5410e4168f71e2948cd025b1ca9c3`; it was merged at
+`2bdb648e2f6a2886d54cffc4bd10c741111e6102`. At that checkpoint, filesystem
+availability remained below 5 GiB, so operational cutover was suspended. The
+DevLog Story Agent context lookup previously failed with a null tool error; a
+bounded continuation lookup also returned a null execution error, so no DevLog
+context was available for this continuation. Canonical registry reconciliation
+remains pending.
+
+## Continuation — exact 240-volume encrypted preservation (2026-12-18)
+
+The approved preservation operation revalidated the exact cohort against the
+private 1,608-volume ledger and current Docker state: 240 exact shallow
+structural matches, all still class C (PostgreSQL structure, provenance
+insufficient), with no current container references. The other 1,368 ledger
+members were excluded. The measured allocated-byte sum for the 240 was
+`9,713,381,376`; Docker's approximate per-volume estimate summed to
+`9,672,000,000`. Neither figure is a claim of reclaimable capacity. No class
+was changed, and structural similarity does not establish synthetic origin,
+ownership, or disposability.
+
+The cohort was recorded in a mode-0400 private manifest with SHA-256
+`54961a5571b5e4c9e9cf5e353631ceeb47cb2f5c0a843e8a90b2643fcacaa581`.
+The manifest, verification report, and approval-only deletion package are
+encrypted on the verified external ext4 device. All 240 per-volume archives
+were written directly to that device using age encryption, with tar PAX
+metadata, numeric ownership, ACLs, extended attributes and sparse-file
+handling retained. Each archive independently passed age authentication and
+tar listing; the ciphertext SHA-256 and byte count are recorded in the private
+verification report. The aggregate encrypted archive size is
+`10,044,251,520` bytes. The encrypted manifest was decrypted to a hash sink
+and matched the private manifest exactly. External filesystem free space after
+the archives and encrypted metadata was `177,808,617,472` bytes.
+
+One representative was restored to isolated tmpfs scratch using a
+network-disabled, read-only container and compared against the authenticated
+archive, including ownership, ACL and extended-attribute checks. The compare
+passed; PostgreSQL was not started. The restore contained `postmaster.pid`,
+which was treated only as preserved file data. The scratch contents were
+cleared after verification.
+
+The original approval-only package named the exact 240 candidates and bound
+them to the manifest and per-archive hashes. At that historical point it
+recorded approval as REQUIRED and deletion as NOT PERFORMED. Every member
+remains class C; the package did not claim disposability or itself authorize
+deletion. The later exact-cohort authorization and execution are recorded
+below. No wildcard, prune, or direct Docker-root deletion was used; 1,368
+excluded volumes remain untouched.
+
+### Conditional-removal authorization and initial execution status
+
+At the initial guard check, the operator had conditionally authorized removal
+of only the exact 240-member manifest cohort, subject to complete per-volume
+archive/source correspondence and fresh Docker eligibility checks. The first immediate
+pre-removal guard found active Playwright processes; it stopped before creating
+an execution ledger or invoking Docker volume removal. A later read-only check
+still found nine Playwright-related processes and live rehearsal/test
+containers. At that time **zero source volumes had been removed** and no
+removal-ledger record existed. This initial refusal was later superseded by the
+bounded inspection and exact removal evidence in the continuation below. The
+1,368 originally excluded ledger members remain outside the authorized cohort.
+
+The most recent internal Docker filesystem availability measurement at that
+historical checkpoint was
+`2,876,289,024` bytes, still below the unchanged 5-GiB commissioning
+requirement at that initial check. This was a point-in-time free-space
+measurement, not an estimate of reclaimable bytes; the subsequent measurement
+and exact removal outcome are recorded below. Permanent destination
+`/home/ludo/devlog-standalone/permanent-personal` is still absent. The
+standalone adoption, protected operational sequence, Claude Desktop
+interaction, and canonical DevLog registry reconciliation have not been
+demonstrated; no global Operational Acceptance is claimed.
+
+## Continuation — resolved execution guard and recovered capacity (2026-12-18)
+
+The previously detected processes were inspected by exact PID, command, parent,
+working directory, start age, and a bounded CPU sample. They were
+`npm exec @playwright/mcp@latest` servers spawned by the OpenCode CLI, not
+Playwright test runners. Two were idle at 0 CPU seconds over the two-second
+sample; one of the previously detected servers exited during inspection. These
+are independent browser MCP services; no process was terminated. Live
+rehearsal containers were left running. A fresh current-container mount
+reconciliation found zero references to the exact 240 approved candidates.
+The earlier broad Playwright regex was a conservative temporary guard in a
+one-off script, not a normative repository or Operations lock.
+
+Before removal, the exact 240 manifest members, all 1,368 exclusions, Docker
+volume identity/driver/labels/mountpoints, archive mount UUID, archive
+availability and SHA-256 digests, and existing source-to-archive comparison
+evidence were reconciled. Each candidate then received a fresh exact-name
+identity/reference check and matching archive digest check immediately before
+ordinary non-forced Docker removal. All 240 removals succeeded; none was
+skipped. A private mode-0600 execution ledger records per-volume outcomes and
+the post-operation reconciliation. The 240 candidate names are absent, all
+1,368 excluded original volumes remain present, and the 240 encrypted archives
+remain on the external device. All members retain class C; no provenance or
+synthetic origin was inferred.
+
+Measured Docker-filesystem availability changed from `2,873,356,288` bytes to
+`12,586,942,464` bytes, an observed recovery of `9,713,586,176` bytes. The
+5-GiB requirement is now met; this does not establish that later backup,
+reconstruction, staging, or scratch requirements will fit. A post-removal audit
+reauthenticated and rehashed all 240 external archives and reconfirmed all 1,368
+exclusions; its later point-in-time internal free-space check was
+`12,501,409,792` bytes. The official focused bootstrap preparation test passed
+(1 test). The first full standalone discovery attempt exceeded its 120-second
+command timeout (exit 137). A subsequent full run completed successfully:
+787 tests in 429.330 seconds, `OK`. The reported
+`HistoricalFlywayStageTest.test_stage_is_idempotent_on_a_repeated_run` case
+also passed when rerun alone. No source activation or destination bootstrap
+occurred.
+
+### Artifact production status
+
+The latest earlier Development candidate workflow run was run 13 at source
+`ddbba248f26b1118e77a21f02e5ecde9f2135e10`, before the merged HD-IL-13
+implementation on current main. It is not evidence for the current candidate.
+Run 14 was dispatched against exact current `main`
+`2bdb648e2f6a2886d54cffc4bd10c741111e6102`, with the verified Stable
+predecessor `v0.4.0-rc.23` manifest digest
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`.
+Run 14 completed successfully. The exact-source Fast Validation, MCP,
+frontend unit/build and SPA smoke, Maven/JaCoCo, AI Engine provider-free tests,
+locked AI Engine image smoke, aggregate quality gate, and candidate
+build/rehearsal/publication jobs succeeded. The operations-tooling quality
+subjob was skipped by the impact classifier; Operations integrity is covered
+by the separate signed Operations workflow below. The run source is exact
+`main` SHA `2bdb648e2f6a2886d54cffc4bd10c741111e6102`.
+
+The candidate was acquired and reverified locally through the repository's
+candidate verifier, including its manifest, OCI payload and every required
+attestation. Its manifest content identity is
+`sha256:67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6`;
+the OCI manifest-package envelope is
+`sha256:747d6509b0a49ea67d5032b5c4c241223b000edf0d3cf2b08d28b2922482f3b5`.
+The immutable candidate payload is
+`sha256:8fbe113b637e8391fa682ffad199a2e6c46053ce8d142d3ba78797d8d59060a9`.
+The immutable Development image subjects are Core
+`sha256:2057cda96877ddd6bb5d9763c8cf6efc54d107b71f99255ebe21756e5b897c8c`,
+AI Engine
+`sha256:91ab6a97ee788a20290f183ef03773b63032ff21fd862831cf48d189a6f4b632`,
+and Frontend
+`sha256:b406414d02d52ec47d5f0c305fee6ca8cbb8322cfba25180868f3bbd3a1d0545`.
+The MCP artifact digest is
+`sha256:91c36066f5bbdd4b4e096ec66f318bcb91b63530dff4a40e79f40c1fb88b4794`;
+the embedded release-manifest digest is
+`b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e`.
+The candidate's exact predecessor manifest is the currently selected
+`v0.4.0-rc.23` digest
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`.
+The signed compatibility report passed the official isolated rehearsal
+against that predecessor.
+
+Development-only Operations workflow run 17
+([#50358206816](https://github.com/Hopeful117/devlog-ai/actions/runs/50358206816))
+was dispatched from the same exact `main` SHA, declaring the candidate/release
+pair and the source installation's selected `ops-11` manifest as its supported
+Operations predecessor. It failed before archive creation because the supplied
+version `ops-50353398255` exceeded the repository's six-digit `ops-N` version
+format. No archive was attested or published by this run.
+
+Run 18
+([#50358646118](https://github.com/Hopeful117/devlog-ai/actions/runs/50358646118))
+was dispatched with valid, unused version `ops-12` and the identical
+Development-only candidate/release/predecessor inputs. It completed
+successfully: deterministic bundle validation, prepublication acceptance,
+attestation signing, and the workflow's online/offline provenance checks all
+passed. The permanent-release job was correctly skipped for this
+Development-only build.
+
+The acquired archive's SHA-256 is
+`4f771912e2564a948c1ca25c71e50377e0d3d3c9f6346af6770cc705b06a1226`;
+the exact `ops-12` manifest digest is
+`28d3d07066e0105a2ac1c2377622f805343a2eb727f043dc1f48d1c11e2afa95`.
+Its signed predicate binds those identities to repository
+`Hopeful117/devlog-ai`, source and workflow SHA
+`2bdb648e2f6a2886d54cffc4bd10c741111e6102`, and workflow
+`.github/workflows/operations-release.yml`. The installer verifier accepted the
+downloaded Sigstore bundle for the exact archive. All 24 manifest-listed files
+and their digests were independently verified. The manifest declares exact
+Development candidate/release pair
+`67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6` /
+`b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e`, and
+its sole Operations predecessor is the actual source's selected `ops-11`
+manifest `6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`.
+
+The official source fresh-cutover preflight passed read-only against the
+current source installation, with the current `ops-11` selected. It reported
+minimum reconstruction free bytes `5,897,762,158` and source volume bytes
+`1,608,006,778`; the current host capacity observation was
+`12,438,433,792` bytes free. The subsequent supported `ops-11` selected-manager
+`install-operations` invocation rejected `ops-12` before installation because
+the predecessor's Operations manifest validator accepts only Stable string
+application targets, whereas this Development-only `ops-12` manifest declares
+a structured Development target. The prepublication rehearsal used current
+main tooling and therefore did not establish backward compatibility with the
+actual installed `ops-11` manager. No Operations selector or application
+selector changed, no `ops-12` directory was installed, no fresh backup was
+created, and the permanent destination remains absent. Source inspection
+confirms the rejected boundary is the legacy `applicationTargets` validator;
+do not bypass it by invoking an unselected manager or editing source controls.
+
+Accordingly `ops-12` is authentic and internally valid but is **not eligible
+for this source installation**. The protected Operations-selection gate is
+blocked pending a supported compatibility path. No application activation,
+ownership grant, writer transfer, Desktop adoption, or successor update has
+occurred. Previously signed Operations evidence `ops-501315` remains
+historical and does not replace a compatible exact-current-source artifact.
+Canonical registry reconciliation remains unavailable; no global Operational
+Acceptance is claimed.
+
+## Continuation — actual Operations predecessor compatibility correction (2026-12-18)
+
+The human explicitly approved the reviewed compatibility-gate implementation,
+normal Git/PR/CI/merge integration, publication and verification of the
+Operations-only bridge, exact predecessor registration, a Development-target
+Operations successor, and continuous continuation through the existing
+commissioning sequence. This is authorization only; none of those later
+operational outcomes is inferred from approval.
+
+The prepublication gate now validates the exact supplied predecessor archive,
+official release record and Sigstore attestation before loading the manager
+implementation from that authenticated archive. It exercises that predecessor
+manager against the incoming Operations artifact in a disposable installation,
+including wrong-predecessor and malformed-target refusals, exact Stable-target
+acceptance, wrong Stable-target refusal, and preservation of the Stable
+application selector. The selected incoming manager's channel-specific target
+checks remain separate from the current-manager rehearsal.
+
+The independent review's Stable-target test gap was corrected. Follow-up review
+requested focused archive path tests; symlink and FIFO refusal cases were added
+and passed. Validation: 788 standalone tests passed before those final focused
+cases; the focused Operations suite passed 67 tests afterward, including both
+archive-path cases. The final local prepublication rehearsal used the exact
+authenticated `ops-11` manager and passed for a locally built Stable-target
+`ops-13` bundle, Operations manifest digest
+`3d172c5e035f61e8ca6d0a70c16864483488c06228c4cbe866aed034201632b6`.
+The preserved signed `ops-12` Development-target artifact was still refused
+by actual `ops-11` with `operations application targets are malformed`.
+Prepublication evidence is not final artifact verification: `ops-13` remains
+unpublished, and no final signed chain or actual-source Operations transition
+has yet been demonstrated. `actionlint` and `pyflakes` were unavailable
+locally; CI checks remain outstanding.
+
+The current authoritative source remains
+`/home/ludo/devlog-standalone/target-rc19-0297`, installation
+`devlog-cda8c6278d8748ec`, on Stable rc.23 / Operations ops-11. No actual-source
+Operations transition, protected application activation, operator enrollment,
+ownership grant, writer transfer, permanent destination, or Claude Desktop
+adoption has occurred in this continuation. Preserve the previous ops-12
+refusal as historical evidence. Canonical DevLog registry status remains
+unknown because the Story Agent returned a null execution error; do not infer
+or fabricate registry identifiers/status.
