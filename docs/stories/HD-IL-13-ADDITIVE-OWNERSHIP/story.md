@@ -429,3 +429,33 @@ Stop only at a demonstrated architectural contradiction, mandatory security or
 protection failure, unavailable prerequisite, uncertain critical outcome, or
 human-only action. At each stop preserve all source/data/backup/signed-artifact
 evidence and report the exact gate and smallest next action.
+
+## Official Operations bridge publication
+
+The compatibility correction merged as [PR #399](https://github.com/Hopeful117/devlog-ai/pull/399)
+at `04a558cac61314677a9612759b8d246fe3d016d9`. All nine PR check runs reached
+success after merge; the Operations tooling validator and Fast Validation Gate
+passed, while unrelated application suites were skipped by impact classification.
+
+The official Operations release workflow run
+[50376163016](https://github.com/Hopeful117/devlog-ai/actions/runs/50376163016)
+completed successfully on `main` and published the Operations-only `ops-13`
+release. The release tag resolves to the same main commit. Its archive SHA-256
+is `7c06b7372b9834840b7cb30eefac8e7104c27013b2f23ec999051cf3931dd9d1`;
+the embedded Operations manifest SHA-256 is
+`e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3`.
+The manifest declares the exact Stable rc.23 target
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d` and
+the authenticated `ops-11` predecessor
+`6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`.
+GitHub lists both the archive and Sigstore bundle as release assets; the
+workflow's online and offline attestation verification and prepublication gate
+completed successfully. The exact ops-13 manifest and archive digests are now
+added to the supported predecessor registry so a successor can name this
+verified bridge. That registry change still requires its own CI/merge before
+the successor workflow may consume it.
+
+This is publication and artifact evidence only. No `ops-13` installation,
+application activation, enrollment, ownership grant, writer transfer,
+permanent destination, Desktop adoption, successor artifact, canonical DevLog
+registry reconciliation, or global Operational Acceptance is claimed.

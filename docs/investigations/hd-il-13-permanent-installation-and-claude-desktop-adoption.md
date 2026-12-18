@@ -1093,3 +1093,35 @@ adoption has occurred in this continuation. Preserve the previous ops-12
 refusal as historical evidence. Canonical DevLog registry status remains
 unknown because the Story Agent returned a null execution error; do not infer
 or fabricate registry identifiers/status.
+
+## Continuation — signed Stable-target Operations bridge published (2026-12-18)
+
+PR [#399](https://github.com/Hopeful117/devlog-ai/pull/399) merged at
+`04a558cac61314677a9612759b8d246fe3d016d9`. All nine checks completed
+successfully after merge; the Operations tooling validator and Fast Validation
+Gate passed, and unrelated application checks were skipped by the impact
+classifier.
+
+Official Operations workflow run
+[50376163016](https://github.com/Hopeful117/devlog-ai/actions/runs/50376163016)
+completed successfully and published release [ops-13](https://github.com/Hopeful117/devlog-ai/releases/tag/ops-13)
+from `main`. GitHub release assets list archive
+`devlog-operations-ops-13.tar.gz` (SHA-256
+`7c06b7372b9834840b7cb30eefac8e7104c27013b2f23ec999051cf3931dd9d1`) and its
+Sigstore bundle. Downloaded archive bytes matched GitHub's displayed asset
+digest; the archive contains 25 members and its Operations manifest hashes to
+`e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3`.
+The manifest binds Stable rc.23
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d` and exact
+ops-11 predecessor `6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`.
+The official workflow's prepublication, online and bundled attestation checks
+all succeeded. The exact ops-13 manifest and archive digests have been added to
+the supported Operations predecessor registry in a follow-up change; that
+registry PR must merge before publishing a Development-target successor.
+
+This is release-chain evidence, not installation evidence. The actual source
+still requires fresh state, capacity, protection, health, writer and recovery
+revalidation before any supported installation operation. No Operations
+selector change, application activation, ownership operation, permanent
+cutover, Desktop interaction, successor artifact, canonical DevLog registry
+reconciliation, or global Operational Acceptance is asserted.

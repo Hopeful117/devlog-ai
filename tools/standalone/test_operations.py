@@ -865,6 +865,8 @@ class PublicationContractTest(unittest.TestCase):
         self.assertEqual(resolve(self.OPS1), [(self.OPS1, "ops-1")])
         ops8 = "9e83005b692f54526da916aad958f0f1f27287ce0eaa732c62ffa5bb126dd8b8"
         self.assertEqual(resolve(ops8), [(ops8, "ops-8")])
+        ops13 = "e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3"
+        self.assertEqual(resolve(ops13), [(ops13, "ops-13")])
         self.assertEqual(resolve(""), [])
         for declared in ("*", "0" * 64, "75BC" + self.OPS1[4:], self.OPS1[:-1],
                          f"{self.OPS1},{self.OPS1}", ops8[:-1]):
