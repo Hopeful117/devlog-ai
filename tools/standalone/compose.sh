@@ -71,8 +71,20 @@ case "$compose_command" in
     fi
     ;;
 esac
+guard_command=$compose_command
+if [[ "$compose_command" == personal-project-owner ]]; then
+  case "${2:-}" in
+    plan) guard_command=personal-project-owner:plan ;;
+    enroll) guard_command=personal-project-owner:enroll ;;
+    revoke-operator) guard_command=personal-project-owner:revoke-operator ;;
+    authorize|apply) guard_command=personal-project-owner:apply ;;
+    revoke-authorization) guard_command=personal-project-owner:revoke-authorization ;;
+    reconcile) guard_command=personal-project-owner:reconcile ;;
+    *) printf 'Personal ownership recovery blocked: unsupported operation.\n' >&2; exit 1 ;;
+  esac
+fi
 python3 -I -B "$ops/maintenance.py" compose-guard "$root" \
-  --fd "${DEVLOG_MAINTENANCE_FD:-}" --compose-command "$compose_command"
+  --fd "${DEVLOG_MAINTENANCE_FD:-}" --compose-command "$guard_command"
 
 read_secret() {
   local name=$1 pattern=$2 value
@@ -253,6 +265,16 @@ if [[ "${1:-}" == recover-project-owner ]]; then
     exit
   fi
   exec "${compose[@]}" exec -T core java -jar /app/app.jar recover-project-owner "$2" "$installation_id" "${@:3}"
+fi
+if [[ "${1:-}" == personal-project-owner ]]; then
+  # This command is accepted only from the selected Operations additive-owner manager
+  # while it holds the installation maintenance descriptor.
+  if [[ $# -lt 3 || -z "${DEVLOG_MAINTENANCE_FD:-}" \
+        || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
+    printf 'Personal ownership recovery blocked: selected protected Operations manager required.\n' >&2
+    exit 1
+  fi
+  exec "${compose[@]}" exec -T core java -jar /app/app.jar personal-project-owner "$2" "$installation_id" "${@:3}"
 fi
 if [[ "${1:-}" == assign-project-owner ]]; then
   # Story 0297 (V108): explicit assignment to ownerless projects only.

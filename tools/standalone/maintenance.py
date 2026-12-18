@@ -204,7 +204,7 @@ def is_operations_activation_manager(pid: int) -> bool:
 
 
 def owner_manager_mode(root: Path, pid: int) -> str | None:
-    """Only the installed manager's explicit owner operation, never a flag in arbitrary argv."""
+    """Only a selected Operations manager's exact, typed ownership workflow."""
     try:
         selected = (root / ".active-operations").read_text(encoding="ascii").strip()
         if not re.fullmatch(r"[a-f0-9]{64}", selected):
@@ -214,20 +214,50 @@ def owner_manager_mode(root: Path, pid: int) -> str | None:
         if (args[1:6] == [b"-I", b"-B", os.fsencode(manager), b"fresh-cutover", b"owner-recovery"]
                 and args[6:7] in ([b"plan"], [b"apply"])):
             return args[6].decode("ascii")
+        if (args[1:6] == [b"-I", b"-B", os.fsencode(manager), b"fresh-cutover",
+                          b"additive-owner-recovery"]
+                and args[6:7] in (
+                    [b"enroll"], [b"plan"], [b"apply"], [b"reconcile"],
+                    [b"revoke-operator"], [b"revoke-authorization"],
+                )):
+            return "additive-" + args[6].decode("ascii")
     except (OSError, UnicodeError):
         pass
     return None
 
 
 def owner_guard(root, record, fd, command):
-    if fd is None or command not in {"recover-project-owner", "backup", "start"}:
+    personal_mode = None
+    if command.startswith("personal-project-owner:"):
+        personal_mode = command.partition(":")[2]
+        command = "personal-project-owner"
+    if fd is None or command not in {
+        "recover-project-owner", "personal-project-owner", "backup", "start",
+    }:
         return False
     pid = lock_owner_pid(fd, installation_identity(root))
     mode = owner_manager_mode(root, pid)
     if not mode or not is_ancestor(pid, os.getppid()):
         return False
-    if command != "recover-project-owner":
-        if mode != "apply":
+    if command == "personal-project-owner":
+        allowed_manager_modes = {
+            "plan": {"additive-plan", "additive-apply"},
+            "enroll": {"additive-enroll"},
+            "apply": {"additive-apply"},
+            "reconcile": {
+                "additive-reconcile", "additive-apply", "additive-enroll",
+                "additive-revoke-operator", "additive-revoke-authorization",
+            },
+            "revoke-operator": {"additive-revoke-operator"},
+            "revoke-authorization": {"additive-revoke-authorization"},
+        }.get(personal_mode, set())
+        if mode not in allowed_manager_modes:
+            return False
+    if command == "recover-project-owner" and mode.startswith("additive-"):
+        return False
+    operation_mode = mode.removeprefix("additive-")
+    if command not in {"recover-project-owner", "personal-project-owner"}:
+        if operation_mode not in {"apply", "enroll"}:
             return False
         backup = Path(__file__).with_name("backup.sh")
         def installed_backup(process):
@@ -238,6 +268,19 @@ def owner_guard(root, record, fd, command):
                 return False
         if not has_manager_ancestor(os.getppid(), installed_backup):
             return False
+    if record is None:
+        if historical_operation_pending(root):
+            return False
+        if command == "personal-project-owner":
+            return personal_mode in {
+                "enroll", "plan", "apply", "reconcile",
+                "revoke-operator", "revoke-authorization",
+            }
+        return command in {"backup", "start"} and operation_mode in {"apply", "enroll"}
+    if (command == "personal-project-owner" and record.get("outcome") == "SUCCEEDED"
+            and not historical_operation_pending(root)
+            and released_runtime(root, verify_volumes=True) is not None):
+        return True
     fresh = _fresh_cutover_module()
     return (fresh.is_pre_fence_failure(record) and fresh.source_failure_resolved(root, record)
             and not has_runtime_binding(root) and not historical_operation_pending(root))
@@ -574,7 +617,7 @@ def validate_record(root: Path, record: dict) -> None:
         "recordVersion", "operationId", "installationId", "source", "target",
         "lastProvenStage", "backupSetId", "migration", "outcome",
     }
-    if set(record) - {"verifiedContainers"} != required:
+    if set(record) - {"verifiedContainers", "sourceUpdatePermit"} != required:
         raise MaintenanceError("operation record contains unsupported fields")
     if not OPERATION_ID.fullmatch(str(record["operationId"])):
         raise MaintenanceError("operation record identifier is invalid")
@@ -633,14 +676,17 @@ def validate_record(root: Path, record: dict) -> None:
             raise MaintenanceError(f"{key} release identity is invalid")
         if "distribution" in identity:
             distribution = identity["distribution"]
+            required_distribution = {
+                "channel", "candidateManifestSha256", "payloadDigest",
+                "compatibilityEvidenceSha256", "sourceRevision",
+                "verificationEvidenceSha256", "operationsManifestSha256",
+                "installationScope", "predecessorManifestSha256",
+            }
             if (type(distribution) is not dict
-                    or set(distribution) != {
-                        "channel", "candidateManifestSha256", "payloadDigest",
-                        "compatibilityEvidenceSha256", "sourceRevision",
-                        "verificationEvidenceSha256",
-                        "operationsManifestSha256", "installationScope",
-                        "predecessorManifestSha256",
-                    }
+                    or not required_distribution <= distribution.keys()
+                    or distribution.keys() - (required_distribution | {
+                        "sourceUpdatePermitSha256",
+                    })
                     or distribution["channel"] != "DEVELOPMENT"
                     or any(not isinstance(distribution[name], str)
                            or not re.fullmatch(r"[0-9a-f]{64}", distribution[name])
@@ -652,14 +698,57 @@ def validate_record(root: Path, record: dict) -> None:
                     or not re.fullmatch(r"sha256:[0-9a-f]{64}", str(distribution["payloadDigest"]))
                     or not re.fullmatch(r"[0-9a-f]{40}", str(distribution["sourceRevision"]))
                     or distribution["installationScope"] not in {
-                        "DISPOSABLE", "PERMANENT_PERSONAL",
+                        "DISPOSABLE", "PERMANENT_PERSONAL", "ONE_TIME_SOURCE_UPDATE",
                     }):
                 raise MaintenanceError(f"{key} Development distribution identity is invalid")
+            if ("sourceUpdatePermitSha256" in distribution
+                    and (distribution["installationScope"] != "ONE_TIME_SOURCE_UPDATE"
+                         or not re.fullmatch(r"[0-9a-f]{64}",
+                                             str(distribution["sourceUpdatePermitSha256"])))):
+                raise MaintenanceError(f"{key} source-update permit identity is invalid")
     target_distribution = record["target"].get("distribution")
     if (target_distribution is not None
             and target_distribution["predecessorManifestSha256"]
             != record["source"]["manifestSha256"]):
         raise MaintenanceError("Development target predecessor differs from the journal source identity")
+    permit = record.get("sourceUpdatePermit")
+    if permit is not None:
+        expected_permit = {
+            "schemaVersion", "permitId", "installationId", "sourceManifestSha256",
+            "candidateManifestSha256", "targetManifestSha256", "operationsManifestSha256",
+            "predecessorManifestSha256", "backupSetId", "compatibilityEvidenceSha256",
+            "confirmationSha256", "state", "permitSha256",
+        }
+        unsigned = {key: value for key, value in permit.items() if key != "permitSha256"} \
+            if type(permit) is dict else {}
+        digest = hashlib.sha256(
+            json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+        ).hexdigest()
+        if (type(permit) is not dict or set(permit) != expected_permit
+                or type(permit.get("schemaVersion")) is not int or permit["schemaVersion"] != 1
+                or not OPERATION_ID.fullmatch(str(permit.get("permitId", "")))
+                or permit.get("installationId") != record["installationId"]
+                or permit.get("sourceManifestSha256") != record["source"]["manifestSha256"]
+                or permit.get("targetManifestSha256") != record["target"]["manifestSha256"]
+                or permit.get("candidateManifestSha256")
+                != (target_distribution or {}).get("candidateManifestSha256")
+                or permit.get("operationsManifestSha256")
+                != (target_distribution or {}).get("operationsManifestSha256")
+                or permit.get("predecessorManifestSha256")
+                != (target_distribution or {}).get("predecessorManifestSha256")
+                or permit.get("compatibilityEvidenceSha256")
+                != (target_distribution or {}).get("compatibilityEvidenceSha256")
+                or permit.get("backupSetId") != record["backupSetId"]
+                or permit.get("state") not in {"ISSUED", "CONSUMED"}
+                or not re.fullmatch(r"[0-9a-f]{64}", str(permit.get("confirmationSha256", "")))
+                or permit.get("permitSha256") != digest
+                or (target_distribution or {}).get("installationScope") != "ONE_TIME_SOURCE_UPDATE"
+                or (target_distribution or {}).get("sourceUpdatePermitSha256") != digest):
+            raise MaintenanceError("source-update permit is invalid or differs from the operation journal")
+    if (target_distribution is not None
+            and target_distribution.get("installationScope") == "ONE_TIME_SOURCE_UPDATE"
+            and (permit is not None) != ("sourceUpdatePermitSha256" in target_distribution)):
+        raise MaintenanceError("source-update permit and journal binding are incomplete")
 
 
 def write_record(root: Path, record: dict) -> None:
@@ -734,10 +823,17 @@ def main() -> None:
         record = read_record(root)
         command = args.compose_command
         fd = None
-        if command in MUTATING_COMMANDS or args.fd:
+        if command in MUTATING_COMMANDS or command == "personal-project-owner" or args.fd:
             fd = validate_inherited(root, args.fd or "")
         historical = read_historical_record(root)
         fresh_cutover = read_fresh_cutover_record(root)
+        personal_owner_command = command.startswith("personal-project-owner:")
+        if personal_owner_command and not owner_guard(root, fresh_cutover, fd, command):
+            raise MaintenanceError("personal ownership recovery requires its exact selected Operations action")
+        if (personal_owner_command
+                and (fresh_cutover is None or fresh_cutover.get("outcome") == "SUCCEEDED")
+                and released_runtime(root, verify_volumes=True) is None):
+            raise MaintenanceError("personal ownership recovery requires a verified released installation")
         if fresh_cutover is not None and not source_recovery_succeeded(root, fresh_cutover):
             recovery = read_source_recovery_record(root)
             source_recovery_start = (
@@ -775,6 +871,11 @@ def main() -> None:
                 raise MaintenanceError("released Compose runtime cannot use the recovery profile")
             released_runtime(root, verify_volumes=command in MUTATING_COMMANDS | {
                 "exec", "provision-first-project", "assign-project-owner", "recover-project-owner",
+                "personal-project-owner",
+                "personal-project-owner:plan", "personal-project-owner:enroll",
+                "personal-project-owner:apply", "personal-project-owner:reconcile",
+                "personal-project-owner:revoke-operator",
+                "personal-project-owner:revoke-authorization",
             })
         if historical and historical["outcome"] not in {"SUCCEEDED", "FAILED_PRE_MUTATION"}:
             owner = lock_owner_pid(fd, installation_identity(root)) if fd is not None else -1

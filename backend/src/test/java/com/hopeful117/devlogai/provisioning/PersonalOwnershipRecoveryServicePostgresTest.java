@@ -1,0 +1,563 @@
+package com.hopeful117.devlogai.provisioning;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.springframework.dao.DataAccessException;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.images.builder.Transferable;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.function.BiFunction;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@Testcontainers
+class PersonalOwnershipRecoveryServicePostgresTest {
+    @Container
+    static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:17");
+    private static final String INSTALLATION = "devlog-0123456789abcdef";
+    private static final String ISSUER = FirstProjectCommand.ISSUER;
+    private static final String BENEFICIARY = "92cb6415-6593-49d5-9158-118e28c7f226";
+    private static final String OPERATOR = "4a418a99-cecc-41d9-8345-38efc80eae83";
+    private static final String SERVICE_SECRET = "1".repeat(64);
+    private static final String BACKUP_SHA256 = "2".repeat(64);
+    private static final String RELEASE_SHA256 = "3".repeat(64);
+    private static final Instant NOW = Instant.parse("2026-12-18T12:00:00Z");
+    private record RestoredDatabase(JdbcTemplate jdbc, PGSimpleDataSource source) { }
+    private JdbcTemplate db;
+    private TransactionTemplate transactions;
+    private PersonalOwnershipRecoveryService service;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        PGSimpleDataSource source = new PGSimpleDataSource();
+        source.setUrl(POSTGRES.getJdbcUrl());
+        source.setUser(POSTGRES.getUsername());
+        source.setPassword(POSTGRES.getPassword());
+        db = new JdbcTemplate(source);
+        db.execute("DROP SCHEMA public CASCADE");
+        db.execute("CREATE SCHEMA public");
+        db.execute("DROP SCHEMA IF EXISTS devlog_installation CASCADE");
+        db.execute("CREATE SCHEMA devlog_installation");
+        db.execute("CREATE TABLE devlog_installation.identity (singleton boolean PRIMARY KEY, installation_id text, issuer text)");
+        db.update("INSERT INTO devlog_installation.identity VALUES (true, ?, ?)", INSTALLATION, ISSUER);
+        var scripts = new ResourceDatabasePopulator();
+        scripts.addScripts(new ClassPathResource("db/migration/V1__create_projects_table.sql"),
+                new ClassPathResource("db/migration/V54__create_project_memberships.sql"));
+        scripts.execute(source);
+        for (String migration : List.of(
+                "V106__record_standalone_first_project.sql",
+                "V107__record_project_owner_recoveries.sql",
+                "V108__record_project_ownership_grants.sql",
+                "V109__govern_personal_operator_additive_owner_recovery.sql")) {
+            try (var stream = new ClassPathResource("db/migration/" + migration).getInputStream()) {
+                db.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
+            }
+        }
+        transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
+        service = new PersonalOwnershipRecoveryService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    @Test
+    void enrollmentPlanAuthorizationAndGrantAreAtomicAndExactReplayDoesNotDuplicate() {
+        UUID project = projectWithOwner("old-owner");
+        UUID protection = UUID.randomUUID();
+        var operatorEnrollment = enrollment(UUID.randomUUID());
+
+        var plan = transactions.execute(status -> service.plan(INSTALLATION, ISSUER, project,
+                human(BENEFICIARY, "beneficiary-plan-01"), human(OPERATOR, "operator-plan-01"),
+                protection(project, protection, BENEFICIARY, OPERATOR, null)));
+        String confirmation = "AUTHORIZE PERSONAL PROJECT OWNER " + INSTALLATION + " "
+                + project + " " + BENEFICIARY + " " + plan.digest();
+        var authorization = transactions.execute(status -> service.issue(INSTALLATION, ISSUER, project,
+                human(BENEFICIARY, "beneficiary-auth-01"), human(OPERATOR, "operator-auth-01"),
+                protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                UUID.randomUUID(), plan.digest(), confirmation));
+        UUID operation = authorization.operationId();
+
+        var outcome = transactions.execute(status -> service.apply(authorization.authorizationId(), operation,
+                project, human(BENEFICIARY, "beneficiary-apply-01"), human(OPERATOR, "operator-apply-01"),
+                plan.digest(), protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                authorization.capability()));
+        assertTrue(outcome.applied());
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM project_memberships
+                 WHERE project_id = ? AND principal_id = ? AND role = 'PROJECT_OWNER'
+                """, Integer.class, project, BENEFICIARY));
+        assertEquals("CONSUMED", db.queryForObject("""
+                SELECT state FROM ownership_recovery_authorizations WHERE authorization_id = ?
+                """, String.class, authorization.authorizationId()));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM project_ownership_grants
+                 WHERE authorization_id = ? AND grant_kind = 'ADDITIVE_RECOVERY'
+                """, Integer.class, authorization.authorizationId()));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM project_ownership_grant_changes
+                 WHERE operation_id = ? AND action = 'INSERTED' AND previous_role IS NULL
+                """, Integer.class, operation));
+
+        var replay = transactions.execute(status -> service.apply(authorization.authorizationId(), operation,
+                project, human(BENEFICIARY, "beneficiary-replay-01"), human(OPERATOR, "operator-replay-01"),
+                plan.digest(), protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                authorization.capability()));
+        assertTrue(!replay.applied());
+        assertEquals(outcome.membership(), replay.membership());
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM project_memberships
+                 WHERE project_id = ? AND principal_id = ? AND role = 'PROJECT_OWNER'
+                """, Integer.class, project, BENEFICIARY));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM personal_installation_operator_enrollments
+                 WHERE operation_id = ? AND state = 'ACTIVE'
+                """, Integer.class, operatorEnrollment));
+    }
+
+    @Test
+    void refusesOwnerlessProjectExistingBeneficiaryMembershipAndSameProofReuse() {
+        UUID project = projectWithoutOwner();
+        UUID protection = UUID.randomUUID();
+        var beneficiary = human(BENEFICIARY, "one-token-id-001");
+        var operator = human(OPERATOR, "operator-token-id-01");
+        transactions.executeWithoutResult(status -> assertThrows(RuntimeException.class,
+                () -> service.plan(INSTALLATION, ISSUER, project, beneficiary, operator,
+                        protection(project, protection, BENEFICIARY, OPERATOR, null))));
+
+        UUID owned = projectWithOwner("owner");
+        db.update("INSERT INTO project_memberships (id, principal_id, project_id, role) "
+                + "VALUES (?, ?, ?, 'PROJECT_READER')", UUID.randomUUID(), BENEFICIARY, owned);
+        transactions.executeWithoutResult(status -> assertThrows(RuntimeException.class,
+                () -> service.plan(INSTALLATION, ISSUER, owned, beneficiary, operator,
+                        protection(owned, protection, BENEFICIARY, OPERATOR, null))));
+        transactions.executeWithoutResult(status -> assertThrows(RuntimeException.class,
+                () -> service.plan(INSTALLATION, ISSUER, owned, beneficiary, beneficiary,
+                        protection(owned, protection, BENEFICIARY, BENEFICIARY, null))));
+    }
+
+    @Test
+    void rejectsForgedOrDelegatedIdentityAndOperatorReplacementConflict() {
+        assertThrows(RuntimeException.class, () -> VerifiedRecoveryHuman.verify(
+                ISSUER, BENEFICIARY, bytes("forged"), Clock.fixed(NOW, ZoneOffset.UTC), null,
+                (issuer, raw) -> jwt(BENEFICIARY, "forged-token", false, false)));
+        assertThrows(RuntimeException.class, () -> VerifiedRecoveryHuman.verify(
+                ISSUER, BENEFICIARY, bytes("delegated"), Clock.fixed(NOW, ZoneOffset.UTC), null,
+                (issuer, raw) -> jwt(BENEFICIARY, "delegated-token", true, true)));
+
+        enrollment(UUID.randomUUID());
+        transactions.executeWithoutResult(status -> assertThrows(RuntimeException.class,
+                () -> service.enroll(INSTALLATION, ISSUER,
+                        human(BENEFICIARY, "operator-new-proof"), human(BENEFICIARY, "operator-approval-proof"),
+                        "LEGACY_EXCEPTIONAL", UUID.randomUUID(),
+                        "ENROLL PERSONAL OPERATOR " + INSTALLATION + " " + BENEFICIARY)));
+    }
+
+    @Test
+    void operatorRevocationDisablesAuthorizationAndReplacementRequiresNewEnrollment() {
+        UUID project = projectWithOwner("old-owner");
+        UUID protection = UUID.randomUUID();
+        UUID originalEnrollment = enrollment(UUID.randomUUID());
+        UUID revokeOperation = UUID.randomUUID();
+        String confirmation = "REVOKE PERSONAL OPERATOR " + INSTALLATION + " " + OPERATOR;
+        transactions.executeWithoutResult(status -> service.revokeOperator(INSTALLATION, ISSUER,
+                human(OPERATOR, "operator-revoke-proof-01"),
+                human(OPERATOR, "operator-revoke-proof-02"), revokeOperation, confirmation));
+
+        assertThrows(RuntimeException.class, () -> transactions.execute(status -> service.plan(
+                INSTALLATION, ISSUER, project, human(BENEFICIARY, "revoked-plan-beneficiary"),
+                human(OPERATOR, "revoked-plan-operator"),
+                protection(project, protection, BENEFICIARY, OPERATOR, null))));
+        assertEquals("REVOKED", db.queryForObject("""
+                SELECT state FROM personal_installation_operator_enrollments WHERE operation_id = ?
+                """, String.class, originalEnrollment));
+        enrollment(UUID.randomUUID());
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM personal_installation_operator_enrollments
+                 WHERE installation_id = ? AND state = 'ACTIVE'
+                """, Integer.class, INSTALLATION));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM personal_installation_operator_events
+                 WHERE operation_id = ? AND event_type = 'REVOKED'
+                """, Integer.class, originalEnrollment));
+    }
+
+    @Test
+    void protectionAttestationIsBoundToBackupInstallationProjectPeopleAndPlan() {
+        UUID project = projectWithOwner("old-owner");
+        UUID backupSet = UUID.randomUUID();
+        String mac = VerifiedPersonalProtection.signForOperations(INSTALLATION, ISSUER, project,
+                BENEFICIARY, OPERATOR, backupSet, BACKUP_SHA256, RELEASE_SHA256, null, SERVICE_SECRET);
+        assertThrows(RuntimeException.class, () -> VerifiedPersonalProtection.verify(
+                INSTALLATION, ISSUER, project, BENEFICIARY, OPERATOR, backupSet,
+                "4".repeat(64), RELEASE_SHA256, null, mac, SERVICE_SECRET));
+        assertThrows(RuntimeException.class, () -> VerifiedPersonalProtection.verify(
+                INSTALLATION, ISSUER, project, BENEFICIARY, OPERATOR, backupSet,
+                BACKUP_SHA256, RELEASE_SHA256, "5".repeat(64), mac, SERVICE_SECRET));
+        assertThrows(RuntimeException.class, () -> VerifiedPersonalProtection.verify(
+                INSTALLATION, ISSUER, UUID.randomUUID(), BENEFICIARY, OPERATOR, backupSet,
+                BACKUP_SHA256, RELEASE_SHA256, null, mac, SERVICE_SECRET));
+    }
+
+    @Test
+    void expiryAndRevocationRefuseApplyWithoutGrantingMembership() {
+        UUID project = projectWithOwner("old-owner");
+        UUID protection = UUID.randomUUID();
+        enrollment(UUID.randomUUID());
+        var plan = plan(project, protection, "expire");
+        var authorization = authorize(project, protection, plan.digest(), "expire");
+        var expiredService = new PersonalOwnershipRecoveryService(db,
+                Clock.fixed(NOW.plusSeconds(601), ZoneOffset.UTC));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status -> expiredService.apply(
+                authorization.authorizationId(), authorization.operationId(), project,
+                human(BENEFICIARY, "expire-beneficiary"), human(OPERATOR, "expire-operator"),
+                plan.digest(), protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                authorization.capability())));
+
+        UUID revocationProject = projectWithOwner("old-owner-2");
+        var secondPlan = plan(revocationProject, protection, "revoke");
+        var secondAuthorization = authorize(revocationProject, protection, secondPlan.digest(), "revoke");
+        String confirmation = "REVOKE PERSONAL OWNER AUTHORIZATION "
+                + secondAuthorization.authorizationId() + " " + OPERATOR;
+        transactions.executeWithoutResult(status -> service.revokeAuthorization(
+                secondAuthorization.authorizationId(), human(OPERATOR, "revoke-operator"), confirmation));
+        transactions.executeWithoutResult(status -> service.revokeAuthorization(
+                secondAuthorization.authorizationId(), human(OPERATOR, "revoke-operator-replay"), confirmation));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM ownership_recovery_authorization_events
+                 WHERE authorization_id = ? AND event_type = 'REVOKED'
+                """, Integer.class, secondAuthorization.authorizationId()));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status -> service.apply(
+                secondAuthorization.authorizationId(), secondAuthorization.operationId(), revocationProject,
+                human(BENEFICIARY, "revoked-beneficiary"), human(OPERATOR, "revoked-operator"),
+                secondPlan.digest(), protection(revocationProject, protection, BENEFICIARY, OPERATOR,
+                        secondPlan.digest()), secondAuthorization.capability())));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM project_memberships
+                 WHERE project_id = ? AND principal_id = ?
+                """, Integer.class, project, BENEFICIARY)
+                + db.queryForObject("""
+                SELECT count(*) FROM project_memberships
+                 WHERE project_id = ? AND principal_id = ?
+                """, Integer.class, revocationProject, BENEFICIARY));
+    }
+
+    @Test
+    void receiptAndMembershipRollbackTogetherWhenChangeEvidenceCannotBeWritten() {
+        UUID project = projectWithOwner("old-owner");
+        UUID protection = UUID.randomUUID();
+        enrollment(UUID.randomUUID());
+        var plan = plan(project, protection, "rollback");
+        var authorization = authorize(project, protection, plan.digest(), "rollback");
+        db.execute("""
+                CREATE FUNCTION reject_test_owner_change() RETURNS trigger LANGUAGE plpgsql
+                AS $$ BEGIN RAISE EXCEPTION 'injected test failure'; END; $$
+                """);
+        db.execute("""
+                CREATE TRIGGER reject_test_owner_change BEFORE INSERT ON project_ownership_grant_changes
+                FOR EACH ROW EXECUTE FUNCTION reject_test_owner_change()
+                """);
+        assertThrows(RuntimeException.class, () -> transactions.execute(status -> service.apply(
+                authorization.authorizationId(), authorization.operationId(), project,
+                human(BENEFICIARY, "rollback-beneficiary"), human(OPERATOR, "rollback-operator"),
+                plan.digest(), protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                authorization.capability())));
+        assertEquals("ISSUED", db.queryForObject("""
+                SELECT state FROM ownership_recovery_authorizations WHERE authorization_id = ?
+                """, String.class, authorization.authorizationId()));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM project_memberships WHERE project_id = ? AND principal_id = ?
+                """, Integer.class, project, BENEFICIARY));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM project_ownership_grants WHERE authorization_id = ?
+                """, Integer.class, authorization.authorizationId()));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM ownership_recovery_authorization_events
+                 WHERE authorization_id = ? AND event_type = 'CONSUMED'
+                """, Integer.class, authorization.authorizationId()));
+    }
+
+    @Test
+    void concurrentDuplicateApplySerializesAndReturnsOneReceipt() throws Exception {
+        UUID project = projectWithOwner("old-owner");
+        UUID protection = UUID.randomUUID();
+        enrollment(UUID.randomUUID());
+        var plan = plan(project, protection, "concurrent");
+        var authorization = authorize(project, protection, plan.digest(), "concurrent");
+        CountDownLatch start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> {
+                start.await();
+                return transactions.execute(status -> service.apply(authorization.authorizationId(),
+                        authorization.operationId(), project, human(BENEFICIARY, "race-beneficiary-01"),
+                        human(OPERATOR, "race-operator-01"), plan.digest(),
+                        protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                        authorization.capability()));
+            });
+            var second = pool.submit(() -> {
+                start.await();
+                return transactions.execute(status -> service.apply(authorization.authorizationId(),
+                        authorization.operationId(), project, human(BENEFICIARY, "race-beneficiary-02"),
+                        human(OPERATOR, "race-operator-02"), plan.digest(),
+                        protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                        authorization.capability()));
+            });
+            start.countDown();
+            var a = first.get();
+            var b = second.get();
+            assertEquals(a.membership(), b.membership());
+            assertEquals(1, (a.applied() ? 1 : 0) + (b.applied() ? 1 : 0));
+        }
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM project_memberships WHERE project_id = ? AND principal_id = ?
+                """, Integer.class, project, BENEFICIARY));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM project_ownership_grants WHERE plan_sha256 = ?
+                """, Integer.class, plan.digest()));
+    }
+
+    @Test
+    void isolatedPreAndPostOperationDatabaseRestoresPreserveAuthorizationAndReceipt() throws Exception {
+        UUID project = projectWithOwner("historical-owner");
+        UUID protection = UUID.randomUUID();
+        enrollment(UUID.randomUUID());
+        var plan = plan(project, protection, "backup-restore");
+        var authorization = authorize(project, protection, plan.digest(), "backup-restore");
+
+        byte[] beforeOperation = dumpDatabase("before-operation");
+        var applied = transactions.execute(status -> service.apply(
+                authorization.authorizationId(), authorization.operationId(), project,
+                human(BENEFICIARY, "restore-beneficiary-apply"),
+                human(OPERATOR, "restore-operator-apply"), plan.digest(),
+                protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                authorization.capability()));
+        assertTrue(applied.applied());
+        byte[] afterOperation = dumpDatabase("after-operation");
+
+        RestoredDatabase preDatabase = restoreDatabase(beforeOperation, "restorepre");
+        RestoredDatabase postDatabase = restoreDatabase(afterOperation, "restorepost");
+        JdbcTemplate preOperation = preDatabase.jdbc();
+        JdbcTemplate postOperation = postDatabase.jdbc();
+        assertRestoredSchemaAndInstallation(preOperation);
+        assertRestoredSchemaAndInstallation(postOperation);
+
+        assertEquals("ISSUED", authorizationState(preOperation, authorization.authorizationId()));
+        assertEquals(0, grantReceiptCount(preOperation, authorization.authorizationId()));
+        assertEquals(0, ownerMembershipCount(preOperation, project, BENEFICIARY));
+        assertEquals(1, ownerMembershipCount(preOperation, project, "historical-owner"));
+        assertEquals("ACTIVE", preOperation.queryForObject("""
+                SELECT state FROM personal_installation_operator_enrollments
+                 WHERE installation_id = ? AND operator_subject = ?
+                """, String.class, INSTALLATION, OPERATOR));
+
+        assertEquals("CONSUMED", authorizationState(postOperation, authorization.authorizationId()));
+        assertEquals(1, grantReceiptCount(postOperation, authorization.authorizationId()));
+        assertEquals(1, ownerMembershipCount(postOperation, project, BENEFICIARY));
+        assertEquals(1, ownerMembershipCount(postOperation, project, "historical-owner"));
+        assertEquals("ACTIVE", postOperation.queryForObject("""
+                SELECT state FROM personal_installation_operator_enrollments
+                 WHERE installation_id = ? AND operator_subject = ?
+                """, String.class, INSTALLATION, OPERATOR));
+        assertThrows(DataAccessException.class, () -> postOperation.update("""
+                UPDATE ownership_recovery_authorization_events
+                   SET recorded_at = recorded_at WHERE authorization_id = ?
+                """, authorization.authorizationId()));
+
+        PersonalOwnershipRecoveryService isolatedService =
+                new PersonalOwnershipRecoveryService(postOperation, Clock.fixed(NOW, ZoneOffset.UTC));
+        DataSourceTransactionManager isolatedManager = new DataSourceTransactionManager(
+                postDatabase.source());
+        TransactionTemplate isolatedTransactions = new TransactionTemplate(isolatedManager);
+        var replay = isolatedTransactions.execute(status -> isolatedService.apply(
+                authorization.authorizationId(), authorization.operationId(), project,
+                human(BENEFICIARY, "restore-beneficiary-replay"),
+                human(OPERATOR, "restore-operator-replay"), plan.digest(),
+                protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                authorization.capability()));
+        assertTrue(!replay.applied());
+        assertEquals(applied.membership(), replay.membership());
+        assertEquals(1, grantReceiptCount(postOperation, authorization.authorizationId()));
+        assertEquals(1, ownerMembershipCount(postOperation, project, BENEFICIARY));
+    }
+
+    private byte[] dumpDatabase(String label) throws Exception {
+        String path = "/tmp/" + label + "-" + UUID.randomUUID() + ".dump";
+        var dump = POSTGRES.execInContainer(
+                "pg_dump", "-Fc", "-U", POSTGRES.getUsername(), "-d", POSTGRES.getDatabaseName(),
+                "-f", path);
+        assertEquals(0, dump.getExitCode(), dump.getStderr());
+        return POSTGRES.copyFileFromContainer(path, input -> input.readAllBytes());
+    }
+
+    private RestoredDatabase restoreDatabase(byte[] dumpBytes, String label) throws Exception {
+        String databaseName = label + UUID.randomUUID().toString().replace("-", "");
+        String path = "/tmp/" + databaseName + ".dump";
+        POSTGRES.copyFileToContainer(Transferable.of(dumpBytes, 0600), path);
+        var created = POSTGRES.execInContainer(
+                "createdb", "-T", "template0", "-U", POSTGRES.getUsername(), databaseName);
+        assertEquals(0, created.getExitCode(), created.getStderr());
+        var restored = POSTGRES.execInContainer(
+                "pg_restore", "--exit-on-error", "--no-owner", "--no-acl",
+                "-U", POSTGRES.getUsername(), "-d", databaseName, path);
+        assertEquals(0, restored.getExitCode(), restored.getStderr());
+
+        PGSimpleDataSource isolated = new PGSimpleDataSource();
+        String baseUrl = POSTGRES.getJdbcUrl();
+        isolated.setUrl(baseUrl.substring(0, baseUrl.lastIndexOf('/') + 1) + databaseName);
+        isolated.setUser(POSTGRES.getUsername());
+        isolated.setPassword(POSTGRES.getPassword());
+        return new RestoredDatabase(new JdbcTemplate(isolated), isolated);
+    }
+
+    private static void assertRestoredSchemaAndInstallation(JdbcTemplate restored) {
+        assertEquals(1, restored.queryForObject("""
+                SELECT count(*) FROM devlog_installation.identity
+                 WHERE singleton = true AND installation_id = ? AND issuer = ?
+                """, Integer.class, INSTALLATION, ISSUER));
+        assertEquals(1, restored.queryForObject("""
+                SELECT count(*) FROM information_schema.tables
+                 WHERE table_schema = 'public' AND table_name = 'ownership_recovery_authorizations'
+                """, Integer.class));
+        assertEquals(1, restored.queryForObject("""
+                SELECT count(*) FROM information_schema.tables
+                 WHERE table_schema = 'public' AND table_name = 'project_ownership_grants'
+                """, Integer.class));
+        assertEquals(5, restored.queryForObject("""
+                SELECT count(*) FROM pg_trigger
+                 WHERE NOT tgisinternal AND tgname IN (
+                     'personal_operator_enrollment_transition',
+                     'ownership_recovery_authorization_transition',
+                     'ownership_recovery_authorization_events_append_only',
+                     'project_ownership_grants_append_only',
+                     'project_ownership_grant_changes_append_only'
+                 )
+                """, Integer.class));
+    }
+
+    private static String authorizationState(JdbcTemplate restored, UUID authorization) {
+        return restored.queryForObject("""
+                SELECT state FROM ownership_recovery_authorizations WHERE authorization_id = ?
+                """, String.class, authorization);
+    }
+
+    private static int grantReceiptCount(JdbcTemplate restored, UUID authorization) {
+        return restored.queryForObject("""
+                SELECT count(*) FROM project_ownership_grants
+                 WHERE authorization_id = ? AND grant_kind = 'ADDITIVE_RECOVERY'
+                """, Integer.class, authorization);
+    }
+
+    private static int ownerMembershipCount(JdbcTemplate restored, UUID project, String principal) {
+        return restored.queryForObject("""
+                SELECT count(*) FROM project_memberships
+                 WHERE project_id = ? AND principal_id = ? AND role = 'PROJECT_OWNER'
+                """, Integer.class, project, principal);
+    }
+
+    @Test
+    void changedMembershipSnapshotInvalidatesPlanBeforeIssuingAuthority() {
+        UUID project = projectWithOwner("old-owner");
+        UUID protection = UUID.randomUUID();
+        enrollment(UUID.randomUUID());
+        var plan = plan(project, protection, "drift");
+        db.update("INSERT INTO project_memberships (id, principal_id, project_id, role) "
+                + "VALUES (?, 'new-reader', ?, 'PROJECT_READER')", UUID.randomUUID(), project);
+        assertThrows(RuntimeException.class, () -> transactions.execute(status -> service.issue(
+                INSTALLATION, ISSUER, project, human(BENEFICIARY, "drift-beneficiary"),
+                human(OPERATOR, "drift-operator"),
+                protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
+                UUID.randomUUID(), plan.digest(),
+                "AUTHORIZE PERSONAL PROJECT OWNER " + INSTALLATION + " " + project + " "
+                        + BENEFICIARY + " " + plan.digest())));
+    }
+
+    private UUID enrollment(UUID operation) {
+        String confirmation = "ENROLL PERSONAL OPERATOR " + INSTALLATION + " " + OPERATOR;
+        var result = transactions.execute(status -> service.enroll(INSTALLATION, ISSUER,
+                human(OPERATOR, "operator-enroll-01"), human(OPERATOR, "operator-enroll-02"),
+                "LEGACY_EXCEPTIONAL", operation, confirmation));
+        return result.operationId();
+    }
+
+    private PersonalOwnershipRecoveryService.Plan plan(UUID project, UUID protection, String suffix) {
+        return transactions.execute(status -> service.plan(INSTALLATION, ISSUER, project,
+                human(BENEFICIARY, "beneficiary-plan-" + suffix),
+                human(OPERATOR, "operator-plan-" + suffix),
+                protection(project, protection, BENEFICIARY, OPERATOR, null)));
+    }
+
+    private PersonalOwnershipRecoveryService.Authorization authorize(
+            UUID project, UUID protection, String digest, String suffix) {
+        return transactions.execute(status -> service.issue(INSTALLATION, ISSUER, project,
+                human(BENEFICIARY, "beneficiary-auth-" + suffix),
+                human(OPERATOR, "operator-auth-" + suffix),
+                protection(project, protection, BENEFICIARY, OPERATOR, digest),
+                UUID.randomUUID(), digest,
+                "AUTHORIZE PERSONAL PROJECT OWNER " + INSTALLATION + " " + project + " "
+                        + BENEFICIARY + " " + digest));
+    }
+
+    private static VerifiedPersonalProtection protection(UUID project, UUID backupSet, String beneficiary,
+                                                           String approver, String planDigest) {
+        String mac = VerifiedPersonalProtection.signForOperations(INSTALLATION, ISSUER, project,
+                beneficiary, approver, backupSet, BACKUP_SHA256, RELEASE_SHA256, planDigest, SERVICE_SECRET);
+        return VerifiedPersonalProtection.verify(INSTALLATION, ISSUER, project, beneficiary, approver,
+                backupSet, BACKUP_SHA256, RELEASE_SHA256, planDigest, mac, SERVICE_SECRET);
+    }
+
+    private UUID projectWithOwner(String owner) {
+        UUID project = UUID.randomUUID();
+        db.update("INSERT INTO projects (id, name, slug, status, created_at, updated_at) "
+                + "VALUES (?, ?, ?, 'ACTIVE', now(), now())", project, "Owned " + project,
+                "owned-" + project);
+        db.update("INSERT INTO project_memberships (id, principal_id, project_id, role) "
+                + "VALUES (?, ?, ?, 'PROJECT_OWNER')", UUID.randomUUID(), owner, project);
+        return project;
+    }
+
+    private UUID projectWithoutOwner() {
+        UUID project = UUID.randomUUID();
+        db.update("INSERT INTO projects (id, name, slug, status, created_at, updated_at) "
+                + "VALUES (?, 'Ownerless', ?, 'ACTIVE', now(), now())", project, "ownerless-" + project);
+        return project;
+    }
+
+    private static VerifiedRecoveryHuman human(String subject, String jti) {
+        return VerifiedRecoveryHuman.verify(ISSUER, subject, bytes("a.b.c"),
+                Clock.fixed(NOW, ZoneOffset.UTC), null, (issuer, token) -> jwt(subject, jti, true, false));
+    }
+
+    private static ByteArrayInputStream bytes(String value) {
+        return new ByteArrayInputStream(value.getBytes(StandardCharsets.US_ASCII));
+    }
+
+    private static Jwt jwt(String subject, String jti, boolean emailVerified, boolean delegated) {
+        Jwt.Builder builder = Jwt.withTokenValue("a.b.c").header("alg", "RS256")
+                .issuer(ISSUER).subject(subject).claim("jti", jti)
+                .audience(List.of(VerifiedRecoveryHuman.CLIENT))
+                .claim("azp", VerifiedRecoveryHuman.CLIENT).claim("typ", "ID")
+                .claim("email_verified", emailVerified).claim("preferred_username", "person")
+                .issuedAt(NOW.minusSeconds(30)).expiresAt(NOW.plusSeconds(60));
+        if (delegated) {
+            builder.claim("act", Map.of("sub", "delegator"));
+        }
+        return builder.build();
+    }
+}

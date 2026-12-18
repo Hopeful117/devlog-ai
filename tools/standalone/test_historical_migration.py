@@ -301,7 +301,7 @@ class HistoricalInventoryTest(unittest.TestCase):
             Path(migration.__file__).resolve().parents[2]
             / "backend/src/main/resources/db/migration",
         )
-        self.assertEqual(len(migrations), 108)
+        self.assertEqual(len(migrations), 109)
         self.assertIn("106", migrations)
         self.assertIn("107", migrations)
         self.assertIn("108", migrations)
@@ -329,12 +329,15 @@ class HistoricalInventoryTest(unittest.TestCase):
             Path(migration.__file__).resolve().parents[2]
             / "backend/src/main/resources/db/migration",
         )
+        v108_migrations = {
+            version: checksum for version, checksum in migrations.items() if int(version) <= 108
+        }
         rows = [
             {"version": version, "checksum": checksum, "type": "SQL", "success": True}
-            for version, checksum in migrations.items()
+            for version, checksum in v108_migrations.items()
         ]
         result = migration.validate_flyway_history(
-            rows, migrations, expected_latest="108",
+            rows, v108_migrations, expected_latest="108",
         )
         self.assertEqual(result["latestVersion"], "108")
         self.assertEqual(result["migrationCount"], 108)

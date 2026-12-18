@@ -103,6 +103,22 @@ class ChainMixin:
 
 
 class ProtectedOwnerTest(ChainMixin, unittest.TestCase):
+    def test_released_personal_bootstrap_binds_active_release_and_verified_volumes(self):
+        binding = {
+            "releaseManifestSha256": SHA,
+            "project": PROJECT,
+            "volumeIdentities": VOLUME_IDENTITIES,
+        }
+        (self.root / ".active-release").write_text(SHA, encoding="ascii")
+        maintenance = Mock()
+        maintenance.released_runtime.return_value = binding
+        with patch.object(cutover, "sibling", return_value=maintenance):
+            self.assertEqual(cutover._personal_owner_released_source(self.root), (binding, SHA))
+            maintenance.released_runtime.assert_called_once_with(self.root, verify_volumes=True)
+            (self.root / ".active-release").write_text(SHA_B, encoding="ascii")
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "selection differs"):
+                cutover._personal_owner_released_source(self.root)
+
     def test_apply_requires_matching_plan_cold_capture_and_independent_verification(self):
         args = cutover.Namespace(mode="apply", root=str(self.root), subject=UUID, membership=UUID,
                                  operation_id=UUID, plan_digest=SHA, backup_output=self.root / "backup",
@@ -515,6 +531,21 @@ class ContainerIdentityTest(unittest.TestCase):
         legacy = cutover.digest(sorted((row["Id"], row["Image"], row["Mounts"]) for row in rows))
         rows[0]["Mounts"].reverse()
         self.assertTrue(cutover.legacy_container_identity_matches(rows, legacy))
+
+
+class AdditiveOwnerBridgeTest(unittest.TestCase):
+    def test_core_bridge_inherits_the_maintenance_descriptor(self):
+        read_fd, write_fd = os.pipe()
+        try:
+            completed = subprocess.CompletedProcess([], 0, stdout=b"ok", stderr=b"")
+            with patch.object(cutover.subprocess, "run", return_value=completed) as run:
+                result = cutover._personal_owner_core(Path("/tmp/installation"), read_fd, ["plan"])
+            self.assertEqual(b"ok", result)
+            self.assertEqual((read_fd,), run.call_args.kwargs["pass_fds"])
+            self.assertEqual(str(read_fd), run.call_args.kwargs["env"]["DEVLOG_MAINTENANCE_FD"])
+        finally:
+            os.close(read_fd)
+            os.close(write_fd)
 
 
 class SourceRecoveryTest(ChainMixin, unittest.TestCase):
