@@ -19,6 +19,7 @@ import unittest
 import uuid
 
 import installation_identity as identity
+from docker_fixture_lifecycle import start_postgres_fixture
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -40,19 +41,27 @@ def docker(*args, input_bytes=None, check=True):
     return completed
 
 
-def start_container(password: str) -> str:
-    name = f"ops6-ident-{uuid.uuid4().hex[:10]}"
-    docker("run", "-d", "--name", name,
-           "-e", "POSTGRES_USER=devlog_bootstrap", "-e", f"POSTGRES_PASSWORD={password}",
-           "-e", "POSTGRES_DB=postgres", IMAGE)
+def wait_for_postgres(name: str, user: str) -> None:
     for _ in range(120):
-        if docker("exec", name, "pg_isready", "-U", "devlog_bootstrap", check=False).returncode == 0:
+        if docker("exec", name, "pg_isready", "-U", user, check=False).returncode == 0:
             # Give the initdb-time server a moment to finish restarting on the final cluster.
             time.sleep(2)
-            if docker("exec", name, "pg_isready", "-U", "devlog_bootstrap", check=False).returncode == 0:
-                return name
+            if docker("exec", name, "pg_isready", "-U", user, check=False).returncode == 0:
+                return
         time.sleep(1)
     raise RuntimeError("disposable PostgreSQL did not become ready")
+
+
+def start_container(test_case, password: str, *, user: str = "devlog_bootstrap",
+                    database: str = "postgres") -> str:
+    name = f"ops6-ident-{uuid.uuid4().hex[:10]}"
+    return start_postgres_fixture(
+        test_case, docker, name=name, fixture="standalone.installation-identity",
+        image=IMAGE,
+        run_args=("-e", f"POSTGRES_USER={user}", "-e", f"POSTGRES_PASSWORD={password}",
+                  "-e", f"POSTGRES_DB={database}"),
+        wait_ready=lambda container: wait_for_postgres(container, user),
+    )
 
 
 def psql_as(container: str, user: str, database: str, sql: str) -> None:
@@ -71,7 +80,11 @@ def create_application_database(container: str) -> None:
 
 def apply_migrations(container: str) -> None:
     """Real V1..V108 SQL in version order, as the application role, through one ON_ERROR_STOP session."""
-    files = sorted(MIGRATIONS.glob("V*__*.sql"), key=lambda path: int(re.match(r"V(\d+)__", path.name).group(1)))
+    files = sorted(
+        (path for path in MIGRATIONS.glob("V*__*.sql")
+         if int(re.match(r"V(\d+)__", path.name).group(1)) <= 108),
+        key=lambda path: int(re.match(r"V(\d+)__", path.name).group(1)),
+    )
     assert len(files) == 108, len(files)
     script = "\n".join(path.read_text(encoding="utf-8") + "\n;\n" for path in files)
     psql_as(container, "devlog", "devlog_ai", script)
@@ -84,10 +97,7 @@ def run_sql_for(container: str, password: str):
 class DisposableDatabase(unittest.TestCase):
     def setUp(self) -> None:
         self.password = secrets.token_hex(32)
-        self.container = start_container(self.password)
-
-    def tearDown(self) -> None:
-        docker("rm", "-f", self.container, check=False)
+        self.container = start_container(self, self.password)
 
     def run_sql(self):
         return run_sql_for(self.container, self.password)
@@ -307,17 +317,14 @@ class NativeInitializationTests(DisposableDatabase):
                          "ALREADY_CONVERGED")
         native_definition = self.scalar("SELECT pg_get_functiondef('reserve_standalone_first_project'::regproc)")
         # The contract installed by convergence on a migrated database must be the same function.
-        other = start_container(self.password)
-        try:
-            migrated = DisposableDatabase()
-            migrated.container = other
-            migrated.password = self.password
-            migrated.migrated_without_identity()
-            identity.converge(migrated.run_sql(), INSTALLATION, identity.ISSUER)
-            migrated_definition = migrated.scalar(
-                "SELECT pg_get_functiondef('reserve_standalone_first_project'::regproc)")
-        finally:
-            docker("rm", "-f", other, check=False)
+        other = start_container(self, self.password)
+        migrated = DisposableDatabase()
+        migrated.container = other
+        migrated.password = self.password
+        migrated.migrated_without_identity()
+        identity.converge(migrated.run_sql(), INSTALLATION, identity.ISSUER)
+        migrated_definition = migrated.scalar(
+            "SELECT pg_get_functiondef('reserve_standalone_first_project'::regproc)")
         self.assertEqual(native_definition, migrated_definition)
 
     def test_init_script_identity_matches_canonical_statements(self):
@@ -925,18 +932,15 @@ class BootstrapSuperuserPreflightLiveTest(unittest.TestCase):
     """
 
     def setUp(self) -> None:
-        self.password = secrets.token_hex(32)
+        self.password = secrets.token_hex(16)
         self.container = f"ops6-oid10-{uuid.uuid4().hex[:10]}"
-        docker("run", "-d", "--name", self.container,
-               "-e", "POSTGRES_USER=devlog", "-e", f"POSTGRES_PASSWORD={secrets.token_hex(16)}",
-               "-e", "POSTGRES_DB=devlog_ai", IMAGE)
-        self.addCleanup(docker, "rm", "-f", self.container, check=False)
-        for _ in range(120):
-            if docker("exec", self.container, "pg_isready", "-U", "devlog", check=False).returncode == 0:
-                time.sleep(2)
-                if docker("exec", self.container, "pg_isready", "-U", "devlog", check=False).returncode == 0:
-                    break
-            time.sleep(1)
+        self.container = start_postgres_fixture(
+            self, docker, name=self.container, fixture="standalone.installation-identity",
+            image=IMAGE,
+            run_args=("-e", "POSTGRES_USER=devlog", "-e", f"POSTGRES_PASSWORD={self.password}",
+                      "-e", "POSTGRES_DB=devlog_ai"),
+            wait_ready=lambda container: wait_for_postgres(container, "devlog"),
+        )
         psql_as(self.container, "devlog", "devlog_ai",
                 "CREATE ROLE devlog_bootstrap LOGIN SUPERUSER PASSWORD '" + self.password + "';\n"
                 "CREATE DATABASE keycloak OWNER devlog;\n")

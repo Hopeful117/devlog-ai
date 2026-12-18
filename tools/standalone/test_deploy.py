@@ -443,6 +443,88 @@ class DevelopmentCandidatePolicyTest(Fixture):
         self.assertIn(candidate_id, output.getvalue())
         self.assertIn("verified backup", output.getvalue())
 
+    def test_one_time_source_update_requires_exact_candidate_operations_confirmation(self):
+        target_directory = self.root / "resolved-target"
+        target_directory.mkdir()
+        verified = deploy.VerifiedTarget(
+            "DEVELOPMENT", {}, b"{}", "c" * 64, "sha256:" + "b" * 64,
+            self.root / "candidate", "sha256:" + "d" * 64, {},
+        )
+        plan = {
+            "source": {"manifestSha256": "a" * 64, "releaseVersion": "v1.0.0-rc.1"},
+            "target": {
+                "manifestSha256": "c" * 64,
+                "releaseVersion": "v1.0.0-rc.2",
+                "distribution": {"candidateManifestSha256": "b" * 64},
+            },
+            "operations": {"operationsManifestSha256": "e" * 64},
+            "targetPolicy": {"scope": "ONE_TIME_SOURCE_UPDATE"},
+            "installationId": "devlog-0000000000000296",
+            "verifiedTarget": verified,
+        }
+        confirmation = (
+            "AUTHORIZE ONE-TIME SOURCE UPDATE devlog-0000000000000296 "
+            + "a" * 64 + " " + "b" * 64 + " " + "c" * 64 + " " + "e" * 64
+        )
+        backup = self.root.parent / "backup.age"
+        identity = self.root.parent / "identity.txt"
+        captured = []
+
+        def preflight(*args, **kwargs):
+            captured.append(kwargs)
+            return plan
+
+        def execute(*args, **kwargs):
+            captured.append(kwargs)
+            return {"result": "SUCCEEDED"}
+
+        with patch.object(deploy, "preflight", side_effect=preflight), \
+                patch.object(deploy, "validate_backup_prerequisites"), \
+                patch.object(deploy, "deploy_under_lock", side_effect=execute):
+            result = deploy.update(
+                str(self.root), str(target_directory), str(backup), str(identity),
+                input_stream=io.StringIO(confirmation + "\n"), output_stream=io.StringIO(),
+                verified_target=verified, source_update_permit=True,
+            )
+        self.assertEqual(result["result"], "SUCCEEDED")
+        self.assertEqual(captured[0]["allow_source_transition"], True)
+        self.assertEqual(captured[1]["allow_source_transition"], True)
+        self.assertEqual(
+            captured[2]["source_update_confirmation_sha256"],
+            hashlib.sha256(confirmation.encode("ascii")).hexdigest(),
+        )
+
+    def test_one_time_source_update_rejects_nonexact_confirmation_before_lock(self):
+        target_directory = self.root / "resolved-target"
+        target_directory.mkdir()
+        verified = deploy.VerifiedTarget(
+            "DEVELOPMENT", {}, b"{}", "c" * 64, "sha256:" + "b" * 64,
+            self.root / "candidate", "sha256:" + "d" * 64, {},
+        )
+        plan = {
+            "source": {"manifestSha256": "a" * 64, "releaseVersion": "v1.0.0-rc.1"},
+            "target": {
+                "manifestSha256": "c" * 64,
+                "releaseVersion": "v1.0.0-rc.2",
+                "distribution": {"candidateManifestSha256": "b" * 64},
+            },
+            "operations": {"operationsManifestSha256": "e" * 64},
+            "installationId": "devlog-0000000000000296",
+        }
+        with patch.object(deploy, "preflight", return_value=plan), \
+                patch.object(deploy, "validate_backup_prerequisites"), \
+                patch.object(deploy.maintenance, "acquire") as acquire, \
+                patch.object(deploy, "deploy_under_lock") as execute:
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "exact source-update confirmation"):
+                deploy.update(
+                    str(self.root), str(target_directory), str(self.root.parent / "backup"),
+                    str(self.root.parent / "identity"), input_stream=io.StringIO("yes\n"),
+                    output_stream=io.StringIO(), verified_target=verified,
+                    source_update_permit=True,
+                )
+        acquire.assert_not_called()
+        execute.assert_not_called()
+
     def test_declined_development_update_never_acquires_lock_or_executes(self):
         target_directory = self.root / "resolved-target"
         target_directory.mkdir()
@@ -644,6 +726,11 @@ class DevelopmentCandidatePolicyTest(Fixture):
         self.assertEqual(plan["target"]["distribution"]["candidateManifestSha256"], "e" * 64)
         self.assertEqual(plan["compatibilityPair"]["sourceManifestSha256"], source_digest)
         stable_verifier.assert_not_called()
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "only from a non-Development predecessor"):
+            deploy.preflight(
+                str(self.root), str(target_directory), verified_target=target_verified,
+                allow_source_transition=True,
+            )
 
     def test_development_preflight_cli_redacts_internal_configuration_and_manifest(self):
         target = deploy.VerifiedTarget(
@@ -798,19 +885,19 @@ class DeploymentFailureTest(Fixture):
                     row["RestartPolicy"] = "unless-stopped"
         return ""
 
-    def execute(self):
+    def execute(self, **kwargs):
         return deploy.deploy_under_lock(
             self.root, self.target, self.root.parent / "backup", self.root.parent / "identity",
-            self.plan, self.fd,
+            self.plan, self.fd, **kwargs,
         )
 
-    def test_development_execution_keeps_candidate_identity_in_journal_and_selector(self):
-        policy = self.root / deploy.DEVELOPMENT_POLICY
-        policy.write_text(json.dumps({
-            "schemaVersion": 1, "enabled": True, "scope": "DISPOSABLE",
-        }))
-        policy.chmod(0o600)
+    def test_one_time_source_transition_consumes_exact_permit_in_operation_journal(self):
         candidate_id = "sha256:" + "c" * 64
+        source_manifest_bytes = b"verified stable predecessor manifest"
+        source_digest = hashlib.sha256(source_manifest_bytes).hexdigest()
+        source_release_dir = self.root / "releases" / source_digest
+        source_release_dir.mkdir(parents=True)
+        (source_release_dir / "release-manifest.json").write_bytes(source_manifest_bytes)
         candidate_directory = self.root / "candidate-source"
         candidate_directory.mkdir()
         evidence = {"schemaVersion": 1, "candidateManifestSha256": candidate_id,
@@ -820,7 +907,7 @@ class DeploymentFailureTest(Fixture):
         }
         candidate_manifest = {
             "payload": {"digest": "sha256:" + "d" * 64},
-            "compatibility": {"predecessorManifestSha256": "sha256:" + "a" * 64},
+            "compatibility": {"predecessorManifestSha256": "sha256:" + source_digest},
             "artifacts": {
                 name: {
                     "digest": "sha256:" + digest,
@@ -847,7 +934,7 @@ class DeploymentFailureTest(Fixture):
                 "keycloak": {"image": "quay.io/keycloak/keycloak:26.0@sha256:" + "7" * 64},
             }},
             "upgradeCompatibility": {"pairs": [{
-                "source": {"manifestSha256": "a" * 64},
+                "source": {"manifestSha256": source_digest},
             }]},
         }
         raw = json.dumps(target_manifest, sort_keys=True).encode()
@@ -863,8 +950,9 @@ class DeploymentFailureTest(Fixture):
             },
         )
         self.plan["verifiedTarget"] = verified
-        self.plan["source"] = {**self.plan["source"], "manifestSha256": "a" * 64}
-        self.plan["targetPolicy"] = {"scope": "DISPOSABLE"}
+        self.plan["source"] = {**self.plan["source"], "manifestSha256": source_digest}
+        self.plan["targetChannel"] = "DEVELOPMENT"
+        self.plan["targetPolicy"] = {"scope": "ONE_TIME_SOURCE_UPDATE"}
         self.plan["operations"] = {"operationsManifestSha256": "9" * 64}
         self.plan["target"] = deploy.identity_for_target(
             verified, self.plan["operations"], self.plan["targetPolicy"],
@@ -884,15 +972,27 @@ class DeploymentFailureTest(Fixture):
         with patch.object(
             deploy.development_candidate, "verify_candidate",
             return_value=(candidate_manifest, candidate_id),
+        ), patch.object(
+            deploy.operations, "classify",
+            return_value=type("SelectedOperations", (), {
+                "as_dict": lambda _self: self.plan["operations"],
+            })(),
         ):
-            result = self.execute()
+            result = self.execute(source_update_confirmation_sha256="9" * 64)
         record = deploy.maintenance.read_record(self.root)
         self.assertEqual(record["target"], self.plan["target"])
         self.assertEqual(record["lastProvenStage"], "VERIFIED")
+        self.assertEqual(record["sourceUpdatePermit"]["state"], "CONSUMED")
+        self.assertEqual(
+            record["sourceUpdatePermit"]["permitSha256"],
+            record["target"]["distribution"]["sourceUpdatePermitSha256"],
+        )
+        self.assertFalse((self.root / deploy.DEVELOPMENT_POLICY).exists())
         self.assertEqual(result["targetLifecycle"]["verified"], self.plan["target"])
         marker = json.loads((self.root / ".active-development-target.json").read_text())
         self.assertEqual(marker["candidateManifestSha256"], "c" * 64)
         self.assertEqual(marker["releaseManifestSha256"], self.digest)
+        self.assertEqual(marker["installationScope"], "ONE_TIME_SOURCE_UPDATE")
 
     def assert_no_recovery_or_retry(self):
         self.assertNotIn(["start", "core"], self.commands)

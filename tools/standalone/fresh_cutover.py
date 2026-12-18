@@ -8,7 +8,9 @@ from argparse import Namespace
 import base64
 import datetime
 import fcntl
+import getpass
 import hashlib
+import hmac
 import importlib.util
 import json
 import math
@@ -2642,6 +2644,451 @@ def recover_owner(args):
         os.close(fd)
 
 
+def _personal_owner_core(root: Path, fd: int, arguments: list[str], input_data: bytes = b"") -> bytes:
+    env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
+    command = [str(root / "compose.sh"), "personal-project-owner", *arguments]
+    try:
+        completed = subprocess.run(command, cwd=root, env=env, input=input_data,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   pass_fds=(fd,), timeout=90, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CutoverBlocked("the protected Core ownership command could not be completed") from error
+    if completed.returncode:
+        raise CutoverBlocked("Core refused the protected personal ownership operation")
+    return completed.stdout
+
+
+def _personal_owner_protection_mac(root: Path, installation: str, project: str,
+                                   beneficiary: str, approver: str, backup_set: str,
+                                   backup_sha256: str, release_sha256: str,
+                                   plan_digest: str | None) -> str:
+    secret_path = root / "secrets" / "devlog-service-auth"
+    if secret_path.is_symlink() or not secret_path.is_file():
+        raise CutoverBlocked("the installation protection-verification key is unavailable")
+    info = secret_path.stat()
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1:
+        raise CutoverBlocked("the installation protection-verification key has unsafe ownership or mode")
+    secret = secret_path.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", secret):
+        raise CutoverBlocked("the installation protection-verification key is malformed")
+    subkey = hmac.new(secret.encode("ascii"),
+                      b"devlog-personal-owner-protection-key-v1", hashlib.sha256).digest()
+    canonical = (
+        "devlog-personal-owner-protection-v1\n" + installation + "\n" + ISSUER + "\n"
+        + project + "\n" + beneficiary + "\n" + approver + "\n" + backup_set + "\n"
+        + backup_sha256 + "\n" + release_sha256 + "\n"
+        + (plan_digest if plan_digest else "-") + "\n"
+    ).encode("utf-8")
+    return hmac.new(subkey, canonical, hashlib.sha256).hexdigest()
+
+
+def _personal_owner_verified_backup(root: Path, backup: Path, identity_path: Path,
+                                    installation: str) -> tuple[dict, str]:
+    recovery = sibling("recovery")
+    manifest = recovery.verify_file(backup, identity_path)
+    recovery.assert_restore_inventory(manifest)
+    if manifest.get("installationId") != installation:
+        raise CutoverBlocked("verified backup belongs to a different installation")
+    try:
+        uuid.UUID(manifest["backupSetId"])
+    except (KeyError, ValueError, TypeError) as error:
+        raise CutoverBlocked("verified backup has no valid backup-set identity") from error
+    digest = backup_digest(backup)
+    if not _is_sha256(digest):
+        raise CutoverBlocked("verified backup digest is invalid")
+    return manifest, digest
+
+
+def _personal_owner_proof(prompt: str) -> str:
+    try:
+        token = getpass.getpass(prompt)
+    except (EOFError, KeyboardInterrupt) as error:
+        raise CutoverBlocked("human identity proof was not supplied") from error
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token):
+        raise CutoverBlocked("human identity proof was malformed")
+    return token
+
+
+def _personal_owner_human(root: Path, subject: str) -> None:
+    if not _is_uuid(subject):
+        raise CutoverBlocked("a confirmed human subject UUID is required")
+    identity = sibling("installation_identity")
+    installation = sibling("maintenance").installation_identity(root)
+    containers = identity.verify_container_identity(installation, ISSUER)
+    agent = sibling("recovery").env_values(root / ".env").get("KEYCLOAK_MCP_AGENT_PRINCIPAL_ID", "")
+    if not _is_uuid(agent) or agent.lower() == subject.lower():
+        raise CutoverBlocked("the configured agent identity is missing or cannot be a human beneficiary")
+    result = docker(
+        "exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000",
+        containers["postgres"], "psql", "-XAt", "-U", "keycloak", "-d", "keycloak", "-c",
+        f"""SELECT count(*) FROM user_entity u JOIN realm r ON r.id=u.realm_id
+             WHERE r.name='devlog' AND u.id='{subject}' AND u.enabled AND u.email_verified
+               AND u.service_account_client_link IS NULL""",
+    )
+    if result.strip() != b"1":
+        raise CutoverBlocked("the beneficiary must be an enabled, verified direct human account")
+
+
+def _personal_owner_evidence(root: Path, action: str, operation_id: str, details: dict) -> None:
+    installation = sibling("maintenance").installation_identity(root)
+    identity = sibling("installation_identity")
+    evidence = {
+        "installationId": installation,
+        "issuer": ISSUER,
+        "recordedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "action": f"PERSONAL_OWNER_{action}_{operation_id}_{uuid.uuid4().hex}",
+        **details,
+    }
+    identity.write_evidence(root, evidence)
+
+
+def _personal_owner_released_source(root: Path) -> tuple[dict, str]:
+    """Bind bootstrap enrollment to a released installation and its active application."""
+    maintenance = sibling("maintenance")
+    binding = maintenance.released_runtime(root, verify_volumes=True)
+    if binding is None:
+        raise CutoverBlocked("personal bootstrap enrollment requires a verified released runtime")
+    release = (root / ".active-release").read_text(encoding="ascii").strip()
+    if not _is_sha256(release) or release != binding.get("releaseManifestSha256"):
+        raise CutoverBlocked("released application selection differs from its runtime binding")
+    return binding, release
+
+
+def _challenge(prompt: str, expected: str) -> None:
+    try:
+        print(prompt, flush=True)
+        answer = input("Type the exact confirmation: ")
+    except (EOFError, KeyboardInterrupt) as error:
+        raise CutoverBlocked("human confirmation was not supplied") from error
+    if not secrets.compare_digest(answer, expected):
+        raise CutoverBlocked("the exact operation confirmation did not match")
+
+
+def _core_plan_digest(output: bytes) -> str:
+    for line in output.decode("utf-8", "strict").splitlines():
+        if line.startswith("Plan digest: "):
+            digest = line.removeprefix("Plan digest: ").strip()
+            if _is_sha256(digest):
+                return digest
+    raise CutoverBlocked("Core did not return a valid exact-plan digest")
+
+
+def _core_authorization(output: bytes) -> dict:
+    fields = {}
+    for line in output.decode("utf-8", "strict").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            if key in {"authorization", "operation", "expires", "digest", "capability"}:
+                fields[key] = value
+    if (set(fields) != {"authorization", "operation", "expires", "digest", "capability"}
+            or not _is_uuid(fields["authorization"]) or not _is_uuid(fields["operation"])
+            or not _is_sha256(fields["digest"])
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", fields["capability"])):
+        raise CutoverBlocked("Core did not return a complete bounded authorization")
+    return fields
+
+
+def recover_personal_owner(args):
+    """Protected, selected-Operations enrollment and one-project additive owner recovery."""
+    maintenance = sibling("maintenance")
+    root = maintenance.canonical_root(args.root)
+    expected_mode = "additive-" + args.mode
+    if maintenance.owner_manager_mode(root, os.getpid()) != expected_mode:
+        raise CutoverBlocked("use the absolute selected Operations manager under python3 -I -B")
+    if any(os.environ.get(key) for key in (
+            "DEVLOG_COMPOSE_PROJECT", "DEVLOG_RECOVERY_SAFE_MODE", "DEVLOG_COMPOSE_RELEASE_DIGEST",
+            "DEVLOG_MAINTENANCE_FD")):
+        raise CutoverBlocked("personal ownership recovery refuses inherited runtime overrides")
+    fd = maintenance.acquire(root)
+    try:
+        maintenance.assert_available(root, fd)
+        verify_installed_guard(root)
+        record = read_journal(root)
+        released_enrollment = (
+            args.mode == "enroll" and args.enrollment_mode == "FRESH_BOOTSTRAP"
+            and (record is None or record.get("outcome") == "SUCCEEDED")
+        )
+        released_revocation = (
+            args.mode in {"revoke-operator", "revoke-authorization"}
+            and (record is None or record.get("outcome") == "SUCCEEDED")
+        )
+        if released_enrollment or released_revocation:
+            released_source = _personal_owner_released_source(root)
+            source_configuration = None
+        else:
+            if not record or record["operationId"] != args.operation_id:
+                raise CutoverBlocked("the exact retained pre-fence operation is required")
+            source_configuration = owner_source(root, record)
+            released_source = None
+        env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
+        installation = (maintenance.installation_identity(root) if released_source is not None
+                        else record["binding"]["installationId"])
+        operation = str(uuid.UUID(args.operation_id))
+
+        if args.mode == "reconcile":
+            result = _personal_owner_core(root, fd, ["reconcile", installation, operation])
+            sys.stdout.buffer.write(result)
+            return 0
+
+        if args.mode == "revoke-operator":
+            if not _is_uuid(args.operator):
+                raise CutoverBlocked("operator revocation requires the exact enrolled human subject")
+            _personal_owner_human(root, args.operator)
+            confirmation = f"REVOKE PERSONAL OPERATOR {installation} {args.operator}"
+            _challenge("Confirm the exact personal operator revocation:\n" + confirmation, confirmation)
+            proof_one = _personal_owner_proof("Fresh DevLog ID token for operator revocation proof 1: ")
+            proof_two = _personal_owner_proof(
+                "Sign in again; fresh ID token for distinct operator revocation proof 2: ")
+            result = _personal_owner_core(root, fd, [
+                "revoke-operator", installation, args.operator, operation,
+            ], (confirmation + "\n" + proof_one + "\n" + proof_two + "\n").encode("ascii"))
+            _personal_owner_evidence(root, "OPERATOR_REVOKED", operation, {
+                "subject": args.operator, "coreResult": result.decode("utf-8").strip(),
+            })
+            sys.stdout.buffer.write(result)
+            return 0
+
+        if args.mode == "revoke-authorization":
+            if not _is_uuid(args.operator) or not _is_uuid(args.authorization_id):
+                raise CutoverBlocked("authorization revocation requires exact authorization and operator UUIDs")
+            _personal_owner_human(root, args.operator)
+            confirmation = (
+                f"REVOKE PERSONAL OWNER AUTHORIZATION {args.authorization_id} {args.operator}"
+            )
+            _challenge("Confirm the exact one-time authority revocation:\n" + confirmation, confirmation)
+            proof = _personal_owner_proof("Fresh DevLog ID token for enrolled operator revocation: ")
+            result = _personal_owner_core(root, fd, [
+                "revoke-authorization", installation, args.authorization_id, args.operator,
+            ], (confirmation + "\n" + proof + "\n").encode("ascii"))
+            _personal_owner_evidence(root, "AUTHORIZATION_REVOKED", operation, {
+                "authorizationId": args.authorization_id, "subject": args.operator,
+                "coreResult": result.decode("utf-8").strip(),
+            })
+            sys.stdout.buffer.write(result)
+            return 0
+
+        if args.mode == "enroll":
+            if not _is_uuid(args.subject) or args.enrollment_mode not in {
+                    "LEGACY_EXCEPTIONAL", "FRESH_BOOTSTRAP"}:
+                raise CutoverBlocked("enrollment requires one exact human and an allowed personal mode")
+            _personal_owner_human(root, args.subject)
+            backup = args.backup_output.absolute()
+            identity_path = args.recovery_identity.absolute()
+            if (backup.is_symlink() or identity_path.is_symlink() or os.path.lexists(backup)
+                    or backup.resolve() != backup or identity_path.resolve() != identity_path):
+                raise CutoverBlocked("enrollment requires new canonical protection paths")
+            challenge = f"PROTECT-PERSONAL-OPERATOR {installation} {operation} {args.subject}"
+            _challenge("A fresh encrypted cold backup is required before operator enrollment.\n" + challenge,
+                       challenge)
+            started = time.time()
+            subprocess.run([str(root / "backup.sh"), str(backup), str(identity_path)], cwd=root, env=env,
+                           pass_fds=(fd,), stdin=subprocess.DEVNULL, check=True)
+            recovery = sibling("recovery")
+            manifest = recovery.verify_file(backup, identity_path)
+            recovery.assert_restore_inventory(manifest)
+            if manifest.get("installationId") != installation or backup_digest(backup) == "":
+                raise CutoverBlocked("enrollment backup failed independent installation verification")
+            historical = sibling("historical_migration")
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                rows = historical._target_service_rows(installation)
+                if len(rows) == 5 and all(r["State"].get("Health", {}).get("Status") == "healthy" for r in rows):
+                    break
+                time.sleep(2)
+            if len(rows) != 5 or any(
+                    r["State"].get("Status") != "running"
+                    or r["State"].get("Health", {}).get("Status") != "healthy" for r in rows):
+                raise CutoverBlocked("all five released services must resume healthy after enrollment protection")
+            if released_source is not None:
+                if _personal_owner_released_source(root) != released_source:
+                    raise CutoverBlocked("released source identity changed during operator enrollment protection")
+            elif owner_source(root, record, restarted_after=started) != source_configuration:
+                raise CutoverBlocked("source identity changed during operator enrollment protection")
+            approval = f"ENROLL PERSONAL OPERATOR {installation} {args.subject}"
+            _challenge("Confirm the exact personal operator enrollment:\n" + approval, approval)
+            token_one = _personal_owner_proof("Fresh DevLog ID token for operator proof 1: ")
+            token_two = _personal_owner_proof("Sign in again; fresh ID token for distinct operator proof 2: ")
+            payload = (approval + "\n" + token_one + "\n" + token_two + "\n").encode("ascii")
+            output = _personal_owner_core(root, fd, [
+                "enroll", installation, args.subject, args.enrollment_mode, operation,
+            ], payload)
+            _personal_owner_evidence(root, "ENROLLED", operation, {
+                "subject": args.subject, "enrollmentMode": args.enrollment_mode,
+                "backupSetId": manifest.get("backupSetId", ""), "coreResult": output.decode("utf-8").strip(),
+            })
+            sys.stdout.buffer.write(output)
+            return 0
+
+        if args.mode == "plan":
+            if not (_is_uuid(args.project) and _is_uuid(args.subject)
+                    and _is_uuid(args.operator) and args.backup_output and args.recovery_identity):
+                raise CutoverBlocked("planning requires exact project, human, operator, and verified backup paths")
+            _personal_owner_human(root, args.subject)
+            protection_backup = args.backup_output.absolute()
+            protection_identity = args.recovery_identity.absolute()
+            if (protection_backup.is_symlink() or protection_identity.is_symlink()
+                    or protection_backup.resolve() != protection_backup
+                    or protection_identity.resolve() != protection_identity):
+                raise CutoverBlocked("plan protection paths must be canonical and non-symlink")
+            manifest, backup_sha256 = _personal_owner_verified_backup(
+                root, protection_backup, protection_identity, installation)
+            release_digest = (root / ".active-release").read_text(encoding="ascii").strip()
+            if not _is_sha256(release_digest):
+                raise CutoverBlocked("active source release identity is unavailable")
+            plan_mac = _personal_owner_protection_mac(
+                root, installation, args.project, args.subject, args.operator,
+                manifest["backupSetId"], backup_sha256, release_digest, None)
+            beneficiary_token = _personal_owner_proof("Fresh DevLog ID token for beneficiary: ")
+            operator_token = _personal_owner_proof("Fresh DevLog ID token for enrolled operator: ")
+            output = _personal_owner_core(root, fd, [
+                "plan", installation, args.project, args.subject, args.operator, manifest["backupSetId"],
+                backup_sha256, release_digest,
+            ], (beneficiary_token + "\n" + operator_token + "\n" + plan_mac + "\n").encode("ascii"))
+            sys.stdout.buffer.write(output)
+            return 0
+
+        if args.mode != "apply":
+            raise CutoverBlocked("unsupported personal ownership operation")
+        if not (_is_uuid(args.project) and _is_uuid(args.subject) and _is_uuid(args.operator)
+                and args.backup_output and args.recovery_identity):
+            raise CutoverBlocked("apply requires exact project, human, operator, and fresh protection paths")
+        _personal_owner_human(root, args.subject)
+        backup = args.backup_output.absolute()
+        identity_path = args.recovery_identity.absolute()
+        if (backup.is_symlink() or identity_path.is_symlink() or os.path.lexists(backup)
+                or backup.resolve() != backup or identity_path.resolve() != identity_path):
+            raise CutoverBlocked("apply requires new canonical backup and private identity paths")
+
+        # A first protected capture supplies the immutable protection reference that is bound into
+        # the Core plan. The mutation has not yet been authorized at this point.
+        protection_challenge = f"PROTECT-ADDITIVE-OWNER {installation} {operation} {args.project}"
+        _challenge("Review the project and source; then authorize a fresh encrypted cold backup.\n"
+                   + protection_challenge, protection_challenge)
+        started = time.time()
+        subprocess.run([str(root / "backup.sh"), str(backup), str(identity_path)], cwd=root, env=env,
+                       pass_fds=(fd,), stdin=subprocess.DEVNULL, check=True)
+        checksum = backup_digest(backup)
+        manifest, verified_digest = _personal_owner_verified_backup(root, backup, identity_path, installation)
+        if verified_digest != checksum or backup_digest(backup) != checksum:
+            raise CutoverBlocked("additive recovery protection failed independent verification")
+        try:
+            protection_reference = str(uuid.UUID(manifest["backupSetId"]))
+        except (KeyError, ValueError, TypeError) as error:
+            raise CutoverBlocked("verified backup does not expose a UUID protection reference") from error
+        historical = sibling("historical_migration")
+        deadline = time.monotonic() + 300
+        while time.monotonic() < deadline:
+            rows = historical._target_service_rows(installation)
+            if len(rows) == 5 and all(r["State"].get("Health", {}).get("Status") == "healthy" for r in rows):
+                break
+            time.sleep(2)
+        if owner_source(root, record, restarted_after=started) != source_configuration:
+            raise CutoverBlocked("authoritative source changed during protection capture")
+        release_digest = (root / ".active-release").read_text(encoding="ascii").strip()
+        if not _is_sha256(release_digest):
+            raise CutoverBlocked("active source release identity is unavailable")
+
+        beneficiary_token = _personal_owner_proof("Fresh DevLog ID token for beneficiary plan: ")
+        operator_token = _personal_owner_proof("Fresh DevLog ID token for enrolled operator plan: ")
+        plan_mac = _personal_owner_protection_mac(
+            root, installation, args.project, args.subject, args.operator,
+            protection_reference, checksum, release_digest, None)
+        core_plan_args = [
+            "plan", installation, args.project, args.subject, args.operator, protection_reference,
+            checksum, release_digest,
+        ]
+        plan = _personal_owner_core(root, fd, core_plan_args,
+                                    (beneficiary_token + "\n" + operator_token + "\n"
+                                     + plan_mac + "\n").encode("ascii"))
+        digest = _core_plan_digest(plan)
+        sys.stdout.buffer.write(plan)
+
+        _personal_owner_evidence(root, "INTENT", operation, {
+            "projectId": args.project, "beneficiary": args.subject, "operator": args.operator,
+            "planSha256": digest, "protectionReference": protection_reference,
+            "backupSetId": manifest.get("backupSetId", ""),
+        })
+        exact_approval = (
+            f"AUTHORIZE PERSONAL PROJECT OWNER {installation} {args.project} {args.subject} {digest}"
+        )
+        _challenge("Review the exact Core plan above and approve only this operation:\n" + exact_approval,
+                   exact_approval)
+
+        auth_beneficiary = _personal_owner_proof("Fresh DevLog ID token for beneficiary authorization: ")
+        auth_operator = _personal_owner_proof("Fresh DevLog ID token for enrolled operator authorization: ")
+        authorization_mac = _personal_owner_protection_mac(
+            root, installation, args.project, args.subject, args.operator,
+            protection_reference, checksum, release_digest, digest)
+        if owner_source(root, record) != source_configuration:
+            raise CutoverBlocked("authoritative source changed before recovery authorization")
+        auth_payload = (exact_approval + "\n" + auth_beneficiary + "\n" + auth_operator + "\n").encode("ascii")
+        auth_output = _personal_owner_core(root, fd, [
+            "authorize", installation, args.project, args.subject, args.operator, protection_reference,
+            checksum, release_digest, operation, digest,
+        ], auth_payload + (authorization_mac + "\n").encode("ascii"))
+        authorization = _core_authorization(auth_output)
+        if authorization["operation"] != operation or authorization["digest"] != digest:
+            raise CutoverBlocked("Core authorization does not match the durable manager intent")
+        _personal_owner_evidence(root, "AUTHORIZED", operation, {
+            "projectId": args.project, "beneficiary": args.subject, "operator": args.operator,
+            "authorizationId": authorization["authorization"], "planSha256": digest,
+            "protectionReference": protection_reference, "expiresAt": authorization["expires"],
+        })
+
+        apply_beneficiary = _personal_owner_proof("Fresh DevLog ID token for beneficiary apply: ")
+        apply_operator = _personal_owner_proof("Fresh DevLog ID token for enrolled operator apply: ")
+        apply_mac = _personal_owner_protection_mac(
+            root, installation, args.project, args.subject, args.operator,
+            protection_reference, checksum, release_digest, digest)
+        if owner_source(root, record) != source_configuration:
+            raise CutoverBlocked("authoritative source changed before recovery apply")
+        apply_payload = (apply_beneficiary + "\n" + apply_operator + "\n"
+                         + authorization["capability"] + "\n").encode("ascii")
+        try:
+            result = _personal_owner_core(root, fd, [
+                "apply", installation, authorization["authorization"], operation, args.project,
+                args.subject, args.operator, protection_reference, checksum, release_digest, digest,
+            ], apply_payload + (apply_mac + "\n").encode("ascii"))
+        except CutoverBlocked:
+            # The Core receipt is authoritative after a lost response. Never repeat the mutation
+            # until this exact operation has been reconciled.
+            result = _personal_owner_core(root, fd, ["reconcile", installation, operation])
+            if b"Recovery state: APPLIED" in result:
+                pass
+            elif b"Recovery state: ISSUED" in result:
+                # Atomic Core state proves apply did not commit. Revoke the now-unusable
+                # capability under a separate exact human confirmation; do not retry the grant.
+                revoke_confirmation = (
+                    f"REVOKE PERSONAL OWNER AUTHORIZATION {authorization['authorization']} {args.operator}"
+                )
+                _challenge("Core reconciliation proves no grant receipt. Revoke the unused authority:\n"
+                           + revoke_confirmation, revoke_confirmation)
+                revoke_token = _personal_owner_proof("Fresh DevLog ID token for enrolled operator revocation: ")
+                _personal_owner_core(root, fd, [
+                    "revoke-authorization", installation, authorization["authorization"], args.operator,
+                ], (revoke_confirmation + "\n" + revoke_token + "\n").encode("ascii"))
+                _personal_owner_evidence(root, "REVOKED", operation, {
+                    "authorizationId": authorization["authorization"], "planSha256": digest,
+                    "reconciliation": "ISSUED; grant transaction did not commit",
+                })
+                raise CutoverBlocked("unused authority was revoked after reconciliation; review and restart approval")
+            else:
+                _personal_owner_evidence(root, "UNKNOWN", operation, {
+                    "authorizationId": authorization["authorization"], "planSha256": digest,
+                    "reconciliation": result.decode("utf-8", "replace").strip(),
+                })
+                raise CutoverBlocked("Core outcome is not proven; preserve evidence and reconcile")
+        _personal_owner_evidence(root, "APPLIED", operation, {
+            "authorizationId": authorization["authorization"], "projectId": args.project,
+            "beneficiary": args.subject, "planSha256": digest,
+            "protectionReference": protection_reference, "coreResult": result.decode("utf-8").strip(),
+        })
+        sys.stdout.buffer.write(result)
+        return 0
+    finally:
+        os.close(fd)
+
+
 def main(argv=None) -> int:
     import argparse
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -2655,6 +3102,22 @@ def main(argv=None) -> int:
     owner.add_argument("--plan-digest")
     owner.add_argument("--backup-output", type=Path)
     owner.add_argument("--recovery-identity", type=Path)
+    additive_owner = commands.add_parser(
+        "additive-owner-recovery",
+        help="protected personal-operator enrollment and additive owner grant",
+    )
+    additive_owner.add_argument(
+        "mode", choices=("enroll", "plan", "apply", "reconcile", "revoke-operator", "revoke-authorization"),
+    )
+    additive_owner.add_argument("--root", required=True, type=Path)
+    additive_owner.add_argument("--operation-id", required=True)
+    additive_owner.add_argument("--subject")
+    additive_owner.add_argument("--operator")
+    additive_owner.add_argument("--project")
+    additive_owner.add_argument("--authorization-id")
+    additive_owner.add_argument("--enrollment-mode", choices=("LEGACY_EXCEPTIONAL", "FRESH_BOOTSTRAP"))
+    additive_owner.add_argument("--backup-output", type=Path)
+    additive_owner.add_argument("--recovery-identity", type=Path)
     reconcile_parser = commands.add_parser("reconcile", help="read-only status of the cutover journal")
     reconcile_parser.add_argument("root")
     inputs = argparse.ArgumentParser(add_help=False)
@@ -2692,6 +3155,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     if args.command == "owner-recovery":
         return recover_owner(args)
+    if args.command == "additive-owner-recovery":
+        if not _is_uuid(args.operation_id):
+            raise CutoverBlocked("personal ownership operation ID is malformed")
+        return recover_personal_owner(args)
     if args.command == "reconcile":
         print(json.dumps(reconcile(Path(args.root).resolve(strict=True)), sort_keys=True))
         return 0

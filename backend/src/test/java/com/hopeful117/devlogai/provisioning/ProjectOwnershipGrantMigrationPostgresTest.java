@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** V107 -> V108 on a database that already holds authoritative project data and recovery receipts. */
+/** V107 -> V109 on a database that already holds authoritative project data and recovery receipts. */
 @Testcontainers
 class ProjectOwnershipGrantMigrationPostgresTest {
     @Container
@@ -25,7 +25,7 @@ class ProjectOwnershipGrantMigrationPostgresTest {
     private static final String ISSUER = FirstProjectCommand.ISSUER;
 
     @Test
-    void v108AddsTheGrantSchemaAndPreservesExistingProjectsMembershipsAndRecoveryReceipts() throws Exception {
+    void v109AddsPersonalRecoveryAndPreservesExistingProjectsMembershipsAndRecoveryReceipts() throws Exception {
         PGSimpleDataSource dataSource = new PGSimpleDataSource();
         dataSource.setUrl(POSTGRES.getJdbcUrl());
         dataSource.setUser(POSTGRES.getUsername());
@@ -65,6 +65,7 @@ class ProjectOwnershipGrantMigrationPostgresTest {
                 "SELECT row_to_json(s)::text FROM standalone_first_project s", String.class);
 
         db.execute(script("db/migration/V108__record_project_ownership_grants.sql"));
+        db.execute(script("db/migration/V109__govern_personal_operator_additive_owner_recovery.sql"));
 
         // Existing data is unchanged by the upgrade.
         assertEquals("Owned", db.queryForObject("SELECT name FROM projects WHERE id = ?", String.class, owned));
@@ -79,6 +80,88 @@ class ProjectOwnershipGrantMigrationPostgresTest {
         // The new grant schema exists and starts empty.
         assertEquals(0, db.queryForObject("SELECT count(*) FROM project_ownership_grants", Integer.class));
         assertEquals(0, db.queryForObject("SELECT count(*) FROM project_ownership_grant_changes", Integer.class));
+
+        // The personal operator must be durably enrolled before an authorization can refer to it.
+        UUID enrollment = UUID.randomUUID();
+        db.update("""
+                INSERT INTO personal_installation_operator_enrollments
+                    (operation_id, installation_id, issuer, operator_subject, enrollment_mode, state,
+                     approved_by_subject)
+                VALUES (?, ?, ?, 'human-subject', 'LEGACY_EXCEPTIONAL', 'ACTIVE', 'human-subject')
+                """, enrollment, INSTALLATION, ISSUER);
+        db.update("""
+                INSERT INTO personal_installation_operator_events
+                    (event_id, operation_id, event_type, actor_subject)
+                VALUES (?, ?, 'ENROLLED', 'human-subject')
+                """, UUID.randomUUID(), enrollment);
+        assertThrows(RuntimeException.class, () -> db.update("""
+                INSERT INTO personal_installation_operator_enrollments
+                    (operation_id, installation_id, issuer, operator_subject, enrollment_mode, state,
+                     approved_by_subject)
+                VALUES (?, ?, ?, 'other-subject', 'LEGACY_EXCEPTIONAL', 'ACTIVE', 'other-subject')
+                """, UUID.randomUUID(), INSTALLATION, ISSUER));
+
+        UUID authorization = UUID.randomUUID();
+        UUID recoveryOperation = UUID.randomUUID();
+        String recoveryPlan = "d".repeat(64);
+        String capabilityHash = "e".repeat(64);
+        db.update("""
+                INSERT INTO ownership_recovery_authorizations
+                    (authorization_id, operation_id, installation_id, issuer, project_id,
+                     beneficiary_subject, approver_subject, operator_enrollment_operation_id,
+                     protection_reference, protection_evidence_sha256, plan_sha256, capability_sha256,
+                     state, expires_at)
+                VALUES (?, ?, ?, ?, ?, 'beneficiary-subject', 'human-subject', ?, ?, ?,
+                        ?, ?, 'ISSUED', now() + interval '10 minutes')
+                """, authorization, recoveryOperation, INSTALLATION, ISSUER, owned, enrollment,
+                UUID.randomUUID(), "f".repeat(64), recoveryPlan, capabilityHash);
+        db.update("""
+                INSERT INTO ownership_recovery_authorization_events
+                    (event_id, authorization_id, event_type, actor_subject)
+                VALUES (?, ?, 'ISSUED', 'human-subject')
+                """, UUID.randomUUID(), authorization);
+
+        // A recovery grant is distinct from V108 assignment and is additive-only.
+        UUID additiveOperation = UUID.randomUUID();
+        UUID additiveMembership = UUID.randomUUID();
+        db.update("INSERT INTO project_memberships (id, principal_id, project_id, role) "
+                + "VALUES (?, 'beneficiary-subject', ?, 'PROJECT_OWNER')", additiveMembership, owned);
+        db.update("""
+                INSERT INTO project_ownership_grants
+                    (operation_id, grant_kind, destination_principal_id, actor_principal_id, actor_kind,
+                     plan_sha256, installation_id, issuer, approver_principal_id, authorization_id)
+                VALUES (?, 'ADDITIVE_RECOVERY', 'beneficiary-subject', 'human-subject',
+                        'PERSONAL_OPERATOR', ?, ?, ?, 'human-subject', ?)
+                """, additiveOperation, recoveryPlan, INSTALLATION, ISSUER, authorization);
+        db.update("""
+                INSERT INTO project_ownership_grant_changes
+                    (operation_id, project_id, membership_id, action, previous_role)
+                VALUES (?, ?, ?, 'INSERTED', NULL)
+                """, additiveOperation, owned, additiveMembership);
+        assertThrows(RuntimeException.class, () -> db.update("""
+                INSERT INTO project_ownership_grant_changes
+                    (operation_id, project_id, membership_id, action, previous_role)
+                VALUES (?, ?, ?, 'PROMOTED', 'PROJECT_READER')
+                """, additiveOperation, unowned, readerMembership));
+        assertThrows(RuntimeException.class, () -> db.update("""
+                UPDATE personal_installation_operator_enrollments
+                   SET operator_subject = 'tampered-subject' WHERE operation_id = ?
+                """, enrollment));
+        assertThrows(RuntimeException.class, () -> db.update("""
+                UPDATE ownership_recovery_authorizations SET plan_sha256 = ?
+                 WHERE authorization_id = ?
+                """, "a".repeat(64), authorization));
+        assertThrows(RuntimeException.class, () -> db.update("""
+                DELETE FROM ownership_recovery_authorization_events WHERE authorization_id = ?
+                """, authorization));
+        assertThrows(RuntimeException.class, () -> db.update("""
+                UPDATE ownership_recovery_authorization_events SET actor_subject = 'tampered-subject'
+                 WHERE authorization_id = ?
+                """, authorization));
+        assertThrows(RuntimeException.class, () -> db.update("""
+                UPDATE project_ownership_grants SET destination_principal_id = 'tampered-subject'
+                 WHERE operation_id = ?
+                """, additiveOperation));
 
         // A creation grant with its membership change is accepted.
         UUID creation = UUID.randomUUID();
@@ -96,7 +179,7 @@ class ProjectOwnershipGrantMigrationPostgresTest {
                 "INSERT INTO project_ownership_grant_changes (operation_id, project_id, membership_id, action) "
                         + "VALUES (?, ?, ?, 'PROMOTED')", creation, unowned, readerMembership));
 
-        // Append-only enforcement is active on both new tables.
+        // Append-only enforcement is active on the grant ledgers and lifecycle events.
         assertThrows(RuntimeException.class, () -> db.update("DELETE FROM project_ownership_grants"));
         assertThrows(RuntimeException.class, () -> db.update("UPDATE project_ownership_grant_changes SET action = 'PROMOTED'"));
         assertTrue(Boolean.TRUE.equals(db.queryForObject(

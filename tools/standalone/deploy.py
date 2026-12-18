@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import urllib.request
 
 import sys  # installed manager directories stay immutable: no bytecode is written beside them
@@ -331,7 +332,8 @@ def identity_from_manifest(manifest: dict, raw: bytes) -> dict:
 
 
 def identity_for_target(target: VerifiedTarget, operations_state: dict,
-                        policy: dict | None = None) -> dict:
+                        policy: dict | None = None,
+                        source_update_permit_sha256: str | None = None) -> dict:
     identity = identity_from_manifest(target.manifest, target.manifest_bytes)
     if target.channel == "STABLE":
         return identity
@@ -351,7 +353,38 @@ def identity_for_target(target: VerifiedTarget, operations_state: dict,
         "predecessorManifestSha256": target.manifest["upgradeCompatibility"]["pairs"][0]
             ["source"]["manifestSha256"],
     }
+    if source_update_permit_sha256 is not None:
+        identity["distribution"]["sourceUpdatePermitSha256"] = source_update_permit_sha256
     return identity
+
+
+def source_update_permit_digest(permit: dict) -> str:
+    value = {key: item for key, item in permit.items() if key != "permitSha256"}
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+    ).hexdigest()
+
+
+def make_source_update_permit(plan: dict, record: dict, backup: dict,
+                              confirmation_sha256: str) -> dict:
+    """Create the one-use, exact-candidate transition authority after backup verification."""
+    distribution = record["target"]["distribution"]
+    permit = {
+        "schemaVersion": 1,
+        "permitId": uuid.uuid4().hex,
+        "installationId": plan["installationId"],
+        "sourceManifestSha256": plan["source"]["manifestSha256"],
+        "candidateManifestSha256": distribution["candidateManifestSha256"],
+        "targetManifestSha256": plan["target"]["manifestSha256"],
+        "operationsManifestSha256": plan["operations"]["operationsManifestSha256"],
+        "predecessorManifestSha256": distribution["predecessorManifestSha256"],
+        "backupSetId": backup["backupSetId"],
+        "compatibilityEvidenceSha256": distribution["compatibilityEvidenceSha256"],
+        "confirmationSha256": confirmation_sha256,
+        "state": "ISSUED",
+    }
+    permit["permitSha256"] = source_update_permit_digest(permit)
+    return permit
 
 
 def verify_manifest_with_release_tool(path: Path, *, artifacts: bool) -> dict:
@@ -467,7 +500,9 @@ def active_development_target(root: Path, release_digest: str) -> VerifiedTarget
     if (set(metadata) != expected or metadata["schemaVersion"] != 1
             or metadata["channel"] != "DEVELOPMENT"
             or metadata["releaseManifestSha256"] != release_digest
-            or metadata["installationScope"] not in {"DISPOSABLE", "PERMANENT_PERSONAL"}
+            or metadata["installationScope"] not in {
+                "DISPOSABLE", "PERMANENT_PERSONAL", "ONE_TIME_SOURCE_UPDATE",
+            }
             or not re.fullmatch(r"[0-9a-f]{64}", str(metadata["candidateManifestSha256"]))
             or not re.fullmatch(r"[0-9a-f]{64}", str(metadata["operationsManifestSha256"]))):
         raise DeploymentBlocked("active Development target identity is inconsistent")
@@ -503,10 +538,17 @@ def active_development_target(root: Path, release_digest: str) -> VerifiedTarget
             or record["target"].get("distribution", {}).get(
                 "payloadDigest",
             ) != candidate["payload"]["digest"]
-            or record["target"].get("distribution", {}).get(
-                "predecessorManifestSha256",
-            ) != declared_predecessor):
+             or record["target"].get("distribution", {}).get(
+                 "predecessorManifestSha256",
+             ) != declared_predecessor):
         raise DeploymentBlocked("active Development release does not match retained candidate evidence")
+    if metadata["installationScope"] == "ONE_TIME_SOURCE_UPDATE":
+        permit = record.get("sourceUpdatePermit")
+        if (not permit or permit.get("state") != "CONSUMED"
+                or permit.get("permitSha256")
+                != record["target"]["distribution"].get("sourceUpdatePermitSha256")
+                or source_update_permit_digest(permit) != permit.get("permitSha256")):
+            raise DeploymentBlocked("one-time Development transition permit is missing or invalid")
     evidence_path = retained / "verification-evidence.json"
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     return VerifiedTarget(
@@ -823,7 +865,8 @@ def database_fingerprint(root: Path) -> str:
 
 def preflight(root_value: str, target_dir_value: str,
               maintenance_fd: int | None = None, *,
-              verified_target: VerifiedTarget | None = None) -> dict:
+              verified_target: VerifiedTarget | None = None,
+              allow_source_transition: bool = False) -> dict:
     root = maintenance.canonical_root(root_value)
     maintenance.assert_available(root, maintenance_fd)
     installation_id = maintenance.installation_identity(root)
@@ -852,7 +895,10 @@ def preflight(root_value: str, target_dir_value: str,
     )
     target_policy = None
     if verified_target.channel == "DEVELOPMENT":
-        target_policy = development_policy(root)
+        if allow_source_transition:
+            target_policy = {"scope": "ONE_TIME_SOURCE_UPDATE"}
+        else:
+            target_policy = development_policy(root)
         if (not channel_candidate or not verified_target.candidate_directory
                 or not verified_target.payload_digest or not verified_target.verification_evidence):
             raise DeploymentBlocked("Development target proof is incomplete")
@@ -904,6 +950,10 @@ def preflight(root_value: str, target_dir_value: str,
     if (source_verified_target is not None
             and verified_target.channel != "DEVELOPMENT"):
         raise DeploymentBlocked("automatic Development-to-Stable channel switching is not supported")
+    if allow_source_transition and source_verified_target is not None:
+        raise DeploymentBlocked(
+            "one-time source-update permit is available only from a non-Development predecessor",
+        )
     if verified_target.channel == "DEVELOPMENT":
         candidate_manifest, _ = development_candidate.verify_candidate(
             verified_target.candidate_directory,
@@ -1336,9 +1386,20 @@ def target_from_operation_record(root: Path, identity: dict) -> tuple[dict, Veri
         return manifest, target
     if distribution.get("channel") != "DEVELOPMENT":
         raise DeploymentBlocked("journal target distribution policy is unknown")
-    policy = development_policy(root)
-    if policy["scope"] != distribution["installationScope"]:
-        raise DeploymentBlocked("Development installation policy differs from the original operation")
+    record = maintenance.read_record(root)
+    if distribution["installationScope"] == "ONE_TIME_SOURCE_UPDATE":
+        permit = record.get("sourceUpdatePermit") if record else None
+        if (not permit or permit.get("state") != "CONSUMED"
+                or permit.get("permitSha256") != distribution.get("sourceUpdatePermitSha256")
+                or source_update_permit_digest(permit) != permit.get("permitSha256")):
+            raise DeploymentBlocked("one-time Development transition permit is unavailable")
+        policy = {"scope": "ONE_TIME_SOURCE_UPDATE"}
+        source_update_permit_sha256 = permit["permitSha256"]
+    else:
+        policy = development_policy(root)
+        if policy["scope"] != distribution["installationScope"]:
+            raise DeploymentBlocked("Development installation policy differs from the original operation")
+        source_update_permit_sha256 = None
     candidate_dir = root / "development-candidates" / distribution["candidateManifestSha256"]
     try:
         candidate, candidate_id = development_candidate.verify_candidate(candidate_dir)
@@ -1374,7 +1435,7 @@ def target_from_operation_record(root: Path, identity: dict) -> tuple[dict, Veri
     )
     rebuilt = identity_for_target(verified, {
         "operationsManifestSha256": operations_digest,
-    }, policy)
+    }, policy, source_update_permit_sha256)
     if rebuilt != identity:
         raise DeploymentBlocked("Development operation identity does not match retained evidence")
     return runtime_manifest(verified.manifest, verified), verified
@@ -1583,14 +1644,18 @@ def install_legacy_controls(root: Path, manifest: dict, bundle: Path, input_stre
 
 def update(root_value: str, target_dir_value: str, backup_value: str,
            identity_value: str, *, input_stream=None, output_stream=None,
-           verified_target: VerifiedTarget | None = None) -> dict:
+           verified_target: VerifiedTarget | None = None,
+           source_update_permit: bool = False) -> dict:
     root = maintenance.canonical_root(root_value)
     target_dir = Path(target_dir_value).resolve(strict=True)
     backup = Path(backup_value).absolute()
     identity = Path(identity_value).absolute()
     if backup.is_symlink() or identity.is_symlink():
         raise DeploymentBlocked("backup destination and recovery identity must not be symlinks")
-    plan = preflight(str(root), str(target_dir), verified_target=verified_target)
+    plan = preflight(
+        str(root), str(target_dir), verified_target=verified_target,
+        allow_source_transition=source_update_permit,
+    )
     validate_backup_prerequisites(root, backup, identity)
     ask = input_stream or sys.stdin
     tell = output_stream or sys.stderr
@@ -1600,21 +1665,50 @@ def update(root_value: str, target_dir_value: str, backup_value: str,
         if verified_target is not None and verified_target.channel == "DEVELOPMENT"
         else plan["target"]["releaseVersion"]
     )
-    print(
-        f"Update {plan['source']['releaseVersion']} -> {requested_target} "
-        f"for {plan['installationId']} will stop all services and create a verified backup. "
-        "No automatic data rollback is possible. Proceed? [y/N] ",
-        file=tell, end="", flush=True,
-    )
-    if ask.readline().strip().lower() not in {"y", "yes"}:
-        raise DeploymentBlocked("operator declined the update")
+    confirmation_sha256 = None
+    if source_update_permit:
+        confirmation = (
+            f"AUTHORIZE ONE-TIME SOURCE UPDATE {plan['installationId']} "
+            f"{plan['source']['manifestSha256']} "
+            f"{plan['target']['distribution']['candidateManifestSha256']} "
+            f"{plan['target']['manifestSha256']} "
+            f"{plan['operations']['operationsManifestSha256']}"
+        )
+        print(
+            f"Update {plan['source']['releaseVersion']} -> {requested_target} "
+            f"for {plan['installationId']} will stop all services and create a verified backup.\n"
+            "This is a one-time exact-candidate transition; it does not enable future Development "
+            "updates. No automatic data rollback is possible.\n"
+            f"Type exactly: {confirmation}\n> ",
+            file=tell, end="", flush=True,
+        )
+        if ask.readline().rstrip("\r\n") != confirmation:
+            raise DeploymentBlocked("operator did not provide the exact source-update confirmation")
+        confirmation_sha256 = hashlib.sha256(confirmation.encode("ascii")).hexdigest()
+    else:
+        print(
+            f"Update {plan['source']['releaseVersion']} -> {requested_target} "
+            f"for {plan['installationId']} will stop all services and create a verified backup. "
+            "No automatic data rollback is possible. Proceed? [y/N] ",
+            file=tell, end="", flush=True,
+        )
+        if ask.readline().strip().lower() not in {"y", "yes"}:
+            raise DeploymentBlocked("operator declined the update")
 
     fd = maintenance.acquire(root, timeout=3.0)
     try:
-        current = preflight(str(root), str(target_dir), fd, verified_target=verified_target)
+        current = preflight(
+            str(root), str(target_dir), fd, verified_target=verified_target,
+            allow_source_transition=source_update_permit,
+        )
         if current != plan:
             raise DeploymentBlocked("installation or release evidence changed after confirmation")
         validate_backup_prerequisites(root, backup, identity)
+        if source_update_permit:
+            return deploy_under_lock(
+                root, target_dir, backup, identity, plan, fd,
+                source_update_confirmation_sha256=confirmation_sha256,
+            )
         return deploy_under_lock(root, target_dir, backup, identity, plan, fd)
     finally:
         os.close(fd)
@@ -1644,7 +1738,8 @@ def verify_backup(root: Path, backup: Path, identity: Path, plan: dict, fd: int)
 
 
 def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path,
-                      plan: dict, fd: int) -> dict:
+                      plan: dict, fd: int, *,
+                      source_update_confirmation_sha256: str | None = None) -> dict:
     source = plan.get("sourceRuntimeManifest", plan["sourceManifest"])
     target_digest = plan["target"]["manifestSha256"]
     target_path = target_dir / "release-manifest.json"
@@ -1655,7 +1750,14 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
     if verified_target.release_manifest_sha256 != target_digest:
         raise DeploymentBlocked("deployment plan target channel identity changed")
     if verified_target.channel == "DEVELOPMENT":
-        development_policy(root)
+        if plan.get("targetPolicy", {}).get("scope") == "ONE_TIME_SOURCE_UPDATE":
+            policy_path = root / DEVELOPMENT_POLICY
+            if policy_path.exists() or policy_path.is_symlink():
+                raise DeploymentBlocked(
+                    "permanent Development policy appeared after one-time transition authorization",
+                )
+        else:
+            development_policy(root)
         try:
             candidate_manifest, candidate_id = development_candidate.verify_candidate(
                 verified_target.candidate_directory,
@@ -1686,6 +1788,22 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
         observe_runtime(root, source, stopped=True)
         record["backupSetId"] = backup_verified["backupSetId"]
         durable_stage(root, record, "BACKUP_VERIFIED")
+        if plan.get("targetChannel") == "DEVELOPMENT" and (
+                plan.get("targetPolicy", {}).get("scope") == "ONE_TIME_SOURCE_UPDATE"):
+            if (source_update_confirmation_sha256 is None
+                    or not re.fullmatch(r"[0-9a-f]{64}", source_update_confirmation_sha256)):
+                raise DeploymentBlocked("one-time source-update confirmation proof is unavailable")
+            permit = make_source_update_permit(
+                plan, record, backup_verified, source_update_confirmation_sha256,
+            )
+            record["sourceUpdatePermit"] = permit
+            distribution = record["target"]["distribution"]
+            distribution["installationScope"] = "ONE_TIME_SOURCE_UPDATE"
+            distribution["sourceUpdatePermitSha256"] = permit["permitSha256"]
+            durable_stage(root, record, "BACKUP_VERIFIED")
+            permit["state"] = "CONSUMED"
+            permit["permitSha256"] = source_update_permit_digest(permit)
+            distribution["sourceUpdatePermitSha256"] = permit["permitSha256"]
         durable_stage(root, record, "STAGING_TARGET")
         install_release(root, target_dir, target, target_digest, verified_target)
         durable_stage(root, record, "TARGET_STAGED")
@@ -1724,6 +1842,15 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
             candidate_manifest_sha256=candidate_id,
             distribution=plan["target"].get("distribution"),
         )
+        if plan.get("targetChannel") == "DEVELOPMENT":
+            selected_operations_after = operations.classify(root).as_dict()
+            if selected_operations_after != plan["operations"]:
+                raise DeploymentBlocked("selected Operations identity changed during application update")
+            source_path = root / "releases" / plan["source"]["manifestSha256"] / "release-manifest.json"
+            if (source_path.is_symlink() or not source_path.is_file()
+                    or hashlib.sha256(source_path.read_bytes()).hexdigest()
+                    != plan["source"]["manifestSha256"]):
+                raise DeploymentBlocked("source release identity changed during application update")
         if any(row["RestartPolicy"] != "no" or row["ID"] != created[name]["ID"]
                for name, row in rows.items()):
             raise DeploymentBlocked("running target services differ from the inspected restart-disabled containers")
@@ -2250,9 +2377,15 @@ def main() -> None:
                 del result["sourceRuntimeManifest"], result["verifiedTarget"]
                 del result["targetPolicy"], result["protectedConfiguration"]
             else:
+                # The transition permit is a fallback only for installations
+                # with no permanent Development policy. A malformed or unsafe
+                # policy must never be treated as absence.
+                policy_path = root / DEVELOPMENT_POLICY
+                one_time_transition = not policy_path.exists() and not policy_path.is_symlink()
                 result = update(
                     str(root), str(target_directory), args.backup_path,
                     args.recovery_identity, verified_target=verified_target,
+                    source_update_permit=one_time_transition,
                 )
     elif args.command == "restore-restart-policy":
         result = restore_restart_policy(args.root)

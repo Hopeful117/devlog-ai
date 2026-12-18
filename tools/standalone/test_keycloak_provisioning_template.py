@@ -25,6 +25,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from docker_fixture_lifecycle import start_postgres_fixture
 import historical_migration as migration
 
 PINNED_IMAGE = "pgvector/pgvector@sha256:0a547a6067fdea4eec4cfb0887c4ddae2e91b1932cecc071541c14ee318312ce"
@@ -317,17 +318,17 @@ INSERT INTO t1 SELECT md5(i::text), md5(i::text), md5(i::text), i FROM generate_
             raise unittest.SkipTest("docker and the pinned target image are required")
 
     def setUp(self):
-        self.name = f"devlog-coverage-fixture-{int(time.time())}"
-        _docker("run", "-d", "--name", self.name, "--pull", "never",
-                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", PINNED_IMAGE)
-        _wait_for_postgres(self.name)
+        self.name = f"devlog-coverage-fixture-{time.time_ns()}"
+        self.name = start_postgres_fixture(
+            self, _docker, name=self.name, fixture="standalone.keycloak-collation",
+            image=PINNED_IMAGE,
+            run_args=("--pull", "never", "-e", "POSTGRES_HOST_AUTH_METHOD=trust"),
+            wait_ready=lambda name: _wait_for_postgres(name),
+        )
         _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "postgres", "-q",
                 "-v", "ON_ERROR_STOP=1", input_bytes=b"CREATE DATABASE probe;\n")
         _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "probe", "-q",
                 "-v", "ON_ERROR_STOP=1", input_bytes=self.SETUP.encode("ascii"))
-
-    def tearDown(self):
-        _docker("rm", "-f", self.name, check=False)
 
     def _psql(self, sql: bytes):
         return _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "probe",
@@ -360,13 +361,13 @@ class DisposableReproductionTest(unittest.TestCase):
             raise unittest.SkipTest("docker and the pinned target image are required")
 
     def setUp(self):
-        self.name = f"devlog-collation-fixture-{int(time.time())}"
-        _docker("run", "-d", "--name", self.name, "--pull", "never",
-                "-e", "POSTGRES_HOST_AUTH_METHOD=trust", PINNED_IMAGE)
-        _wait_for_postgres(self.name)
-
-    def tearDown(self):
-        _docker("rm", "-f", self.name, check=False)
+        self.name = f"devlog-collation-fixture-{time.time_ns()}"
+        self.name = start_postgres_fixture(
+            self, _docker, name=self.name, fixture="standalone.keycloak-collation",
+            image=PINNED_IMAGE,
+            run_args=("--pull", "never", "-e", "POSTGRES_HOST_AUTH_METHOD=trust"),
+            wait_ready=lambda name: _wait_for_postgres(name),
+        )
 
     def _sql(self, statement: str) -> subprocess.CompletedProcess:
         return _docker("exec", "-i", self.name, "psql", "-U", "postgres", "-d", "postgres",

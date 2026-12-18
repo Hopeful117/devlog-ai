@@ -498,9 +498,332 @@ and prove strict authenticated documentary retrieval from the actual
 installation path. No ingestion, indexing or provider-backed analysis was
 performed.
 
-**Current state:** commissioning remains blocked by insufficient internal
-storage and unresolved human membership identity. The clarified B1 disposition
-is no longer a blocker. No owner transfer, Keycloak client creation, human
-login, writer transition, permanent activation, Desktop configuration change,
-or permanent successor update was performed. Original databases and backups
-remain preserved.
+**Current state at this checkpoint:** the storage prerequisite is resolved;
+commissioning remains blocked by the absence of a legitimate owner grant
+mechanism for an already-owned project with unattributed historical owners.
+The clarified B1 disposition is no longer a blocker. No owner transfer or
+additive grant, Keycloak client creation, writer transition, permanent
+activation, Desktop configuration change, or permanent successor update was
+performed. Original and recovered databases, backups, signed Operations
+artifacts, Desktop preparation and documentary staging evidence remain
+preserved.
+
+## Continuation — storage prerequisite and ownership architecture decision (2026-12-18)
+
+The source installation and selectors were rechecked before the official
+read-only `fresh-cutover preflight`: installation
+`devlog-cda8c6278d8748ec`, active rc.23 manifest
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`,
+and ops-11 manifest
+`6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`.
+The authorized `rehearsal-0297` BuildKit cache was inspected on its named
+builder: all 96 cache records were marked reclaimable, none was in use, and
+the builder had been inactive since 2026-12-12. Its targeted cache-only prune
+recovered exactly **5,390,000,576 bytes**. The separate rehearsal registry
+volume and running containers were not removed. The other authorized builder
+cache `hdil08-36baa336` was not touched.
+
+The official source preflight then returned **PASS**:
+
+- minimum reconstruction free bytes: `5,897,074,030`;
+- source volume bytes: `1,607,777,402`;
+- backup destination: the existing private external custody volume.
+
+This is only the official preflight. It did not create a cold backup, alter the
+database, establish a writer fence, or authorize cutover. Recheck capacity and
+all applicable protection evidence at the next operation gate.
+
+### Ownership architecture blocker
+
+The current repository confirms the bounded finding: V107 reassigns identified
+existing owner memberships, while V108 initial assignment refuses an already
+owned project. The historical owner investigation remains inconclusive; no
+orphan membership may be selected by inference. The current personal human
+identity is verified, but identity alone does not authorize a new membership.
+
+Two DevLog preanalysis invocations failed with execution errors and returned no
+usable result. No same-key retry was made, and no Story Agent assistance or
+DevLog synthesis is claimed. This architecture preparation was performed from
+the pinned repository under the explicit task authorization. Repository
+precedent for a human-approved documentary preflight exception exists in Story
+0283 § “Documentary preflight — human exception”; it is not a standing waiver
+and does not authorize implementation. Any implementation-time exception must
+be explicit, bounded and approved if DevLog remains unavailable.
+
+The proposed Core-owned, exact-project additive recovery, its independent
+approver authority, security analysis, draft Story scope, focused acceptance
+criteria and required human approvals are in the
+[HD-IL-13 additive ownership decision package](hd-il-13-additive-project-ownership-decision-package.md).
+That document is a proposal only. No code, migration, authorization endpoint,
+Operations change, owner grant, client provisioning or installation mutation
+has been performed. ADR-092 remains ACCEPTED, ADR-090 remains PROPOSED, A3 and
+Freshness B1 are preserved, and global Operational Acceptance remains
+suspended.
+
+## Continuation — approved additive-ownership direction and review gates (2026-12-18)
+
+The human approved HD-IL-13 architecture decisions D1–D10: a separate
+Core-owned additive recovery operation; preservation of historical ownership;
+same-human recipient/approver eligibility for a personal installation with
+logically distinct proofs and explicit plan approval; temporary narrow recovery
+authority; exact one-project/one-human scope; transactional, append-only,
+replay-safe execution; protected source deployment; forward-only extension of
+the V108 ledger without changing prior migration semantics; a new ADR and
+implementation Story with only necessary normative/Operations updates; and
+final human review before implementation. This does not authorize implementation,
+authority provisioning, an ownership grant, source mutation, writer transfer,
+Desktop adoption, or commissioning.
+
+The direction is recorded in [ADR-093](../decisions/ADR-093.md), which remains
+DRAFT pending final review and canonical acceptance. The detailed implementation
+scope and acceptance proposal remain unnumbered in the
+[decision package](hd-il-13-additive-project-ownership-decision-package.md).
+The canonical Story registry lookup for 0298 failed with `DevLog backend is
+unavailable`; no allocation, UUID, or successful registry result is claimed.
+The failed Story Agent preanalysis requests were not retried.
+
+The approved lifecycle reference checkout at
+`547c5616373ee20f0c19230cd51c689870bd6556` contains relevant REQ-04 ownership
+recovery and identity-preservation clauses and OW-03/05/06 workflow obligations.
+The reviewed clauses do not presently require a normative REQ amendment; the
+exact Operations workflow still needs a bounded implementation-specific
+procedure. This reference is not present in the product checkout and its
+working tree contains unrelated changes, so it must be revalidated as an
+authoritative source before implementation.
+
+Two implementation gates remain open. First, the concrete trust root and
+lifecycle for the temporary narrow recovery authority—issuance, installation
+binding, approval, expiry, revocation/consumption, audit, and uncertain
+failure—are not established. Existing recovery encryption material is not
+authorization by implication. Second, no exact signed Operations/Application
+pair containing the new Core operation and migration has demonstrated
+compatibility with the current source predecessor. The existing ops-501315
+evidence does not establish that future compatibility.
+
+The earlier storage prerequisite remains a point-in-time preflight PASS only.
+No cold backup, database change, implementation, grant, authority provisioning,
+Operations activation, writer fence/transfer, permanent activation, Desktop
+provisioning, or global Operational Acceptance has occurred. ADR-092 remains
+ACCEPTED, ADR-090 remains PROPOSED, ADR-089 retains its existing disposition,
+A3 and Freshness B1 remain in force, and global Operational Acceptance remains
+suspended. Original/recovered data, backups, signed artifacts, and staging
+evidence remain preserved.
+
+## Continuation — ADR-093 implementation and validation checkpoint (2026-12-18)
+
+The preceding review-gate section records the pre-implementation state. The
+later explicit HD-IL-13 assignment authorized implementation under the
+provisional Story. ADR-093 is now accepted as a documentary human decision;
+this is not a claim of a DevLog Decision registry UUID or registry transition.
+The provisional Story and registry exception remain in force, and the failed
+Story Agent preanalysis requests were not retried.
+
+### Implemented and validated
+
+- Added the forward-only V109 migration for personal operator enrollment,
+  recovery authorizations, append-only lifecycle evidence, and the additive
+  V108 ownership receipt extension. V107 and V108 SQL files remain unchanged.
+- Added the Core-local typed operation with fresh, issuer/audience/subject-
+  bound human ID-token validation, distinct proof IDs, a domain-separated
+  protection attestation, exact plan confirmation, ten-minute single-use
+  authorization, transactional insertion/consumption/receipt, replay
+  reconciliation, and explicit revocation.
+- Added the selected-Operations bridge and maintenance-mode checks. The Core
+  subprocess inherits the live maintenance-lock descriptor. Authorization
+  revocation remains available through the selected manager to recover an
+  issued capability whose response was lost. Fresh-bootstrap enrollment and
+  subsequent revocation can use the verified released-runtime path without
+  requiring a historical failed-cutover journal.
+- Full standalone Operations tests: **770 passed** at the prior checkpoint
+  after correcting fixtures that intentionally apply/compare only through
+  V108. Latest focused reruns after adding explicit revocation and
+  released-bootstrap actions passed: maintenance **24 passed**, fresh-cutover
+  **83 passed**. The selected-manager check uses a real child-process argv test
+  (not a mocked command line) and now recognizes the exact additive subcommand;
+  the final 773-test run had **772 pass and one environment failure**:
+  `test_bootstrap_preparation` requires at least 5 GiB free, while the shared
+  filesystem had 2.2 GiB free. No Docker resources were pruned because the
+  remaining caches/volumes are not established as disposable. A subsequent
+  final run remains subject to that same storage prerequisite.
+- Docker-backed Core service, migration, and command tests: **13 passed** in
+  the latest focused run, including operator replacement, expiry, authorization
+  revocation replay, exact grant replay, rollback, concurrent duplicate apply,
+  and migration append-only guards.
+- The repository-wide backend `./backend/mvnw -pl backend -am clean verify -B`
+  passed after updating the stale Flyway expectation to V109: **2,407 tests,
+  0 failures, 0 errors, 5 skipped**, and the JaCoCo coverage gate passed.
+  Existing deprecation, annotation-processing, and dynamic Mockito-agent
+  warnings remain; the build completed successfully.
+- The earlier Docker-backed installation-identity run remains valid:
+  **54 passed**, with its legacy V108 fixture explicitly scoped through V108.
+
+### Not commissioned / remaining acceptance evidence
+
+No artifact pair has yet been built and independently verified against the
+actual source predecessor. No application or Operations activation, operator
+enrollment, ownership grant, source writer transfer, permanent activation,
+actual human access/denial check, strict documentary retrieval, Claude Desktop
+adoption, or protected successor update occurred. No fresh production backup
+was created or restored. These are not inferred from synthetic tests.
+
+The final standalone rerun after the real-process manager recognition fix
+cannot pass its 5 GiB prerequisite in the observed 2.2 GiB filesystem state.
+Backup/restore round-trip evidence, exact signed artifact compatibility, and remaining
+Story acceptance criteria still require validation. ADR-092 remains ACCEPTED,
+ADR-090 PROPOSED, ADR-089 retains its disposition, A3 and Freshness B1 remain
+in force, and global Operational Acceptance remains suspended.
+
+At this earlier checkpoint, the narrowly scoped exact-candidate
+source-update permit/manager transition and isolated database dump/restore
+round-trip had not yet been implemented. The continuation below records their
+subsequent implementation and focused evidence. Commissioning remains
+unperformed, and this work is not a complete or ready-to-merge Story.
+
+## Continuation — bounded cache cleanup and recovery-gate implementation (2026-12-18)
+
+The previously authorized second cache was inspected on the named
+`hdil08-36baa336` builder before cleanup. It had been inactive since
+2026-12-16 20:29 UTC; all ten retained Buildx history entries were completed or
+errored and roughly 42–43 hours old. The verbose inventory contained 77 cache
+records, all reclaimable and none shared. The targeted
+`docker buildx prune --builder hdil08-36baa336 --all --force` reported
+**3.671 GB reclaimed**. The builder, BuildKit container/configuration,
+registry, installation containers, and volumes were left intact. A subsequent
+builder inspection reports **0 B cache**. No default-builder or Docker-wide
+prune was run.
+
+Filesystem evidence is separate from Buildx's cache-reclaimed report. The
+pre-cleanup `df -h` observation was only rounded to 2.2 G; the first exact
+post-cleanup measurement was 4,295,004,160 bytes free. A later measurement
+recorded 4,290,752,512 bytes free (short by 1,077,956,608 bytes against 5 GiB).
+After the full standalone suite and focused backend tests, the latest observed
+root/Docker free space is **2,390,495,232 bytes**, a **2,978,213,888-byte
+shortfall** against 5 GiB. Free space can fluctuate while backend verification
+is running. The external custody volume has 187,853,750,272 bytes free, but
+does not expand Docker's internal volume-copy space.
+
+The selected rc.23 / ops-11 **read-only official `fresh-cutover preflight`**
+was rerun with a fresh, unused external backup path and the existing
+permanent-personal destination path. It refused with
+`insufficient space for the retained backup, reconstruction and scratch`.
+No backup, target destination, source transition, or installation data was
+created or changed. The 5 GiB bootstrap test was not rerun: the prerequisite is
+still unmet, and it was neither lowered nor bypassed.
+
+### AC15 and AC18 implementation/validation progress
+
+- The selected-Operations `development-update` route now uses an exact,
+  typed one-time source-transition confirmation only when no Development
+  policy exists. The generated permit binds installation, exact source,
+  candidate and embedded release digests, selected Operations digest,
+  compatibility evidence, verified backup-set ID and confirmation digest.
+  It is journaled as issued after backup verification and durably consumed
+  before target staging/activation. It cannot grant permanent Development
+  eligibility; a subsequent transition from an active Development source is
+  refused. Existing exact predecessor, ADR-092 candidate verification,
+  selected-Operations, compatibility, maintenance-lock, backup and runtime
+  checks remain in the path. Post-update checks re-observe the selected
+  Operations identity, retained source manifest, active target and runtime.
+- Focused standalone tests passed: **58 deployment-manager**, **25
+  maintenance**, **27 operation-reconciliation**, and **83 fresh-cutover**
+  tests. These include an end-to-end synthetic one-time permit/journal test,
+  exact-confirmation refusal, no-policy/permanent-eligibility separation, and
+  preservation of an existing historical cutover journal.
+- Added an isolated PostgreSQL 17 custom-format `pg_dump`/`pg_restore` test
+  using separate synthetic databases for pre-operation and post-operation
+  snapshots. The focused class passed **10 tests**. The round-trip verified
+  installation identity, V109 schema/guard triggers, active enrollment,
+  issued-versus-consumed authorization state, historical and new membership,
+  receipt count, append-only receipt-event enforcement, and exact replay
+  against only the isolated post-operation restore. This is database-level
+  evidence; it is not a full encrypted installation restore or an operation
+  against the authoritative installation.
+- The complete standalone suite was rerun after these changes: **776 tests
+  ran; 775 passed and one failed solely at the unchanged 5-GiB disk-space
+  prerequisite** in `test_install_cli_prepare_only_with_verified_fixture_and_mocked_services`.
+  The fixture invokes the real bootstrap command, which correctly refused
+  because the internal filesystem was below 5 GiB. No threshold was lowered
+  or bypassed. All other standalone tests passed, including the new one-time
+  permit path. This is not a fully green standalone suite.
+- Focused backend validation passed: **13 tests, 0 failures/errors**, covering
+  the isolated PostgreSQL recovery round-trip, V109 migration/provenance
+  constraints, and existing AI-user-configuration integration. The full
+  backend `./backend/mvnw -pl backend -am verify -B` gate completed
+  **BUILD SUCCESS**: **2,408 tests, 0 failures, 0 errors, 5 skipped**; JaCoCo
+  coverage checks passed. Surefire logged that it killed the fork JVM 30
+  seconds after `System.exit(0)` and emitted subsequent Testcontainers
+  connection-refused/shutdown warnings, but Maven reported test results and a
+  successful reactor build. Preserve those warnings as validation context;
+  they did not change the reported exit status.
+
+DevLog Story Agent preflight was attempted for this continuation but returned
+an execution error with no context result. The current repository Story and
+accepted ADR-093 remain the basis for this implementation; no canonical
+registry identifier or DevLog acceptance is asserted. No commit, push, PR,
+integration, or commissioning action has occurred.
+## Continuation — PostgreSQL fixture volume leakage correction (2026-12-18)
+
+The bounded Docker resource investigation confirmed an anonymous-volume leak in
+three direct PostgreSQL fixture implementations. The PostgreSQL image declares
+`/var/lib/postgresql/data` as a Docker volume; the fixtures removed containers
+without `-v`, and setup/readiness failures could bypass teardown. This confirms
+a leakage mechanism, not the origin of the entire anonymous-volume inventory.
+
+- `tools/standalone/test_installation_identity.py`
+- `tools/standalone/test_keycloak_provisioning_template.py`
+- `tools/standalone/test_operational_rehearsal.py`
+
+The 11 explicitly authorized `ops6-ident-*` containers were revalidated against
+the exact candidate ledger immediately before removal. Each was a running
+`pgvector/pgvector:pg17` fixture container with one `local` anonymous volume at
+`/var/lib/postgresql/data`, no other container reference, no bind or published
+port, and no active matching test/reproduction process. They were removed by
+exact container name with `docker rm -f -v`. Post-removal inspection confirmed
+all 11 containers and their 11 mapped anonymous volumes absent. Twenty-two
+protected DevLog/Trading OS/BuildKit volume identities and metadata were
+unchanged. Filesystem available bytes on `/var/lib/docker` increased from
+2,385,829,888 to 2,943,512,576: **557,682,688 bytes observed**. This is actual
+filesystem availability, distinct from Docker's reported per-volume estimates.
+The current free space remains below the unchanged 5-GiB bootstrap gate.
+
+The three fixture families now register exact-identity cleanup before
+`docker run`, attach fixture/run ownership labels, verify image, labels,
+anonymous local volume and sole container reference, and remove only that
+container ID with `docker rm -f -v`. Cleanup is idempotent and runs through the
+test framework after assertions and handled setup/readiness errors. Interpreter
+exit and SIGTERM use best-effort scoped cleanup; SIGKILL, host failure and
+Docker-daemon failure are not guaranteed cleanup paths. No historical orphan
+cleanup was added.
+
+Focused lifecycle validation passed: nine mocked command-level cases and two
+real Docker-backed cases. The real cases confirmed the exact PostgreSQL
+anonymous volume disappeared after successful startup and after an injected
+readiness failure. The validation left no `devlog-fixture-cleanup-*` containers;
+the exact container and volume IDs were checked in each case. Python
+compilation and `git diff --check` passed. No full standalone/backend campaign
+was started, and this result does not replace the previous standalone result
+(775 PASS, one environmental capacity failure) or validate the other modified
+HD-IL-13 code.
+
+An independent read-only security review of the uncommitted HD-IL-13 ownership
+recovery, V109 controls, Operations boundary, and fixture cleanup reported PASS
+with no material security issue identified. It did not execute the code or
+independently verify deployed Docker-daemon/database-role permissions.
+
+The original 1,608-volume metadata ledger remains available, but exhaustive
+structural inspection has not yet run: `sudo -n` reports that human
+authentication is required. No contents were read and no one of those 1,608
+volumes was removed. The bounded privileged read-only inspection is prepared at
+`/tmp/opencode/hdil13-inspect-anonymous-volumes.py`; it reconciles the exact
+ledger against current Docker inventory, verifies root/mountpoint/anonymous
+local-volume identity and current references, and samples only marker presence
+and shallow file-type/size aggregates without following symlinks or reading
+file contents. Until that invocation completes and provenance/retention is
+resolved, no grouped removal set is approved. Structural similarity alone will
+not establish disposability.
+
+No commit, push, PR, merge, or commissioning action has occurred. The current
+filesystem availability remains below 5 GiB, so operational cutover remains
+suspended. The DevLog context lookup previously failed with a null tool error;
+the Story Agent was not retried. Canonical registry reconciliation remains
+pending.

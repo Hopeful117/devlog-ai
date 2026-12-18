@@ -23,6 +23,7 @@ import time
 import unittest
 import uuid
 
+from docker_fixture_lifecycle import start_postgres_fixture
 import historical_migration as migration
 
 HERE = Path(__file__).resolve().parent
@@ -62,31 +63,31 @@ class PostgresRehearsalTest(unittest.TestCase):
         cls.password = secrets.token_hex(32)
 
     def setUp(self):
-        subprocess.run(["docker", "rm", "-f", self.name], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False)
-        run = subprocess.run(
-            ["docker", "run", "-d", "--name", self.name, "-e",
-             f"POSTGRES_PASSWORD={self.password}", self.image],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300, check=False,
-        )
-        if run.returncode:
-            raise AssertionError(f"rehearsal PostgreSQL container did not start: {run.stderr!r}")
-        deadline = time.monotonic() + 180
-        while True:
-            ready = subprocess.run(
-                ["docker", "exec", self.name, "bash", "-c",
-                 'pg_isready -h "$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1)" -U postgres'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
-            )
-            if ready.returncode == 0:
-                break
-            if time.monotonic() > deadline:
-                raise AssertionError("rehearsal PostgreSQL did not become ready")
-            time.sleep(1)
+        self.name = f"devlog-rehearsal-pg-{uuid.uuid4().hex[:12]}"
 
-    def tearDown(self):
-        subprocess.run(["docker", "rm", "-f", self.name], stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, check=False)
+        def wait_ready(name):
+            deadline = time.monotonic() + 180
+            while True:
+                ready = subprocess.run(
+                    ["docker", "exec", name, "bash", "-c",
+                     'pg_isready -h "$(hostname -i | tr " " "\\n" | grep -v "^127[.]" | grep -v ":" | head -n 1)" -U postgres'],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=False,
+                )
+                if ready.returncode == 0:
+                    return
+                if time.monotonic() > deadline:
+                    raise AssertionError("rehearsal PostgreSQL did not become ready")
+                time.sleep(1)
+
+        def docker(*args, check=True):
+            return subprocess.run(["docker", *args], stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, timeout=300, check=False)
+
+        self.name = start_postgres_fixture(
+            self, docker, name=self.name, fixture="standalone.operational-rehearsal",
+            image=self.image, run_args=("-e", f"POSTGRES_PASSWORD={self.password}"),
+            wait_ready=wait_ready,
+        )
 
     def run_password_psql(self, password: str, sql: str):
         script = migration._password_psql_script("postgres")

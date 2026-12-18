@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -109,6 +110,34 @@ class MaintenanceTest(unittest.TestCase):
         self.root = Path(self.temporary.name)
         (self.root / ".project").write_text("devlog-test-install\n")
 
+    def test_selected_additive_manager_invocation_is_recognized_from_real_argv(self):
+        digest = "a" * 64
+        manager = self.root / "operations" / digest / "deploy.py"
+        manager.parent.mkdir(parents=True)
+        manager.write_text("import time\ntime.sleep(10)\n")
+        (self.root / ".active-operations").write_text(digest)
+        child = subprocess.Popen([
+            sys.executable, "-I", "-B", str(manager), "fresh-cutover",
+            "additive-owner-recovery", "revoke-authorization",
+        ])
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                try:
+                    argv = Path(f"/proc/{child.pid}/cmdline").read_bytes().split(b"\0")
+                except OSError:
+                    argv = []
+                if b"revoke-authorization" in argv:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(
+                maintenance.owner_manager_mode(self.root, child.pid),
+                "additive-revoke-authorization",
+            )
+        finally:
+            child.kill()
+            child.wait()
+
     def test_only_staged_operations_activation_can_cross_a_fenced_preboundary_journal(self):
         failed = {
             "outcome": "FAILED_PRE_BOUNDARY",
@@ -167,6 +196,8 @@ class MaintenanceTest(unittest.TestCase):
             for command in ("start", "up", "exec", "assign-project-owner", "backup"):
                 with self.assertRaises(maintenance.MaintenanceError):
                     guard(command)
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("personal-project-owner:plan")
             mode.return_value = "apply"
             with self.assertRaises(maintenance.MaintenanceError):
                 guard("start")
@@ -174,6 +205,8 @@ class MaintenanceTest(unittest.TestCase):
             guard("backup")
             guard("start")
             guard("recover-project-owner")
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("personal-project-owner:apply")
             with self.assertRaises(maintenance.MaintenanceError):
                 guard("exec")
             ancestor.return_value = False
@@ -189,6 +222,57 @@ class MaintenanceTest(unittest.TestCase):
                 for command in ("recover-project-owner", "backup", "start"):
                     with self.assertRaises(maintenance.MaintenanceError):
                         guard(command)
+
+    def test_additive_owner_manager_modes_are_exact_and_scoped(self):
+        failed = {"operationId": "failed", "outcome": "FAILED_PRE_BOUNDARY",
+                  "stages": [{"stage": "MAINTENANCE_LOCKED"}]}
+        fresh = maintenance._fresh_cutover_module()
+        manager_mode = {"value": "additive-apply"}
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "_fresh_cutover_module", return_value=fresh), \
+                mock.patch.object(fresh, "source_failure_resolved", return_value=True), \
+                mock.patch.object(maintenance, "owner_manager_mode",
+                                  side_effect=lambda *args: manager_mode["value"]), \
+                mock.patch.object(maintenance, "validate_inherited", return_value=42), \
+                mock.patch.object(maintenance, "lock_owner_pid", return_value=123), \
+                mock.patch.object(maintenance, "is_ancestor", return_value=True), \
+                mock.patch.object(maintenance, "has_manager_ancestor", return_value=True):
+            def guard(command):
+                args = ["maintenance.py", "compose-guard", str(self.root),
+                        "--compose-command", command, "--fd", "42"]
+                with mock.patch.object(sys, "argv", args):
+                    maintenance.main()
+
+            guard("personal-project-owner:plan")
+            guard("personal-project-owner:apply")
+            guard("personal-project-owner:reconcile")
+            manager_mode["value"] = "additive-revoke-operator"
+            guard("personal-project-owner:revoke-operator")
+            guard("personal-project-owner:reconcile")
+            manager_mode["value"] = "additive-revoke-authorization"
+            guard("personal-project-owner:revoke-authorization")
+            guard("personal-project-owner:reconcile")
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("personal-project-owner:enroll")
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("personal-project-owner:unsupported")
+
+    def test_owner_revocation_is_available_without_fresh_cutover_journal(self):
+        manager_mode = {"value": "additive-revoke-authorization"}
+        with mock.patch.object(maintenance, "lock_owner_pid", return_value=123), \
+                mock.patch.object(maintenance, "owner_manager_mode",
+                                  side_effect=lambda *args: manager_mode["value"]), \
+                mock.patch.object(maintenance, "is_ancestor", return_value=True), \
+                mock.patch.object(maintenance, "historical_operation_pending", return_value=False):
+            self.assertTrue(maintenance.owner_guard(
+                self.root, None, 42, "personal-project-owner:revoke-authorization"))
+            manager_mode["value"] = "additive-revoke-operator"
+            self.assertTrue(maintenance.owner_guard(
+                self.root, None, 42, "personal-project-owner:revoke-operator"))
+            manager_mode["value"] = "additive-enroll"
+            with mock.patch.object(maintenance, "released_runtime", return_value={"project": "test"}):
+                self.assertTrue(maintenance.owner_guard(
+                    self.root, {"outcome": "SUCCEEDED"}, 42, "personal-project-owner:enroll"))
 
     def test_compose_start_exception_is_scoped_to_journaled_recovery_manager(self):
         fence = "a" * 64
@@ -337,6 +421,73 @@ class MaintenanceTest(unittest.TestCase):
         target["distribution"]["predecessorManifestSha256"] = "9" * 64
         record["target"] = target
         with self.assertRaisesRegex(maintenance.MaintenanceError, "predecessor"):
+            maintenance.write_record(self.root, record)
+
+    def test_one_time_source_update_permit_is_exactly_bound_and_journaled(self):
+        source = {
+            "manifestSha256": "a" * 64, "releaseVersion": "v1.0.0-rc.1",
+            "components": {
+                "core": "1" * 64, "ai-engine": "2" * 64, "frontend": "3" * 64,
+                "mcpSha256": "4" * 64, "standaloneSha256": "5" * 64,
+                "postgresImageSha256": "6" * 64, "keycloakImageSha256": "7" * 64,
+            },
+        }
+        distribution = {
+            "channel": "DEVELOPMENT", "candidateManifestSha256": "c" * 64,
+            "payloadDigest": "sha256:" + "d" * 64,
+            "compatibilityEvidenceSha256": "e" * 64,
+            "sourceRevision": "f" * 40, "verificationEvidenceSha256": "1" * 64,
+            "operationsManifestSha256": "2" * 64,
+            "installationScope": "ONE_TIME_SOURCE_UPDATE",
+            "predecessorManifestSha256": "a" * 64,
+        }
+        target = {
+            "manifestSha256": "b" * 64, "releaseVersion": "v1.0.0-rc.2",
+            "components": {
+                "core": "8" * 64, "ai-engine": "9" * 64, "frontend": "a" * 64,
+                "mcpSha256": "b" * 64, "standaloneSha256": "c" * 64,
+                "postgresImageSha256": "d" * 64, "keycloakImageSha256": "e" * 64,
+            },
+            "distribution": distribution,
+        }
+        record = maintenance.new_record(self.root, source, target)
+        backup_id = "12345678-1234-1234-1234-123456789abc"
+        record["backupSetId"] = backup_id
+        permit = {
+            "schemaVersion": 1, "permitId": "f" * 32,
+            "installationId": record["installationId"],
+            "sourceManifestSha256": source["manifestSha256"],
+            "candidateManifestSha256": distribution["candidateManifestSha256"],
+            "targetManifestSha256": target["manifestSha256"],
+            "operationsManifestSha256": distribution["operationsManifestSha256"],
+            "predecessorManifestSha256": distribution["predecessorManifestSha256"],
+            "backupSetId": backup_id,
+            "compatibilityEvidenceSha256": distribution["compatibilityEvidenceSha256"],
+            "confirmationSha256": "9" * 64, "state": "CONSUMED",
+        }
+        permit["permitSha256"] = hashlib.sha256(
+            json.dumps(permit, sort_keys=True, separators=(",", ":")).encode(),
+        ).hexdigest()
+        distribution["sourceUpdatePermitSha256"] = permit["permitSha256"]
+        record["sourceUpdatePermit"] = permit
+        historical_path = self.root / maintenance.HISTORICAL_RECORD_NAME
+        historical_evidence = json.dumps({
+            "recordVersion": 1, "operationId": "1" * 32,
+            "targetInstallationId": maintenance.installation_identity(self.root),
+            "sourceFingerprint": "3" * 64,
+            "backupSetId": "12345678-1234-4234-8234-123456789abc",
+            "targetManifestSha256": "4" * 64,
+            "lastProvenStage": "FLYWAY_POSSIBLE", "migration": "POSSIBLE",
+            "writeBoundary": "RESTORED_SOURCE_DATA", "outcome": "INTERRUPTED",
+        }).encode()
+        historical_path.write_bytes(historical_evidence)
+        historical_path.chmod(0o600)
+        maintenance.write_record(self.root, record)
+        self.assertEqual(maintenance.read_record(self.root), record)
+        self.assertEqual(historical_path.read_bytes(), historical_evidence)
+
+        record["sourceUpdatePermit"]["candidateManifestSha256"] = "0" * 64
+        with self.assertRaisesRegex(maintenance.MaintenanceError, "permit"):
             maintenance.write_record(self.root, record)
 
     def test_unresolved_record_blocks_ordinary_service_start(self):
