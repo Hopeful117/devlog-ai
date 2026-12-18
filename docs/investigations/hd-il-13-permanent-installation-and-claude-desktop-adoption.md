@@ -805,32 +805,38 @@ was started, and this result does not replace the previous standalone result
 (775 PASS, one environmental capacity failure) or validate the other modified
 HD-IL-13 code.
 
-An independent read-only security review of the uncommitted HD-IL-13 ownership
+An independent read-only security review of the HD-IL-13 ownership
 recovery, V109 controls, Operations boundary, and fixture cleanup reported PASS
 with no material security issue identified. It did not execute the code or
 independently verify deployed Docker-daemon/database-role permissions.
 
-The original 1,608-volume metadata ledger remains available, but exhaustive
-structural inspection has not yet run: `sudo -n` reports that human
-authentication is required. A fresh daemon reconciliation confirms all 1,608
-ledger members still exist, remain `local` anonymous volumes, have zero
-container references, and resolve to the current Docker root's expected
-volume directories. The private classification ledger currently marks every
-member `E — structural inspection pending`; allocated bytes, contents, owners,
-and retention remain unknown. No contents were read and none of these 1,608
-volumes was removed. The bounded privileged read-only inspection is prepared at
-`/tmp/opencode/hdil13-inspect-anonymous-volumes.py`; it reconciles the exact
-ledger against current Docker inventory, verifies root/mountpoint/anonymous
-local-volume identity and current references, and samples only marker presence
-and shallow file-type/size aggregates without following symlinks or reading
-file contents, and records actual allocated bytes separately from Docker's
-daemon-reported estimates. It writes the extended private ledger to
-`/tmp/opencode/hdil13-anonymous-volume-classification.csv`. Until that
-invocation completes and provenance/retention is resolved, no grouped removal
-set is approved. Structural similarity alone will not establish disposability.
+The exact 1,608-volume ledger was reconciled against the current Docker daemon:
+all members still exist, are `local` anonymous volumes, have zero container
+references, and resolve to the expected directory under the verified Docker
+root. The privileged structural scan classified **all 1,608 as C — PostgreSQL
+structure, provenance insufficient**. Each has the five PostgreSQL directory
+markers and matches the marker signature of a fresh `pgvector/pgvector:pg17`
+fixture created and removed through the corrected helper. Comparison of
+shallow depth/type and logical-size aggregates against that reference found
+240 exact matches, one depth/type-only match with different logical sizes, and
+1,367 marker-only matches. These signatures do not establish per-run ownership
+or prove the contents are disposable; no member meets class A or B.
 
-No commit, push, PR, merge, or commissioning action has occurred. The current
-filesystem availability remains below 5 GiB, so operational cutover remains
-suspended. The DevLog context lookup previously failed with a null tool error;
-the Story Agent was not retried. Canonical registry reconciliation remains
-pending.
+The scan measured 77,689,610,240 allocated bytes summed across these volume
+paths, versus the 85,774,030,000-byte Docker estimate. The allocated sum is not
+claimed as independently reclaimable capacity, and it does not change the
+disposition. No volume from this set was removed. The exact private
+classification ledger is `/tmp/opencode/hdil13-anonymous-volume-classification.csv`;
+the verified reference signature is
+`/tmp/opencode/hdil13-postgres-fixture-reference-structure.json`. The grouped
+cleanup approval package is **empty**; no safe exact removal set can be
+proposed without provenance and retention evidence.
+
+The inspection's first attempt exposed a parser defect for Docker's
+newline-separated container IDs. The script was corrected before the
+successful privileged scan. The implementation is committed and pushed in PR
+[#398](https://github.com/Hopeful117/devlog-ai/pull/398); remote CI is running,
+and no merge has occurred. Filesystem availability remains below 5 GiB, so
+operational cutover remains suspended. The DevLog context lookup previously
+failed with a null tool error; the Story Agent was not retried. Canonical
+registry reconciliation remains pending.

@@ -281,16 +281,23 @@ The fixture implementations now register ownership-scoped cleanup immediately
 before startup, verify fixture labels/image/anonymous-volume ownership and
 exclusive reference, and remove only the inspected container ID and its
 anonymous volume. Focused lifecycle tests passed (9 mocked cases; 2
-Docker-backed success/readiness-failure cases), with no residual test container
-or volume observed. This does not claim cleanup after SIGKILL, host or daemon
-failure.
+Docker-backed success/readiness-failure cases); three existing Docker-backed
+Keycloak/collation tests also passed with the corrected fixture lifecycle. No
+residual test container or volume was observed. This does not claim cleanup
+after SIGKILL, host or daemon failure.
 
-The 1,608 historical unreferenced anonymous volumes remain untouched and
-unclassified. A consolidated privileged read-only structural inspection is
-prepared outside the repository but awaits human sudo execution. Structural
-similarity is not disposal proof; no grouped cleanup approval package can
-identify confirmed disposable members until inspection and provenance evidence
-are reconciled. The investigation records exact evidence and this limitation.
+The 1,608 historical unreferenced anonymous volumes remain untouched. The
+privileged read-only inventory classified all as **C — PostgreSQL structure,
+provenance insufficient**. All match the five marker signature of a real
+corrected-helper PostgreSQL fixture; shallow structure/logical-size comparison
+found 240 exact reference matches, one depth/type-only match, and 1,367
+marker-only matches. These observations do not identify their creating runs or
+prove contents disposable; none qualifies as class A or B. Summed allocated
+bytes are 77,689,610,240, which is not an independently reclaimable estimate
+or approval basis. No cleanup package is proposed. Exact per-volume evidence
+and the verified fixture signature are kept in private files under
+`/tmp/opencode`; the investigation records the complete classification and
+limitations.
 
 ## Implementation exclusions and stop conditions
 
