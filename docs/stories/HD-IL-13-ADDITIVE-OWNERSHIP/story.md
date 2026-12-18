@@ -503,3 +503,38 @@ alter the installation, invoke another manager, or retry by bypassing this
 inventory check. Determine a supported, provenance-preserving way to restore
 the selected manager's exact inventory before any installation retry. Global
 Operational Acceptance remains suspended.
+
+## One-time authorized cache quarantine; ordinary maintenance still blocked
+
+The human explicitly authorized a single cache-only integrity remediation
+despite the ordinary ops-11 maintenance refusal, limited to installation
+`devlog-cda8c6278d8748ec`, selected manager
+`6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`, and
+historical operation `84942b15-df32-4bdb-aa2e-69298cabab4c`. The authorization
+did not waive mandatory security guarantees and did not extend to installing
+Operations artifacts or any further maintenance.
+
+With the existing per-installation kernel maintenance lock exclusively held,
+the exact single undeclared `__pycache__` directory was reversibly moved to a
+private quarantine outside the selected manager. Its contents and metadata
+were preserved. No signed file, manifest, selector, operational journal,
+application data, credential, service or backup was changed. The 23 declared
+files were again checked against the authenticated ops-11 archive. The genuine,
+unmodified `verify_directory()` and `classify()` then passed, with exact
+selected identity and no undeclared entries. The quarantine and pre/post
+evidence are recorded in the existing HD-IL-13 investigation; private
+host-specific evidence remains outside the repository.
+
+The actual supported `reconcile-pre-fence` command also succeeded for the exact
+operation, verifying the source was never fenced, the boundary was not crossed,
+no backup/destination or reconstruction resources existed, and all four source
+volumes. It did not rewrite the historical journal or use the unrelated
+operation's recovery journal.
+
+The normal `maintenance.acquire()` gate was then tested independently and
+still refused with `an unresolved fresh cutover blocks other maintenance
+operations`. The one-time exception is exhausted and does not authorize an
+ops-13 install. The source remains on rc.23 / ops-11; no application activation
+or other commissioning mutation occurred. Global Operational Acceptance
+remains suspended pending a supported resolution of this exact legacy-manager
+maintenance refusal.
