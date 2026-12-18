@@ -459,3 +459,47 @@ This is publication and artifact evidence only. No `ops-13` installation,
 application activation, enrollment, ownership grant, writer transfer,
 permanent destination, Desktop adoption, successor artifact, canonical DevLog
 registry reconciliation, or global Operational Acceptance is claimed.
+
+## Development successor artifact and selected-manager inventory refusal
+
+PR [#400](https://github.com/Hopeful117/devlog-ai/pull/400) merged at
+`c363b9f46b9c69940ce408dd2e5e4c49606dd861`; its Fast Validation Gate and
+Operations tooling checks passed. The merged predecessor registry now contains
+the exact `ops-13` archive and manifest digests above.
+
+Development-only Operations workflow run
+[50378403180](https://github.com/Hopeful117/devlog-ai/actions/runs/50378403180)
+completed successfully on retry attempt 2. Attempt 1 failed at checkout with a
+GitHub HTTP 503 before producing a bundle; the workflow's documented failed-job
+rerun rebuilt the same declared inputs. The successful run attested the
+Development-only `ops-14` artifact and skipped permanent publication. Its
+archive SHA-256 is
+`b32a0a01eba977b31d401f980832a45238e07c4d24426147ec85dc8226a29124`; its
+Operations manifest SHA-256 is
+`13fec7671abe6b9e218b460968bd5dd23625a24a12450d17b56bc920f612288f`.
+The manifest names exact predecessor `ops-13`
+(`e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3`),
+Stable rc.23 target
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`, and the
+previously verified and authorized Development candidate/release pair
+`67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6` /
+`b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e`.
+Downloaded run artifacts matched the embedded predicate and summary digests;
+the official gate passed and the attestation job completed its online and
+bundled verification. This is a run artifact, not a permanent Operations
+release or an installed successor.
+
+The first supported actual-source bridge installation was then attempted
+through the selected authenticated `ops-11` manager. The local installer
+verifier accepted the official provenance/bundle, then the manager refused
+before changing the selection with
+`operations version inventory does not match its manifest`.
+Read-only inspection found the selected `ops-11` directory contains an extra
+`__pycache__` entry: all 23 manifest-listed files are present and match their
+hashes, with no missing files. The source selectors remain rc.23 /
+`ops-11`, the permanent destination remains absent, and no application,
+ownership, writer, or Desktop operation occurred. Do not remove the cache,
+alter the installation, invoke another manager, or retry by bypassing this
+inventory check. Determine a supported, provenance-preserving way to restore
+the selected manager's exact inventory before any installation retry. Global
+Operational Acceptance remains suspended.

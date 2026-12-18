@@ -1125,3 +1125,69 @@ revalidation before any supported installation operation. No Operations
 selector change, application activation, ownership operation, permanent
 cutover, Desktop interaction, successor artifact, canonical DevLog registry
 reconciliation, or global Operational Acceptance is asserted.
+
+## Continuation — Development successor attested; selected-manager inventory gate (2026-12-18)
+
+PR [#400](https://github.com/Hopeful117/devlog-ai/pull/400) merged at
+`c363b9f46b9c69940ce408dd2e5e4c49606dd861` after the Operations validator,
+Fast Validation Gate and final quality gate succeeded. The exact ops-13 archive
+and manifest identities are now present in
+`tools/operations/supported-operations-predecessors.json`.
+
+Development-only Operations workflow
+[50378403180](https://github.com/Hopeful117/devlog-ai/actions/runs/50378403180)
+completed successfully on retry attempt 2. The first attempt's checkout failed
+because GitHub returned HTTP 503; no bundle was produced on that attempt. The
+documented failed-job rerun rebuilt the same inputs from `main` commit
+`c363b9f46b9c69940ce408dd2e5e4c49606dd861`, attested the artifact, and skipped
+the permanent publication job as requested. Its exact archive SHA-256 is
+`b32a0a01eba977b31d401f980832a45238e07c4d24426147ec85dc8226a29124` and
+Operations manifest SHA-256 is
+`13fec7671abe6b9e218b460968bd5dd23625a24a12450d17b56bc920f612288f`.
+The manifest declares ops-13
+`e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3` as its
+exact Operations predecessor, Stable rc.23
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`, and the
+previously verified Development pair
+`67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6` /
+`b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e`.
+Downloaded workflow artifacts confirmed the archive, embedded manifest,
+predicate and prepublication summary digest agreement; the prepublication gate
+and official online/bundled attestation checks passed. This remains a
+Development-only workflow artifact; it has no permanent tag or release.
+
+### Actual-source bridge installation refusal
+
+The supported installation command was invoked using the source's selected
+authenticated `ops-11` manager, the published ops-13 archive and its downloaded
+Sigstore bundle. The local installer verifier accepted the official
+provenance/bundle before the manager then refused without selecting or
+installing anything:
+`operations version inventory does not match its manifest`.
+
+Read-only reconciliation of
+`/home/ludo/devlog-standalone/target-rc19-0297/operations/6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`
+found no missing manifest-listed files and no file digest mismatch; all 23
+declared files match. The directory has one undeclared extra entry,
+`__pycache__`, which makes the selected manager inventory fail closed. No files
+were deleted or edited. After refusal, `.active-release` remains
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d` and
+`.active-operations` remains
+`6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`;
+installation identity remains `devlog-cda8c6278d8748ec`, and
+`permanent-personal` remains absent. At the observation, `/var/lib/docker`
+reported `11,992,813,568` free bytes; this is only a point-in-time measurement,
+not authority to proceed past the manager refusal.
+
+**Stop condition:** do not manually delete `__pycache__`, alter the selected
+installation, use a different manager, weaken inventory verification, or retry
+around this gate. Preserve the signed ops-12 refusal and all downloaded signed
+artifacts. First establish a supported, provenance-preserving method to restore
+the exact selected ops-11 inventory, then revalidate current state, health,
+capacity, protection and recovery before any retry. No application activation,
+operator enrollment, additive ownership grant, writer transfer, permanent
+cutover, Desktop interaction, permanent successor release, canonical DevLog
+registry reconciliation, or global Operational Acceptance is claimed. Context7
+was unavailable due quota exhaustion; current GitHub CLI documentation was not
+checked locally. The actual failed command used the repository's existing
+selected-manager path; no new library API or configuration was introduced.
