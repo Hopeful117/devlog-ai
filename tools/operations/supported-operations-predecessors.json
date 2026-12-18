@@ -45,6 +45,11 @@
       "operationsVersion": "ops-11",
       "manifestSha256": "6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495",
       "archiveSha256": "a8f781dac5553c37031e2ed91d9b24f2904259f4d3d725b8e7eb151b02432c4d"
+    },
+    {
+      "operationsVersion": "ops-13",
+      "manifestSha256": "e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3",
+      "archiveSha256": "7c06b7372b9834840b7cb30eefac8e7104c27013b2f23ec999051cf3931dd9d1"
     }
   ]
 }
