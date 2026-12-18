@@ -812,15 +812,22 @@ independently verify deployed Docker-daemon/database-role permissions.
 
 The original 1,608-volume metadata ledger remains available, but exhaustive
 structural inspection has not yet run: `sudo -n` reports that human
-authentication is required. No contents were read and no one of those 1,608
+authentication is required. A fresh daemon reconciliation confirms all 1,608
+ledger members still exist, remain `local` anonymous volumes, have zero
+container references, and resolve to the current Docker root's expected
+volume directories. The private classification ledger currently marks every
+member `E — structural inspection pending`; allocated bytes, contents, owners,
+and retention remain unknown. No contents were read and none of these 1,608
 volumes was removed. The bounded privileged read-only inspection is prepared at
 `/tmp/opencode/hdil13-inspect-anonymous-volumes.py`; it reconciles the exact
 ledger against current Docker inventory, verifies root/mountpoint/anonymous
 local-volume identity and current references, and samples only marker presence
 and shallow file-type/size aggregates without following symlinks or reading
-file contents. Until that invocation completes and provenance/retention is
-resolved, no grouped removal set is approved. Structural similarity alone will
-not establish disposability.
+file contents, and records actual allocated bytes separately from Docker's
+daemon-reported estimates. It writes the extended private ledger to
+`/tmp/opencode/hdil13-anonymous-volume-classification.csv`. Until that
+invocation completes and provenance/retention is resolved, no grouped removal
+set is approved. Structural similarity alone will not establish disposability.
 
 No commit, push, PR, merge, or commissioning action has occurred. The current
 filesystem availability remains below 5 GiB, so operational cutover remains
