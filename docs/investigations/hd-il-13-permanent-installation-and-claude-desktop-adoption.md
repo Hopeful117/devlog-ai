@@ -1301,3 +1301,90 @@ exception. A supported resolution of the selected ops-11 same-operation
 maintenance refusal is required before installing the existing ops-13 bridge.
 The DevLog Story Agent preflight again returned a null execution error; this
 section records only repository and actual-source evidence.
+
+## 2026-12-18 — Actual signed Operations chain installed; source preflight refused
+
+**Correction to the previous next gate.** Ordinary ops-11 acquisition really
+refused. It was incorrect to infer that `install-operations` would also refuse.
+Signed ops-11 `maintenance.py:196–203,316–333` recognizes the real activation
+manager and admits a terminal pre-fence failure through `recovery_tool_activation`.
+This is distinct from ordinary maintenance and from `recover-source`. It tests
+the terminal stage, not the receipt. The earlier inventory refusal occurred
+*after* installation-specific admission. No bootstrap change, journal edit,
+new recovery authority or further cache exception was necessary.
+
+**Evidence precision for the previous intervention:** runtime and capacity
+were sampled before the quarantine lock. The in-lock checks covered selectors,
+identity, journal hashes, reconciliation, path absence, cache and the inventory
+refusal. The prior successful recovery was historical continuity evidence in
+the legacy observer, never same-operation recovery. The private evidence
+retains the exact quarantine location.
+
+### Operations-only procedure and results
+
+1. Reverified all three pinned archives with their bundled GitHub attestations,
+   official workflow and source digests on main, hosted runner restriction,
+   exact predicates, subjects and embedded manifests. The signed ops-11
+   archive was `a8f781dac5553c37031e2ed91d9b24f2904259f4d3d725b8e7eb151b02432c4d`
+   from `c1c8f26f8c6c647c7689b24a39127aa45c073dfa`. The ops-13 and ops-14
+   identities are the ones recorded above. No artifacts were rebuilt.
+2. In a disposable installation with a synthetic terminal pre-fence journal,
+   the real signed predecessor CLIs rejected lock contention, then installed
+   both final archives in sequence. Replays returned `ALREADY_SELECTED`.
+   The application selector and journal were unchanged. This tests activation
+   admission, not receipt validation by the installer.
+3. Before each real transition, check the selected manager, exact rc.23,
+   deployment and historical migration status, and operation
+   `84942b15-df32-4bdb-aa2e-69298cabab4c` under the observation lock. The
+   receipt SHA-256 `f4668c9b6f6ffc28423f936827fae90e92714e7736fb6d540cd91c97bab7cd90`
+   matched the established evidence; reconciliation returned
+   `RECONCILED_PRE_FENCE`, no boundary crossing, no new-operation block.
+   The bound historical backup and destination and permanent destination
+   were absent. Verify live container and running identities, four volume
+   identities, no external storage users, healthy services and free space.
+   Save private intent before calling the selected manager. Release the
+   observation lock; it is not the installer's exclusive lock.
+4. Run `python3 -I -B <selected>/deploy.py install-operations <root> <archive>
+   --bundle <bundle>` once per hop. The signed installer rechecks provenance,
+   takes its own exclusive maintenance lock, checks pending operations,
+   classifies the predecessor, verifies inventory and performs atomic selection
+   and post-verification (ADR-090). The external observations are **not**
+   assertions that this legacy installer repeats every live check under lock.
+   On uncertainty, reconcile actual selection and inventory before any retry.
+5. **INSTALLED** ops-11 → ops-13 (`e3cac561…`), then **INSTALLED** ops-13 →
+   ops-14 (`13fec767…`). Both reconciled `SELECTED`, `RESTORED` restart policy,
+   same `devlog-cda8c6278d8748ec` / rc.23. All three observations matched on
+   protected configuration, journals, five healthy running identities and four
+   volume identities; minimum free space 11,710,361,600 bytes. Exact inventory
+   and Stable eligibility passed after each hop. The selected ops-14 manager
+   also accepted the exact Development pair above. Intent, installer output
+   and final observations are retained privately. The source remains writer.
+
+### Protected source activation — BLOCKED
+
+The selected ops-14 `development-preflight` with the exact candidate, private
+store, new backup destination and recovery identity returned `Development
+channel is not explicitly enabled for this installation`. No candidate
+activation, backup or confirmation occurred. `deploy.py:128–139,2357–2388`
+requires `development_policy()` during materialization before either command
+can reach the missing-policy fallback. This contradicts the one-time path in
+ADR-093 and the Story. Do not opt the source into permanent Development.
+
+`UNKNOWN` is the reconciliation fallback on an observer exception, not evidence
+of migration success or failure. The selected observer reported migration
+history or AI schema unavailable. The signed `compose-guard` explicitly refused
+`exec` for the retained cutover (`maintenance.py:837–855`); ordinary update
+acquisition and backup have separate restrictions at 399–419 and 938–955.
+Operations installation does not inspect or migrate the database. Application
+preflight must match source fingerprint `22986d55ebb634b2fb01e726b6656ab4caa01492a55b3b19a057e715bc7f668f`
+and post-migration must match `15f1b7608f360da813d5bc0d9cff33d5b8c98415e01131ceee9cd84bea7db6b3`.
+Neither is an observed value here. Permanent cutover separately validates
+actual image migrations against restored history. Signed `fresh_cutover.py:2264–2286`
+requires V108 before and after validation, incompatible with the candidate's
+V109. Resolve these signed application-path contracts before source mutation;
+do not unlock generic Compose or substitute an older ledger.
+
+Enrollment, ownership, access checks, permanent cutover, strict readiness,
+Desktop adoption and successor demonstration remain unexecuted. The targeted
+DevLog activation-policy request returned a null execution error; registry
+status remains unknown. Global Operational Acceptance remains suspended.
