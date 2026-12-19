@@ -1345,12 +1345,12 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
     selected_digest = selected["operationsManifestSha256"]
     if selected_digest == case["successor"]["manifestSha256"]:
         raise DeploymentBlocked("a new authenticated selected successor is required as recovery authority")
-    if not _selected_manager_names_recovery_successor(
-            root, selected_digest, case["successor"]["manifestSha256"]):
-        raise DeploymentBlocked("selected recovery manager does not name exact installed ops-16")
-    # require_selected_operations authenticates the active manager inventory.
-    # Its exact direct predecessor declaration above avoids consulting the
-    # missing ops-15→ops-16 continuity edge during the recovery itself.
+    verify_operations_successor_continuity(
+        root, activation, selected,
+        through_digest=case["successor"]["manifestSha256"],
+    )
+    # Verify the authenticated installed successor chain only as far as ops-16.
+    # The supplied ops-15/ops-16 artifacts below establish the missing first edge.
     _verify_recovered_first_edge_artifact(
         ops15_archive, ops15_bundle, case["predecessor"], installed_root=root,
     )
@@ -1459,19 +1459,6 @@ def _verify_original_v109_runtime_identity(root: Path, installation: str) -> dic
     if set(volumes) != set(runtime_identity.VOLUMES):
         raise DeploymentBlocked("original V109 runtime volume identity is incomplete")
     return {"project": project, "volumeIdentities": volumes}
-
-
-def _selected_manager_names_recovery_successor(root: Path, selected_digest: str,
-                                               recovery_digest: str) -> bool:
-    """Re-verify the selected manager inventory before checking its predecessor declaration."""
-    try:
-        _, manifest = operations.verify_directory(
-            root / operations.VERSIONS_DIR / selected_digest, selected_digest,
-        )
-    except (OSError, operations.OperationsError) as error:
-        raise DeploymentBlocked("selected recovery manager inventory is unavailable") from error
-    expected = {"kind": "operations", "operationsManifestSha256": recovery_digest}
-    return any(item == expected for item in manifest["predecessors"])
 
 
 def _persist_first_operations_edge_reconciliation(root: Path, assessment: dict,
@@ -1693,8 +1680,9 @@ def reconcile_first_operations_transition(root_value: str, ops15_archive_value: 
 
 
 def verify_operations_successor_continuity(root: Path, activation_record: dict,
-                                           selected: dict | None = None) -> list[dict]:
-    """Require exact, authenticated, installed Operations transitions from the activation manager."""
+                                           selected: dict | None = None, *,
+                                           through_digest: str | None = None) -> list[dict]:
+    """Require exact authenticated installed transitions, optionally stopping at a verified ancestor."""
     distribution = activation_record.get("target", {}).get("distribution", {})
     historical_digest = distribution.get("operationsManifestSha256")
     if not isinstance(historical_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", historical_digest):
@@ -1703,6 +1691,9 @@ def verify_operations_successor_continuity(root: Path, activation_record: dict,
     current_digest = selected_state.get("operationsManifestSha256")
     if selected_state.get("state") != "SELECTED" or not re.fullmatch(r"[0-9a-f]{64}", str(current_digest)):
         raise DeploymentBlocked("current Operations selection is not authenticated")
+    if (through_digest is not None
+            and not re.fullmatch(r"[0-9a-f]{64}", str(through_digest))):
+        raise DeploymentBlocked("Operations continuity boundary is malformed")
     try:
         _, historical_manifest = operations.verify_directory(
             root / operations.VERSIONS_DIR / historical_digest, historical_digest,
@@ -1729,7 +1720,8 @@ def verify_operations_successor_continuity(root: Path, activation_record: dict,
     chain = []
     cursor = current_digest
     seen = set()
-    while cursor != historical_digest:
+    boundary_digest = through_digest or historical_digest
+    while cursor != boundary_digest:
         if cursor in seen or len(chain) >= operations.MAX_DECLARATIONS:
             raise DeploymentBlocked("Operations successor continuity is cyclic or exceeds its bound")
         seen.add(cursor)
@@ -1799,7 +1791,8 @@ def verify_operations_successor_continuity(root: Path, activation_record: dict,
             raise DeploymentBlocked("Operations predecessor relationship is not exact")
         chain.append(record)
         cursor = predecessor
-    if chain[-1]["predecessorManifestSha256"] != historical_digest:
+    if (boundary_digest == historical_digest
+            and chain[-1]["predecessorManifestSha256"] != historical_digest):
         raise DeploymentBlocked("authenticated Operations chain does not reach the activation manager")
     return chain
 
