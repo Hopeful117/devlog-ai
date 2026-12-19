@@ -193,6 +193,21 @@ def is_pre_fence_reconciliation_manager(pid: int) -> bool:
             and b"fresh-cutover" in command and b"reconcile-pre-fence" in command)
 
 
+def is_retrospective_operations_reconciliation_manager(root: Path, pid: int) -> bool:
+    """Recognize the selected manager's exact, installation-bound retrospective entry point."""
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        selected = (root / ".active-operations").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return False
+    if (not re.fullmatch(r"[a-f0-9]{64}", selected) or len(command) < 6
+            or os.path.basename(command[3]) != b"deploy.py"
+            or command[4] != b"reconcile-first-operations-transition"
+            or command[5] != os.fsencode(str(root))):
+        return False
+    return Path(os.fsdecode(command[3])) == root / "operations" / selected / "deploy.py"
+
+
 def is_operations_activation_manager(pid: int) -> bool:
     """Recognize only the official staged Operations activation entry point."""
     try:
@@ -483,6 +498,9 @@ def acquire(root: Path, timeout: float = 3.0) -> int:
         or is_fresh_release_manager(os.getpid())
         or (is_pre_fence_reconciliation_manager(os.getpid())
             and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover))
+        or (is_retrospective_operations_reconciliation_manager(root, os.getpid())
+            and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover)
+            and _fresh_cutover_module().source_failure_resolved(root, fresh_cutover))
         or (owner_manager_mode(root, os.getpid())
             and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover)
             and _fresh_cutover_module().source_failure_resolved(root, fresh_cutover))
