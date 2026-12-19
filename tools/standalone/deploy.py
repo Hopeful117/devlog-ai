@@ -1379,8 +1379,7 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
     snapshot = _operations_runtime_snapshot(root)
     cutover = fresh.read_journal(root)
     if (cutover is None or cutover.get("operationId") != "84942b15-df32-4bdb-aa2e-69298cabab4c"
-            or cutover.get("lastProvenStage") != "MAINTENANCE_LOCKED"
-            or cutover.get("outcome") != "FAILED_PRE_BOUNDARY"
+            or not fresh.is_pre_fence_failure(cutover)
             or fresh._boundary_crossed(cutover)):
         raise DeploymentBlocked("retrospective reconciliation requires the exact reconciled pre-fence operation")
     historical = fresh.sibling("historical_migration")
