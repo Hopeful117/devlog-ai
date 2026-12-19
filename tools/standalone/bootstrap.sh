@@ -39,7 +39,7 @@ PY
 
 prepare_empty_storage() {
   local root=$1 installation_id=$2 manifest_digest=$3
-  local network_name="${installation_id}_default" network_id
+  local network_name="${installation_id}_default" network_id network_subnet
   local volume volume_name
   local existing_networks existing_volumes
 
@@ -57,7 +57,41 @@ prepare_empty_storage() {
     fi
   done
 
-  python3 -I - "$root" "$installation_id" "$manifest_digest" "$network_name" PREPARING <<'PY' \
+  # The host's automatic Docker pools may be exhausted. Select one small,
+  # installation-owned RFC1918 subnet only after checking current Docker IPAM
+  # and host routes; never change daemon pools or reclaim another network.
+  network_subnet=$(python3 -I - <<'PY' \
+    || fail "no non-conflicting installation subnet is available; no existing network was changed"
+import ipaddress,json,subprocess
+def output(args):
+    p=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                     text=True,check=False,timeout=60)
+    if p.returncode: raise SystemExit(1)
+    return p.stdout
+ids=output(["docker","network","ls","-q"]).split()
+networks=[]
+if ids:
+    for row in json.loads(output(["docker","network","inspect",*ids])):
+        for item in (row.get("IPAM",{}).get("Config") or []):
+            try: networks.append(ipaddress.ip_network(item["Subnet"],strict=False))
+            except (KeyError,ValueError,TypeError): raise SystemExit(1)
+routes=[]
+for row in json.loads(output(["ip","-j","route","show","table","all"])):
+    destination=row.get("dst")
+    if destination and destination != "default":
+        try: routes.append(ipaddress.ip_network(destination,strict=False))
+        except ValueError: raise SystemExit(1)
+pool=ipaddress.ip_network("10.253.240.0/20")
+for candidate in pool.subnets(new_prefix=28):
+    if not any(candidate.overlaps(item) for item in (*networks,*routes)):
+        print(candidate)
+        break
+else:
+    raise SystemExit(1)
+PY
+  )
+
+  python3 -I - "$root" "$installation_id" "$manifest_digest" "$network_name" PREPARING "$network_subnet" <<'PY' \
     || fail "could not durably record target storage preparation boundary"
 import json,os,sys,uuid
 from pathlib import Path
@@ -69,7 +103,7 @@ record={
     "installationId":sys.argv[2],
     "manifestSha256":sys.argv[3],
     "state":sys.argv[5],
-    "network":{"name":sys.argv[4],"id":None,"internal":True},
+    "network":{"name":sys.argv[4],"id":None,"internal":True,"subnet":sys.argv[6]},
     "volumes":{
         name:{"name":f"{sys.argv[2]}_{name}","state":"NOT_CREATED"}
         for name in ("postgres-data","keycloak-data","ai-data","core-workspaces")
@@ -88,10 +122,28 @@ try: os.fsync(directory)
 finally: os.close(directory)
 PY
 
+  python3 -I - "$root" "$network_subnet" <<'PY' \
+    || fail "could not durably bind the selected destination subnet"
+import json,os,stat,sys
+from pathlib import Path
+root=Path(sys.argv[1]); subnet=sys.argv[2]
+record_path=root/".target-preparation.json"
+record=json.loads(record_path.read_text(encoding="utf-8"))
+if record.get("state")!="PREPARING" or record["network"].get("subnet")!=subnet: raise SystemExit(1)
+path=root/".target-network.override.yaml"
+contents=("networks:\n  default:\n    ipam:\n      config:\n        - subnet: "+subnet+"\n").encode("ascii")
+fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
+with os.fdopen(fd,"wb") as stream:
+    stream.write(contents); stream.flush(); os.fsync(stream.fileno())
+directory=os.open(root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
+try: os.fsync(directory)
+finally: os.close(directory)
+PY
+
   # Recovery topology is fixed at creation: Compose reuses an existing network
   # without applying later override changes, so the target network is created
   # internal here and verified before any target container can start.
-  network_id=$(docker network create --internal \
+  network_id=$(docker network create --internal --subnet "$network_subnet" \
     --label "com.docker.compose.project=$installation_id" \
     --label "com.docker.compose.network=default" "$network_name") \
     || fail "could not provision the isolated target network; inspect the target before retrying"
@@ -103,7 +155,7 @@ PY
       || fail "could not provision target storage; inspect the target before retrying"
   done
 
-  python3 -I - "$root" "$network_id" <<'PY' \
+  python3 -I - "$root" "$network_id" "$network_subnet" <<'PY' \
     || fail "could not durably record prepared target storage"
 import json,os,sys,uuid
 from pathlib import Path
@@ -112,6 +164,7 @@ path=root/".target-preparation.json"
 if path.is_symlink() or not path.is_file(): raise SystemExit(1)
 record=json.loads(path.read_text(encoding="utf-8"))
 if record.get("state") != "PREPARING": raise SystemExit(1)
+if record["network"].get("subnet") != sys.argv[3]: raise SystemExit(1)
 record["state"]="EMPTY_STORAGE_PREPARED"
 record["network"]["id"]=sys.argv[2]
 for volume in record["volumes"].values(): volume["state"]="EMPTY_CREATED"

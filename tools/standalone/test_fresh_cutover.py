@@ -1138,6 +1138,17 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
         (self.target / ".compose-project").write_text(PROJECT + "\n")
         (self.target / ".compose-project").chmod(0o600)
         (self.target / ".project").write_text(INSTALLATION + "\n")
+        (self.target / ".target-preparation.json").write_text(json.dumps({
+            "installationId": PROJECT,
+            "state": "EMPTY_STORAGE_PREPARED",
+            "network": {
+                "name": f"{PROJECT}_default",
+                "id": "network-id",
+                "internal": True,
+                "subnet": "10.253.240.0/28",
+            },
+            "volumes": {},
+        }))
         self.record = self.drive("TARGET_VALIDATED", {
             "AUTHORIZED": {"targetDestinationSha256": cutover.destination_digest(self.target)},
         })

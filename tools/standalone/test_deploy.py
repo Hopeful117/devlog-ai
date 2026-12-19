@@ -1645,5 +1645,131 @@ class RoleHardeningTest(Fixture):
         mocks["harden"].assert_not_called()
 
 
+class OperationsSuccessorContinuityTest(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.installation = "devlog-0000000000000296"
+        self.old = "c" * 64
+        self.release = "b" * 64
+        self.candidate = "a" * 64
+        self.activation = {
+            "operationId": "59f68331f24d45618933b6c18f47ab11",
+            "target": {
+                "manifestSha256": self.release,
+                "distribution": {
+                    "channel": "DEVELOPMENT",
+                    "installationScope": "ONE_TIME_SOURCE_UPDATE",
+                    "candidateManifestSha256": self.candidate,
+                    "operationsManifestSha256": self.old,
+                },
+            },
+        }
+        self.receipt = self.root / ".source-update-receipt.json"
+        self.receipt.write_text(json.dumps({"operationId": self.activation["operationId"]}) + "\n")
+        self.receipt.chmod(0o600)
+        self.raw_manifest = b"authenticated operations manifest"
+        self.successor = hashlib.sha256(self.raw_manifest).hexdigest()
+        self.target = {
+            "channel": "DEVELOPMENT", "candidateManifestSha256": self.candidate,
+            "releaseManifestSha256": self.release,
+        }
+        self.manifest = {
+            "operationsVersion": "ops-16", "applicationTargets": [self.target],
+            "predecessors": [{"kind": "operations", "operationsManifestSha256": self.old}],
+            "files": {},
+        }
+        directory, archive, bundle = deploy._operations_transition_paths(self.root, self.successor)
+        directory.mkdir(parents=True, mode=0o700)
+        archive.write_bytes(b"exact signed archive")
+        archive.chmod(0o600)
+        bundle.write_bytes(b"exact offline bundle")
+        bundle.chmod(0o600)
+        snapshot = {
+            "installationId": self.installation, "composeProject": self.installation,
+            "releaseManifestSha256": self.release, "candidateManifestSha256": self.candidate,
+            "operationsManifestSha256": self.old, "containers": {"core": {"id": "container"}},
+            "volumeIdentities": {"postgres-data": "volume"},
+        }
+        self.record = {
+            "schemaVersion": 1, "state": "SUCCEEDED", "result": "INSTALLED",
+            "installationId": self.installation, "predecessorManifestSha256": self.old,
+            "successorManifestSha256": self.successor, "operationsVersion": "ops-16",
+            "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            "attestationBundleSha256": hashlib.sha256(bundle.read_bytes()).hexdigest(),
+            "applicationTargets": [self.target],
+            "activeApplication": {
+                "releaseManifestSha256": self.release,
+                "candidateManifestSha256": self.candidate,
+            },
+            "sourceUpdateReceiptSha256": hashlib.sha256(self.receipt.read_bytes()).hexdigest(),
+            "before": snapshot, "after": snapshot,
+        }
+        (directory / "transition.json").write_text(json.dumps(self.record) + "\n")
+        (directory / "transition.json").chmod(0o600)
+        self.enterContext(patch.object(
+            deploy.operations, "verify_directory",
+            side_effect=[(b"old", {"applicationTargets": [self.target]}),
+                         (self.raw_manifest, self.manifest)],
+        ))
+        self.enterContext(patch.object(
+            deploy.operations, "extract_archive", return_value=self.raw_manifest,
+        ))
+        self.enterContext(patch.object(
+            deploy.operations, "read_manifest_bytes", return_value=self.manifest,
+        ))
+        self.enterContext(patch.object(deploy, "verify_operations_provenance"))
+
+    def test_exact_signed_successor_and_actual_transition_evidence_are_required(self):
+        chain = deploy.verify_operations_successor_continuity(
+            self.root, self.activation,
+            {"state": "SELECTED", "operationsManifestSha256": self.successor},
+        )
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(chain[0]["predecessorManifestSha256"], self.old)
+        deploy.verify_operations_provenance.assert_called_once()
+
+    def test_missing_transition_evidence_refuses_version_only_successor(self):
+        path = self.root / deploy.OPERATIONS_TRANSITION_HISTORY / self.successor / "transition.json"
+        path.unlink()
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "transition evidence is unavailable"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+            )
+
+    def test_unrelated_or_incompatible_successor_refuses(self):
+        self.record["predecessorManifestSha256"] = "d" * 64
+        path = self.root / deploy.OPERATIONS_TRANSITION_HISTORY / self.successor / "transition.json"
+        path.write_text(json.dumps(self.record) + "\n")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "predecessor relationship"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+            )
+
+    def test_retry_rejects_different_incoming_attestation_bundle(self):
+        directory, archive, retained_bundle = deploy._operations_transition_paths(
+            self.root, self.successor,
+        )
+        before = self.record["before"]
+        intent = dict(self.record, state="INSTALLING")
+        intent.pop("result")
+        intent.pop("after")
+        (directory / "transition.json").write_text(json.dumps(intent) + "\n")
+        changed_bundle = self.root / "different-attestation.sigstore.jsonl"
+        changed_bundle.write_bytes(b"different offline bundle")
+        changed_bundle.chmod(0o600)
+        with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "uncertain Operations transition"):
+            deploy._begin_operations_transition(
+                self.root, self.old, self.successor, archive, changed_bundle,
+                self.manifest, before,
+            )
+        self.assertNotEqual(
+            hashlib.sha256(changed_bundle.read_bytes()).hexdigest(),
+            hashlib.sha256(retained_bundle.read_bytes()).hexdigest(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -531,6 +532,54 @@ def released_transition(root: Path):
     return record
 
 
+def historical_v109_activation(root: Path) -> dict:
+    """Validate the immutable original activation independently of today's Operations selector."""
+    fresh = maintenance._fresh_cutover_module()
+    path = root / ".source-update-receipt.json"
+    try:
+        raw = fresh.read_private_evidence(path)
+        record = json.loads(raw, object_pairs_hook=unique_json_pairs)
+        maintenance.validate_record_identity(maintenance.installation_identity(root), record)
+        distribution = record["target"]["distribution"]
+        permit = record["sourceUpdatePermit"]
+        if (raw != (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+                or record["outcome"] != "SUCCEEDED" or record["lastProvenStage"] != "VERIFIED"
+                or record["target"]["manifestSha256"] != fresh.V109_RELEASE
+                or distribution["channel"] != "DEVELOPMENT"
+                or distribution["installationScope"] != "ONE_TIME_SOURCE_UPDATE"
+                or distribution["candidateManifestSha256"] != fresh.V109_CANDIDATE
+                or permit["state"] != "CONSUMED"
+                or permit["installationId"] != maintenance.installation_identity(root)
+                or permit["targetManifestSha256"] != fresh.V109_RELEASE
+                or permit["candidateManifestSha256"] != fresh.V109_CANDIDATE
+                or source_update_permit_digest(permit) != permit.get("permitSha256")):
+            raise ValueError
+        _, historical_manifest = operations.verify_directory(
+            root / operations.VERSIONS_DIR / distribution["operationsManifestSha256"],
+            distribution["operationsManifestSha256"],
+        )
+        if not operations.declares_application_target(
+                historical_manifest, channel="DEVELOPMENT",
+                manifest_sha256=fresh.V109_RELEASE, candidate_sha256=fresh.V109_CANDIDATE):
+            raise ValueError
+        _, candidate_id = development_candidate.verify_candidate(
+            root / "development-candidates" / fresh.V109_CANDIDATE,
+        )
+        release_bytes = operations.read_regular(
+            root / "releases" / fresh.V109_RELEASE / "release-manifest.json",
+        )
+        if (candidate_id != "sha256:" + fresh.V109_CANDIDATE
+                or hashlib.sha256(release_bytes).hexdigest() != fresh.V109_RELEASE
+                or release_bytes != (root / "development-candidates" / fresh.V109_CANDIDATE
+                                     / "releaseManifest.artifact").read_bytes()):
+            raise ValueError
+        return record
+    except Exception as error:
+        if isinstance(error, DeploymentBlocked):
+            raise
+        raise DeploymentBlocked("immutable V109 activation evidence is invalid or incomplete") from error
+
+
 def active_development_target(root: Path, release_digest: str) -> VerifiedTarget | None:
     marker = root / ".active-development-target.json"
     if not marker.exists() and not marker.is_symlink():
@@ -749,6 +798,266 @@ def assert_controls(root: Path, *, legacy_bundle: Path | None = None) -> None:
 
 OPERATIONS_WORKFLOW = ".github/workflows/operations-release.yml"
 OPERATIONS_PREDICATE = f"https://github.com/{REPOSITORY}/attestations/operations-release/v1"
+OPERATIONS_TRANSITION_HISTORY = ".operations-transition-history"
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _source_receipt_bytes(root: Path) -> bytes:
+    return maintenance._fresh_cutover_module().read_private_evidence(
+        root / ".source-update-receipt.json",
+    )
+
+
+def unique_json_pairs(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate Operations transition evidence field")
+        result[key] = value
+    return result
+
+
+def _operations_runtime_snapshot(root: Path) -> dict:
+    """Capture the five-service/volume/application identity around a manager-only change."""
+    installation = maintenance.installation_identity(root)
+    runtime = maintenance.released_runtime(root, verify_volumes=True)
+    project = runtime["project"] if runtime else installation
+    historical = maintenance._fresh_cutover_module().sibling("historical_migration")
+    rows = historical._target_service_rows(project)
+    by_service = {
+        row["Config"]["Labels"]["com.docker.compose.service"]: row for row in rows
+    }
+    if (set(by_service) != set(maintenance.SERVICES)
+            or any(row["State"]["Status"] != "running"
+                   or row["State"].get("Health", {}).get("Status") != "healthy"
+                   for row in rows)):
+        raise DeploymentBlocked("Operations transition requires the exact five healthy application services")
+    marker = json_file(root / ".active-development-target.json")
+    release = operations.read_regular(root / ".active-release").decode("ascii").strip()
+    return {
+        "installationId": installation,
+        "composeProject": project,
+        "releaseManifestSha256": release,
+        "candidateManifestSha256": marker["candidateManifestSha256"],
+        "operationsManifestSha256": marker["operationsManifestSha256"],
+        "containers": {
+            name: {
+                "id": row["Id"],
+                "startedAt": row["State"]["StartedAt"],
+                "restartCount": row["RestartCount"],
+                "restartPolicy": row["HostConfig"]["RestartPolicy"]["Name"],
+            }
+            for name, row in sorted(by_service.items())
+        },
+        "volumeIdentities": maintenance._fresh_cutover_module().sibling(
+            "runtime_identity",
+        ).volume_inventory(project),
+    }
+
+
+def _private_transition_file(path: Path, *, limit: int = 1024 * 1024) -> bytes:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600
+                    or info.st_size > limit):
+                raise DeploymentBlocked("Operations transition evidence is unsafe")
+            value = stream.read(limit + 1)
+            if len(value) > limit:
+                raise DeploymentBlocked("Operations transition evidence exceeds its size bound")
+            return value
+    except OSError as error:
+        raise DeploymentBlocked("Operations transition evidence is unavailable") from error
+
+
+def _write_private_transition_file(path: Path, value: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(value)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _operations_transition_paths(root: Path, successor: str) -> tuple[Path, Path, Path]:
+    directory = root / OPERATIONS_TRANSITION_HISTORY / successor
+    return directory, directory / "operations.tar.gz", directory / "attestation.sigstore.jsonl"
+
+
+def _begin_operations_transition(root: Path, predecessor: str, successor: str,
+                                 archive: Path, bundle: Path, manifest: dict,
+                                 before: dict) -> Path:
+    directory, retained_archive, retained_bundle = _operations_transition_paths(root, successor)
+    if os.path.lexists(directory):
+        record_path = directory / "transition.json"
+        try:
+            record = json.loads(_private_transition_file(record_path), object_pairs_hook=unique_json_pairs)
+        except (json.JSONDecodeError, TypeError, ValueError) as error:
+            raise DeploymentBlocked("Operations transition intent is malformed; reconcile before retry") from error
+        if (record.get("state") != "INSTALLING"
+                or record.get("predecessorManifestSha256") != predecessor
+                or record.get("successorManifestSha256") != successor
+                or record.get("archiveSha256") != _file_sha256(archive)
+                or record.get("attestationBundleSha256") != _file_sha256(bundle)
+                or record.get("before") != before):
+            raise DeploymentBlocked("an uncertain Operations transition requires reconciliation")
+        if (hashlib.sha256(_private_transition_file(retained_archive, limit=64 * 1024 * 1024)).hexdigest()
+                != record["archiveSha256"]
+                or hashlib.sha256(_private_transition_file(retained_bundle)).hexdigest()
+                != record["attestationBundleSha256"]):
+            raise DeploymentBlocked("retained Operations transition artifacts changed")
+        return record_path
+    directory.mkdir(mode=0o700, parents=True)
+    _write_private_transition_file(retained_archive, archive.read_bytes())
+    _write_private_transition_file(retained_bundle, bundle.read_bytes())
+    record = {
+        "schemaVersion": 1,
+        "state": "INSTALLING",
+        "installationId": maintenance.installation_identity(root),
+        "predecessorManifestSha256": predecessor,
+        "successorManifestSha256": successor,
+        "operationsVersion": manifest["operationsVersion"],
+        "archiveSha256": _file_sha256(archive),
+        "attestationBundleSha256": _file_sha256(bundle),
+        "applicationTargets": manifest["applicationTargets"],
+        "activeApplication": {
+            "releaseManifestSha256": before["releaseManifestSha256"],
+            "candidateManifestSha256": before["candidateManifestSha256"],
+        },
+        "sourceUpdateReceiptSha256": hashlib.sha256(_source_receipt_bytes(root)).hexdigest(),
+        "before": before,
+    }
+    record_path = directory / "transition.json"
+    _write_private_transition_file(
+        record_path, (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode(),
+    )
+    sync_directory(directory)
+    sync_directory(directory.parent)
+    return record_path
+
+
+def _complete_operations_transition(root: Path, record_path: Path, after: dict,
+                                    result: str) -> dict:
+    try:
+        record = json.loads(_private_transition_file(record_path), object_pairs_hook=unique_json_pairs)
+    except (json.JSONDecodeError, TypeError, ValueError) as error:
+        raise DeploymentBlocked("Operations transition intent is malformed; reconcile before retry") from error
+    if (record.get("state") != "INSTALLING" or record.get("installationId") != maintenance.installation_identity(root)
+            or record.get("before") != after):
+        raise DeploymentBlocked("application runtime changed during the Operations-only transition")
+    record.update({"state": "SUCCEEDED", "result": result, "after": after})
+    temporary = record_path.with_name(f".transition.{uuid.uuid4().hex}.tmp")
+    _write_private_transition_file(
+        temporary, (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode(),
+    )
+    os.replace(temporary, record_path)
+    sync_directory(record_path.parent)
+    return record
+
+
+def verify_operations_successor_continuity(root: Path, activation_record: dict,
+                                           selected: dict | None = None) -> list[dict]:
+    """Require exact, authenticated, installed Operations transitions from the activation manager."""
+    distribution = activation_record.get("target", {}).get("distribution", {})
+    historical_digest = distribution.get("operationsManifestSha256")
+    if not isinstance(historical_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", historical_digest):
+        raise DeploymentBlocked("historical V109 activation has no exact Operations identity")
+    selected_state = selected or operations.classify(root).as_dict()
+    current_digest = selected_state.get("operationsManifestSha256")
+    if selected_state.get("state") != "SELECTED" or not re.fullmatch(r"[0-9a-f]{64}", str(current_digest)):
+        raise DeploymentBlocked("current Operations selection is not authenticated")
+    try:
+        _, historical_manifest = operations.verify_directory(
+            root / operations.VERSIONS_DIR / historical_digest, historical_digest,
+        )
+    except operations.OperationsError as error:
+        raise DeploymentBlocked("historical activation Operations inventory is unavailable") from error
+    target = activation_record.get("target", {})
+    if not operations.declares_application_target(
+            historical_manifest, channel="DEVELOPMENT",
+            manifest_sha256=target.get("manifestSha256", ""),
+            candidate_sha256=distribution.get("candidateManifestSha256")):
+        raise DeploymentBlocked("historical Operations manager did not authorize the exact V109 candidate")
+    if current_digest == historical_digest:
+        return []
+
+    try:
+        source_receipt_bytes = _source_receipt_bytes(root)
+        source_receipt = json.loads(source_receipt_bytes)
+    except Exception as error:
+        raise DeploymentBlocked("immutable V109 source activation receipt is unavailable") from error
+    if source_receipt.get("operationId") != activation_record.get("operationId"):
+        raise DeploymentBlocked("V109 activation receipt names a different original operation")
+    receipt_digest = hashlib.sha256(source_receipt_bytes).hexdigest()
+    chain = []
+    cursor = current_digest
+    seen = set()
+    while cursor != historical_digest:
+        if cursor in seen or len(chain) >= operations.MAX_DECLARATIONS:
+            raise DeploymentBlocked("Operations successor continuity is cyclic or exceeds its bound")
+        seen.add(cursor)
+        directory, archive, bundle = _operations_transition_paths(root, cursor)
+        record_path = directory / "transition.json"
+        try:
+            record = json.loads(_private_transition_file(record_path), object_pairs_hook=unique_json_pairs)
+            archive_bytes = _private_transition_file(archive, limit=64 * 1024 * 1024)
+            bundle_bytes = _private_transition_file(bundle)
+        except (json.JSONDecodeError, TypeError, ValueError) as error:
+            raise DeploymentBlocked("authenticated Operations successor transition evidence is missing") from error
+        predecessor = record.get("predecessorManifestSha256")
+        if (record.get("schemaVersion") != 1 or record.get("state") != "SUCCEEDED"
+                or record.get("result") not in {"INSTALLED", "RECONCILED_INSTALLED"}
+                or record.get("installationId") != maintenance.installation_identity(root)
+                or record.get("successorManifestSha256") != cursor
+                or record.get("sourceUpdateReceiptSha256") != receipt_digest
+                or not re.fullmatch(r"[0-9a-f]{64}", str(predecessor))
+                or hashlib.sha256(archive_bytes).hexdigest() != record.get("archiveSha256")
+                or hashlib.sha256(bundle_bytes).hexdigest() != record.get("attestationBundleSha256")
+                or record.get("before") != record.get("after")):
+            raise DeploymentBlocked("Operations successor transition evidence is inconsistent")
+        with tempfile.TemporaryDirectory(prefix="devlog-ops-transition-") as temporary:
+            archive_path = Path(temporary) / "operations.tar.gz"
+            bundle_path = Path(temporary) / "attestation.sigstore.jsonl"
+            archive_path.write_bytes(archive_bytes)
+            bundle_path.write_bytes(bundle_bytes)
+            staged = Path(temporary) / "staged"
+            try:
+                raw_manifest = operations.extract_archive(archive_path, staged)
+                manifest = operations.read_manifest_bytes(raw_manifest)
+            except operations.OperationsError as error:
+                raise DeploymentBlocked("authenticated Operations successor archive is invalid") from error
+            if (hashlib.sha256(raw_manifest).hexdigest() != cursor
+                    or manifest.get("operationsVersion") != record.get("operationsVersion")
+                    or record.get("applicationTargets") != manifest.get("applicationTargets")
+                    or record.get("activeApplication") != {
+                        "releaseManifestSha256": record["before"]["releaseManifestSha256"],
+                        "candidateManifestSha256": record["before"]["candidateManifestSha256"],
+                    }
+                    or (predecessor == historical_digest and not operations.declares_application_target(
+                        manifest, channel="DEVELOPMENT",
+                        manifest_sha256=activation_record["target"]["manifestSha256"],
+                        candidate_sha256=distribution["candidateManifestSha256"]))):
+                raise DeploymentBlocked("Operations successor does not preserve the exact V109 target")
+            verify_operations_provenance(archive_path, manifest, bundle_path)
+        try:
+            _, installed_manifest = operations.verify_directory(
+                root / operations.VERSIONS_DIR / cursor, cursor,
+            )
+        except operations.OperationsError as error:
+            raise DeploymentBlocked("current Operations inventory is incomplete") from error
+        if installed_manifest != manifest or not any(
+                item == {"kind": "operations", "operationsManifestSha256": predecessor}
+                for item in manifest["predecessors"]):
+            raise DeploymentBlocked("Operations predecessor relationship is not exact")
+        chain.append(record)
+        cursor = predecessor
+    if chain[-1]["predecessorManifestSha256"] != historical_digest:
+        raise DeploymentBlocked("authenticated Operations chain does not reach the activation manager")
+    return chain
 
 
 def require_selected_operations(root: Path, target_manifest_sha256: str | None = None, *,
@@ -849,10 +1158,69 @@ def install_operations(root_value: str, archive_value: str, *, bundle_value: str
                 )
                 if project != runtime["project"]:
                     raise DeploymentBlocked("incoming Operations does not resolve the released Compose runtime")
+            continuity_record = None
+            active_release = operations.read_regular(root / ".active-release").decode("ascii").strip() \
+                if (root / ".active-release").is_file() else None
+            active_target = active_development_target(root, active_release) if active_release else None
+            active_candidate = (
+                active_target.candidate_manifest_sha256.removeprefix("sha256:")
+                if active_target else None
+            )
+            establishes_active_target = bool(
+                active_target and operations.declares_application_target(
+                    manifest, channel="DEVELOPMENT", manifest_sha256=active_release,
+                    candidate_sha256=active_candidate,
+                )
+            )
+            if establishes_active_target:
+                if bundle is None:
+                    raise DeploymentBlocked(
+                        "an Operations successor for the active Development application requires its offline attestation bundle",
+                    )
+                current = operations.classify(root)
+                successor_digest = hashlib.sha256(manifest_bytes).hexdigest()
+                existing_directory, _, _ = _operations_transition_paths(root, successor_digest)
+                existing_path = existing_directory / "transition.json"
+                if os.path.lexists(existing_path):
+                    try:
+                        existing = json.loads(
+                            _private_transition_file(existing_path), object_pairs_hook=unique_json_pairs,
+                        )
+                    except (json.JSONDecodeError, TypeError, ValueError) as error:
+                        raise DeploymentBlocked("Operations transition is uncertain; reconcile before retry") from error
+                    if (existing.get("state") == "SUCCEEDED"
+                            and current.state == "SELECTED" and current.digest == successor_digest
+                            and existing.get("archiveSha256") == _file_sha256(archive)
+                            and existing.get("attestationBundleSha256") == _file_sha256(bundle)):
+                        result = {"result": "ALREADY_SELECTED",
+                                  "operationsManifestSha256": successor_digest}
+                        result["installationId"] = maintenance.installation_identity(root)
+                        return result
+                    predecessor = existing.get("predecessorManifestSha256")
+                    if predecessor != current.digest and current.digest != successor_digest:
+                        raise DeploymentBlocked("Operations transition intent no longer matches the selected predecessor")
+                    before = existing.get("before")
+                else:
+                    if current.state != "SELECTED":
+                        raise DeploymentBlocked("active Development successor requires a selected Operations predecessor")
+                    predecessor = current.digest
+                    before = _operations_runtime_snapshot(root)
+                if not any(item == {"kind": "operations", "operationsManifestSha256": predecessor}
+                           for item in manifest["predecessors"]):
+                    raise DeploymentBlocked("active Development successor must name the exact installed Operations predecessor")
+                continuity_record = _begin_operations_transition(
+                    root, predecessor, successor_digest, archive, bundle, manifest, before,
+                )
             try:
                 result = operations.install(root, staged, manifest_bytes, manifest)
             except operations.OperationsError as error:
                 raise DeploymentBlocked(str(error)) from error
+            if continuity_record is not None:
+                after = _operations_runtime_snapshot(root)
+                _complete_operations_transition(
+                    root, continuity_record, after,
+                    "INSTALLED" if result.get("result") == "INSTALLED" else "RECONCILED_INSTALLED",
+                )
         finally:
             os.close(fd)
     result["installationId"] = maintenance.installation_identity(root)
