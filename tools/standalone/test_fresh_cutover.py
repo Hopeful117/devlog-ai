@@ -138,8 +138,13 @@ class ProtectedOwnerTest(ChainMixin, unittest.TestCase):
         }
         cutover.write_new_evidence(path, json.dumps(proof).encode())
         self.assertTrue(cutover.source_failure_resolved(self.root, record))
+        self.assertTrue(cutover.is_pre_fence_failure(record))
+        not_failed = dict(record, outcome="RUNNING")
+        self.assertFalse(cutover.is_pre_fence_failure(not_failed))
+        past_maintenance = dict(record, stages=record["stages"][:-1])
+        self.assertFalse(cutover.is_pre_fence_failure(past_maintenance))
         for field, value in (("operationId", UUID), ("failedJournalSha256", SHA_B),
-                             ("result", "SOURCE_FENCED")):
+                              ("result", "SOURCE_FENCED")):
             path.write_text(json.dumps({**proof, field: value}))
             with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not match"):
                 deploy.database_fingerprint(self.root)
