@@ -646,3 +646,14 @@ reviewer confirmed the targeted finding resolved and noted that the regression
 exercises the shared retry guard directly rather than invoking the entire
 installation flow; the install path calls that guard before installation. No
 live installation state changed.
+
+PR #407's Fast Validation Gate subsequently failed with four errors. Local
+verbose discovery reproduced those errors in two historical-migration fixtures
+which omitted the new prepared-network record before target start/Keycloak
+import. The fixtures now bind the expected installation ID and `/28`.
+Both failing tests pass, as does the full `test_historical_migration` module
+(92 tests). The complete Fast Validation Gate then passed with 802 tests and
+zero failures/errors (local candidate identity
+`449f776043a29a5441a9a455f0416a116b7147742905e47573964ceaf34a8d32`). This is
+local validation, not CI or release attestation. The correction must still be
+pushed and validated by PR CI. No production installation state changed.
