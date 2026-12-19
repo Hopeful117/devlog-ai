@@ -1611,11 +1611,44 @@ reported 799 tests, 4 errors, and 47 skipped. The local gate reproduced the
 failure with 802 tests and 4 errors. Direct verbose discovery identified two
 historical-migration fixtures, each represented twice among the error reports,
 that did not write the new prepared-network record before invoking target start
-or Keycloak import. Both fixtures now record the expected installation-owned `/28`, and
+or Keycloak import. Both fixtures now record the expected installation-owned
+`/28`, and
 the two failing tests plus the complete `test_historical_migration` module
 (92 tests) pass locally. The complete Fast Validation Gate has been started
 again and passed: **802 tests, 0 failures/errors**. Local candidate identity:
 `449f776043a29a5441a9a455f0416a116b7147742905e47573964ceaf34a8d32`. This local
-validation evidence is not CI or release attestation. The correction still
-needs to be pushed and the PR CI rerun. No production or Docker installation
-state was changed by these fixture corrections.
+validation evidence is not CI or release attestation. The correction was
+committed as `45228543dc263bc96c96444ddb8f151f54993a2b`, pushed to PR #407, and
+validated by all nine required checks in run `50480370903`. PR #407 merged to
+main as `aed4c1728dc06a9cca7a81601dfff914033d8918`. No production or Docker
+installation state changed during this validation.
+
+### Post-merge successor-distribution gate
+
+The authenticated ops-15 archive and attestation were reacquired from the
+original successful Development-only run `50469820512`. The archive digest
+`582a8b2a14752f56589569e824db8d8bc11f10bac486456f77988ab0fd9f4520` and
+manifest digest `89e08cd29a74962ab63107e74afafce0ec122874d590957b7f8b2dc1e9394aca`
+match the recorded evidence; `gh attestation verify` succeeded with the exact
+operations-release workflow, source ref and source/workflow digest
+`96df250d904a6da7fa9cd5b84994f32ec83ba522`, the required predicate, and
+hosted-runner restriction.
+
+Repository inspection exposed a required distribution gap before an ops-16
+successor can be produced: ops-15 is Development-only, so it has no public
+release for the normal predecessor fetch path, and neither the exact ops-15
+manifest/archive pair nor its originating run is recognized by the operations
+predecessor registry/workflow. The successor workflow must acquire and verify
+these exact original run artifacts, with no rebuild or repeat activation.
+The current follow-up change adds only this exact predecessor identity and
+original signed-run acquisition path. Focused predecessor-resolution and
+workflow-binding tests pass. All 68 Operations tests passed before a final
+assertion was added to the predecessor test; that test was rerun and passed.
+With the workflow-pinned `actionlint` installed in an isolated temporary
+environment, Operations integrity passed: workflow lint and deterministic
+bundle check. The Fast Validation Gate is still running and PR validation is
+pending. DevLog Story Agent retrieval was attempted twice with the same
+bounded request and failed with `Error invoking method: execute null`;
+canonical registry status remains unknown. No ops-16 artifact was produced or
+installed, no ownership grant or writer transfer occurred, and the original
+V109 activation/sole writer remain unchanged.
