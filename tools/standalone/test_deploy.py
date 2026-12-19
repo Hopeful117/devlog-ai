@@ -1728,6 +1728,94 @@ class OperationsSuccessorContinuityTest(Fixture):
         self.assertEqual(chain[0]["predecessorManifestSha256"], self.old)
         deploy.verify_operations_provenance.assert_called_once()
 
+    def test_exact_authenticated_chain_can_be_bounded_at_recovery_successor(self):
+        chain = deploy.verify_operations_successor_continuity(
+            self.root, self.activation,
+            {"state": "SELECTED", "operationsManifestSha256": self.successor},
+            through_digest=self.old,
+        )
+        self.assertEqual(len(chain), 1)
+        self.assertEqual(chain[0]["successorManifestSha256"], self.successor)
+        self.assertEqual(chain[0]["predecessorManifestSha256"], self.old)
+
+    def test_malformed_continuity_boundary_is_refused(self):
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "boundary is malformed"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+                through_digest="ops-16",
+            )
+
+    def test_incorrect_terminal_identity_is_not_treated_as_reached(self):
+        with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "authenticated Operations successor transition evidence is missing"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+                through_digest="d" * 64,
+            )
+
+    def test_wrong_installation_binding_is_refused(self):
+        self.record["installationId"] = "devlog-wrong-installation"
+        directory, _, _ = deploy._operations_transition_paths(self.root, self.successor)
+        (directory / "transition.json").write_text(json.dumps(self.record) + "\n")
+        with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "transition evidence is inconsistent"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+                through_digest=self.old,
+            )
+
+    def test_conflicting_transition_snapshots_are_refused(self):
+        self.record["after"] = dict(self.record["after"], operationsManifestSha256="f" * 64)
+        directory, _, _ = deploy._operations_transition_paths(self.root, self.successor)
+        (directory / "transition.json").write_text(json.dumps(self.record) + "\n")
+        with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "transition evidence is inconsistent"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+                through_digest=self.old,
+            )
+
+    def test_substituted_intermediate_archive_is_refused(self):
+        _, archive, _ = deploy._operations_transition_paths(self.root, self.successor)
+        archive.write_bytes(b"substituted archive")
+        with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "transition evidence is inconsistent"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+                through_digest=self.old,
+            )
+
+    def test_substituted_intermediate_attestation_bundle_is_refused(self):
+        _, _, bundle = deploy._operations_transition_paths(self.root, self.successor)
+        bundle.write_bytes(b"substituted attestation bundle")
+        with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "transition evidence is inconsistent"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+                through_digest=self.old,
+            )
+
+    def test_cyclic_predecessor_chain_is_refused(self):
+        self.record["predecessorManifestSha256"] = self.successor
+        self.manifest["predecessors"] = [{
+            "kind": "operations", "operationsManifestSha256": self.successor,
+        }]
+        directory, _, _ = deploy._operations_transition_paths(self.root, self.successor)
+        (directory / "transition.json").write_text(json.dumps(self.record) + "\n")
+        with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "cyclic or exceeds its bound"):
+            deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": self.successor},
+                through_digest=self.old,
+            )
+
     def test_missing_transition_evidence_refuses_version_only_successor(self):
         path = self.root / deploy.OPERATIONS_TRANSITION_HISTORY / self.successor / "transition.json"
         path.unlink()
@@ -2051,42 +2139,6 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
         ):
             with self.assertRaisesRegex(deploy.DeploymentBlocked, "volume identity is incomplete"):
                 deploy._verify_original_v109_runtime_identity(self.root, self.project)
-
-    def test_selected_manager_predecessor_is_read_from_verified_inventory(self):
-        manager_digest, recovery_digest = "a" * 64, "b" * 64
-        expected = {"kind": "operations", "operationsManifestSha256": recovery_digest}
-        with patch.object(
-            deploy.operations, "verify_directory",
-            return_value=(b"verified-manifest", {"predecessors": [expected]}),
-        ) as verify:
-            self.assertTrue(deploy._selected_manager_names_recovery_successor(
-                self.root, manager_digest, recovery_digest,
-            ))
-        verify.assert_called_once_with(
-            self.root / deploy.operations.VERSIONS_DIR / manager_digest, manager_digest,
-        )
-
-    def test_selected_manager_predecessor_refuses_wrong_or_unverifiable_inventory(self):
-        manager_digest, recovery_digest = "a" * 64, "b" * 64
-        with patch.object(
-            deploy.operations, "verify_directory",
-            return_value=(b"verified-manifest", {"predecessors": [{
-                "kind": "operations", "operationsManifestSha256": "c" * 64,
-            }]}),
-        ):
-            self.assertFalse(deploy._selected_manager_names_recovery_successor(
-                self.root, manager_digest, recovery_digest,
-            ))
-        with patch.object(
-            deploy.operations, "verify_directory",
-            side_effect=deploy.operations.OperationsError("invalid inventory"),
-        ):
-            with self.assertRaisesRegex(
-                deploy.DeploymentBlocked, "selected recovery manager inventory is unavailable",
-            ):
-                deploy._selected_manager_names_recovery_successor(
-                    self.root, manager_digest, recovery_digest,
-                )
 
     def test_retrospective_bridge_does_not_accept_a_different_successor(self):
         self.assertIsNone(deploy._verify_retrospective_first_operations_edge(
