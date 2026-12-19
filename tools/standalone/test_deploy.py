@@ -2006,6 +2006,52 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
         self.assertFalse(deploy._is_exact_first_v109_development_target("c" * 64, active, case))
         self.assertFalse(deploy._is_exact_first_v109_development_target("b" * 64, None, case))
 
+    def test_original_v109_runtime_identity_uses_unbound_installation_project_and_volumes(self):
+        expected = {name: name * 64 for name in ("a", "b", "c", "d")}
+
+        class RuntimeIdentity:
+            VOLUMES = ("a", "b", "c", "d")
+
+            @staticmethod
+            def volume_inventory(project):
+                self.assertEqual(project, self.project)
+                return expected
+
+        with (
+            patch.object(deploy.maintenance, "has_runtime_binding", return_value=False),
+            patch.object(deploy.maintenance, "runtime_project", return_value=self.project),
+            patch.object(deploy.maintenance, "_runtime_identity_module", return_value=RuntimeIdentity),
+        ):
+            result = deploy._verify_original_v109_runtime_identity(self.root, self.project)
+        self.assertEqual(result, {"project": self.project, "volumeIdentities": expected})
+
+    def test_original_v109_runtime_identity_refuses_binding_mismatch_or_missing_volumes(self):
+        with patch.object(deploy.maintenance, "has_runtime_binding", return_value=True):
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "unbound V109 source"):
+                deploy._verify_original_v109_runtime_identity(self.root, self.project)
+        with (
+            patch.object(deploy.maintenance, "has_runtime_binding", return_value=False),
+            patch.object(deploy.maintenance, "runtime_project", return_value="other-project"),
+        ):
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "Compose project"):
+                deploy._verify_original_v109_runtime_identity(self.root, self.project)
+
+        class IncompleteRuntimeIdentity:
+            VOLUMES = ("a", "b", "c", "d")
+
+            @staticmethod
+            def volume_inventory(project):
+                return {"a": "a" * 64}
+
+        with (
+            patch.object(deploy.maintenance, "has_runtime_binding", return_value=False),
+            patch.object(deploy.maintenance, "runtime_project", return_value=self.project),
+            patch.object(deploy.maintenance, "_runtime_identity_module",
+                         return_value=IncompleteRuntimeIdentity),
+        ):
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "volume identity is incomplete"):
+                deploy._verify_original_v109_runtime_identity(self.root, self.project)
+
     def test_retrospective_bridge_does_not_accept_a_different_successor(self):
         self.assertIsNone(deploy._verify_retrospective_first_operations_edge(
             self.root, self.activation, "f" * 64,
