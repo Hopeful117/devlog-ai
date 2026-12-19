@@ -589,3 +589,13 @@ source fingerprint as reconciliation. The next gate is exact human
 confirmation for protected one-time activation. See the investigation for
 artifact identities and commissioning limits. Operational Acceptance remains
 suspended; canonical registry reconciliation is pending.
+
+On 2026-12-19 the operator confirmed the exact transition and signed ops-15
+activated V109 on the authoritative source. Independent backup verification,
+consumed permit, live fingerprint, five healthy services and four preserved
+volumes are recorded in the commissioning investigation. The original source
+remains the only writer. The read-only additive reconciliation command was
+refused; the Operations wrapper duplicates the installation argument expected
+by Core. AC14 and human commissioning remain open. Any successor must preserve
+the original activation identity and address the selected-manager equality
+checks before installation. No enrollment or project grant occurred.
