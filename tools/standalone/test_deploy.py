@@ -2052,6 +2052,42 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
             with self.assertRaisesRegex(deploy.DeploymentBlocked, "volume identity is incomplete"):
                 deploy._verify_original_v109_runtime_identity(self.root, self.project)
 
+    def test_selected_manager_predecessor_is_read_from_verified_inventory(self):
+        manager_digest, recovery_digest = "a" * 64, "b" * 64
+        expected = {"kind": "operations", "operationsManifestSha256": recovery_digest}
+        with patch.object(
+            deploy.operations, "verify_directory",
+            return_value=(b"verified-manifest", {"predecessors": [expected]}),
+        ) as verify:
+            self.assertTrue(deploy._selected_manager_names_recovery_successor(
+                self.root, manager_digest, recovery_digest,
+            ))
+        verify.assert_called_once_with(
+            self.root / deploy.operations.VERSIONS_DIR / manager_digest, manager_digest,
+        )
+
+    def test_selected_manager_predecessor_refuses_wrong_or_unverifiable_inventory(self):
+        manager_digest, recovery_digest = "a" * 64, "b" * 64
+        with patch.object(
+            deploy.operations, "verify_directory",
+            return_value=(b"verified-manifest", {"predecessors": [{
+                "kind": "operations", "operationsManifestSha256": "c" * 64,
+            }]}),
+        ):
+            self.assertFalse(deploy._selected_manager_names_recovery_successor(
+                self.root, manager_digest, recovery_digest,
+            ))
+        with patch.object(
+            deploy.operations, "verify_directory",
+            side_effect=deploy.operations.OperationsError("invalid inventory"),
+        ):
+            with self.assertRaisesRegex(
+                deploy.DeploymentBlocked, "selected recovery manager inventory is unavailable",
+            ):
+                deploy._selected_manager_names_recovery_successor(
+                    self.root, manager_digest, recovery_digest,
+                )
+
     def test_retrospective_bridge_does_not_accept_a_different_successor(self):
         self.assertIsNone(deploy._verify_retrospective_first_operations_edge(
             self.root, self.activation, "f" * 64,
