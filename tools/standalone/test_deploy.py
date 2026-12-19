@@ -1988,6 +1988,24 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
         self.assertEqual(accepted["state"], "RECONCILED")
         direct.assert_not_called()
 
+    def test_exact_v109_target_comparison_normalizes_candidate_digest_prefix(self):
+        case = {
+            "applicationReleaseManifestSha256": "b" * 64,
+            "applicationCandidateManifestSha256": "a" * 64,
+        }
+        active = deploy.VerifiedTarget(
+            "DEVELOPMENT", {"releaseVersion": "v0.0.0-dev.50353398255"},
+            b"", "b" * 64, "sha256:" + "a" * 64, None, None, None,
+        )
+        self.assertTrue(deploy._is_exact_first_v109_development_target("b" * 64, active, case))
+        unprefixed = deploy.VerifiedTarget(
+            "DEVELOPMENT", {"releaseVersion": "v0.0.0-dev.50353398255"},
+            b"", "b" * 64, "a" * 64, None, None, None,
+        )
+        self.assertTrue(deploy._is_exact_first_v109_development_target("b" * 64, unprefixed, case))
+        self.assertFalse(deploy._is_exact_first_v109_development_target("c" * 64, active, case))
+        self.assertFalse(deploy._is_exact_first_v109_development_target("b" * 64, None, case))
+
     def test_retrospective_bridge_does_not_accept_a_different_successor(self):
         self.assertIsNone(deploy._verify_retrospective_first_operations_edge(
             self.root, self.activation, "f" * 64,

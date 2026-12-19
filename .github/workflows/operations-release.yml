@@ -143,6 +143,16 @@ jobs:
               mv "$dest/operations-predicate.json" "$dest/operations-release.json"
               continue
             fi
+            if [[ "$version" == ops-18 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50494525212 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50494525212 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
             # The attested archive is fetched through the public acquisition path and checked by the gate.
             bash tools/standalone/bootstrap.sh fetch-operations "$version" "$RUNNER_TEMP/operations-predecessors/$version"
           done < "$RUNNER_TEMP/operations-predecessors.txt"

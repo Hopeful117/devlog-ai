@@ -1335,10 +1335,7 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
         raise DeploymentBlocked("first-edge reconciliation is limited to the original V109 source")
     release = operations.read_regular(root / ".active-release").decode("ascii").strip()
     active = active_development_target(root, release)
-    if (release != case["applicationReleaseManifestSha256"] or active is None
-            or active.candidate_manifest_sha256 != case["applicationCandidateManifestSha256"]
-            or active.channel != "DEVELOPMENT"
-            or active.manifest.get("releaseVersion") != "v0.0.0-dev.50353398255"):
+    if not _is_exact_first_v109_development_target(release, active, case):
         raise DeploymentBlocked("active application is not the exact V109 Development candidate")
     runtime = maintenance.released_runtime(root, verify_volumes=True)
     if runtime is None or runtime.get("project") != installation:
@@ -1432,6 +1429,20 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
             "The raw historical installer output was not retained as a standalone host artifact; only its operator-session fields are available.",
         ],
     }
+
+
+def _is_exact_first_v109_development_target(release: str, active: VerifiedTarget | None,
+                                           case: dict) -> bool:
+    """Compare candidate digest identity independent of its optional sha256: display prefix."""
+    candidate_digest = active.candidate_manifest_sha256 if active is not None else None
+    return bool(
+        release == case["applicationReleaseManifestSha256"]
+        and active is not None
+        and isinstance(candidate_digest, str)
+        and candidate_digest.removeprefix("sha256:") == case["applicationCandidateManifestSha256"]
+        and active.channel == "DEVELOPMENT"
+        and active.manifest.get("releaseVersion") == "v0.0.0-dev.50353398255"
+    )
 
 
 def _persist_first_operations_edge_reconciliation(root: Path, assessment: dict,
