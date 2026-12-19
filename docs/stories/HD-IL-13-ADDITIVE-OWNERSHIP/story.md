@@ -655,5 +655,19 @@ Both failing tests pass, as does the full `test_historical_migration` module
 (92 tests). The complete Fast Validation Gate then passed with 802 tests and
 zero failures/errors (local candidate identity
 `449f776043a29a5441a9a455f0416a116b7147742905e47573964ceaf34a8d32`). This is
-local validation, not CI or release attestation. The correction must still be
-pushed and validated by PR CI. No production installation state changed.
+local validation, not CI or release attestation. Commit
+`45228543dc263bc96c96444ddb8f151f54993a2b` passed all nine required PR checks
+in run `50480370903`; PR #407 merged as
+`aed4c1728dc06a9cca7a81601dfff914033d8918`. No production installation state
+changed.
+
+Post-merge inspection found ops-15 is an authenticated Development-only
+predecessor without a public release. The Operations successor workflow did
+not yet resolve its exact manifest/archive identity or reacquire the original
+signed run `50469820512`. A follow-up change now pins those verified bytes and
+their original run for Development-only successor validation; focused tests
+pass, but the local workflow integrity check cannot run because `actionlint`
+is not installed, and full validation/CI remain pending. DevLog Story Agent
+context retrieval failed twice with an execution error, so canonical registry
+status remains unknown. No ops-16 artifact, ownership grant, writer transfer,
+Desktop session, or recurring update is claimed.
