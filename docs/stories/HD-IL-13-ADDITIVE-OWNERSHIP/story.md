@@ -666,8 +666,10 @@ predecessor without a public release. The Operations successor workflow did
 not yet resolve its exact manifest/archive identity or reacquire the original
 signed run `50469820512`. A follow-up change now pins those verified bytes and
 their original run for Development-only successor validation; focused tests
-pass, but the local workflow integrity check cannot run because `actionlint`
-is not installed, and full validation/CI remain pending. DevLog Story Agent
-context retrieval failed twice with an execution error, so canonical registry
-status remains unknown. No ops-16 artifact, ownership grant, writer transfer,
-Desktop session, or recurring update is claimed.
+pass. With the workflow-pinned `actionlint` installed in an isolated temporary
+environment, Operations integrity passed (workflow lint and deterministic
+bundle validation); the focused exact-predecessor tests passed after the final
+archive-digest assertion. Full gate/PR validation remain pending. DevLog Story
+Agent context retrieval failed twice with an execution error, so canonical
+registry status remains unknown. No ops-16 artifact, ownership grant, writer
+transfer, Desktop session, or recurring update is claimed.

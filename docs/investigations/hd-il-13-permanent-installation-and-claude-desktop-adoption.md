@@ -1642,11 +1642,13 @@ predecessor registry/workflow. The successor workflow must acquire and verify
 these exact original run artifacts, with no rebuild or repeat activation.
 The current follow-up change adds only this exact predecessor identity and
 original signed-run acquisition path. Focused predecessor-resolution and
-workflow-binding tests pass. Local Operations workflow integrity validation is
-currently blocked because `actionlint` is not installed; CI installs its
-pinned version. The Fast Validation Gate and PR validation for this follow-up
-remain pending. DevLog Story Agent retrieval was attempted twice with the
-same bounded request and failed with `Error invoking method: execute null`;
+workflow-binding tests pass. All 68 Operations tests passed before a final
+assertion was added to the predecessor test; that test was rerun and passed.
+With the workflow-pinned `actionlint` installed in an isolated temporary
+environment, Operations integrity passed: workflow lint and deterministic
+bundle check. The Fast Validation Gate is still running and PR validation is
+pending. DevLog Story Agent retrieval was attempted twice with the same
+bounded request and failed with `Error invoking method: execute null`;
 canonical registry status remains unknown. No ops-16 artifact was produced or
 installed, no ownership grant or writer transfer occurred, and the original
 V109 activation/sole writer remain unchanged.
