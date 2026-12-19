@@ -404,6 +404,51 @@ def effective_release_values(root: Path) -> dict[str, str]:
     return values
 
 
+def transition_receipt(raw, installation, marker):
+    """Validate historical activation evidence without restoring a live operation."""
+    spec = importlib.util.spec_from_file_location(
+        "devlog_backup_maintenance", Path(__file__).with_name("maintenance.py"))
+    maintenance = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(maintenance)
+    try:
+        record = json.loads(raw)
+        maintenance.validate_record_identity(installation, record)
+        target = record["target"]
+        distribution = target["distribution"]
+        if (record["lastProvenStage"] != "VERIFIED" or record["outcome"] != "SUCCEEDED"
+                or record["sourceUpdatePermit"]["state"] != "CONSUMED"
+                or not record.get("verifiedContainers")
+                or target["manifestSha256"] != marker["releaseManifestSha256"]
+                or distribution["installationScope"] != "ONE_TIME_SOURCE_UPDATE"
+                or any(distribution[key] != marker[key] for key in
+                       ("installationScope", "candidateManifestSha256", "operationsManifestSha256", "channel"))
+                or raw != (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()):
+            raise ValueError
+        return record
+    except (ValueError, KeyError, TypeError, maintenance.MaintenanceError):
+        fail("one-time source activation evidence is invalid")
+
+
+def validate_development_scope(marker, installation, policy_bytes, receipt_bytes):
+    if marker["installationScope"] == "ONE_TIME_SOURCE_UPDATE":
+        transition_receipt(receipt_bytes, installation, marker)
+        if policy_bytes is None:
+            return
+        # A released destination may have been separately designated after
+        # reconstruction. That does not change how the original image arrived.
+        expected = "PERMANENT_PERSONAL"
+    else:
+        expected = marker["installationScope"]
+    try:
+        policy = json.loads(policy_bytes or b"")
+    except ValueError:
+        fail("Development installation policy is malformed or unavailable")
+    if (expected not in {"PERMANENT_PERSONAL", "DISPOSABLE"}
+            or type(policy) is not dict or set(policy) != {"schemaVersion", "enabled", "scope"}
+            or policy["schemaVersion"] != 1 or policy["enabled"] is not True or policy["scope"] != expected):
+        fail("Development installation policy differs from the active target")
+
+
 def development_image_references(root: Path, release_digest: str, release: dict,
                                  marker_path: Path) -> dict[str, str]:
     """Resolve backup/runtime image names only from retained, identity-bound Development evidence."""
@@ -418,21 +463,19 @@ def development_image_references(root: Path, release_digest: str, release: dict,
             "releaseManifestSha256", "operationsManifestSha256", "installationScope",
         } or marker["schemaVersion"] != 1 or marker["channel"] != "DEVELOPMENT"
             or marker["releaseManifestSha256"] != release_digest
-            or marker["installationScope"] not in {"DISPOSABLE", "PERMANENT_PERSONAL"}
+            or marker["installationScope"] not in {"DISPOSABLE", "PERMANENT_PERSONAL", "ONE_TIME_SOURCE_UPDATE"}
             or not re.fullmatch(r"[0-9a-f]{64}", str(marker["candidateManifestSha256"]))
             or not re.fullmatch(r"[0-9a-f]{64}", str(marker["operationsManifestSha256"]))):
         fail("active Development target identity is inconsistent")
     policy_path = root / ".development-policy.json"
-    if policy_path.is_symlink() or not policy_path.is_file():
-        fail("Development installation policy is unavailable for recovery")
-    try:
-        policy = json.loads(policy_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        fail("Development installation policy is malformed")
-    if (type(policy) is not dict or set(policy) != {"schemaVersion", "enabled", "scope"}
-            or policy.get("schemaVersion") != 1 or policy.get("enabled") is not True
-            or policy.get("scope") != marker["installationScope"]):
-        fail("Development installation policy differs from the active target")
+    receipt = root / ".source-update-receipt.json"
+    transitional = marker["installationScope"] == "ONE_TIME_SOURCE_UPDATE"
+    if policy_path.is_symlink() or (transitional and (receipt.is_symlink() or not receipt.is_file()
+            or (policy_path.exists() and not (root / ".compose-project").is_file()))):
+        fail("unsafe Development designation or missing transition receipt")
+    validate_development_scope(marker, (root / ".project").read_text().strip() if transitional else None,
+                               policy_path.read_bytes() if policy_path.exists() else None,
+                               receipt.read_bytes() if transitional else None)
     retained = root / "development-candidates" / marker["candidateManifestSha256"]
     candidate_path = retained / "candidate-manifest.json"
     release_path = retained / "releaseManifest.artifact"
@@ -845,6 +888,16 @@ def validate_volume_stream(source):
         pass
 
 
+def verify_manifest_end(archive):
+    if archive.next() is not None:
+        fail("manifest must be the final archive member")
+    # Drain through the tar adapter on both passes: it can buffer part of
+    # the final padding or trailing data ahead of the authenticated stream.
+    while trailing := archive.fileobj.read(CHUNK):
+        if any(trailing):
+            fail("data follows the embedded manifest")
+
+
 def read_and_verify_tar(stream):
     observed = []
     manifest = None
@@ -861,17 +914,7 @@ def read_and_verify_tar(stream):
                     if len(raw) > 4 * 1024 * 1024:
                         fail("embedded manifest exceeds its limit")
                     manifest = json.loads(raw, object_pairs_hook=unique_json_keys)
-                    if archive.next() is not None:
-                        fail("manifest must be the final archive member")
-                    # In stream mode, tarfile may buffer past the end marker.
-                    # Drain through that adapter so authenticated-EOF checks do
-                    # not bypass buffered tar padding and mistake it for data.
-                    while True:
-                        trailing = archive.fileobj.read(CHUNK)
-                        if not trailing:
-                            break
-                        if any(trailing):
-                            fail("data follows the embedded manifest")
+                    verify_manifest_end(archive)
                     break
                 reader = HashingReader(payload)
                 if member.name.startswith("volumes/") and member.name.endswith(".tar"):
@@ -1000,7 +1043,8 @@ def validate_release_configuration(manifest: dict, protected_env: bytes,
                                    active_development_marker: bytes | None = None,
                                    candidate_manifest: bytes | None = None,
                                    candidate_evidence: bytes | None = None,
-                                   development_policy_bytes: bytes | None = None) -> None:
+                                   development_policy_bytes: bytes | None = None,
+                                   receipt_bytes: bytes | None = None) -> None:
     try:
         configured_images = parse_env(protected_env.decode("utf-8"))
     except UnicodeDecodeError:
@@ -1027,7 +1071,7 @@ def validate_release_configuration(manifest: dict, protected_env: bytes,
             marker = json.loads(active_development_marker)
             candidate = json.loads(candidate_manifest or b"")
             evidence = json.loads(candidate_evidence or b"")
-            policy = json.loads(development_policy_bytes or b"")
+            validate_development_scope(marker, manifest.get("installationId"), development_policy_bytes, receipt_bytes)
             canonical_candidate = (
                 json.dumps(candidate, ensure_ascii=True, sort_keys=True, separators=(",", ":")) + "\n"
             ).encode()
@@ -1038,14 +1082,6 @@ def validate_release_configuration(manifest: dict, protected_env: bytes,
                     or marker.get("releaseManifestSha256") != digest
                     or not re.fullmatch(r"[0-9a-f]{64}",
                                         str(marker.get("operationsManifestSha256", "")))
-                    or marker.get("installationScope") not in {
-                        "DISPOSABLE", "PERMANENT_PERSONAL",
-                    }
-                    or type(policy) is not dict
-                    or set(policy) != {"schemaVersion", "enabled", "scope"}
-                    or policy.get("schemaVersion") != 1
-                    or policy.get("enabled") is not True
-                    or policy.get("scope") != marker["installationScope"]
                     or hashlib.sha256(candidate_manifest or b"").hexdigest()
                     != marker.get("candidateManifestSha256")
                     or candidate_manifest != canonical_candidate
@@ -1863,6 +1899,7 @@ def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
             candidate_manifest_bytes = None
             candidate_evidence_bytes = None
             development_policy_bytes = None
+            receipt_bytes = None
             if development_marker_item is not None:
                 development_marker_bytes = read_authenticated_member(
                     original_backup, identity, "installation/.active-development-target.json",
@@ -1892,15 +1929,22 @@ def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
                 candidate_evidence_bytes = read_authenticated_member(
                     original_backup, identity, evidence_path, evidence_item["sha256"])
                 policy_item = payload_by_path.get("installation/.development-policy.json")
-                if policy_item is None:
+                if development_marker.get("installationScope") == "ONE_TIME_SOURCE_UPDATE":
+                    receipt_path = "installation/.source-update-receipt.json"
+                    if receipt_path not in payload_by_path:
+                        fail("backup omits the verified source transition receipt")
+                    receipt_bytes = read_authenticated_member(
+                        original_backup, identity, receipt_path, payload_by_path[receipt_path]["sha256"])
+                elif policy_item is None:
                     fail("backup omits the installation-owned Development designation")
-                development_policy_bytes = read_authenticated_member(
-                    original_backup, identity, "installation/.development-policy.json",
-                    policy_item["sha256"])
+                if policy_item is not None:
+                    development_policy_bytes = read_authenticated_member(
+                        original_backup, identity, "installation/.development-policy.json",
+                        policy_item["sha256"])
             validate_release_configuration(
                 manifest, protected_env, selector_bytes, active_manifest_bytes,
                 development_marker_bytes, candidate_manifest_bytes, candidate_evidence_bytes,
-                development_policy_bytes)
+                development_policy_bytes, receipt_bytes)
         else:
             validate_release_configuration(manifest, protected_env)
         installed_images = subprocess.run(
@@ -1939,8 +1983,7 @@ def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
                                 json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n"
                         ).encode():
                             fail("embedded manifest changed after read-only preflight")
-                        if archive.next() is not None:
-                            fail("manifest must be the final archive member")
+                        verify_manifest_end(archive)
                         break
                     payload = archive.extractfile(member)
                     if payload is None:

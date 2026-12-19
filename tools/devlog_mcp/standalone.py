@@ -28,6 +28,9 @@ def select(root, manager, digest):
     fd = manager.maintenance.acquire_observation_lock(root)
     try:
         record = manager.maintenance.read_record(root)
+        reconstructed = record is None
+        if reconstructed:
+            record = manager.released_transition(root)
         if (not record or record["outcome"] != "SUCCEEDED"
                 or record["lastProvenStage"] != "VERIFIED"
                 or record["installationId"] != manager.maintenance.installation_identity(root)):
@@ -35,7 +38,8 @@ def select(root, manager, digest):
         target = record["target"]
         distribution = target.get("distribution", {})
         if (distribution.get("channel") != "DEVELOPMENT"
-                or distribution.get("installationScope") != "PERMANENT_PERSONAL"):
+                or distribution.get("installationScope") != (
+                    "ONE_TIME_SOURCE_UPDATE" if reconstructed else "PERMANENT_PERSONAL")):
             raise RuntimeError("permanent Development operation required")
         candidate = distribution["candidateManifestSha256"]
         selected = manager.require_selected_operations(

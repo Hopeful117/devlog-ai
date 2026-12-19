@@ -1,5 +1,6 @@
 """Focused tests for the Story 0297 fresh-cluster cutover transition rules, rollback decision, journal and run."""
 
+import hashlib
 import json
 import base64
 from contextlib import ExitStack
@@ -103,6 +104,82 @@ class ChainMixin:
 
 
 class ProtectedOwnerTest(ChainMixin, unittest.TestCase):
+    def test_fenced_v109_recovery_requires_matching_journal_and_retained_transition(self):
+        with patch.object(cutover, "transition_deployment") as retained:
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "matching preparation"):
+                cutover.require_recovery_release(self.root, cutover.V109_RELEASE)
+            retained.assert_not_called()
+            self.drive("SOURCE_FENCED", {"AUTHORIZED": {"v109Release": cutover.V109_RELEASE}})
+            retained.side_effect = cutover.CutoverBlocked("missing receipt")
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "missing receipt"):
+                cutover.require_recovery_release(self.root, cutover.V109_RELEASE)
+            retained.side_effect = None
+            retained.return_value = ({"operationsManifestSha256": SHA}, Mock(), {}, {})
+            selected = cutover.require_recovery_release(self.root, cutover.V109_RELEASE)
+            self.assertEqual(selected["operationsManifestSha256"], SHA)
+            retained.return_value[1].database_fingerprint.assert_not_called()
+
+    def test_pre_fence_observation_requires_same_installation_journal_and_receipt(self):
+        deploy = cutover.sibling("deploy")
+        (self.root / ".project").write_text(INSTALLATION + "\n")
+        (self.root / deploy.maintenance.LOCK_NAME).touch(mode=0o600)
+        record = self.drive("MAINTENANCE_LOCKED")
+        cutover.terminate(self.root, record, "FAILED_PRE_BOUNDARY")
+        cutover.history_directory(self.root, create=True)
+        path = cutover.pre_fence_receipt_path(self.root, record)
+        with self.assertRaises(deploy.DeploymentBlocked):
+            deploy.database_fingerprint(self.root)
+        proof = {
+            "version": 1, "operationId": record["operationId"], "result": "SOURCE_NEVER_FENCED",
+            "configurationSha256": SHA, "failedJournalSha256": hashlib.sha256(
+                (self.root / cutover.JOURNAL_NAME).read_bytes()).hexdigest(),
+            "sourceObservation": {"volumeIdentities": dict.fromkeys(runtime_identity.VOLUMES, SHA),
+                                  "observedAt": NOW, "runningIdentitySha256": SHA, "backupPathSha256": SHA_B},
+        }
+        cutover.write_new_evidence(path, json.dumps(proof).encode())
+        self.assertTrue(cutover.source_failure_resolved(self.root, record))
+        for field, value in (("operationId", UUID), ("failedJournalSha256", SHA_B),
+                             ("result", "SOURCE_FENCED")):
+            path.write_text(json.dumps({**proof, field: value}))
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not match"):
+                deploy.database_fingerprint(self.root)
+        path.write_text(json.dumps(proof))
+        (self.root / ".project").write_text("devlog-aaaaaaaaaaaaaaaa\n")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "original source"):
+            deploy.database_fingerprint(self.root)
+
+    def test_exact_v109_image_history_and_legacy_v108_are_distinct(self):
+        image = {"108": 11, "109": -1425619701}
+        history = [dict(version=v, checksum=c, type="SQL", success=True) for v, c in image.items()]
+        cutover.validate_applied_release(migration, history, image, cutover.V109_RELEASE, True)
+        cutover.validate_applied_release(migration, history[:1], {"108": 11}, SHA, False)
+        for observed, inventory, release, development in (
+                (history, image, SHA, True),
+                (history, image, cutover.V109_RELEASE, False),
+                (history, dict(image, **{"110": 2}), cutover.V109_RELEASE, True),
+                (history[:1], image, cutover.V109_RELEASE, True),
+                (history, {"108": 11, "109": 7}, cutover.V109_RELEASE, True)):
+            with self.subTest(release=release, inventory=inventory), self.assertRaises(
+                    (migration.MigrationBlocked, cutover.CutoverBlocked)):
+                cutover.validate_applied_release(migration, observed, inventory, release, development)
+
+    def test_v109_handoff_cannot_be_satisfied_by_v108_or_missing_fingerprint(self):
+        record = self.drive("TARGET_RECONSTRUCTED", {"AUTHORIZED": {"v109Release": cutover.V109_RELEASE}})
+        evidence = good_evidence("TARGET_VALIDATED")
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "flywayV109Direct"):
+            self.adv(record, "TARGET_VALIDATED", evidence)
+        evidence["flywayV109Direct"] = evidence.pop("flywayV108Direct")
+        for fingerprint in ("UNKNOWN", SHA):
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "migrationFingerprint"):
+                self.adv(record, "TARGET_VALIDATED", dict(evidence, migrationFingerprint=fingerprint))
+        record = self.adv(record, "TARGET_VALIDATED", dict(
+            evidence, migrationFingerprint=cutover.V109_FINGERPRINT))
+        self.assertEqual(cutover.read_journal(self.root), record)
+        self.assertNotIn("flywayV108Direct", record["stages"][-1]["evidence"])
+        record["binding"]["v109Release"] = SHA
+        with self.assertRaises(cutover.CutoverBlocked):
+            cutover._validate_record(record)
+
     def test_released_personal_bootstrap_binds_active_release_and_verified_volumes(self):
         binding = {
             "releaseManifestSha256": SHA,

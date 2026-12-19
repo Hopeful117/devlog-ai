@@ -138,6 +138,50 @@ class MaintenanceTest(unittest.TestCase):
             child.kill()
             child.wait()
 
+    def test_transition_requires_selected_exact_argv_and_consumed_permit_before_pull(self):
+        fresh = maintenance._fresh_cutover_module()
+        operations = fresh.sibling("operations")
+        failed = {"outcome": "FAILED_PRE_BOUNDARY", "stages": [{"stage": "MAINTENANCE_LOCKED"}],
+                  "binding": {"installationId": "devlog-test-install"}}
+        digest = "a" * 64
+        manager = self.root / "operations" / digest / "deploy.py"
+        target = {"channel": "DEVELOPMENT", "candidateManifestSha256": fresh.V109_CANDIDATE,
+                  "releaseManifestSha256": fresh.V109_RELEASE}
+        record = {"outcome": "IN_PROGRESS", "migration": "NOT_ATTEMPTED", "backupSetId": "backup",
+                  "lastProvenStage": "TARGET_STAGED", "sourceUpdatePermit": {"state": "ISSUED"},
+                  "target": {"manifestSha256": fresh.V109_RELEASE, "distribution": {
+                      "candidateManifestSha256": fresh.V109_CANDIDATE,
+                      "operationsManifestSha256": digest, "installationScope": "ONE_TIME_SOURCE_UPDATE"}}}
+        self.enterContext(mock.patch.object(maintenance, "_fresh_cutover_module", return_value=fresh))
+        self.enterContext(mock.patch.object(fresh, "source_failure_resolved", return_value=True))
+        self.enterContext(mock.patch.object(fresh, "sibling", return_value=operations))
+        self.enterContext(mock.patch.object(operations, "classify", return_value=mock.Mock(
+            state="SELECTED", digest=digest, manifest={"applicationTargets": [target]})))
+        self.enterContext(mock.patch.object(maintenance, "read_record", return_value=record))
+        self.enterContext(mock.patch.object(maintenance, "lock_owner_pid", return_value=123))
+        self.enterContext(mock.patch.object(maintenance, "is_ancestor", return_value=True))
+        argv = self.enterContext(mock.patch.object(Path, "read_bytes"))
+        prefix = ["python3", "-I", "-B", str(manager)]
+        update = [*prefix, "development-update", str(self.root), "sha256:" + fresh.V109_CANDIDATE,
+                  "backup", "identity", ""]
+        argv.return_value = "\0".join(update).encode()
+        guard = lambda command: maintenance.transition_guard(self.root, failed, 42, command)
+        self.assertFalse(guard("pull"))
+        record["sourceUpdatePermit"]["state"] = "CONSUMED"
+        self.assertTrue(guard("pull"))
+        for command in ("exec", "backup", "start", "up", "create", "down"):
+            self.assertFalse(guard(command))
+        for index, value in ((3, "/tmp/deploy.py"), (5, "/other"), (6, "sha256:" + "f" * 64)):
+            different = update.copy()
+            different[index] = value
+            argv.return_value = "\0".join(different).encode()
+            self.assertFalse(guard("pull"))
+        argv.return_value = "\0".join([*prefix, "restore-restart-policy", str(self.root), ""]).encode()
+        self.assertFalse(maintenance.transition_manager(self.root, 123, failed, restore=True))
+        record.update(outcome="SUCCEEDED", migration="SUCCEEDED", lastProvenStage="DEPLOYMENT_VERIFIED")
+        self.assertTrue(maintenance.transition_manager(self.root, 123, failed, restore=True))
+        self.assertFalse(maintenance.transition_manager(self.root, 123, failed))
+
     def test_only_staged_operations_activation_can_cross_a_fenced_preboundary_journal(self):
         failed = {
             "outcome": "FAILED_PRE_BOUNDARY",
