@@ -669,7 +669,34 @@ their original run for Development-only successor validation; focused tests
 pass. With the workflow-pinned `actionlint` installed in an isolated temporary
 environment, Operations integrity passed (workflow lint and deterministic
 bundle validation); the focused exact-predecessor tests passed after the final
-archive-digest assertion. Full gate/PR validation remain pending. DevLog Story
-Agent context retrieval failed twice with an execution error, so canonical
-registry status remains unknown. No ops-16 artifact, ownership grant, writer
-transfer, Desktop session, or recurring update is claimed.
+archive-digest assertion. An unsigned local ops-16 rehearsal archive passed
+the disposable prepublication gate against authenticated ops-15 with the
+recorded Stable and Development target set; it was not published or installed.
+Full gate/PR validation remain pending. DevLog Story Agent context retrieval
+failed twice with an execution error, so canonical registry status remains
+unknown. No signed ops-16 release, ownership grant, writer transfer, Desktop
+session, or recurring update is claimed.
+
+PR #408 subsequently merged to `main` as
+`2dc334be505b6da511594f88b20cf6283e2b428f`; the Fast Validation Gate passed
+803 tests, although its local evidence remained `BLOCKED` because the scoped
+candidate identity changed during the check (`sourceStable: false`); the
+official PR gate passed. Official Development-only ops-16 run `50483173710` passed its
+hosted prepublication gate and attestation verification. Its archive digest is
+`e1b5b10637127ebf8868c1e52a25c4fc2961521eaa22fa0178624aba44ff657a` and its
+manifest digest is
+`c83b8e32232ff9b8d3bb66a381c093add254f62b6a2a2668bc3ccf0727a3f81a`.
+Selected ops-15 installed it successfully without changing the active rc.23
+application, original V109 activation receipt, or observed healthy runtime.
+
+Commissioning is now blocked at the first successor continuity edge:
+ops-15 predates the transition-journal code and did not retain the ops-16
+archive/bundle or create its installation-bound transition record. Selected
+ops-16 therefore refuses the continuity check, and additive-owner reconciliation
+reports `V109 Operations successor continuity is not established`. Do not
+fabricate retrospective evidence, replay activation, or attempt ownership
+enrollment/grant until a governed recovery path resolves that edge. No
+destination, writer transfer, Desktop session, or recurring update exists;
+the original source remains the sole writer and global Operational Acceptance
+remains suspended. DevLog canonical registry status remains unknown after the
+previous Story Agent execution errors.
