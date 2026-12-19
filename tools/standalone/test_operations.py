@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE.parent / "operations"))
 import operations  # noqa: E402
 import build_operations_bundle  # noqa: E402
 import deploy  # noqa: E402
+import prepublication_gate  # noqa: E402
 
 LEGACY = {name: f"legacy predecessor {name}\n".encode() for name in operations.ENTRY_POINTS}
 TARGET_APPLICATION = "c" * 64
@@ -93,6 +94,37 @@ class OperationsTest(unittest.TestCase):
 
     def install(self):
         return operations.install(self.root, self.staged, self.manifest_bytes, self.manifest)
+
+    def test_predecessor_compatibility_fixture_preserves_exact_stable_or_development_selector(self):
+        stable = "a" * 64
+        development_release = "b" * 64
+        self.assertEqual(prepublication_gate.predecessor_application_selection({
+            "applicationTargets": [stable],
+        }), stable)
+        self.assertEqual(prepublication_gate.predecessor_application_selection({
+            "applicationTargets": [{
+                "channel": "DEVELOPMENT",
+                "candidateManifestSha256": "c" * 64,
+                "releaseManifestSha256": development_release,
+            }],
+        }), development_release)
+
+    def test_predecessor_compatibility_fixture_refuses_ambiguous_or_malformed_selector(self):
+        for manifest in (
+            {"applicationTargets": []},
+            {"applicationTargets": ["a" * 64, "b" * 64]},
+            {"applicationTargets": [
+                {"channel": "DEVELOPMENT", "releaseManifestSha256": "c" * 64},
+                {"channel": "DEVELOPMENT", "releaseManifestSha256": "d" * 64},
+            ]},
+            {"applicationTargets": [{
+                "channel": "DEVELOPMENT", "releaseManifestSha256": "not-a-digest",
+            }]},
+        ):
+            with self.subTest(manifest=manifest), self.assertRaisesRegex(
+                prepublication_gate.GateFailure, "one exact predecessor application identity",
+            ):
+                prepublication_gate.predecessor_application_selection(manifest)
 
     def test_application_targets_keep_stable_and_development_identities_disjoint(self):
         manifest = dict(self.manifest)

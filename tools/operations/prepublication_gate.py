@@ -11,8 +11,8 @@ Checks, in order:
   3. The application target set is exactly the requested set (application release selection is unchanged).
   4. In a disposable installation whose selected version is the authenticated official predecessor, that
      predecessor's own Operations parser and installation implementation accept and install the exact incoming
-     archive; refuse a wrong predecessor and malformed target; preserve the Stable application selector; and
-     the selected incoming manager accepts only its exact channel-specific target identities.
+     archive; refuse a wrong predecessor and malformed target; preserve the exact application selector; and the
+     selected incoming manager accepts only its exact channel-specific target identities.
   5. The current installer implementation additionally refuses an undeclared predecessor; selects the
      candidate; leaves the predecessor directory byte-identical; runs the installed manager entry points
      (without -B), re-verifies its strict inventory, treats repeated activation as already selected, and
@@ -352,6 +352,25 @@ def load_predecessor_manager(staged: Path, digest: str):
     return manager, manifest
 
 
+def predecessor_application_selection(manifest: dict) -> str:
+    """Return one exact application selector identity represented by a predecessor."""
+    targets = manifest.get("applicationTargets")
+    if not isinstance(targets, list):
+        fail("the compatibility fixture needs one exact predecessor application identity")
+    stable_targets = [target for target in targets if isinstance(target, str)]
+    development_targets = [
+        target for target in targets
+        if isinstance(target, dict) and target.get("channel") == "DEVELOPMENT"
+    ]
+    if len(stable_targets) == 1 and not development_targets:
+        return stable_targets[0]
+    if not stable_targets and len(development_targets) == 1:
+        digest = development_targets[0].get("releaseManifestSha256")
+        if isinstance(digest, str) and operations.HEX.fullmatch(digest):
+            return digest
+    fail("the compatibility fixture needs one exact predecessor application identity")
+
+
 def exercise_predecessor_install(manager, predecessor_digest: str, predecessor_manifest: dict,
                                  incoming_archive: Path, incoming_manifest: dict,
                                  incoming_raw: bytes, scratch: Path) -> dict:
@@ -387,14 +406,11 @@ def exercise_predecessor_install(manager, predecessor_digest: str, predecessor_m
     else:
         fail("authenticated predecessor accepted a malformed application target")
 
-    stable_targets = [target for target in predecessor_manifest["applicationTargets"]
-                      if isinstance(target, str)]
-    if len(stable_targets) != 1:
-        fail("the compatibility fixture needs exactly one exact Stable source identity")
+    application_selection = predecessor_application_selection(predecessor_manifest)
     root = scratch / "predecessor-selected-installation"
     root.mkdir()
     (root / PROJECT_MARKER).write_text("devlog-0123456789abcdef\n")
-    (root / APPLICATION_MARKER).write_text(stable_targets[0] + "\n")
+    (root / APPLICATION_MARKER).write_text(application_selection + "\n")
     operations_dir = root / manager.VERSIONS_DIR
     operations_dir.mkdir()
     shutil.copytree(
@@ -435,8 +451,8 @@ def exercise_predecessor_install(manager, predecessor_digest: str, predecessor_m
     if (installed.get("result"), selected.state, selected.digest) != (
             "INSTALLED", "SELECTED", sha(incoming_raw)):
         fail("authenticated predecessor did not select the exact incoming Operations artifact")
-    if (root / APPLICATION_MARKER).read_text().strip() != stable_targets[0]:
-        fail("Operations-only predecessor installation changed the Stable application selector")
+    if (root / APPLICATION_MARKER).read_text().strip() != application_selection:
+        fail("Operations-only predecessor installation changed the application selector")
 
     installed_dir = root / manager.VERSIONS_DIR / selected.digest
     deploy_spec = importlib.util.spec_from_file_location(
@@ -513,7 +529,7 @@ def exercise_predecessor_install(manager, predecessor_digest: str, predecessor_m
             True if development_targets else None
         ),
         "selectedManagerAcceptedExactStableTarget": bool(stable_application_targets),
-        "stableApplicationSelectionUnchanged": True,
+        "applicationSelectionUnchanged": True,
         "selectedIncomingOperationsManifestSha256": selected.digest,
     }
 
