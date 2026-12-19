@@ -1496,3 +1496,50 @@ before the protected update can stop services. There is no live V109
 observation, permit, ownership grant, writer transfer or Desktop proof yet.
 Resolve Docker network capacity before fresh preparation. Operational
 Acceptance remains suspended.
+
+### Protected source activation and ownership boundary, 2026-12-19
+
+After [PR #405](https://github.com/Hopeful117/devlog-ai/pull/405), the
+operator supplied the exact one-time confirmation naming the original
+installation, rc.23, candidate, release and ops-15 manifest. The revalidated
+preflight matched the prior compatible plan. Current source, free space,
+absence of a permanent designation and unused protection path were checked,
+and intent persisted before invoking the installed manager.
+
+* Source operation `59f68331f24d45618933b6c18f47ab11` completed
+  `SUCCEEDED` / `VERIFIED`, migration `SUCCEEDED`, restart policy `RESTORED`.
+  The encrypted rc.23 protection set `386fabce-a727-4470-b141-14154135d78c`
+  was independently verified; archive SHA-256
+  `d25082e362b87f58491957bf24c136bc2249a2e4dd57e23d836e165f031e3e84`.
+* The journaled permit was `CONSUMED`, with matching confirmation digest,
+  permit digest, exact deployment and verified backup-set ID. The retained
+  receipt matched the completed journal byte-for-byte, SHA-256
+  `22127081d19b61cf241e234b19277d8a7d6415dfda611abf1efa557dc7ccb66c`.
+  No permanent Development policy was created.
+* Installed reconciliation verified the exact candidate and release, with
+  `runtimeIdentityMatchesJournal: true`. The live observed fingerprint is
+  `15f1b7608f360da813d5bc0d9cff33d5b8c98415e01131ceee9cd84bea7db6b3`.
+  All five services were healthy with restored restart policies. The four
+  volume identities, protected configuration, historical migration, cutover
+  and recovery journals and pre-fence receipt matched the pre-update checks.
+  The original installation remains the sole writer; no destination exists.
+
+**Next gate:** selected ops-15 `fresh-cutover additive-owner-recovery
+reconcile` for the retained pre-fence operation returned `Core refused the
+protected personal ownership operation`. This is not a `NOT_FOUND` result.
+The installed manager passes `[reconcile, installation, operation]` to
+`compose.sh`, which inserts the installation again. Core requires exactly
+`[personal-project-owner, reconcile, installation, operation]`. The same
+duplication affects enrollment and the other typed modes. The wrapper
+suppresses subprocess diagnostics, so the argument mismatch is proven but
+other refusal causes cannot be excluded. No enrollment, authorization,
+grant or human identity proof was attempted.
+
+Do not replay activation or rewrite the receipt. A further tooling change
+must preserve ops-15 as the exact activation authority. Both
+`transition_deployment` and the reconstructed Desktop selection currently
+require equality with the selected Operations digest. Installing a different
+manager alone cannot satisfy that contract. Resolve the bounded successor
+authority and test the actual manager → Compose → Core path before enrollment.
+Network capacity remains a separate prerequisite before fencing. Global
+Operational Acceptance remains suspended.
