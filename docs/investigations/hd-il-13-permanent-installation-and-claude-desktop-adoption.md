@@ -1388,3 +1388,77 @@ Enrollment, ownership, access checks, permanent cutover, strict readiness,
 Desktop adoption and successor demonstration remain unexecuted. The targeted
 DevLog activation-policy request returned a null execution error; registry
 status remains unknown. Global Operational Acceptance remains suspended.
+
+## Contract alignment after the signed ops-14 refusal
+
+The approved correction retains the exact candidate and release recorded
+above. The Development Core image at
+`sha256:2057cda96877ddd6bb5d9763c8cf6efc54d107b71f99255ebe21756e5b897c8c`
+was acquired by digest. Reading its JAR using the historical migration
+inspector produced all 109 repository migration checksums, including V109
+`-1425619701`. This is image evidence, not the live database fingerprint.
+
+* **Eligibility.** The selected manager can materialize the one named pair
+  for preflight only after verifying the original reconciled source, absent
+  policy and selected targets. It rechecks eligibility under lock. A malformed
+  policy cannot fall back to a transition. The existing challenge and fresh
+  verified protection precede permit issuance. Consumption is journaled at
+  `STAGING_TARGET`. The consumed receipt is retained separately from the
+  mutable journal excluded by backup. It cannot authorize another transition.
+* **Observation.** The restricted path checks the retained operation, digest,
+  receipt, original installation, volumes, image and service identities under
+  observation or maintenance serialization. It executes only the fixed Flyway
+  history aggregation and isolated AI schema reader against pinned container
+  IDs. No generic Compose `exec` admission is added. Reconciliation retains
+  `UNKNOWN` on failure. The update manager's backup, pull, creation, startup
+  and pre-migration recovery operations have distinct journal stages.
+* **Recovery.** The protected V109 release must match its authenticated
+  candidate, successful transition and re-observed deployment. After
+  recreation use its verified container IDs and the historical volume
+  identities. Fresh preparation checks migration evidence again under lock.
+  Validation compares restored Flyway history to the actual Core image
+  before and after startup and checks the restored fingerprint. V109 has
+  distinct handoff evidence; V108 records keep their original interpretation.
+* **Destination.** Preservation of the consumed source receipt is separate
+  from granting destination eligibility. The reconstructed Desktop and
+  predecessor path requires the completed local binding, exact volumes and
+  explicit `PERMANENT_PERSONAL` policy. Later deployments use their own
+  verified operation records.
+* **Distribution.** `ops-14` has no public release. The Development-only
+  workflow retrieves its bundle and attestation from run `50378403180`;
+  the predecessor gate verifies the registered archive and manifest, workflow
+  signature and exact predicate before loading the manager. The two artifacts
+  were independently downloaded and the actual predecessor accepted the
+  unsigned rehearsal archive and rejected the wrong predecessor and malformed
+  target. This does not establish a signed successor.
+
+### Isolated contract rehearsal, 2026-12-19
+
+The local, unsigned rehearsal manifest
+`25ce43d54568b4f919fc2fb801aae2db0108cc9f0f2bbf88ce07598c698b4b88`
+ran on synthetic `devlog-c662c2f4c0964f6c` using rc.23 and the authenticated
+candidate. The installed CLI observed source fingerprint
+`22986d55ebb634b2fb01e726b6656ab4caa01492a55b3b19a057e715bc7f668f`,
+completed protected activation without a permanent policy, and reconciled
+`15f1b7608f360da813d5bc0d9cff33d5b8c98415e01131ceee9cd84bea7db6b3`.
+Restart-policy replay and retained release provenance passed. The ordinary
+Compose stop attempt in an earlier fixture was refused as required. The
+offline recovery test stopped only its own verified fixture container IDs.
+
+The initial restore rejected zero padding at the authenticated tar boundary.
+Both passes now drain the same buffered reader and reject nonzero trailing
+data, additional members and failed authenticated EOF. The subsequent
+105-payload encrypted backup `2dc0a379-e0e0-45ca-8601-1c27d6e6bd23`
+restored to `dlrestore-1e454291991a43f7` with identical catalog and row
+counts, exact installation identity, least-privileged roles, one decryptable
+fixture credential, healthy services and blocked external networking. The
+consumed receipt was byte-identical; the mutable deployment journal was absent.
+The disposable projects were removed and checked for residual resources.
+
+The host rejected automatic network creation with `all predefined address
+pools have been fully subnetted`. The rehearsal used explicit private
+non-overlapping subnets only in the isolated fixture. The official recovery
+and subsequent operational network creation still require available Docker
+address space before fencing. No existing network was reclaimed. These
+results are not human authentication, ownership, a writer transfer or
+observations of the authoritative database. Operational Acceptance is suspended.

@@ -125,12 +125,38 @@ def resolve_stable_target(directory: Path, *, artifacts: bool) -> VerifiedTarget
     )
 
 
+def transition_source(root: Path, candidate_id: str) -> dict:
+    """Eligibility to plan only. The protected update issues the permit after backup."""
+    if os.path.lexists(root / DEVELOPMENT_POLICY) or maintenance.has_runtime_binding(root):
+        raise DeploymentBlocked("one-time transition requires an undesignated original source")
+    fresh = maintenance._fresh_cutover_module()
+    failed = fresh.read_journal(root)
+    if (candidate_id != "sha256:" + fresh.V109_CANDIDATE
+            or not fresh.is_pre_fence_failure(failed)
+            or failed["binding"]["installationId"] != maintenance.installation_identity(root)
+            or not fresh.source_failure_resolved(root, failed)
+            or os.path.lexists(root / ".active-development-target.json")):
+        raise DeploymentBlocked("one-time transition requires a reconciled Stable source")
+    release = operations.read_regular(root / ".active-release").decode("ascii").strip()
+    require_selected_operations(root, release)
+    selected = operations.classify(root)
+    targets = [t for t in selected.manifest["applicationTargets"] if isinstance(t, dict)
+               and t.get("channel") == "DEVELOPMENT" and "sha256:" + t["candidateManifestSha256"] == candidate_id]
+    if len(targets) != 1 or targets[0]["releaseManifestSha256"] != fresh.V109_RELEASE:
+        raise DeploymentBlocked("selected Operations does not authorize the exact transition candidate")
+    return targets[0]
+
+
 def materialize_development_target(root: Path, candidate_id: str, output: Path, *,
                                    store: Path = DEVELOPMENT_STORE,
-                                   verifier=None) -> VerifiedTarget:
+                                   verifier=None, source_transition=False) -> VerifiedTarget:
     """Verify candidate provenance, then materialize a closed view for shared staging."""
     maintenance.assert_available(root)
-    development_policy(root)
+    transition = None
+    if source_transition:
+        transition = transition_source(root, candidate_id)
+    else:
+        development_policy(root)
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", candidate_id):
         raise DeploymentBlocked("Development selection must be an exact candidate-manifest digest")
     try:
@@ -146,6 +172,10 @@ def materialize_development_target(root: Path, candidate_id: str, output: Path, 
         if not development_policy_from_candidate:
             raise development_candidate.CandidateError("candidate channel is inconsistent")
         identity = hashlib.sha256(raw).hexdigest()
+        if transition and (identity != transition["releaseManifestSha256"]
+                           or candidate["compatibility"]["predecessorManifestSha256"] !=
+                           "sha256:" + operations.read_regular(root / ".active-release").decode("ascii").strip()):
+            raise DeploymentBlocked("candidate does not bind the exact Stable source and Development release")
         require_selected_operations(
             root, identity, channel="DEVELOPMENT",
             candidate_sha256=actual.removeprefix("sha256:"),
@@ -485,6 +515,22 @@ def runtime_manifest(target: dict, verified: VerifiedTarget) -> dict:
     return result
 
 
+def released_transition(root: Path):
+    """A reconstruction is not a deployment. Require separate destination designation."""
+    binding = maintenance.released_runtime(root, verify_volumes=True)
+    if not binding or development_policy(root)["scope"] != "PERMANENT_PERSONAL":
+        raise DeploymentBlocked("no designated released personal destination")
+    fresh = maintenance._fresh_cutover_module()
+    marker = json_file(root / ".active-development-target.json")
+    record = fresh.sibling("recovery").transition_receipt(
+        fresh.read_private_evidence(root / ".source-update-receipt.json"),
+        maintenance.installation_identity(root), marker)
+    if (binding["releaseManifestSha256"] != record["target"]["manifestSha256"]
+            or marker["installationScope"] != "ONE_TIME_SOURCE_UPDATE"):
+        raise DeploymentBlocked("destination does not match the captured source release")
+    return record
+
+
 def active_development_target(root: Path, release_digest: str) -> VerifiedTarget | None:
     marker = root / ".active-development-target.json"
     if not marker.exists() and not marker.is_symlink():
@@ -514,6 +560,8 @@ def active_development_target(root: Path, release_digest: str) -> VerifiedTarget
     manifest_path = root / "releases" / release_digest / "release-manifest.json"
     raw = manifest_path.read_bytes()
     record = maintenance.read_record(root)
+    if record is None and metadata["installationScope"] == "ONE_TIME_SOURCE_UPDATE":
+        record = released_transition(root)
     declared_predecessor = candidate["compatibility"]["predecessorManifestSha256"].removeprefix("sha256:")
     if (candidate_id != "sha256:" + metadata["candidateManifestSha256"]
             or hashlib.sha256(raw).hexdigest() != release_digest
@@ -827,8 +875,71 @@ def protected_configuration(root: Path) -> dict[str, str]:
     return hashes
 
 
-def database_fingerprint(root: Path) -> str:
-    compose = root / "compose.sh"
+def database_fingerprint(root: Path, *, maintenance_fd=None) -> str:
+    failed = maintenance.read_fresh_cutover_record(root)
+    if failed is None:
+        return _read_fingerprint(root)
+    fresh = maintenance._fresh_cutover_module()
+    fd = None
+    try:
+        if maintenance_fd is None:
+            fd = maintenance.acquire_observation_lock(root)
+        else:
+            maintenance.validate_inherited(root, maintenance_fd)
+        if (not fresh.is_pre_fence_failure(failed) or fresh.read_journal(root) != failed
+                or failed["binding"]["installationId"] != maintenance.installation_identity(root)
+                or maintenance.has_runtime_binding(root) or maintenance.historical_operation_pending(root)
+                or not fresh.source_failure_resolved(root, failed)):
+            raise DeploymentBlocked("migration observation requires a reconciled original source")
+        proof = json.loads(fresh.read_private_evidence(fresh.pre_fence_receipt_path(root, failed)))
+        record = maintenance.read_record(root)
+        if not record or record["lastProvenStage"] not in {"VERIFIED", "TARGET_STARTED", "DEPLOYMENT_VERIFIED"}:
+            raise DeploymentBlocked("migration observation lacks an active deployment identity")
+        identity = record["target"]
+        distribution = identity.get("distribution", {})
+        candidate = distribution.get("candidateManifestSha256")
+        require_selected_operations(root, identity["manifestSha256"],
+                                    channel=distribution.get("channel", "STABLE"), candidate_sha256=candidate)
+        runtime, _ = target_from_operation_record(root, identity)
+        installation = record["installationId"]
+        historical = fresh.sibling("historical_migration")
+
+        def verified_ids():
+            rows = observe_target(root, runtime, identity["manifestSha256"],
+                                  candidate_manifest_sha256=candidate, distribution=distribution)
+            containers = historical._target_service_rows(installation)
+            fresh.verify_no_storage_users(historical, containers, original_services_allowed=True)
+            observed = proof["sourceObservation"]
+            if (fresh.sibling("runtime_identity").volume_inventory(installation) != observed["volumeIdentities"]
+                    or (not candidate and (fresh.container_identity(containers) != failed["binding"]["sourceContainersSha256"]
+                                           or fresh.running_identity(containers) != observed["runningIdentitySha256"]))):
+                raise DeploymentBlocked("migration observation source or storage changed")
+            ids = {row["Config"]["Labels"]["com.docker.compose.service"]: row["Id"] for row in containers}
+            if (len(containers) != len(rows) or ids.keys() != rows.keys()
+                    or any(not re.fullmatch(r"[a-f0-9]{64}", value)
+                           or not value.startswith(rows[name]["ID"]) for name, value in ids.items())):
+                raise DeploymentBlocked("migration observation container identities differ from Compose")
+            return ids
+
+        ids = verified_ids()
+        fingerprint = _read_fingerprint(root, ids)
+        if ids != verified_ids():
+            raise DeploymentBlocked("runtime changed during migration observation")
+        return fingerprint
+    except fresh.CutoverBlocked as error:
+        raise DeploymentBlocked(str(error)) from error
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _read_fingerprint(root: Path, ids=None) -> str:
+    def prefix(service):
+        if ids is None:
+            return [str(root / "compose.sh"), "exec", "-T", service]
+        # Fixed argv only, pinned to observed containers. No Compose exec permission.
+        return ["docker", "exec", ids[service]]
+
     flyway_sql = (
         "SELECT COALESCE(string_agg(COALESCE(version,'') || ':' || "
         "COALESCE(checksum::text,'') || ':' || success::text, E'\\n' "
@@ -836,12 +947,12 @@ def database_fingerprint(root: Path) -> str:
     )
     try:
         flyway = subprocess.run(
-            [str(compose), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
+            [*prefix("postgres"), "psql", "-X", "-U", "devlog_bootstrap",
              "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", flyway_sql],
             cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
         )
         observed = subprocess.run(
-            [str(compose), "exec", "-T", "ai-engine", "python", "-c",
+            [*prefix("ai-engine"), "python", "-I", "-B", "-c",
              schema_contract.OBSERVER_SOURCE, "/data"],
             cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
         )
@@ -954,6 +1065,10 @@ def preflight(root_value: str, target_dir_value: str,
         raise DeploymentBlocked(
             "one-time source-update permit is available only from a non-Development predecessor",
         )
+    if allow_source_transition and (verified_target.channel != "DEVELOPMENT"
+            or transition_source(root, channel_candidate)["releaseManifestSha256"]
+            != verified_target.release_manifest_sha256):
+        raise DeploymentBlocked("one-time transition target differs from selected Operations")
     if verified_target.channel == "DEVELOPMENT":
         candidate_manifest, _ = development_candidate.verify_candidate(
             verified_target.candidate_directory,
@@ -1023,7 +1138,7 @@ def preflight(root_value: str, target_dir_value: str,
             or source_identity["components"] != pair["source"]["artifacts"]):
         raise DeploymentBlocked("official source release manifest does not match the exact declared pair")
     if source_verified_target is not None:
-        previous_record = maintenance.read_record(root)
+        previous_record = maintenance.read_record(root) or released_transition(root)
         if not previous_record or previous_record["target"]["manifestSha256"] != active_digest:
             raise DeploymentBlocked("Development predecessor operation identity is unavailable")
         source_identity["distribution"] = previous_record["target"]["distribution"]
@@ -1035,7 +1150,7 @@ def preflight(root_value: str, target_dir_value: str,
         if source_verified_target is not None else source_manifest_value
     )
     by_service = observe_runtime(root, observed_source_manifest)
-    current_migration = database_fingerprint(root)
+    current_migration = database_fingerprint(root, maintenance_fd=maintenance_fd)
     if current_migration != pair["migration"]["sourceFingerprint"]:
         raise DeploymentBlocked("observed database migration fingerprint is not the declared source state")
     if shutil.disk_usage(root).free < 5 * 1024**3:
@@ -1388,6 +1503,8 @@ def target_from_operation_record(root: Path, identity: dict) -> tuple[dict, Veri
         raise DeploymentBlocked("journal target distribution policy is unknown")
     record = maintenance.read_record(root)
     if distribution["installationScope"] == "ONE_TIME_SOURCE_UPDATE":
+        if record is None:
+            record = released_transition(root)
         permit = record.get("sourceUpdatePermit") if record else None
         if (not permit or permit.get("state") != "CONSUMED"
                 or permit.get("permitSha256") != distribution.get("sourceUpdatePermitSha256")
@@ -1482,6 +1599,15 @@ def restore_verified_restart_policy(root: Path, target: dict, fd: int, *, health
         raise DeploymentBlocked("restart policies could not be proven for the same target containers")
     if record["lastProvenStage"] != "VERIFIED":
         durable_stage(root, record, "VERIFIED")
+    if record.get("sourceUpdatePermit"):
+        # Backups deliberately omit the mutable deployment journal. Retain the
+        # completed, consumed operation as evidence, never as a new authorization.
+        receipt = root / ".source-update-receipt.json"
+        data = operations.read_regular(root / maintenance.RECORD_NAME)
+        if not os.path.lexists(receipt):
+            maintenance._fresh_cutover_module().write_new_evidence(receipt, data)
+        if operations.read_regular(receipt) != data:
+            raise DeploymentBlocked("source transition receipt conflicts with verified deployment")
     return rows
 
 
@@ -1854,7 +1980,7 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
         if any(row["RestartPolicy"] != "no" or row["ID"] != created[name]["ID"]
                for name, row in rows.items()):
             raise DeploymentBlocked("running target services differ from the inspected restart-disabled containers")
-        if plan["compatibilityPair"]["migration"]["targetFingerprint"] != database_fingerprint(root):
+        if plan["compatibilityPair"]["migration"]["targetFingerprint"] != database_fingerprint(root, maintenance_fd=fd):
             raise DeploymentBlocked("post-deployment migration fingerprint does not match target evidence")
         if protected_configuration(root) != plan["protectedConfiguration"]:
             raise DeploymentBlocked("protected installation configuration changed during activation")
@@ -2356,15 +2482,20 @@ def main() -> None:
         result = inspect_development_candidate(args.root, args.candidate_manifest_sha256)
     elif args.command in {"development-preflight", "development-update"}:
         root = maintenance.canonical_root(args.root)
+        one_time_transition = not os.path.lexists(root / DEVELOPMENT_POLICY)
         with tempfile.TemporaryDirectory(prefix="devlog-development-target-") as directory:
             target_directory = Path(directory) / "target"
             verified_target = materialize_development_target(
                 root, args.candidate_manifest_sha256, target_directory,
+                source_transition=one_time_transition,
             )
             if args.command == "development-preflight":
                 result = preflight(
                     str(root), str(target_directory), verified_target=verified_target,
+                    allow_source_transition=one_time_transition,
                 )
+                if one_time_transition:
+                    result["sourceUpdatePermit"] = "REQUIRED_AFTER_CONFIRMATION_AND_VERIFIED_BACKUP"
                 if bool(args.backup_path) != bool(args.recovery_identity):
                     parser.error("provide both backup path and recovery identity for backup readiness")
                 if args.backup_path:
@@ -2377,11 +2508,6 @@ def main() -> None:
                 del result["sourceRuntimeManifest"], result["verifiedTarget"]
                 del result["targetPolicy"], result["protectedConfiguration"]
             else:
-                # The transition permit is a fallback only for installations
-                # with no permanent Development policy. A malformed or unsafe
-                # policy must never be treated as absence.
-                policy_path = root / DEVELOPMENT_POLICY
-                one_time_transition = not policy_path.exists() and not policy_path.is_symlink()
                 result = update(
                     str(root), str(target_directory), args.backup_path,
                     args.recovery_identity, verified_target=verified_target,

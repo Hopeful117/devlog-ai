@@ -119,6 +119,16 @@ class DevelopmentCandidatePolicyTest(Fixture):
         with self.assertRaisesRegex(deploy.DeploymentBlocked, "not explicitly enabled"):
             deploy.development_policy(self.root)
 
+    def test_no_policy_does_not_authorize_an_ordinary_stable_installation(self):
+        candidate = "sha256:" + deploy.maintenance._fresh_cutover_module().V109_CANDIDATE
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "reconciled Stable source"):
+            deploy.materialize_development_target(self.root, candidate, self.root / "stage",
+                                                  source_transition=True)
+        (self.root / deploy.DEVELOPMENT_POLICY).symlink_to(self.root / "missing")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "undesignated"):
+            deploy.transition_source(self.root, candidate)
+        self.assertFalse((self.root / "stage").exists())
+
     def test_development_policy_rejects_broad_permissions_and_unknown_scope(self):
         path = self.enable_development()
         path.chmod(0o644)
@@ -993,6 +1003,20 @@ class DeploymentFailureTest(Fixture):
         self.assertEqual(marker["candidateManifestSha256"], "c" * 64)
         self.assertEqual(marker["releaseManifestSha256"], self.digest)
         self.assertEqual(marker["installationScope"], "ONE_TIME_SOURCE_UPDATE")
+        raw = (self.root / ".source-update-receipt.json").read_bytes()
+        self.assertEqual(recovery.transition_receipt(raw, self.project, marker), record)
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.transition_receipt(raw, "devlog-aaaaaaaaaaaaaaaa", marker)
+        for field in ("candidateManifestSha256", "releaseManifestSha256", "operationsManifestSha256"):
+            with self.subTest(field=field), self.assertRaises(recovery.RecoveryError):
+                recovery.transition_receipt(raw, self.project, {**marker, field: "8" * 64})
+        permit = record["sourceUpdatePermit"]
+        permit["state"] = "ISSUED"
+        permit["permitSha256"] = deploy.source_update_permit_digest(permit)
+        record["target"]["distribution"]["sourceUpdatePermitSha256"] = permit["permitSha256"]
+        unconsumed = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        with self.assertRaises(recovery.RecoveryError):
+            recovery.transition_receipt(unconsumed, self.project, marker)
 
     def assert_no_recovery_or_retry(self):
         self.assertNotIn(["start", "core"], self.commands)
@@ -1156,6 +1180,18 @@ class PreflightRefusalTest(Fixture):
         ]))
         with self.assertRaisesRegex(deploy.DeploymentBlocked, "unsuccessful"):
             deploy.database_fingerprint(self.root)
+
+    def test_restricted_observer_has_no_compose_or_shell_fallback(self):
+        ids = {"postgres": "1" * 64, "ai-engine": "2" * 64}
+        with patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as run:
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "unavailable"):
+                deploy._read_fingerprint(self.root, ids)
+        postgres, ai = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(postgres[:4], ["docker", "exec", ids["postgres"], "psql"])
+        self.assertTrue(postgres[-1].startswith("SELECT "))
+        self.assertNotIn(";", postgres[-1])
+        self.assertEqual(ai, ["docker", "exec", ids["ai-engine"], "python", "-I", "-B", "-c",
+                              deploy.schema_contract.OBSERVER_SOURCE, "/data"])
 
     def test_unknown_health_and_wrong_compose_project_are_not_runtime_evidence(self):
         image = "fixture@sha256:" + "a" * 64

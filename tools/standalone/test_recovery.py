@@ -591,7 +591,7 @@ os.execv(sys.executable, [sys.executable, *args])
         self.assertNotIn(b"VERIFIED", result.stdout)
         self.assertEqual(list(self.root.glob(".candidate.age.candidate.*")), [])
 
-    def make_restore_failure_backup(self):
+    def make_restore_failure_backup(self, *, padding=0):
         release = {
             "CORE_IMAGE": "fixture/core@sha256:" + "a" * 64,
             "AI_ENGINE_IMAGE": "fixture/ai@sha256:" + "b" * 64,
@@ -666,7 +666,7 @@ os.execv(sys.executable, [sys.executable, *args])
             info.size = len(raw_manifest)
             info.mode = 0o600
             archive.addfile(info, io.BytesIO(raw_manifest))
-        return self.encrypt(archive_bytes.getvalue(), name="restore-failure.age"), manifest
+        return self.encrypt(archive_bytes.getvalue() + bytes(padding), name="restore-failure.age"), manifest
 
     def test_post_start_restore_failure_quarantines_and_stops_isolated_services(self):
         backup, _manifest = self.make_restore_failure_backup()
@@ -739,7 +739,8 @@ os.execv(sys.executable, [sys.executable, *args])
 
 
     def test_fresh_cluster_restore_starts_postgres_then_reconstructs_before_other_services(self):
-        backup, _manifest = self.make_restore_failure_backup()
+        # Exercise both authenticated passes with zero padding beyond tarfile's read buffer.
+        backup, _manifest = self.make_restore_failure_backup(padding=32768)
         destination = self.root / "fresh-order"
         events = []
 

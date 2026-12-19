@@ -555,3 +555,27 @@ candidate. See the [commissioning investigation](../../investigations/hd-il-13-p
 for the exact controls and results. Protected application activation and all
 downstream demonstrations remain blocked. Global Operational Acceptance is
 suspended.
+
+## Contract alignment authorized after #403
+
+The human authorized one combined Operations correction for the exact
+Stable-to-Development transition, restricted migration observation and V109
+reconstruction, including their required protection, ownership and permanent
+update interactions. The earlier ops-14 preflight refusal remains evidence.
+No new canonical Story identifier or acceptance state is implied.
+
+The transition is a planning path on the reconciled original source only.
+Human confirmation, independent backup verification and durable consumption
+remain mandatory before staging. The migration observer uses the verified
+container identities and fixed reads; the ordinary Compose `exec` guard stays
+closed. V109 requires the exact Development pair, observed migration evidence
+and direct image/history equality. A consumed source receipt is historical
+evidence; use on the released destination additionally requires its own
+permanent designation. See the [commissioning investigation](../../investigations/hd-il-13-permanent-installation-and-claude-desktop-adoption.md)
+for validation and operational status.
+
+The isolated rc.23 → V109 activation and encrypted fresh-cluster restore
+passed on 2026-12-19 after aligning both authenticated archive readers.
+The host's automatic Docker network allocation failed; the isolated proof
+used explicit fixture-only addressing. Production commissioning requires
+available network capacity before fencing. Human acceptance remains pending.
