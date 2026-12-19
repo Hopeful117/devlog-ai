@@ -91,6 +91,33 @@ class HistoricalManagerProcessTest(unittest.TestCase):
                 child.kill()
                 child.wait()
 
+    def test_retrospective_reconciliation_requires_selected_manager_exact_argv(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            digest = "a" * 64
+            manager = root / "operations" / digest / "deploy.py"
+            manager.parent.mkdir(parents=True)
+            manager.write_text("import time\ntime.sleep(10)\n")
+            (root / ".active-operations").write_text(digest)
+            child = subprocess.Popen([
+                sys.executable, "-I", "-B", str(manager),
+                "reconcile-first-operations-transition", str(root),
+                "ops15.tar.gz", "ops15.sigstore.jsonl", "ops16.tar.gz", "ops16.sigstore.jsonl",
+            ])
+            try:
+                deadline = time.time() + 10
+                while time.time() < deadline:
+                    argv = Path(f"/proc/{child.pid}/cmdline").read_bytes().split(b"\0")
+                    if b"reconcile-first-operations-transition" in argv:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(maintenance.is_retrospective_operations_reconciliation_manager(root, child.pid))
+                (root / ".active-operations").write_text("b" * 64)
+                self.assertFalse(maintenance.is_retrospective_operations_reconciliation_manager(root, child.pid))
+            finally:
+                child.kill()
+                child.wait()
+
     def test_other_scripts_and_non_manager_subcommands_are_refused(self):
         with tempfile.TemporaryDirectory() as temporary:
             other = self.spawn("other_tool.py", "migrate-destination", temporary)
@@ -215,6 +242,28 @@ class MaintenanceTest(unittest.TestCase):
             for entry_point in ("is_operations_activation_manager", "is_pre_fence_reconciliation_manager"):
                 with mock.patch.object(maintenance, entry_point, return_value=True):
                     os.close(maintenance.acquire(self.root, timeout=0))
+
+    def test_retrospective_assessment_requires_valid_pre_fence_receipt(self):
+        failed = {
+            "operationId": "84942b15-df32-4bdb-aa2e-69298cabab4c",
+            "outcome": "FAILED_PRE_BOUNDARY",
+            "stages": [{"stage": "MAINTENANCE_LOCKED"}],
+        }
+        fresh = maintenance._fresh_cutover_module()
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "_fresh_cutover_module", return_value=fresh), \
+                mock.patch.object(maintenance, "is_retrospective_operations_reconciliation_manager",
+                                  return_value=True), \
+                mock.patch.object(fresh, "source_failure_resolved", return_value=False):
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "unresolved fresh cutover"):
+                maintenance.acquire(self.root, timeout=0)
+
+        with mock.patch.object(maintenance, "read_fresh_cutover_record", return_value=failed), \
+                mock.patch.object(maintenance, "_fresh_cutover_module", return_value=fresh), \
+                mock.patch.object(maintenance, "is_retrospective_operations_reconciliation_manager",
+                                  return_value=True), \
+                mock.patch.object(fresh, "source_failure_resolved", return_value=True):
+            os.close(maintenance.acquire(self.root, timeout=0))
 
     def test_pre_fence_owner_exception_is_not_a_source_recovery_or_general_unlock(self):
         failed = {"operationId": "failed", "outcome": "FAILED_PRE_BOUNDARY",
