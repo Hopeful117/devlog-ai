@@ -21,6 +21,21 @@ from contextlib import contextmanager
 import historical_migration as migration
 
 
+def write_prepared_network(root: Path, installation_id: str) -> None:
+    record = {
+        "installationId": installation_id,
+        "state": "EMPTY_STORAGE_PREPARED",
+        "network": {
+            "name": f"{installation_id}_default",
+            "id": "n" * 64,
+            "internal": True,
+            "subnet": "10.253.240.0/28",
+        },
+        "volumes": {},
+    }
+    (root / ".target-preparation.json").write_text(json.dumps(record) + "\n")
+
+
 class HistoricalInventoryTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -136,6 +151,7 @@ class HistoricalInventoryTest(unittest.TestCase):
         target.chmod(0o700)
         installation_id = "devlog-0123456789abcdef"
         (target / ".project").write_text(installation_id + "\n")
+        write_prepared_network(target, installation_id)
         (target / ".env").write_text("")
         compose_script = target / "compose.sh"
         compose_script.write_text("#!/bin/sh\n")
@@ -266,7 +282,10 @@ class HistoricalInventoryTest(unittest.TestCase):
               mock.patch.object(migration, "verify_recovery_frontend_isolation",
                                 return_value=[]) as frontend_check):
             report = migration.start_historical_target(target, record["operationId"])
-        network_check.assert_called_with(record["targetInstallationId"], "n" * 64)
+        network_check.assert_called_with(
+            record["targetInstallationId"], "n" * 64,
+            expected_subnet="10.253.240.0/28",
+        )
         frontend_check.assert_called_once_with(record["targetInstallationId"])
         self.assertEqual(report["result"], "RECOVERY_SAFE_TARGET_STARTED")
         self.assertTrue(report["frontendStarted"])
@@ -1591,6 +1610,7 @@ class HistoricalInventoryTest(unittest.TestCase):
         target.chmod(0o700)
         installation_id = "devlog-0123456789abcdef"
         (target / ".project").write_text(installation_id + "\n")
+        write_prepared_network(target, installation_id)
         (target / ".env").write_text("")
         (target / "secrets").mkdir(mode=0o700)
         for secret_name in ("postgres-bootstrap", "keycloak-db"):
@@ -1725,7 +1745,10 @@ class HistoricalInventoryTest(unittest.TestCase):
                 source_export, target, record["operationId"], target_export,
             )
         rotate.assert_called_once()
-        network_check.assert_called_once_with(record["targetInstallationId"], "n" * 64)
+        network_check.assert_called_once_with(
+            record["targetInstallationId"], "n" * 64,
+            expected_subnet="10.253.240.0/28",
+        )
         self.assertEqual(result["result"], "KEYCLOAK_POSTGRES_IMPORT_VERIFIED")
         self.assertEqual(result["semanticProfile"], migration.KEYCLOAK_SEMANTIC_PROFILE)
         self.assertEqual(len(captured), 1)

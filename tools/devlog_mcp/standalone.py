@@ -45,8 +45,10 @@ def select(root, manager, digest):
         selected = manager.require_selected_operations(
             root, target["manifestSha256"], channel="DEVELOPMENT", candidate_sha256=candidate,
         )
-        if selected["operationsManifestSha256"] != digest or distribution["operationsManifestSha256"] != digest:
-            raise RuntimeError("Operations selection differs from the verified deployment")
+        if selected["operationsManifestSha256"] != digest:
+            raise RuntimeError("Operations manager is not the exact authenticated selected inventory")
+        activation = manager.historical_v109_activation(root)
+        manager.verify_operations_successor_continuity(root, activation, selected)
         runtime, verified = manager.target_from_operation_record(root, target)
         manager.observe_target(root, runtime, target["manifestSha256"],
                                candidate_manifest_sha256=candidate, distribution=distribution)

@@ -599,3 +599,61 @@ refused; the Operations wrapper duplicates the installation argument expected
 by Core. AC14 and human commissioning remain open. Any successor must preserve
 the original activation identity and address the selected-manager equality
 checks before installation. No enrollment or project grant occurred.
+
+## 2026-12-19 — bounded invocation, networking, and successor continuity
+
+The implementation continuation is isolated on `hdil13-ops16-continuity`,
+based on `97b05f45`. The original `ops-15` activation remains the authority;
+its receipt and active V109 application were verified read-only. The selected
+Operations digest still equals the exact manager recorded at activation, so
+no successor relationship is being inferred.
+
+The approved bounded changes:
+
+- correct the shared Compose-to-Core ownership invocation by validating and
+  forwarding the manager-supplied installation identity exactly once;
+- allocate an explicit installation-owned Docker `/28` only after observing
+  current IPAM and host routes, preserve its subnet through the internal and
+  operational network checks, and avoid daemon-wide or unrelated network
+  changes; and
+- preserve signed Operations successor artifacts and require authenticated,
+  exact predecessor/install evidence plus unchanged application, runtime, and
+  original activation identity in both fresh-cutover and Desktop eligibility.
+
+Validation passed: deployment-manager (63), bootstrap/historical workflow
+(85), fresh-cutover/Operations/acquisition (165), and Desktop selection (4)
+focused tests; Python compilation; Bash syntax; and `git diff --check`. A live
+isolated `/28` fixture was created, verified empty and exact, and removed by
+its exact ID. Read-only inspection confirmed zero installed successors and
+unchanged V109/ops-15 selection. Independent security review passed with no
+material issue identified; an independent engineering review is pending.
+
+These are implementation and focused validation results, not commissioning
+acceptance. No successor artifact was published or installed, and no operator
+enrollment, ownership grant, destination creation, writer transfer, Desktop
+interaction, or recurring update occurred. DevLog context retrieval failed
+with an execution error; no canonical registry identity or status is inferred.
+The source remains the sole writer and global Operational Acceptance remains
+suspended.
+
+The independent engineering review found that an interrupted Operations
+installation retry did not compare the incoming attestation bundle with the
+bundle digest recorded in its durable intent. The retry now refuses any
+incoming bundle whose digest differs, and a regression test covers that case.
+The deployment-manager suite passes **64 tests** after the correction. The
+combined deployment/fresh-cutover/Operations suite passes **229 tests**. The
+reviewer confirmed the targeted finding resolved and noted that the regression
+exercises the shared retry guard directly rather than invoking the entire
+installation flow; the install path calls that guard before installation. No
+live installation state changed.
+
+PR #407's Fast Validation Gate subsequently failed with four errors. Local
+verbose discovery reproduced those errors in two historical-migration fixtures
+which omitted the new prepared-network record before target start/Keycloak
+import. The fixtures now bind the expected installation ID and `/28`.
+Both failing tests pass, as does the full `test_historical_migration` module
+(92 tests). The complete Fast Validation Gate then passed with 802 tests and
+zero failures/errors (local candidate identity
+`449f776043a29a5441a9a455f0416a116b7147742905e47573964ceaf34a8d32`). This is
+local validation, not CI or release attestation. The correction must still be
+pushed and validated by PR CI. No production installation state changed.

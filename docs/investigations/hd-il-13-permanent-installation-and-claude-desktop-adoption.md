@@ -1543,3 +1543,79 @@ manager alone cannot satisfy that contract. Resolve the bounded successor
 authority and test the actual manager → Compose → Core path before enrollment.
 Network capacity remains a separate prerequisite before fencing. Global
 Operational Acceptance remains suspended.
+
+### Bounded ownership, network, and successor-continuity implementation, 2026-12-19
+
+Work resumed in isolated worktree `/tmp/opencode/hdil13-v109`, branch
+`hdil13-ops16-continuity`, based on `97b05f45`. The original `ops-15` activation
+receipt and active V109 application were read and verified without mutation:
+operation `59f68331f24d45618933b6c18f47ab11`, activation Operations manifest
+`89e08cd29a74962ab63107e74afafce0ec122874d590957b7f8b2dc1e9394aca`, and
+current selected Operations manifest still the same digest. No successor was
+installed or inferred.
+
+The bounded implementation addresses three observed gaps:
+
+- `compose.sh` validates the Operations-supplied installation ID and forwards
+  the typed Core ownership arguments without inserting a duplicate identity.
+  The wrapper argv tests cover accepted, wrong, and missing installation IDs.
+- When Docker's automatic address pools are exhausted, bootstrap selects an
+  installation-specific `/28` after observing existing Docker IPAM and host
+  routes. It creates only the named installation network with that explicit
+  subnet, records a private Compose override, and verifies the same subnet
+  through recovery and operational transitions. It does not alter daemon
+  pools or reclaim existing networks. A live isolated fixture network was
+  created at `10.253.240.0/28`, checked for exact identity/subnet and no
+  endpoints, then removed by its exact ID; absence after removal was verified.
+- Operations successors targeting the active Development application retain
+  their exact archive and attestation bundle and journal an
+  installation-bound transition. Verification requires an exact predecessor
+  chain to the original V109 activation manager, valid signed successor
+  artifacts, installed inventory equality, successful installation evidence,
+  unchanged application/runtime identities, and the unchanged original source
+  activation receipt. Desktop selection and fresh-cutover eligibility use the
+  same continuity check; V109 is not reactivated.
+
+Focused validation passed: 63 deployment-manager tests, 85
+bootstrap/historical-workflow tests, 165 fresh-cutover/Operations/acquisition
+tests, and 4 Desktop-selection tests. Python compilation, Bash syntax checks,
+and `git diff --check` passed. A read-only live continuity check found zero
+successors and confirmed selection still equals the original activation
+manager. Independent security review reported PASS with no material issue
+identified. The independent engineering review found one changed-bundle retry
+gap; that was corrected and regression-tested, and the reviewer confirmed the
+targeted finding resolved. Changes remain uncommitted.
+
+DevLog Story Agent context retrieval again failed with an execution error and
+provided no context; the prior failed lookup was not retried identically.
+These results are repository/runtime evidence only. No Operations successor
+artifact has been published or installed, and no ownership enrollment/grant,
+writer transfer, permanent destination, Desktop interaction, or recurring
+update has occurred. Strict documentary readiness remains blocked; human
+commissioning and global Operational Acceptance remain incomplete.
+
+The independent engineering review subsequently identified a retry-integrity
+gap: an `INSTALLING` retry checked the retained attestation bundle but did not
+bind the incoming bundle to that recorded identity. The retry now requires the
+incoming bundle SHA-256 to equal the transition intent before installation, and
+a regression test proves a changed bundle is refused. Deployment-manager tests
+now pass **64 tests**, including the new case; a combined deployment,
+fresh-cutover and Operations run passed **229 tests**. The reviewer confirmed
+the targeted finding resolved and noted that the regression exercises the
+shared retry guard directly rather than invoking the entire install flow; the
+install path calls that guard before installation. No operational state
+changed while correcting or testing it.
+
+PR #407's required CI then failed in the Fast Validation Gate: its summary
+reported 799 tests, 4 errors, and 47 skipped. The local gate reproduced the
+failure with 802 tests and 4 errors. Direct verbose discovery identified two
+historical-migration fixtures, each represented twice among the error reports,
+that did not write the new prepared-network record before invoking target start
+or Keycloak import. Both fixtures now record the expected installation-owned `/28`, and
+the two failing tests plus the complete `test_historical_migration` module
+(92 tests) pass locally. The complete Fast Validation Gate has been started
+again and passed: **802 tests, 0 failures/errors**. Local candidate identity:
+`449f776043a29a5441a9a455f0416a116b7147742905e47573964ceaf34a8d32`. This local
+validation evidence is not CI or release attestation. The correction still
+needs to be pushed and the PR CI rerun. No production or Docker installation
+state was changed by these fixture corrections.

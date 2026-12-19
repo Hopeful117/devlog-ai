@@ -2061,12 +2061,14 @@ def transition_deployment(root):
     record = maintenance.read_record(root)
     if (not record or record["lastProvenStage"] != "VERIFIED"
             or record["target"]["manifestSha256"] != V109_RELEASE
-            or record["target"].get("distribution", {}).get("operationsManifestSha256")
-            != selected["operationsManifestSha256"]
             or os.path.lexists(root / deploy.DEVELOPMENT_POLICY)
             or read_private_evidence(root / ".source-update-receipt.json")
             != read_private_evidence(root / maintenance.RECORD_NAME)):
         raise CutoverBlocked("V109 requires the completed original transition and retained receipt")
+    try:
+        deploy.verify_operations_successor_continuity(root, record, selected)
+    except deploy.DeploymentBlocked as error:
+        raise CutoverBlocked("V109 Operations successor continuity is not established") from error
     runtime, verified = deploy.target_from_operation_record(root, record["target"])
     distribution = record["target"]["distribution"]
     if (verified.candidate_manifest_sha256 != "sha256:" + V109_CANDIDATE
