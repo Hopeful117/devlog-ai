@@ -1731,7 +1731,7 @@ class OperationsSuccessorContinuityTest(Fixture):
     def test_missing_transition_evidence_refuses_version_only_successor(self):
         path = self.root / deploy.OPERATIONS_TRANSITION_HISTORY / self.successor / "transition.json"
         path.unlink()
-        with self.assertRaisesRegex(deploy.DeploymentBlocked, "transition evidence is unavailable"):
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "partial Operations transition directory"):
             deploy.verify_operations_successor_continuity(
                 self.root, self.activation,
                 {"state": "SELECTED", "operationsManifestSha256": self.successor},
@@ -1769,6 +1769,408 @@ class OperationsSuccessorContinuityTest(Fixture):
             hashlib.sha256(changed_bundle.read_bytes()).hexdigest(),
             hashlib.sha256(retained_bundle.read_bytes()).hexdigest(),
         )
+
+
+class RetrospectiveFirstOperationsEdgeTest(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.case = json.loads(json.dumps(deploy.FIRST_OPERATIONS_TRANSITION))
+        self.case["installationId"] = self.project
+        self.case["activationOperationId"] = "59f68331f24d45618933b6c18f47ab11"
+        self.case["sourceStableManifestSha256"] = "d" * 64
+        self.case["applicationCoreArtifactSha256"] = "e" * 64
+        release_manifest = {
+            "releaseVersion": "v0.0.0-dev.test",
+            "artifacts": {"images": {
+                "core": "ghcr.io/hopeful117/devlog-ai-development-core@sha256:"
+                        + self.case["applicationCoreArtifactSha256"],
+                "ai-engine": "ghcr.io/hopeful117/devlog-ai-development-ai-engine@sha256:" + "f" * 64,
+                "frontend": "ghcr.io/hopeful117/devlog-ai-development-frontend@sha256:" + "1" * 64,
+            }},
+            "infrastructure": {"images": {}},
+        }
+        release_bytes = json.dumps(release_manifest, sort_keys=True, separators=(",", ":")).encode()
+        self.case["applicationReleaseManifestSha256"] = hashlib.sha256(release_bytes).hexdigest()
+        self.case["applicationCandidateManifestSha256"] = "b" * 64
+        self.case["migrationFingerprint"] = "c" * 64
+        self.case["predecessor"] = {
+            "version": "ops-15",
+            "manifestSha256": hashlib.sha256(b"ops15 manifest").hexdigest(),
+            "archiveSha256": hashlib.sha256(b"ops15 archive").hexdigest(),
+            "attestationBundleSha256": hashlib.sha256(b"ops15 bundle").hexdigest(),
+            "sourceSha": "1" * 40,
+            "workflowRunId": "123",
+        }
+        self.case["successor"] = {
+            "version": "ops-16",
+            "manifestSha256": hashlib.sha256(b"ops16 manifest").hexdigest(),
+            "archiveSha256": hashlib.sha256(b"ops16 archive").hexdigest(),
+            "attestationBundleSha256": hashlib.sha256(b"ops16 bundle").hexdigest(),
+            "sourceSha": "2" * 40,
+            "workflowRunId": "456",
+        }
+        self.case["historicalInstallResult"] = {
+            "installationId": self.project,
+            "operationsManifestSha256": self.case["successor"]["manifestSha256"],
+            "operationsVersion": "ops-16",
+            "previousState": "SELECTED",
+            "result": "INSTALLED",
+        }
+        activation_bytes = json.dumps({
+            "installationId": self.project,
+            "operationId": self.case["activationOperationId"],
+        }, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+        self.case["activationEvidenceSha256"] = hashlib.sha256(activation_bytes).hexdigest()
+        for name in (".source-update-receipt.json", deploy.maintenance.RECORD_NAME):
+            path = self.root / name
+            path.write_bytes(activation_bytes)
+            path.chmod(0o600)
+        release_dir = self.root / "releases" / self.case["applicationReleaseManifestSha256"]
+        release_dir.mkdir(parents=True)
+        (release_dir / "release-manifest.json").write_bytes(release_bytes)
+        self.target = {
+            "channel": "DEVELOPMENT",
+            "candidateManifestSha256": self.case["applicationCandidateManifestSha256"],
+            "releaseManifestSha256": self.case["applicationReleaseManifestSha256"],
+        }
+        self.ops15 = {
+            "operationsVersion": "ops-15",
+            "applicationTargets": [self.target],
+            "predecessors": [{"kind": "operations", "operationsManifestSha256":
+                              "13fec7671abe6b9e218b460968bd5dd23625a24a12450d17b56bc920f612288f"}],
+        }
+        self.ops16 = {
+            "operationsVersion": "ops-16",
+            "applicationTargets": [self.target],
+            "predecessors": [{"kind": "operations", "operationsManifestSha256":
+                              self.case["predecessor"]["manifestSha256"]}],
+        }
+        self.ops17 = {
+            "operationsVersion": "ops-17",
+            "applicationTargets": [self.target],
+            "predecessors": [{"kind": "operations", "operationsManifestSha256":
+                              self.case["successor"]["manifestSha256"]}],
+        }
+        self.activation = {
+            "operationId": self.case["activationOperationId"],
+            "source": {
+                "manifestSha256": self.case["sourceStableManifestSha256"],
+                "releaseVersion": "v0.4.0-rc.23",
+            },
+            "target": {
+                "manifestSha256": self.case["applicationReleaseManifestSha256"],
+                "components": {"core": self.case["applicationCoreArtifactSha256"]},
+                "distribution": {
+                    "operationsManifestSha256": self.case["predecessor"]["manifestSha256"],
+                    "candidateManifestSha256": self.case["applicationCandidateManifestSha256"],
+                },
+            },
+        }
+        self.evidence_dir = (
+            self.root / deploy.OPERATIONS_RETROSPECTIVE_HISTORY
+            / self.case["successor"]["manifestSha256"] / "evidence"
+        )
+        self.evidence_dir.mkdir(mode=0o700, parents=True)
+        self.artifacts = {
+            "ops15-archive.tar.gz": b"ops15 archive",
+            "ops15-attestation.sigstore.jsonl": b"ops15 bundle",
+            "ops16-archive.tar.gz": b"ops16 archive",
+            "ops16-attestation.sigstore.jsonl": b"ops16 bundle",
+        }
+        result_bytes = (
+            json.dumps(self.case["historicalInstallResult"], sort_keys=True, separators=(",", ":"))
+            + "\n"
+        ).encode()
+        self.artifacts["historical-install-result-projection.json"] = result_bytes
+        for name, raw in self.artifacts.items():
+            path = self.evidence_dir / name
+            path.write_bytes(raw)
+            path.chmod(0o600)
+        now = "2026-12-19T12:30:00Z"
+        facts = [
+            "No contemporaneous Operations transition journal or installation-time runtime snapshot exists.",
+            "The attestation-bundle digest used by the historical installer was not durably recorded.",
+            "The raw historical installer output was not retained as a standalone host artifact; only its operator-session fields are available.",
+        ]
+        install_hash = hashlib.sha256(result_bytes).hexdigest()
+        self.record = {
+            "schemaVersion": 1,
+            "kind": "RETROSPECTIVE_FIRST_OPERATIONS_TRANSITION",
+            "state": "RECONCILED",
+            "installationId": self.project,
+            "historicalActivationOperationId": self.case["activationOperationId"],
+            "historicalActivationEvidenceSha256": self.case["activationEvidenceSha256"],
+            "sourceUpdateReceiptSha256": self.case["activationEvidenceSha256"],
+            "predecessorManifestSha256": self.case["predecessor"]["manifestSha256"],
+            "successorManifestSha256": self.case["successor"]["manifestSha256"],
+            "predecessorArchiveSha256": self.case["predecessor"]["archiveSha256"],
+            "successorArchiveSha256": self.case["successor"]["archiveSha256"],
+            "predecessorWorkflowRunId": self.case["predecessor"]["workflowRunId"],
+            "successorWorkflowRunId": self.case["successor"]["workflowRunId"],
+            "predecessorRecoveredBundleSha256": self.case["predecessor"]["attestationBundleSha256"],
+            "successorRecoveredBundleSha256": self.case["successor"]["attestationBundleSha256"],
+            "historicalAttestationBundleSha256": None,
+            "historicalInstallResult": self.case["historicalInstallResult"],
+            "historicalInstallResultSha256": install_hash,
+            "evidenceDigests": {
+                "ops15Archive": self.case["predecessor"]["archiveSha256"],
+                "ops15Bundle": self.case["predecessor"]["attestationBundleSha256"],
+                "ops16Archive": self.case["successor"]["archiveSha256"],
+                "ops16Bundle": self.case["successor"]["attestationBundleSha256"],
+                "installResult": install_hash,
+            },
+            "applicationTarget": self.target,
+            "applicationIdentity": {
+                "releaseVersion": "v0.0.0-dev.test",
+                "coreArtifactSha256": self.case["applicationCoreArtifactSha256"],
+                "runtimeImages": release_manifest["artifacts"]["images"],
+            },
+            "historicalEvidence": {
+                "installerExecution": "OPERATOR_SESSION_RESULT",
+                "previousSelectedOperationsManifestSha256": self.case["predecessor"]["manifestSha256"],
+                "installedOperationsManifestSha256": self.case["successor"]["manifestSha256"],
+                "historicalEventTime": "NOT_PERSISTED",
+                "historicalRuntimeSnapshot": "NOT_PERSISTED",
+                "historicalMigrationObservation": "NOT_PERSISTED",
+                "historicalAttestationBundleSha256": "NOT_PERSISTED",
+            },
+            "unavailableHistoricalFacts": facts,
+            "applicationTarget": self.target,
+            "reconciledAt": now,
+            "historicalCurrentObservedAt": now,
+            "operatorAuthorization": {
+                "source": "EXPLICIT_HD-IL-13_HUMAN_AUTHORIZATION",
+                "scope": "FIRST_OPS15_TO_OPS16_EDGE_ONLY",
+                "confirmedAt": "2026-12-19T12:29:00Z",
+                "confirmationPhraseSha256": hashlib.sha256(
+                    (f"RECONCILE FIRST OPERATIONS EDGE {self.project} "
+                     f"{self.case['successor']['manifestSha256']}").encode(),
+                ).hexdigest(),
+            },
+            "recoveryManagerManifestSha256": "e" * 64,
+            "recoveryObservation": {
+                "observedAt": now,
+                "runtimeSnapshot": {"installationId": self.project},
+                "migrationFingerprint": self.case["migrationFingerprint"],
+                "activeOperationsManifestSha256": "e" * 64,
+            },
+        }
+        record_path = self.evidence_dir.parent / "reconciliation.json"
+        record_path.write_text(json.dumps(self.record, sort_keys=True) + "\n")
+        record_path.chmod(0o600)
+
+    def test_exact_first_edge_is_accepted_only_as_retrospective_evidence(self):
+        installed = {
+            self.case["predecessor"]["manifestSha256"]: self.ops15,
+            self.case["successor"]["manifestSha256"]: self.ops16,
+            "e" * 64: self.ops17,
+        }
+
+        def verify_directory(path, digest):
+            return b"manifest", installed[digest]
+
+        def extract_archive(archive, staged):
+            staged.mkdir(parents=True, exist_ok=True)
+            (staged / "deploy.py").write_text("# genuine historical manager has no transition journal\n")
+            return b"manifest"
+
+        with (
+            patch.object(deploy, "FIRST_OPERATIONS_TRANSITION", self.case),
+            patch.object(deploy.operations, "verify_directory", side_effect=verify_directory),
+            patch.object(deploy, "_verify_recovered_first_edge_artifact",
+                         side_effect=[self.ops15, self.ops16]),
+            patch.object(deploy.operations, "extract_archive", side_effect=extract_archive),
+            patch.object(deploy, "verify_operations_successor_continuity") as direct,
+        ):
+            accepted = deploy._verify_retrospective_first_operations_edge(
+                self.root, self.activation, self.case["successor"]["manifestSha256"],
+            )
+        self.assertEqual(accepted["state"], "RECONCILED")
+        direct.assert_not_called()
+
+    def test_retrospective_bridge_does_not_accept_a_different_successor(self):
+        self.assertIsNone(deploy._verify_retrospective_first_operations_edge(
+            self.root, self.activation, "f" * 64,
+        ))
+
+    def test_record_refuses_a_substituted_recovered_attestation_bundle(self):
+        path = self.evidence_dir / "ops16-attestation.sigstore.jsonl"
+        path.write_bytes(b"substituted")
+        path.chmod(0o600)
+        with (
+            patch.object(deploy, "FIRST_OPERATIONS_TRANSITION", self.case),
+            self.assertRaisesRegex(deploy.DeploymentBlocked, "evidence bytes changed"),
+        ):
+            deploy._verify_retrospective_first_operations_edge(
+                self.root, self.activation, self.case["successor"]["manifestSha256"],
+            )
+
+    def test_record_refuses_a_different_activation_receipt(self):
+        path = self.root / ".source-update-receipt.json"
+        path.write_text("{}\n")
+        path.chmod(0o600)
+        with (
+            patch.object(deploy, "FIRST_OPERATIONS_TRANSITION", self.case),
+            self.assertRaisesRegex(deploy.DeploymentBlocked, "not bound to the exact activation"),
+        ):
+            deploy._verify_retrospective_first_operations_edge(
+                self.root, self.activation, self.case["successor"]["manifestSha256"],
+            )
+
+    def test_retrospective_recovery_refuses_a_predecessor_that_had_journaling(self):
+        installed = {
+            self.case["predecessor"]["manifestSha256"]: self.ops15,
+            self.case["successor"]["manifestSha256"]: self.ops16,
+            "e" * 64: self.ops17,
+        }
+
+        def verify_directory(path, digest):
+            return b"manifest", installed[digest]
+
+        def extract_archive(archive, staged):
+            staged.mkdir(parents=True, exist_ok=True)
+            (staged / "deploy.py").write_text("OPERATIONS_TRANSITION_HISTORY = '.operations-transition-history'\n")
+            return b"manifest"
+
+        with (
+            patch.object(deploy, "FIRST_OPERATIONS_TRANSITION", self.case),
+            patch.object(deploy.operations, "verify_directory", side_effect=verify_directory),
+            patch.object(deploy, "_verify_recovered_first_edge_artifact",
+                         side_effect=[self.ops15, self.ops16]),
+            patch.object(deploy.operations, "extract_archive", side_effect=extract_archive),
+            patch.object(deploy, "verify_operations_successor_continuity"),
+            self.assertRaisesRegex(deploy.DeploymentBlocked, "predecessor was required"),
+        ):
+            deploy._verify_retrospective_first_operations_edge(
+                self.root, self.activation, self.case["successor"]["manifestSha256"],
+            )
+
+    def test_continuity_uses_retrospective_evidence_only_for_exact_first_edge(self):
+        old = self.case["predecessor"]["manifestSha256"]
+        successor = self.case["successor"]["manifestSha256"]
+        historical_manifest = {"applicationTargets": [self.target]}
+        retrospective = {
+            "predecessorManifestSha256": old,
+            "kind": "RETROSPECTIVE_FIRST_OPERATIONS_TRANSITION",
+        }
+        with (
+            patch.object(deploy, "FIRST_OPERATIONS_TRANSITION", self.case),
+            patch.object(deploy.operations, "verify_directory", return_value=(b"old", historical_manifest)),
+            patch.object(deploy, "_verify_retrospective_first_operations_edge",
+                         return_value=retrospective) as verifier,
+        ):
+            result = deploy.verify_operations_successor_continuity(
+                self.root, self.activation,
+                {"state": "SELECTED", "operationsManifestSha256": successor},
+            )
+        self.assertEqual(result, [retrospective])
+        verifier.assert_called_once_with(self.root, self.activation, successor)
+
+    def test_retrospective_record_resumes_an_interrupted_write_and_replays_exactly(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(temporary) / "fresh-installation"
+        root.mkdir()
+        (root / ".project").write_text(self.project + "\n")
+        result_bytes = self.artifacts["historical-install-result-projection.json"]
+        artifacts = {
+            "ops15Archive": self.artifacts["ops15-archive.tar.gz"],
+            "ops15Bundle": self.artifacts["ops15-attestation.sigstore.jsonl"],
+            "ops16Archive": self.artifacts["ops16-archive.tar.gz"],
+            "ops16Bundle": self.artifacts["ops16-attestation.sigstore.jsonl"],
+            "installResult": result_bytes,
+        }
+        assessment = {
+            "installationId": self.project,
+            "historicalActivationEvidenceSha256": self.case["activationEvidenceSha256"],
+            "historicalActivationOperationId": self.case["activationOperationId"],
+            "sourceUpdateReceiptSha256": self.case["activationEvidenceSha256"],
+            "predecessorManifestSha256": self.case["predecessor"]["manifestSha256"],
+            "successorManifestSha256": self.case["successor"]["manifestSha256"],
+            "historicalInstallResult": self.case["historicalInstallResult"],
+            "applicationTarget": self.target,
+            "applicationIdentity": self.record["applicationIdentity"],
+            "migrationFingerprint": self.case["migrationFingerprint"],
+            "runtimeSnapshot": {"installationId": self.project},
+            "activeOperationsManifestSha256": "e" * 64,
+            "backupSetId": "backup-set",
+            "sourceVolumeIdentity": "volume-identity",
+            "currentObservedAt": "2026-12-19T12:31:00Z",
+            "unavailableHistoricalFacts": self.record["unavailableHistoricalFacts"],
+            "operatorAuthorization": {
+                "source": "EXPLICIT_HD-IL-13_HUMAN_AUTHORIZATION",
+                "scope": "FIRST_OPS15_TO_OPS16_EDGE_ONLY",
+                "confirmedAt": "2026-12-19T12:30:59Z",
+                "confirmationPhraseSha256": hashlib.sha256(
+                    (f"RECONCILE FIRST OPERATIONS EDGE {self.project} "
+                     f"{self.case['successor']['manifestSha256']}").encode(),
+                ).hexdigest(),
+            },
+        }
+        original_writer = deploy._write_atomic_private_transition_file
+        writes = 0
+
+        def interrupt_after_one_artifact(path, value):
+            nonlocal writes
+            writes += 1
+            if writes == 2:
+                raise OSError("simulated interruption")
+            return original_writer(path, value)
+
+        with patch.object(deploy, "FIRST_OPERATIONS_TRANSITION", self.case):
+            with patch.object(deploy, "_write_atomic_private_transition_file",
+                              side_effect=interrupt_after_one_artifact):
+                with self.assertRaisesRegex(OSError, "simulated interruption"):
+                    deploy._persist_first_operations_edge_reconciliation(
+                        root, assessment, artifacts,
+                    )
+            resumed = deploy._persist_first_operations_edge_reconciliation(
+                root, assessment, artifacts,
+            )
+            self.assertEqual(resumed["result"], "RECONCILED")
+            record_path = (
+                root / deploy.OPERATIONS_RETROSPECTIVE_HISTORY
+                / self.case["successor"]["manifestSha256"] / "reconciliation.json"
+            )
+            original_record = record_path.read_bytes()
+            self.assertEqual(record_path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(resumed["record"]["historicalAttestationBundleSha256"], None)
+            activation_path = root / deploy.maintenance.RECORD_NAME
+            activation_path.write_text("{}\n")
+            activation_path.chmod(0o600)
+            activation_before = activation_path.read_bytes()
+            with (
+                patch.object(deploy.maintenance, "read_record", return_value=self.activation),
+                patch.object(deploy, "_verify_retrospective_first_operations_edge",
+                             return_value=resumed["record"]),
+            ):
+                replay = deploy._persist_first_operations_edge_reconciliation(
+                    root, assessment, artifacts,
+                )
+            self.assertEqual(replay["result"], "ALREADY_RECONCILED")
+            self.assertEqual(record_path.read_bytes(), original_record)
+            self.assertEqual(activation_path.read_bytes(), activation_before)
+
+    def test_retrospective_record_refuses_conflicting_replay_evidence(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(temporary) / "fresh-installation"
+        root.mkdir()
+        (root / ".project").write_text(self.project + "\n")
+        artifacts = {
+            "ops15Archive": self.artifacts["ops15-archive.tar.gz"],
+            "ops15Bundle": self.artifacts["ops15-attestation.sigstore.jsonl"],
+            "ops16Archive": self.artifacts["ops16-archive.tar.gz"],
+            "ops16Bundle": self.artifacts["ops16-attestation.sigstore.jsonl"],
+            "installResult": self.artifacts["historical-install-result-projection.json"],
+        }
+        conflicting = dict(artifacts, ops16Bundle=b"substituted attestation")
+        with (
+            patch.object(deploy, "FIRST_OPERATIONS_TRANSITION", self.case),
+            self.assertRaisesRegex(deploy.DeploymentBlocked, "differs from the exact approved case"),
+        ):
+            deploy._persist_first_operations_edge_reconciliation(
+                root, {"installationId": self.project}, conflicting,
+            )
+        self.assertFalse((root / deploy.OPERATIONS_RETROSPECTIVE_HISTORY).exists())
 
 
 if __name__ == "__main__":

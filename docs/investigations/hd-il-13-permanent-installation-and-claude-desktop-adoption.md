@@ -1691,3 +1691,31 @@ creation, writer transfer, Desktop session, or recurring update occurred.
 DevLog Story Agent retrieval previously failed twice with
 `Error invoking method: execute null`; canonical registry status remains
 unknown. Global Operational Acceptance remains suspended.
+
+### Exact first-edge retrospective recovery implementation
+
+The scoped recovery change is on branch
+`hdil13-first-ops-transition-recovery`, based on `01febc8d47400f25355217276195641a81fca1b2`.
+It adds a one-installation, exact-identity retrospective bridge for the
+authenticated ops-15→ops-16 edge only. The bridge verifies the original V109
+activation bytes, both recovered and installed Operations inventories and
+attestations, the exact Development target, current source/runtime identity, and
+an explicit edge-specific operator confirmation. It does not weaken the
+ordinary missing-transition failure or authorize application activation,
+migration, ownership, enrollment, writer transfer, or cutover.
+
+The resulting reconciliation is deliberately not represented as a
+contemporaneous transition journal. It records the known installer-result
+fields as a canonicalized projection of the operator-session output and
+explicitly marks the raw output, event time, historical runtime/migration
+snapshot, and install-time attestation-bundle digest as unavailable. Current
+runtime evidence is separately timestamped. No source reconciliation has been
+executed, and no ownership or cutover action has occurred.
+
+Validation evidence for this revision: the standalone suite passed 812 tests
+before the final evidence-label edits; after those edits, the focused
+continuity tests passed (12) and Operations tests passed (69). Python
+compilation, predecessor JSON validation, and `git diff --check` passed.
+These results are local evidence only; mandatory CI must validate the exact
+integrated revision before the governed source reconciliation can proceed.
+Global Operational Acceptance remains suspended.
