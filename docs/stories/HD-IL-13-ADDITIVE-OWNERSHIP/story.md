@@ -579,3 +579,13 @@ passed on 2026-12-19 after aligning both authenticated archive readers.
 The host's automatic Docker network allocation failed; the isolated proof
 used explicit fixture-only addressing. Production commissioning requires
 available network capacity before fencing. Human acceptance remains pending.
+
+After [PR #404](https://github.com/Hopeful117/devlog-ai/pull/404) and
+[Development-only run 50469820512](https://github.com/Hopeful117/devlog-ai/actions/runs/50469820512),
+signed ops-15 was independently verified, rehearsed and installed on the
+original source. The active application remains rc.23. Official preflight
+returned `COMPATIBLE` with verified backup readiness and the same measured
+source fingerprint as reconciliation. The next gate is exact human
+confirmation for protected one-time activation. See the investigation for
+artifact identities and commissioning limits. Operational Acceptance remains
+suspended; canonical registry reconciliation is pending.

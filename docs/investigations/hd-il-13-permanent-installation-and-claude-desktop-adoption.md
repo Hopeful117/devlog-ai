@@ -1462,3 +1462,37 @@ and subsequent operational network creation still require available Docker
 address space before fencing. No existing network was reclaimed. These
 results are not human authentication, ownership, a writer transfer or
 observations of the authoritative database. Operational Acceptance is suspended.
+
+### Official ops-15 installation and authoritative preflight, 2026-12-19
+
+[PR #404](https://github.com/Hopeful117/devlog-ai/pull/404) merged at
+`96df250d904a6da7fa9cd5b84994f32ec83ba522` after all nine CI checks passed.
+[Run 50469820512](https://github.com/Hopeful117/devlog-ai/actions/runs/50469820512)
+built and attested Development-only `ops-15` from that exact main revision.
+Permanent publication was skipped. Independent verification matched the
+workflow, source revision, predicate, archive, 24 inventory entries, exact
+ops-14 predecessor, retained rc.23 and the single Development pair.
+
+- Archive SHA-256: `582a8b2a14752f56589569e824db8d8bc11f10bac486456f77988ab0fd9f4520`.
+- Operations manifest SHA-256: `89e08cd29a74962ab63107e74afafce0ec122874d590957b7f8b2dc1e9394aca`.
+- Signed CLI rehearsal: competing lock refused, `INSTALLED`, then
+  `ALREADY_SELECTED`; the application and terminal journal remained intact.
+- Actual `devlog-cda8c6278d8748ec`: after durable intent and current-state
+  checks, the selected ops-14 manager installed the authenticated successor.
+  Reconciliation returned `SELECTED`. Five healthy services, four volume
+  identities, protected configuration, historical journals, receipt and
+  original writer matched the pre-install observation. More than 5 GiB
+  remained free. The application is still Stable rc.23.
+- Both installed `development-preflight` and `reconcile` independently read
+  `22986d55ebb634b2fb01e726b6656ab4caa01492a55b3b19a057e715bc7f668f`
+  on the actual source. The earlier `UNKNOWN` is superseded by this live
+  observation. The candidate was `COMPATIBLE`, backup readiness `VERIFIED`,
+  permit `REQUIRED_AFTER_CONFIRMATION_AND_VERIFIED_BACKUP`. The protection
+  path was still unused and journals unchanged after preflight.
+
+Resume by checking current identities, serialization, free space and unused
+protection path again. The operator must supply the exact one-time challenge
+before the protected update can stop services. There is no live V109
+observation, permit, ownership grant, writer transfer or Desktop proof yet.
+Resolve Docker network capacity before fresh preparation. Operational
+Acceptance remains suspended.
