@@ -1337,9 +1337,7 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
     active = active_development_target(root, release)
     if not _is_exact_first_v109_development_target(release, active, case):
         raise DeploymentBlocked("active application is not the exact V109 Development candidate")
-    runtime = maintenance.released_runtime(root, verify_volumes=True)
-    if runtime is None or runtime.get("project") != installation:
-        raise DeploymentBlocked("the original released runtime identity is unavailable")
+    _verify_original_v109_runtime_identity(root, installation)
     selected = require_selected_operations(
         root, release, channel="DEVELOPMENT",
         candidate_sha256=case["applicationCandidateManifestSha256"],
@@ -1445,8 +1443,27 @@ def _is_exact_first_v109_development_target(release: str, active: VerifiedTarget
     )
 
 
+def _verify_original_v109_runtime_identity(root: Path, installation: str) -> dict:
+    """Verify the original unbound source runtime through its canonical project and volumes."""
+    if maintenance.has_runtime_binding(root):
+        raise DeploymentBlocked("first-edge reconciliation is limited to the original unbound V109 source")
+    try:
+        project = maintenance.runtime_project(root)
+        if project != installation:
+            raise DeploymentBlocked("original V109 Compose project differs from the installation identity")
+        runtime_identity = maintenance._runtime_identity_module()
+        volumes = runtime_identity.volume_inventory(project)
+    except DeploymentBlocked:
+        raise
+    except Exception as error:
+        raise DeploymentBlocked("original V109 runtime volume identity is unavailable") from error
+    if set(volumes) != set(runtime_identity.VOLUMES):
+        raise DeploymentBlocked("original V109 runtime volume identity is incomplete")
+    return {"project": project, "volumeIdentities": volumes}
+
+
 def _persist_first_operations_edge_reconciliation(root: Path, assessment: dict,
-                                                  artifacts: dict[str, bytes]) -> dict:
+                                                   artifacts: dict[str, bytes]) -> dict:
     case = FIRST_OPERATIONS_TRANSITION
     successor = case["successor"]["manifestSha256"]
     directory, record_path, evidence_directory = _retrospective_transition_paths(root, successor)
