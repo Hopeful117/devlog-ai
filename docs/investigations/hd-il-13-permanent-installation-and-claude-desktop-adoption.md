@@ -1646,9 +1646,48 @@ workflow-binding tests pass. All 68 Operations tests passed before a final
 assertion was added to the predecessor test; that test was rerun and passed.
 With the workflow-pinned `actionlint` installed in an isolated temporary
 environment, Operations integrity passed: workflow lint and deterministic
-bundle check. The Fast Validation Gate is still running and PR validation is
-pending. DevLog Story Agent retrieval was attempted twice with the same
-bounded request and failed with `Error invoking method: execute null`;
-canonical registry status remains unknown. No ops-16 artifact was produced or
-installed, no ownership grant or writer transfer occurred, and the original
-V109 activation/sole writer remain unchanged.
+bundle check. A local, unsigned ops-16 rehearsal archive
+(`f2f683d41d1472ce346c0fde9c741167cd1c55c4ef4587a998bceccd3a3e824b`,
+manifest `86d4fd8c96e633ab19b14a9235c526fb386c3aaef68cddff4b16c5c6055765ff`)
+passed the full disposable prepublication gate against authenticated ops-15,
+preserving the exact Stable and Development application target set. It is not
+the official release artifact. PR #408 passed its required checks and merged
+to `main` as `2dc334be505b6da511594f88b20cf6283e2b428f`; the complete Fast
+Validation Gate's test command passed 803 tests locally, but its local evidence
+record remained `BLOCKED`: the scoped candidate identity changed during the
+check, so exact-subject proof was unavailable (`sourceStable: false`). The
+official PR Fast Validation Gate passed.
+
+The official Development-only ops-16 release was dispatched as run
+`50483173710` from that merge. Its hosted prepublication gate passed, naming
+ops-15 manifest `89e08cd29a74962ab63107e74afafce0ec122874d590957b7f8b2dc1e9394aca`
+as exact predecessor and retaining Stable rc.23 plus the same Development
+target. The official archive SHA-256 is
+`e1b5b10637127ebf8868c1e52a25c4fc2961521eaa22fa0178624aba44ff657a`;
+manifest SHA-256 is
+`c83b8e32232ff9b8d3bb66a381c093add254f62b6a2a2668bc3ccf0727a3f81a`.
+`gh attestation verify` succeeded against the exact hosted
+`operations-release.yml` workflow, `main` source/workflow digest, predicate,
+and hosted-runner policy. The selected ops-15 manager installed this official
+bundle successfully; the selected Operations digest is now ops-16, while the
+active application remains rc.23 and the live V109 fingerprint and services
+remain unchanged.
+
+**Mandatory continuity blocker:** the installed ops-15 manager predates the
+transition-journal implementation in ops-16. Consequently it installed the
+authenticated successor without creating the installation-bound
+`.operations-transition-history/<ops-16-manifest>/transition.json` record or
+retaining its archive/bundle under that history. Read-only ops-16 continuity
+verification therefore fails with `Operations transition evidence is
+unavailable`, and the protected additive-owner reconciliation is blocked with
+`V109 Operations successor continuity is not established`. This is not a
+missing-activation or application-health failure: the original V109 activation
+receipt and active application are unchanged, and the installation reconciles
+with healthy services. Do not fabricate retrospective transition evidence,
+repeat activation, or enroll/grant an owner. A governed recovery path is
+required to bridge the first successor installed by a predecessor that cannot
+write the new journal. No enrollment, authorization, grant, destination
+creation, writer transfer, Desktop session, or recurring update occurred.
+DevLog Story Agent retrieval previously failed twice with
+`Error invoking method: execute null`; canonical registry status remains
+unknown. Global Operational Acceptance remains suspended.
