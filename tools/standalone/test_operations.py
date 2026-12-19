@@ -939,6 +939,14 @@ class PublicationContractTest(unittest.TestCase):
             entry["archiveSha256"],
             "6817577ecad36e1f44c34c38ae4d6a7a4a7d8863b6cccba4b0be28d3e36c665b",
         )
+        ops20 = "2495385e32b96cfbd9a2e402c418ebf88501155e15fc83b5a81a6edf78fa431f"
+        self.assertEqual(resolve(ops20), [(ops20, "ops-20")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-20")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "6dd564b524ea32ca6ea13f1b8bb6a4c60069d466861ae29fb751f3643ceecbff",
+        )
         self.assertEqual(resolve(""), [])
         for declared in ("*", "0" * 64, "75BC" + self.OPS1[4:], self.OPS1[:-1],
                          f"{self.OPS1},{self.OPS1}", ops8[:-1]):
@@ -1009,6 +1017,19 @@ class PublicationContractTest(unittest.TestCase):
         )
         self.assertIn(
             'gh run download 50496732569 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+
+    def test_development_only_ops20_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-20 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50498288159 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50498288159 -R "$GITHUB_REPOSITORY" -n operations-attestation',
             workflow,
         )
 

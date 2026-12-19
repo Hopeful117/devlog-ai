@@ -1345,9 +1345,8 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
     selected_digest = selected["operationsManifestSha256"]
     if selected_digest == case["successor"]["manifestSha256"]:
         raise DeploymentBlocked("a new authenticated selected successor is required as recovery authority")
-    if not any(item == {"kind": "operations", "operationsManifestSha256":
-                        case["successor"]["manifestSha256"]}
-               for item in selected["manifest"]["predecessors"]):
+    if not _selected_manager_names_recovery_successor(
+            root, selected_digest, case["successor"]["manifestSha256"]):
         raise DeploymentBlocked("selected recovery manager does not name exact installed ops-16")
     # require_selected_operations authenticates the active manager inventory.
     # Its exact direct predecessor declaration above avoids consulting the
@@ -1460,6 +1459,19 @@ def _verify_original_v109_runtime_identity(root: Path, installation: str) -> dic
     if set(volumes) != set(runtime_identity.VOLUMES):
         raise DeploymentBlocked("original V109 runtime volume identity is incomplete")
     return {"project": project, "volumeIdentities": volumes}
+
+
+def _selected_manager_names_recovery_successor(root: Path, selected_digest: str,
+                                               recovery_digest: str) -> bool:
+    """Re-verify the selected manager inventory before checking its predecessor declaration."""
+    try:
+        _, manifest = operations.verify_directory(
+            root / operations.VERSIONS_DIR / selected_digest, selected_digest,
+        )
+    except (OSError, operations.OperationsError) as error:
+        raise DeploymentBlocked("selected recovery manager inventory is unavailable") from error
+    expected = {"kind": "operations", "operationsManifestSha256": recovery_digest}
+    return any(item == expected for item in manifest["predecessors"])
 
 
 def _persist_first_operations_edge_reconciliation(root: Path, assessment: dict,
