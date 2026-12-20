@@ -64,6 +64,9 @@ final class PersonalOwnershipRecoveryService {
                 .contains(mode)) {
             throw blocked("Operator enrollment requires two fresh human proofs and exact confirmation.");
         }
+        if ("FRESH_BOOTSTRAP".equals(mode)) {
+            requireProspectiveBaseline(installation, issuer);
+        }
         String actor = approvalProof.subject();
         db.execute("SET LOCAL lock_timeout = '10s'");
         db.execute("LOCK TABLE personal_installation_operator_enrollments, "
@@ -179,6 +182,9 @@ final class PersonalOwnershipRecoveryService {
             throw blocked("One exact project and Core-verified protection evidence are required.");
         }
         Enrollment enrollment = requireActiveOperator(installation, issuer, approver);
+        if ("FRESH_BOOTSTRAP".equals(enrollment.mode())) {
+            requireProspectiveBaseline(installation, issuer);
+        }
         if (!Boolean.TRUE.equals(db.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)", Boolean.class, project))) {
             throw blocked("The selected project does not exist in this installation.");
@@ -467,6 +473,33 @@ final class PersonalOwnershipRecoveryService {
             throw blocked("The authenticated human is not the active personal installation operator.");
         }
         return rows.getFirst();
+    }
+
+    private void requireProspectiveBaseline(String installation, String issuer) {
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1
+                      FROM prospective_installation_baselines b
+                      JOIN exceptional_installation_recovery_authorizations a
+                        ON a.authorization_id = b.authorization_id
+                       AND a.operation_id = b.operation_id
+                       AND a.installation_id = b.installation_id
+                     WHERE b.installation_id = ? AND b.issuer = ? AND b.installation_scope = 'PERSONAL'
+                       AND b.purpose = 'ESTABLISH_PROSPECTIVE_BASELINE'
+                       AND b.configuration_schema_version = 'devlog-config-observation-v1'
+                       AND jsonb_typeof(b.configuration_observation) = 'object'
+                       AND b.configuration_observation ->> 'schemaVersion' = '1'
+                       AND b.configuration_observation ->> 'canonicalizer' = 'devlog-config-canonical-v1'
+                       AND b.configuration_observation ->> 'observationSchema' = b.configuration_schema_version
+                       AND a.purpose = b.purpose AND a.state = 'CONSUMED'
+                       AND a.final_plan_sha256 = b.final_plan_sha256
+                       AND a.operations_manifest_sha256 = b.operations_manifest_sha256
+                       AND a.candidate_manifest_sha256 = b.candidate_manifest_sha256
+                       AND a.release_manifest_sha256 = b.release_manifest_sha256
+                )
+                """, Boolean.class, installation, issuer))) {
+            throw blocked("Fresh personal bootstrap requires an applicable immutable prospective baseline.");
+        }
     }
 
     private static void requireDistinctProofs(VerifiedRecoveryHuman beneficiary,

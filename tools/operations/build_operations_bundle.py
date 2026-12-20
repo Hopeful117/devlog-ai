@@ -8,8 +8,9 @@ inputs: the same bytes, the same manifest digest.
 
 Predecessors are not typed in by hand. Each --legacy-release is an official
 release directory whose control set is recomputed from its own verified
-deployment package, and each --operations-predecessor is an accepted
-operations manifest digest.
+deployment package, and each --operations-predecessor is an accepted Operations
+manifest digest. The separately pinned bootstrap option is restricted to an
+authenticated Development-only predecessor and never extends that registry.
 """
 
 import argparse
@@ -29,6 +30,7 @@ sys.path.insert(0, str(STANDALONE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import operations  # noqa: E402
 import operations_predecessors  # noqa: E402
+import authenticated_bootstrap_predecessors  # noqa: E402
 
 SOURCES = {
     **{name: STANDALONE / name for name in operations.ENTRY_POINTS},
@@ -99,7 +101,18 @@ def build(args) -> dict:
         predecessors.append({"kind": "legacy-root-controls", "releaseVersion": found[1],
                              "manifestSha256": path.name, "controlSetSha256": found[0]})
     # Operations predecessors are explicit: each must be listed exactly (ADR-090 D20). No wildcard or arbitrary digest.
-    if local:
+    bootstrap_digest = getattr(args, "bootstrap_operations_predecessor", "")
+    if bootstrap_digest:
+        if local or args.operations_predecessor:
+            raise SystemExit("authenticated bootstrap predecessor cannot be mixed with other predecessor modes")
+        if args.application_target or not getattr(args, "development_target", []):
+            raise SystemExit("authenticated bootstrap predecessor is available only for Development targets")
+        try:
+            authenticated_bootstrap_predecessors.resolve(bootstrap_digest)
+        except authenticated_bootstrap_predecessors.BootstrapPredecessorRefusal as refusal:
+            raise SystemExit(str(refusal)) from refusal
+        declared = [bootstrap_digest]
+    elif local:
         declared = args.operations_predecessor
         if args.legacy_release or len(declared) != 1 or not operations.HEX.fullmatch(declared[0]):
             raise SystemExit("a local candidate requires one exact Operations predecessor digest")
@@ -108,7 +121,7 @@ def build(args) -> dict:
             declared = [digest for digest, _ in operations_predecessors.resolve(",".join(args.operations_predecessor))]
         except operations_predecessors.PredecessorRefusal as refusal:
             raise SystemExit(f"operations predecessor refused: {refusal.args[0]}")
-    if len(declared) != len(args.operations_predecessor):
+    if not bootstrap_digest and len(declared) != len(args.operations_predecessor):
         raise SystemExit("operations predecessor declaration is inconsistent")
     for digest in declared:
         predecessors.append({"kind": "operations", "operationsManifestSha256": digest})
@@ -195,6 +208,10 @@ def main() -> None:
     parser.add_argument("--local-candidate", action="store_true")
     parser.add_argument("--legacy-release", action="append", default=[])
     parser.add_argument("--operations-predecessor", action="append", default=[])
+    parser.add_argument(
+        "--bootstrap-operations-predecessor", default="",
+        help="one exact pinned authenticated bootstrap predecessor; does not use the legacy predecessor registry",
+    )
     parser.add_argument("--application-target", action="append", default=[])
     parser.add_argument(
         "--development-target", action="append", default=[],

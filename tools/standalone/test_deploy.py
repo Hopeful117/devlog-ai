@@ -1325,6 +1325,8 @@ class ReleasedRuntimeTest(Fixture):
         manifest = {"files": {}}
         self.enterContext(patch.object(deploy.operations, "extract_archive", return_value=b"{}"))
         self.enterContext(patch.object(deploy.operations, "read_manifest_bytes", return_value=manifest))
+        self.enterContext(patch.object(deploy.operations, "classify",
+                                       return_value=deploy.operations.State("LEGACY")))
         activate = self.enterContext(patch.object(deploy.operations, "install", return_value={"result": "INSTALLED"}))
         self.enterContext(patch.object(deploy.maintenance, "assert_available"))
         command = self.enter("run_command", return_value=self.project)

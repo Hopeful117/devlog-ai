@@ -274,8 +274,10 @@ data volumes, with setup/readiness failures able to bypass ordinary teardown.
 The exact 11 authorized residual `ops6-ident-*` containers were revalidated
 against the candidate ledger and removed with `docker rm -f -v`; their attached
 anonymous volumes are absent, protected volume identities were unchanged, and
-observed filesystem availability increased by 557,682,688 bytes. Current
-availability remains below the unchanged 5-GiB commissioning prerequisite.
+observed filesystem availability increased by 557,682,688 bytes. At that
+historical checkpoint availability remained below the unchanged 5-GiB
+commissioning prerequisite; the exact subsequent recovery and current evidence
+are recorded below.
 
 The fixture implementations now register ownership-scoped cleanup immediately
 before startup, verify fixture labels/image/anonymous-volume ownership and
@@ -286,18 +288,217 @@ Keycloak/collation tests also passed with the corrected fixture lifecycle. No
 residual test container or volume was observed. This does not claim cleanup
 after SIGKILL, host or daemon failure.
 
-The 1,608 historical unreferenced anonymous volumes remain untouched. The
-privileged read-only inventory classified all as **C — PostgreSQL structure,
-provenance insufficient**. All match the five marker signature of a real
-corrected-helper PostgreSQL fixture; shallow structure/logical-size comparison
-found 240 exact reference matches, one depth/type-only match, and 1,367
-marker-only matches. These observations do not identify their creating runs or
-prove contents disposable; none qualifies as class A or B. Summed allocated
-bytes are 77,689,610,240, which is not an independently reclaimable estimate
-or approval basis. No cleanup package is proposed. Exact per-volume evidence
+The historical read-only inventory classified all 1,608 unreferenced anonymous
+volumes as **C — PostgreSQL structure, provenance insufficient**. All match
+the five marker signature of a real corrected-helper PostgreSQL fixture;
+shallow structure/logical-size comparison found 240 exact reference matches,
+one depth/type-only match, and 1,367 marker-only matches. These observations do
+not identify their creating runs or prove contents disposable; none qualifies
+as class A or B. Summed allocated bytes were 77,689,610,240, which is not an
+independently reclaimable estimate or approval basis. Exact per-volume evidence
 and the verified fixture signature are kept in private files under
 `/tmp/opencode`; the investigation records the complete classification and
 limitations.
+
+### Provisional continuation — exact encrypted cohort removal
+
+This continuation supersedes the earlier read-only inventory's statement that
+no cleanup package was proposed and its contemporaneous below-threshold
+availability measurement; it does not change the class C uncertainty assigned
+to any volume.
+
+The operator subsequently authorized conditional removal of only the exact
+240-member encrypted-preservation manifest after per-volume correspondence and
+fresh Docker eligibility checks. The broad Playwright process guard was a
+temporary precaution in the one-off cleanup script, not a normative
+repository/Operations lock. Bounded process inspection identified idle
+OpenCode Playwright MCP servers rather than a running test campaign; one
+process exited during observation. A fresh inspection of all current
+containers found no mount of any approved candidate. Existing rehearsal
+containers and the unrelated 1,368 historical volumes were not stopped or
+removed.
+
+All 240 external archive hashes and exact source identities were rechecked.
+Each exact candidate was individually inspected for its local anonymous
+volume identity, current container references, and matching archive before
+ordinary non-forced `docker volume rm <exact-name>`; Docker's normal
+reference refusal remained enabled. The private execution ledger records 240
+successful removals, zero skips, all 240 names absent afterward, and all 1,368
+excluded ledger members still present. The private ledger is
+`/tmp/opencode/hdil13-preservation-private/execution-ledger.json`; it contains
+the per-volume identities and is not included in this repository.
+
+Filesystem availability increased from 2,873,356,288 to 12,586,942,464 bytes,
+an observed increase of 9,713,586,176 bytes. The unchanged 5-GiB threshold is
+now met. The official focused bootstrap preparation/capacity test passed
+(1 test). The initial full standalone discovery exceeded a 120-second command
+timeout (exit 137); a subsequent full run completed successfully with 787 tests
+in 429.330 seconds (`OK`).
+
+### Provisional continuation — current-main artifact and installed-manager gate
+
+The current-main Development candidate from
+`2bdb648e2f6a2886d54cffc4bd10c741111e6102` was acquired and independently
+verified, including its attestations and isolated compatibility rehearsal
+against the source installation's selected rc.23 release and `ops-11`.
+
+Development-only Operations workflow run
+[50358646118](https://github.com/Hopeful117/devlog-ai/actions/runs/50358646118)
+completed successfully for `ops-12`. The exact archive SHA-256 is
+`4f771912e2564a948c1ca25c71e50377e0d3d3c9f6346af6770cc705b06a1226`; its
+Operations manifest SHA-256 is
+`28d3d07066e0105a2ac1c2377622f805343a2eb727f043dc1f48d1c11e2afa95`.
+The repository installer verifier accepted the downloaded Sigstore bundle,
+and all 24 manifest-listed files verified. The artifact is bound to current
+`main`, declares the exact Development candidate/release pair, and names the
+actual source's selected `ops-11` as its sole Operations predecessor.
+
+The actual source's official fresh-cutover preflight passed read-only. However,
+the supported selected-manager `ops-11 install-operations` invocation refused
+the verified `ops-12` archive before changing the source: `ops-11` accepts only
+Stable string entries in `applicationTargets`, while `ops-12` declares the
+exact Development target as a structured entry. The current-main
+prepublication rehearsal did not establish compatibility with the actual
+installed predecessor's parser. The source remains on rc.23 / `ops-11`;
+no `ops-12` files or selector were installed, no fresh backup was created, and
+the permanent destination remains absent. Do not bypass the selected-manager
+contract or edit the source installation directly.
+
+Accordingly, successful artifact signing and internal rehearsal do not satisfy
+the actual-source Operations compatibility gate. Any bridge would require an
+Operations version accepted by `ops-11` (Stable-only target semantics), then a
+subsequent Development-target Operations version whose predecessor is
+officially supported. The workflow currently obtains Operations predecessors
+only from the committed supported-predecessor registry. Whether to authorize
+that additional permanent Operations release and registry update is unresolved;
+no such release, registry change, source activation, ownership grant, writer
+transfer, or Desktop interaction is claimed. HD-IL-13 remains provisional and
+unaccepted.
+
+## Approved prospective-baseline extension (2026-12-19)
+
+The human approved implementation of the exceptional prospective trust
+baseline and the remaining HD-IL-13 commissioning sequence. This extends this
+provisional Story; it does not create another Story, epic, or subsystem.
+ADR-093 D6–D8 govern the new authority and evidence contract.
+
+### Additional scope
+
+- One Core-owned, exact-installation, pre-enrollment Exceptional Installation
+  Recovery Authority (EIRA), established by selected verified Operations,
+  fresh Core-validated direct-human authentication, local maintenance context,
+  and exact final-plan confirmation.
+- One immutable prospective baseline receipt per installation, atomically
+  committed with EIRA consumption and append-only evidence; no reset or
+  inherited ownership, operator, restore, deployment, or writer-transfer
+  permission.
+- A versioned, reproducible configuration observation limited to the members
+  required by operator enrollment, ownership recovery, cutover, Development
+  update, Operations succession, and applicable Desktop continuity. Secret
+  commitments use the existing protected mechanism; values remain only in
+  authenticated encrypted protection.
+- Staged preliminary plan, authorized protection preparation, fresh
+  independently verified protection, final re-observation and plan, fresh
+  human confirmation, Core issuance/consumption, durable Operations intent,
+  and reconciliation under the existing maintenance and writer controls.
+- Only the exact current personal standalone installation is eligible.
+  Managed, multi-tenant, unrelated, ambiguous, or unsupported installation
+  classes refuse. The host, database administrator, and configured identity
+  provider remain explicit trusted boundaries.
+- Authenticated introduction from the actual ops-23 manifest and a
+  demonstrated compatible successor are mandatory pre-publication gates.
+- A narrow, exact-digest bootstrap path may acquire the original Development-only
+  ops-23 workflow artifacts by their pinned run identity and verify the retained
+  archive and Sigstore bundle offline. This path remains separate from
+  `supported-operations-predecessors.json`, is Development-only, and does not
+  change the Operations artifact distribution channel.
+- Completion of the previously authorized operator enrollment, additive
+  ownership recovery, permanent cutover, strict documentary readiness,
+  Claude Desktop adoption, and one genuine protected recurring Development
+  update, subject to their own human confirmation gates.
+
+### Additional acceptance criteria
+
+- **AC26:** EIRA can be established before operator enrollment and without
+  historical ops-15→ops-16 continuity; current installation identity and
+  personal scope are authenticated, explicitly designated and exact.
+- **AC27:** EIRA binds all scope and final-plan evidence required by ADR-093;
+  Core issues/verifies it and atomically consumes it with one baseline receipt.
+  No caller boolean, environment flag, path assertion, agent identity, or
+  backup key establishes authority.
+- **AC28:** preliminary authorization is limited to protected preparation;
+  actual protection is verified before final plan construction; final
+  confirmation and fresh authentication bind the exact resulting plan.
+- **AC29:** the existing maintenance lock is held across preparation through
+  apply/reconcile; supported writers are fenced or quiesced as required and
+  expected service restarts are re-observed. The lock alone is not writer
+  fencing. Drift, invalidated protection, contention, uncertain effects and
+  conflicting writers refuse.
+- **AC30:** schema/canonicalizer version, effective configuration members,
+  source/precedence and absent/empty semantics are explicit; secret values and
+  guessable hashes never appear in ordinary evidence; protected reproduction
+  is verified.
+- **AC31:** original V109 activation, consumed permit, journals, receipts,
+  backups, memberships and authoritative source data remain preserved;
+  historical gaps remain unresolved and no historical edge is certified.
+- **AC32:** baseline is immutable and single-establishment; exact successful
+  replay is read-only reconciliation; conflicting replay, reset, invalid scope
+  and unsupported observation schema refuse.
+- **AC33:** each prospective consumer checks integrity, installation binding,
+  schema support, current applicability and authenticated successor continuity
+  while retaining its own operation-specific gates.
+- **AC34:** authenticated Operations introduction names the exact ops-23
+  predecessor and is validated using that predecessor implementation against
+  isolated synthetic state without adding ops-23 to the legacy predecessor
+  registry; one later compatible successor consumes the baseline before
+  artifact publication.
+- **AC35:** separately enrolled operator and additive owner use existing
+  ADR-093 controls; actual allowed access to `devlog-ai` and denial for an
+  unrelated project are demonstrated without changing historical memberships.
+- **AC36:** permanent writer transfer, strict documentary retrieval, actual
+  Claude Desktop process/tool/access verification, and a distinct protected
+  successor update are demonstrated before HD-IL-13 completion is claimed.
+
+## Provisional implementation evidence — authenticated ops-23 bootstrap path
+
+The original Development-only Operations workflow run
+[50505785939](https://github.com/Hopeful117/devlog-ai/actions/runs/50505785939),
+attempt 1, completed successfully from `da7ce9862df170ff4d190f5b0cbb6a656ebb66ea`.
+The original archive (`a3a5beac6f761a3b69802ee29cb1d254b1cbb6296689075331ebdf36f464e50a`),
+manifest (`c04577d64174f8e776b1313fd5ceeb82c781fd12710a529aa8b0a04a6e14d5e8`),
+and Sigstore bundle
+(`a07a304a1491d31cce348f6728d0fd6ed0c727befdc2fdcd331d88439befb89d`) were
+recovered from the authoritative installation's retained transition history.
+The existing offline Operations provenance verifier accepted the archive and
+bundle against the manifest's release workflow/source identities. The retained
+transition receipt independently records the exact prior Operations manifest
+`710e1fc5a17d07d6ad681ad1098272bf3b86c7031a6b63597d5a5782096f1243` and the
+selected ops-23 manifest above.
+
+The builder and release workflow now have a separate exact-pin acquisition
+path for this non-release predecessor. It is mutually exclusive with the
+normal Operations predecessor resolver and restricted to Development targets;
+the legacy `supported-operations-predecessors.json` remains unchanged and does
+not contain ops-23. The prepublication gate independently verifies the pinned
+archive/bundle and invokes the extracted predecessor's own
+`deploy.py install-operations` path and `operations.py` implementation against
+disposable synthetic state. As with the existing prepublication contract, only
+the not-yet-attested candidate's provenance check is substituted in this
+pre-attestation test; the predecessor's archived provenance is independently
+verified offline first.
+
+The synthetic exact ops-23-to-successor gate passed, including refusal of an
+undeclared predecessor, selection of the declared successor, preservation of
+the predecessor directory and application selection, idempotent activation,
+and the existing failed-pre-boundary activation checks. All 67 standalone
+Operations tests and `tools/operations/integrity.sh` passed; the latter includes
+workflow lint and deterministic bundle checks.
+
+This is not a signed successor artifact or a live transition. It does **not**
+establish that a later compatible successor consumes and validates the
+prospective baseline; that successor-consumer gate remains outstanding, as do
+artifact publication, Core/application exact-pair compatibility, and every
+live commissioning criterion.
 
 ## Implementation exclusions and stop conditions
 

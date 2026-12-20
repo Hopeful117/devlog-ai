@@ -6,6 +6,8 @@ the release be published unless the intended predecessor transition is possible 
 Checks, in order:
   1. Every declared operations predecessor is supplied as an official release directory; its archive
      digest and manifest digest match the supported list, and each is listed exactly (no wildcard).
+     The one separately pinned authenticated bootstrap predecessor is verified by its offline bundle
+     and is exercised with its own archived installer; it is not added to the supported list.
   2. The built archive extracts through the installer's own verification (its manifest, inventory and
      file digests), names the requested version and declares exactly the supplied predecessors.
   3. The application target set is exactly the requested set (application release selection is unchanged).
@@ -23,11 +25,13 @@ Any failure exits non-zero and nothing is published. The gate never touches a re
 Usage:
   python3 tools/operations/prepublication_gate.py --archive ARCHIVE --version ops-N \\
       --application-target SHA [--application-target SHA ...] \\
-      --predecessor-release DIR [--predecessor-release DIR ...] --summary FILE
+      (--predecessor-release DIR [--predecessor-release DIR ...] |
+       --authenticated-bootstrap-predecessor DIR) --summary FILE
 """
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -42,6 +46,7 @@ sys.path.insert(0, str(HERE.parent / "standalone"))
 sys.path.insert(0, str(HERE))
 import operations  # noqa: E402
 import operations_predecessors  # noqa: E402
+import authenticated_bootstrap_predecessors  # noqa: E402
 import fresh_cutover  # noqa: E402
 import runtime_identity  # noqa: E402
 
@@ -60,6 +65,62 @@ class GateFailure(SystemExit):
 
 def fail(message: str) -> None:
     raise GateFailure(f"Prepublication gate refused: {message}")
+
+
+def predecessor_install(predecessor_staged: Path, root: Path, staged: Path,
+                        manifest_bytes: bytes, manifest: dict) -> dict:
+    """Run the exact predecessor's archived Operations implementation for a refusal check."""
+    spec = importlib.util.spec_from_file_location(
+        "authenticated_operations_predecessor", predecessor_staged / "operations.py",
+    )
+    if spec is None or spec.loader is None:
+        fail("authenticated predecessor installer is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+        try:
+            return module.install(root, staged, manifest_bytes, manifest)
+        except module.OperationsError as error:
+            raise operations.OperationsError(str(error)) from error
+    finally:
+        sys.modules.pop(spec.name, None)
+
+
+def predecessor_manager_install(predecessor_staged: Path, root: Path, archive: Path) -> dict:
+    """Exercise the archived manager's install-operations path with candidate-only attestation bypass."""
+    runner_dir = root.parent / "authenticated-bootstrap-manager"
+    runner_dir.mkdir()
+    runner = runner_dir / "deploy.py"
+    runner.write_text(r"""
+import json
+import sys
+sys.path.insert(0, sys.argv[1])
+import deploy
+result = deploy.install_operations(
+    sys.argv[2], sys.argv[3], verify_provenance=lambda *_: None,
+)
+print(json.dumps(result, sort_keys=True))
+""")
+    runner.chmod(0o700)
+    environment = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-I", "-B", str(runner),
+             str(predecessor_staged), str(root), str(archive)],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            env=environment, timeout=180, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        fail("authenticated predecessor manager could not be exercised")
+    if completed.returncode:
+        fail("authenticated predecessor manager refused the declared successor: "
+             + completed.stderr[-1000:])
+    try:
+        result = json.loads(completed.stdout)
+    except ValueError:
+        fail("authenticated predecessor manager returned malformed transition evidence")
+    return result
 
 
 def prove_failed_cutover_activation(*, scratch: Path, predecessor_staged: Path,
@@ -251,6 +312,36 @@ def supplied_predecessor(directory: Path) -> tuple[str, str, Path]:
     return digest, version, staged
 
 
+def supplied_authenticated_bootstrap(directory: Path) -> tuple[str, str, Path, dict]:
+    """Verify the exact pinned non-release predecessor through its offline bundle."""
+    archives = sorted(directory.glob("devlog-operations-ops-*.tar.gz"))
+    if len(archives) != 1:
+        fail(f"bootstrap predecessor directory must hold exactly one archive: {directory}")
+    version = archives[0].name[len("devlog-operations-"):-len(".tar.gz")]
+    pins = authenticated_bootstrap_predecessors.load()
+    matches = [item for item in pins if item["operationsVersion"] == version]
+    if len(matches) != 1:
+        fail(f"bootstrap predecessor {version} is not an authenticated bootstrap pin")
+    digest = matches[0]["manifestSha256"]
+    try:
+        pin, archive, bundle = authenticated_bootstrap_predecessors.verify_directory(directory, digest)
+    except authenticated_bootstrap_predecessors.BootstrapPredecessorRefusal as refusal:
+        fail(str(refusal))
+    staged = Path(tempfile.mkdtemp(prefix="gate-bootstrap-predecessor-"))
+    raw = operations.extract_archive(archive, staged)
+    if sha(raw) != digest:
+        fail("authenticated bootstrap predecessor manifest digest differs from its pin")
+    evidence = {
+        "workflowRunId": pin["workflowRunId"],
+        "workflowRunAttempt": pin["workflowRunAttempt"],
+        "archiveSha256": pin["archiveSha256"],
+        "attestationBundleSha256": pin["attestationBundleSha256"],
+        "verifiedArchive": archive.name,
+        "verifiedBundle": bundle.name,
+    }
+    return digest, version, staged, evidence
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archive", required=True)
@@ -260,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     targets.add_argument("--development-target", action="append")
     parser.add_argument("--retain-source-release")
     parser.add_argument("--predecessor-release", action="append", default=[])
+    parser.add_argument("--authenticated-bootstrap-predecessor")
     parser.add_argument("--summary", required=True)
     args = parser.parse_args(argv)
     if not operations.OPERATIONS_VERSION.fullmatch(args.version):
@@ -267,9 +359,20 @@ def main(argv: list[str] | None = None) -> int:
 
     # 1. Declared and supplied operations predecessors.
     supplied = [supplied_predecessor(Path(directory)) for directory in args.predecessor_release]
-    if len(supplied) != 1:
+    bootstrap_evidence = None
+    if args.authenticated_bootstrap_predecessor:
+        if not args.development_target:
+            fail("authenticated bootstrap predecessor is available only for Development targets")
+        if supplied:
+            fail("authenticated bootstrap predecessor cannot be combined with a listed predecessor")
+        (predecessor_digest, predecessor_version, predecessor_staged,
+         bootstrap_evidence) = supplied_authenticated_bootstrap(Path(args.authenticated_bootstrap_predecessor))
+        bootstrap = True
+    elif len(supplied) == 1:
+        predecessor_digest, predecessor_version, predecessor_staged = supplied[0]
+        bootstrap = False
+    else:
         fail("exactly one official operations predecessor is required to prove the transition")
-    predecessor_digest, predecessor_version, predecessor_staged = supplied[0]
 
     # 2. The built archive, verified by the installer's own rules.
     staged = Path(tempfile.mkdtemp(prefix="gate-candidate-"))
@@ -281,10 +384,13 @@ def main(argv: list[str] | None = None) -> int:
                 if item["kind"] == "operations"]
     if declared != [predecessor_digest]:
         fail("archive does not declare exactly the supplied operations predecessor")
-    try:
-        operations_predecessors.resolve(predecessor_digest)
-    except operations_predecessors.PredecessorRefusal as refusal:
-        fail(refusal.args[0])
+    if not bootstrap:
+        try:
+            operations_predecessors.resolve(predecessor_digest)
+        except operations_predecessors.PredecessorRefusal as refusal:
+            fail(refusal.args[0])
+    elif predecessor_digest != authenticated_bootstrap_predecessors.resolve(predecessor_digest)["manifestSha256"]:
+        fail("candidate does not name the exact authenticated bootstrap predecessor")
 
     # 3. Application release selection is the requested set, exactly.
     actual = manifest["applicationTargets"]
@@ -329,7 +435,10 @@ def main(argv: list[str] | None = None) -> int:
                                                   if item["kind"] != "operations"])
         undeclared_raw = (json.dumps(undeclared, indent=2, sort_keys=True) + "\n").encode()
         try:
-            operations.install(root, staged, undeclared_raw, operations.read_manifest_bytes(undeclared_raw))
+            predecessor_install(
+                predecessor_staged, root, staged, undeclared_raw,
+                operations.read_manifest_bytes(undeclared_raw),
+            )
         except operations.OperationsError as error:
             if "does not declare" not in str(error):
                 fail(f"undeclared predecessor refused for an unexpected reason: {error}")
@@ -341,7 +450,8 @@ def main(argv: list[str] | None = None) -> int:
             fail("refusing an undeclared predecessor changed the installation")
 
         # Intended transition: the candidate is installed and selected.
-        result = operations.install(root, staged, raw, manifest)
+        result = (predecessor_manager_install(predecessor_staged, root, Path(args.archive))
+                  if bootstrap else operations.install(root, staged, raw, manifest))
         if (result["result"], result["previousState"]) != ("INSTALLED", "SELECTED"):
             fail(f"transition returned {result}")
         results["transition"] = result
@@ -399,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
         "archiveSha256": sha(Path(args.archive).read_bytes()),
         "operationsManifestSha256": sha(raw),
         "predecessor": {"operationsVersion": predecessor_version, "operationsManifestSha256": predecessor_digest},
+        **({"authenticatedBootstrapPredecessor": bootstrap_evidence} if bootstrap_evidence else {}),
         "applicationTargets": sorted(actual, key=lambda item: json.dumps(item, sort_keys=True)),
         "checks": results,
         "result": "PASSED",

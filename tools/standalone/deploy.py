@@ -769,6 +769,111 @@ def verify_operations_provenance(archive: Path, manifest: dict, bundle: Path | N
         raise DeploymentBlocked("operations provenance verification found no attestation")
 
 
+def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str, successor: str,
+                              archive: Path, bundle: Path | None, manifest: dict) -> dict | None:
+    """Ask Core to append continuity evidence after a verified manager transition."""
+    if maintenance.historical_operation_pending(root):
+        raise DeploymentBlocked("an unresolved operational outcome prevents baseline succession")
+    prior_operation = maintenance.read_record(root)
+    if maintenance.is_recoverable_pre_boundary_failure(prior_operation):
+        # Recovery-safe tool activation must not inspect or start the stopped
+        # application; consume baseline continuity after that outcome is
+        # reconciled by its protected workflow.
+        return {"deferred": "unresolved failed pre-boundary outcome"}
+    fresh = maintenance._fresh_cutover_module()
+    cutover_journal = fresh.read_journal(root)
+    if (cutover_journal and cutover_journal.get("outcome") == "FAILED_PRE_BOUNDARY"
+            and not fresh.source_failure_resolved(root, cutover_journal)):
+        return {"deferred": "unresolved failed cutover outcome"}
+    environment = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(maintenance_fd))
+    try:
+        migration = subprocess.run(
+            [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U",
+             "devlog_bootstrap", "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc",
+             "SELECT EXISTS (SELECT 1 FROM flyway_schema_history "
+             "WHERE version = '110' AND success)"],
+            cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+            pass_fds=(maintenance_fd,), timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("Core migration state could not be checked before succession") from error
+    if migration.returncode:
+        raise DeploymentBlocked("Core migration state is unavailable before succession")
+    if migration.stdout.strip() == b"f":
+        return None
+    if migration.stdout.strip() != b"t":
+        raise DeploymentBlocked("Core returned malformed baseline migration evidence")
+    installation = maintenance.installation_identity(root)
+    active = fresh._baseline_runtime_observations(root, installation)
+    if active["operationsDigest"] != successor:
+        raise DeploymentBlocked("Core baseline consumer did not observe the selected successor manager")
+    selected_target = active_development_target(root, active["releaseDigest"])
+    if selected_target is None or not operations.declares_application_target(
+            manifest, channel="DEVELOPMENT", manifest_sha256=active["releaseDigest"],
+            candidate_sha256=active["candidateDigest"]):
+        raise DeploymentBlocked("successor does not declare the exact active authenticated application")
+
+    secret = fresh._baseline_secret(root)
+    observation = fresh._baseline_configuration_observation(root, active["rows"], secret)
+    configuration_sha = hashlib.sha256(observation.encode("utf-8")).hexdigest()
+    attestation_sha = hashlib.sha256(bundle.read_bytes()).hexdigest() if bundle is not None else None
+    transition = {
+        "schemaVersion": 1,
+        "installationId": installation,
+        "predecessorOperationsManifestSha256": predecessor,
+        "successorOperationsManifestSha256": successor,
+        "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "attestationBundleSha256": attestation_sha,
+        "source": manifest["source"],
+        "candidateManifestSha256": active["candidateDigest"],
+        "releaseManifestSha256": active["releaseDigest"],
+        "configurationObservationSha256": configuration_sha,
+        "runtimeObservationSha256": active["runtimeSha256"],
+        "stateObservationSha256": active["stateSha256"],
+        "migrationFingerprint": active["migrationFingerprint"],
+    }
+    transition_sha = hashlib.sha256(
+        json.dumps(transition, sort_keys=True, separators=(",", ":")).encode("utf-8"),
+    ).hexdigest()
+    local_mac = fresh._baseline_successor_evidence_mac(
+        installation, predecessor, successor, active["candidateDigest"], active["releaseDigest"],
+        configuration_sha, active["runtimeSha256"], active["stateSha256"], transition_sha, secret,
+    )
+    arguments = [
+        "successor", predecessor, successor, active["candidateDigest"], active["releaseDigest"],
+        fresh.BASELINE_CONFIG_SCHEMA, configuration_sha, active["runtimeSha256"],
+        active["stateSha256"], transition_sha, local_mac,
+    ]
+    command = [str(root / "compose.sh"), "personal-installation-baseline", *arguments]
+    try:
+        completed = subprocess.run(
+            command, cwd=root, env=environment, input=(observation + "\n").encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(maintenance_fd,),
+            timeout=120, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("Core baseline succession could not be reconciled") from error
+    if completed.returncode:
+        # The typed Core operation is idempotent for the exact transition
+        # evidence, so a lost response is reconciled by one identical call.
+        try:
+            completed = subprocess.run(
+                command, cwd=root, env=environment, input=(observation + "\n").encode("utf-8"),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(maintenance_fd,),
+                timeout=120, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise DeploymentBlocked("Core baseline succession outcome remains uncertain") from error
+    if completed.returncode:
+        raise DeploymentBlocked("Core refused or could not reconcile baseline successor evidence")
+    output = completed.stdout.decode("utf-8", errors="strict").strip()
+    if output.startswith("NO_BASELINE "):
+        return None
+    if not output.startswith(("Recorded baseline=", "Reconciled baseline=")):
+        raise DeploymentBlocked("Core returned malformed baseline successor reconciliation evidence")
+    return {"coreReconciliation": output, "transitionEvidenceSha256": transition_sha}
+
+
 def install_operations(root_value: str, archive_value: str, *, bundle_value: str | None = None,
                        verify_provenance=verify_operations_provenance) -> dict:
     """Install an attested operations bundle as a versioned, atomically selected directory."""
@@ -801,10 +906,27 @@ def install_operations(root_value: str, archive_value: str, *, bundle_value: str
                 )
                 if project != runtime["project"]:
                     raise DeploymentBlocked("incoming Operations does not resolve the released Compose runtime")
+            before = operations.classify(root)
             try:
                 result = operations.install(root, staged, manifest_bytes, manifest)
             except operations.OperationsError as error:
                 raise DeploymentBlocked(str(error)) from error
+            if runtime is not None and before.state == "SELECTED":
+                successor = hashlib.sha256(manifest_bytes).hexdigest()
+                predecessor_declarations = [
+                    item["operationsManifestSha256"] for item in manifest["predecessors"]
+                    if item["kind"] == "operations"
+                ]
+                predecessor = before.digest if before.digest != successor else (
+                    predecessor_declarations[0] if len(predecessor_declarations) == 1 else None
+                )
+                if predecessor is None:
+                    raise DeploymentBlocked("exact Operations successor predecessor is unavailable")
+                baseline_reconciliation = record_baseline_successor(
+                    root, fd, predecessor, successor, archive, bundle, manifest,
+                )
+                if baseline_reconciliation is not None:
+                    result["prospectiveBaselineSuccessor"] = baseline_reconciliation
         finally:
             os.close(fd)
     result["installationId"] = maintenance.installation_identity(root)

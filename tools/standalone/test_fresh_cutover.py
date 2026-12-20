@@ -1302,5 +1302,74 @@ class OperatorAuthenticationTest(unittest.TestCase):
         ]
 
 
+class ProspectiveBaselineConfigurationTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        for name in cutover.BASELINE_REQUIRED_CONFIGURATION:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("DATABASE_PASSWORD=low-entropy-secret\n" if name == ".env"
+                            else f"configuration:{name}\n", encoding="utf-8")
+            if name.startswith("secrets/"):
+                path.chmod(0o600)
+        self.secret = "f" * 64
+        service_names = tuple(cutover.BASELINE_RUNTIME_ENVIRONMENT)
+        self.rows = {name: {"ID": f"{index + 1:064x}"}
+                     for index, name in enumerate(service_names)}
+        self.environments = {
+            "core": ["SPRING_PROFILES_ACTIVE=standalone", "DB_PASSWORD=low-entropy-secret"],
+            "postgres": ["POSTGRES_USER=devlog_bootstrap",
+                         "POSTGRES_PASSWORD_FILE=/run/secrets/postgres-bootstrap"],
+            "keycloak": ["KC_DB=postgres", "KC_BOOTSTRAP_ADMIN_PASSWORD=low-entropy-secret"],
+            "ai-engine": ["LLM_PROVIDER=", "LLM_API_KEY=low-entropy-secret"],
+            "frontend": [],
+        }
+
+        def fake_run(argv, **kwargs):
+            container = argv[-1]
+            service = next(name for name, row in self.rows.items() if row["ID"] == container)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.environments[service]).encode(), b"")
+
+        patcher = patch.object(cutover.subprocess, "run", side_effect=fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.temporary.cleanup)
+
+    def test_observation_is_canonical_and_does_not_emit_low_entropy_secrets(self):
+        first = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        second = cutover._baseline_configuration_observation(
+            self.root, dict(reversed(list(self.rows.items()))), self.secret)
+        self.assertEqual(first, second)
+        self.assertNotIn("low-entropy-secret", first)
+        self.assertNotIn("DATABASE_PASSWORD=", first)
+        observation = json.loads(first)
+        self.assertEqual("1", observation["schemaVersion"])
+        self.assertEqual(cutover.BASELINE_CONFIG_SCHEMA, observation["observationSchema"])
+        identities = [member["memberId"] for member in observation["members"]]
+        self.assertEqual(sorted(identities), identities)
+        self.assertTrue(all(member["source"] and member["precedence"]
+                            for member in observation["members"]))
+        secret_member = next(member for member in observation["members"]
+                             if member["memberId"] == "container-env:core:DB_PASSWORD")
+        self.assertEqual("HMAC-SHA256", secret_member["commitmentKind"])
+        self.assertNotEqual(cutover.hashlib.sha256(b"low-entropy-secret").hexdigest(),
+                            secret_member["commitment"])
+
+    def test_observation_binds_configuration_files_and_effective_environment(self):
+        original = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        (self.root / ".env").write_text("DATABASE_PASSWORD=different\n", encoding="utf-8")
+        changed_file = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        self.assertNotEqual(original, changed_file)
+        self.environments["core"][0] = "SPRING_PROFILES_ACTIVE=prod"
+        changed_runtime = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        self.assertNotEqual(changed_file, changed_runtime)
+
+    def test_observation_refuses_unsafe_secret_permissions(self):
+        (self.root / "secrets" / "devlog-db").chmod(0o644)
+        with self.assertRaises(cutover.CutoverBlocked):
+            cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+
+
 if __name__ == "__main__":
     unittest.main()

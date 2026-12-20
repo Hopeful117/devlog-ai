@@ -16,6 +16,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
@@ -28,6 +30,7 @@ import java.util.concurrent.Executors;
 import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -69,7 +72,8 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 "V106__record_standalone_first_project.sql",
                 "V107__record_project_owner_recoveries.sql",
                 "V108__record_project_ownership_grants.sql",
-                "V109__govern_personal_operator_additive_owner_recovery.sql")) {
+                "V109__govern_personal_operator_additive_owner_recovery.sql",
+                "V110__record_prospective_installation_baselines.sql")) {
             try (var stream = new ClassPathResource("db/migration/" + migration).getInputStream()) {
                 db.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
             }
@@ -130,6 +134,435 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 SELECT count(*) FROM personal_installation_operator_enrollments
                  WHERE operation_id = ? AND state = 'ACTIVE'
                 """, Integer.class, operatorEnrollment));
+    }
+
+    @Test
+    void prospectiveBaselineConsumesExactPlanAuthorityAtomicallyAndReconcilesReadOnly() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        VerifiedRecoveryHuman owner = human(BENEFICIARY, "baseline-human-0001");
+        UUID operation = UUID.randomUUID();
+        UUID protection = UUID.randomUUID();
+        String configuration = "{\"schemaVersion\":\"1\",\"canonicalizer\":\"devlog-config-canonical-v1\","
+                + "\"observationSchema\":\"devlog-config-observation-v1\",\"members\":[]}";
+        String configDigest = sha256(configuration);
+        var unsigned = new ProspectiveInstallationBaselineService.Evidence(
+                INSTALLATION, ISSUER, BENEFICIARY, operation,
+                "a".repeat(64), "b".repeat(64), "c".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
+                configuration, configDigest, "d".repeat(64), "e".repeat(64),
+                protection, "f".repeat(64), "1".repeat(64), null);
+        var evidence = new ProspectiveInstallationBaselineService.Evidence(
+                unsigned.installation(), unsigned.issuer(), unsigned.subject(), unsigned.operationId(),
+                unsigned.operationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.protectionReference(),
+                unsigned.protectionSha256(), unsigned.protectionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signForOperations(unsigned, SERVICE_SECRET));
+        String plan = ProspectiveInstallationBaselineService.planDigest(evidence);
+        String confirmation = "AUTHORIZE PERSONAL PROSPECTIVE BASELINE "
+                + INSTALLATION + " " + operation + " " + plan;
+
+        assertEquals(INSTALLATION, transactions.execute(status ->
+                baseline.assess(INSTALLATION, ISSUER, owner, operation)).installation());
+        var authorization = transactions.execute(status ->
+                baseline.issue(evidence, owner, confirmation, SERVICE_SECRET));
+        var receipt = transactions.execute(status -> baseline.apply(
+                evidence, owner, authorization.authorizationId(), authorization.capability(),
+                confirmation, SERVICE_SECRET));
+        assertTrue(receipt.created());
+        assertEquals("CONSUMED", db.queryForObject("""
+                SELECT state FROM exceptional_installation_recovery_authorizations
+                 WHERE authorization_id = ?
+                """, String.class, authorization.authorizationId()));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_baselines WHERE installation_id = ?
+                """, Integer.class, INSTALLATION));
+        var replay = transactions.execute(status ->
+                baseline.apply(evidence, owner, authorization.authorizationId(),
+                        authorization.capability(), confirmation, SERVICE_SECRET));
+        assertFalse(replay.created());
+        assertEquals(receipt.baselineId(), replay.baselineId());
+        assertEquals(receipt.baselineId(), transactions.execute(status ->
+                baseline.reconcile(INSTALLATION, ISSUER, operation)).baselineId());
+        var unsignedSuccessor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration, configDigest,
+                "7".repeat(64), "8".repeat(64), "9".repeat(64), null);
+        var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                unsignedSuccessor.installation(), unsignedSuccessor.predecessorOperationsManifest(),
+                unsignedSuccessor.successorOperationsManifest(), unsignedSuccessor.candidateManifest(),
+                unsignedSuccessor.releaseManifest(), unsignedSuccessor.configurationSchema(),
+                unsignedSuccessor.configurationObservation(), unsignedSuccessor.configurationObservationSha256(),
+                unsignedSuccessor.runtimeObservationSha256(), unsignedSuccessor.stateObservationSha256(),
+                unsignedSuccessor.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(
+                        unsignedSuccessor, SERVICE_SECRET));
+        var successorReceipt = transactions.execute(status ->
+                baseline.recordSuccessor(successor, SERVICE_SECRET));
+        assertTrue(successorReceipt.created());
+        assertEquals(receipt.baselineId(), successorReceipt.baselineId());
+        var successorReplay = transactions.execute(status ->
+                baseline.recordSuccessor(successor, SERVICE_SECRET));
+        assertFalse(successorReplay.created());
+        assertEquals(successorReceipt.receiptId(), successorReplay.receiptId());
+        var conflictingReplayUnsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                successor.installation(), successor.predecessorOperationsManifest(),
+                successor.successorOperationsManifest(), successor.candidateManifest(),
+                successor.releaseManifest(), successor.configurationSchema(),
+                successor.configurationObservation(), successor.configurationObservationSha256(),
+                "f".repeat(64), successor.stateObservationSha256(), "e".repeat(64), null);
+        var conflictingReplay = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                conflictingReplayUnsigned.installation(), conflictingReplayUnsigned.predecessorOperationsManifest(),
+                conflictingReplayUnsigned.successorOperationsManifest(), conflictingReplayUnsigned.candidateManifest(),
+                conflictingReplayUnsigned.releaseManifest(), conflictingReplayUnsigned.configurationSchema(),
+                conflictingReplayUnsigned.configurationObservation(),
+                conflictingReplayUnsigned.configurationObservationSha256(),
+                conflictingReplayUnsigned.runtimeObservationSha256(),
+                conflictingReplayUnsigned.stateObservationSha256(),
+                conflictingReplayUnsigned.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(
+                        conflictingReplayUnsigned, SERVICE_SECRET));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.recordSuccessor(conflictingReplay, SERVICE_SECRET)));
+        String evolvedConfiguration = """
+                {"schemaVersion":"1","canonicalizer":"devlog-config-canonical-v1",
+                 "observationSchema":"devlog-config-observation-v1",
+                 "members":[{"memberId":"file:.env","present":true,"commitment":"e"}]}
+                """.strip();
+        var nextSuccessor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, "4".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, evolvedConfiguration,
+                sha256(evolvedConfiguration),
+                "8".repeat(64), "9".repeat(64), "a".repeat(64), null);
+        var authenticatedNext = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                nextSuccessor.installation(), nextSuccessor.predecessorOperationsManifest(),
+                nextSuccessor.successorOperationsManifest(), nextSuccessor.candidateManifest(),
+                nextSuccessor.releaseManifest(), nextSuccessor.configurationSchema(),
+                nextSuccessor.configurationObservation(), nextSuccessor.configurationObservationSha256(),
+                nextSuccessor.runtimeObservationSha256(), nextSuccessor.stateObservationSha256(),
+                nextSuccessor.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(
+                        nextSuccessor, SERVICE_SECRET));
+        assertTrue(transactions.execute(status ->
+                baseline.recordSuccessor(authenticatedNext, SERVICE_SECRET)).created());
+        var wrongLineage = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, "b".repeat(64), "c".repeat(64), "6".repeat(64), "7".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration, configDigest,
+                "8".repeat(64), "9".repeat(64), "d".repeat(64), null);
+        var signedWrongLineage = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                wrongLineage.installation(), wrongLineage.predecessorOperationsManifest(),
+                wrongLineage.successorOperationsManifest(), wrongLineage.candidateManifest(),
+                wrongLineage.releaseManifest(), wrongLineage.configurationSchema(),
+                wrongLineage.configurationObservation(), wrongLineage.configurationObservationSha256(),
+                wrongLineage.runtimeObservationSha256(), wrongLineage.stateObservationSha256(),
+                wrongLineage.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(
+                        wrongLineage, SERVICE_SECRET));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.recordSuccessor(signedWrongLineage, SERVICE_SECRET)));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.recordSuccessor(signedWrongLineage, "2".repeat(64))));
+        String unsupportedConfiguration = """
+                {"schemaVersion":"2","canonicalizer":"devlog-config-canonical-v2",
+                 "observationSchema":"devlog-config-observation-v2","members":[]}
+                """.strip();
+        var unsupported = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, "5".repeat(64), "c".repeat(64), "6".repeat(64), "7".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, unsupportedConfiguration,
+                sha256(unsupportedConfiguration), "8".repeat(64), "9".repeat(64), "d".repeat(64), null);
+        var signedUnsupported = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                unsupported.installation(), unsupported.predecessorOperationsManifest(),
+                unsupported.successorOperationsManifest(), unsupported.candidateManifest(),
+                unsupported.releaseManifest(), unsupported.configurationSchema(),
+                unsupported.configurationObservation(), unsupported.configurationObservationSha256(),
+                unsupported.runtimeObservationSha256(), unsupported.stateObservationSha256(),
+                unsupported.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(
+                        unsupported, SERVICE_SECRET));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.recordSuccessor(signedUnsupported, SERVICE_SECRET)));
+        var wrongInstallation = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                "devlog-ffffffffffffffff", "5".repeat(64), "d".repeat(64), "6".repeat(64),
+                "7".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
+                evolvedConfiguration, sha256(evolvedConfiguration),
+                "8".repeat(64), "9".repeat(64), "e".repeat(64), null);
+        var signedWrongInstallation = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                wrongInstallation.installation(), wrongInstallation.predecessorOperationsManifest(),
+                wrongInstallation.successorOperationsManifest(), wrongInstallation.candidateManifest(),
+                wrongInstallation.releaseManifest(), wrongInstallation.configurationSchema(),
+                wrongInstallation.configurationObservation(), wrongInstallation.configurationObservationSha256(),
+                wrongInstallation.runtimeObservationSha256(), wrongInstallation.stateObservationSha256(),
+                wrongInstallation.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(
+                        wrongInstallation, SERVICE_SECRET));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.recordSuccessor(signedWrongInstallation, SERVICE_SECRET)));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_baselines
+                 WHERE baseline_id = ? AND authorization_id = ?
+                """, Integer.class, receipt.baselineId(), authorization.authorizationId()));
+        assertEquals("CONSUMED", db.queryForObject("""
+                SELECT state FROM exceptional_installation_recovery_authorizations WHERE authorization_id = ?
+                """, String.class, authorization.authorizationId()));
+        assertEquals(2, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_successor_receipts WHERE baseline_id = ?
+                """, Integer.class, receipt.baselineId()));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.assess(INSTALLATION, ISSUER, owner, UUID.randomUUID())));
+        assertThrows(RuntimeException.class, () -> db.update("""
+                UPDATE prospective_installation_baselines SET issuer = 'https://attacker.invalid'
+                 WHERE baseline_id = ?
+                """, receipt.baselineId()));
+        UUID enrollmentOperation = UUID.randomUUID();
+        var enrollment = transactions.execute(status -> service.enroll(
+                INSTALLATION, ISSUER, human(BENEFICIARY, "baseline-enroll-proof-01"),
+                human(BENEFICIARY, "baseline-enroll-proof-02"), "FRESH_BOOTSTRAP",
+                enrollmentOperation,
+                "ENROLL PERSONAL OPERATOR " + INSTALLATION + " " + BENEFICIARY));
+        assertTrue(enrollment.created());
+        assertEquals("FRESH_BOOTSTRAP", enrollment.mode());
+    }
+
+    @Test
+    void typedCoreCommandEstablishesAndConsumesBaselineWithSyntheticTestHumanEvidence() {
+        // TEST ONLY: the decoder below supplies a synthetic, short-lived human
+        // JWT to exercise the exact typed Core command; no real authentication
+        // or human confirmation is represented by this fixture.
+        String configuration = "{\"schemaVersion\":\"1\",\"canonicalizer\":\"devlog-config-canonical-v1\","
+                + "\"observationSchema\":\"devlog-config-observation-v1\",\"members\":[]}";
+        UUID operation = UUID.randomUUID();
+        UUID protection = UUID.randomUUID();
+        var unsigned = new ProspectiveInstallationBaselineService.Evidence(
+                INSTALLATION, ISSUER, BENEFICIARY, operation, "a".repeat(64), "b".repeat(64),
+                "c".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
+                configuration, sha256(configuration), "d".repeat(64), "e".repeat(64), protection,
+                "f".repeat(64), "1".repeat(64), null);
+        var evidence = new ProspectiveInstallationBaselineService.Evidence(
+                unsigned.installation(), unsigned.issuer(), unsigned.subject(), unsigned.operationId(),
+                unsigned.operationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.protectionReference(),
+                unsigned.protectionSha256(), unsigned.protectionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signForOperations(unsigned, SERVICE_SECRET));
+        String plan = ProspectiveInstallationBaselineService.planDigest(evidence);
+        String confirmation = "AUTHORIZE PERSONAL PROSPECTIVE BASELINE "
+                + INSTALLATION + " " + operation + " " + plan;
+        String token = "a.b.c";
+        Jwt humanJwt = jwt(BENEFICIARY, "synthetic-test-baseline-human-01", true, false);
+        Map<String, String> env = Map.of(
+                "DEVLOG_STANDALONE_INSTALLATION_ID", INSTALLATION,
+                "KEYCLOAK_ISSUER_URI", ISSUER,
+                "KEYCLOAK_AUDIENCE", "devlog-core",
+                "KEYCLOAK_MCP_AGENT_PRINCIPAL_ID", OPERATOR,
+                "DEVLOG_SERVICE_AUTH_SECRET", SERVICE_SECRET,
+                "DB_URL", POSTGRES.getJdbcUrl(),
+                "DB_USERNAME", POSTGRES.getUsername(),
+                "DB_PASSWORD", POSTGRES.getPassword());
+        var authorizeOutput = new ByteArrayOutputStream();
+        assertEquals(0, invokeBaselineCommand(
+                new String[]{"personal-installation-baseline", "authorize", INSTALLATION,
+                        operation.toString(), BENEFICIARY, "a".repeat(64), "b".repeat(64),
+                        "c".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
+                        sha256(configuration), "d".repeat(64), "e".repeat(64), protection.toString(),
+                        "f".repeat(64), "1".repeat(64), evidence.localContextMac()},
+                env, configuration + "\n" + confirmation + "\n" + token + "\n",
+                authorizeOutput, (issuer, raw) -> humanJwt));
+        var fields = java.util.Arrays.stream(authorizeOutput.toString().split("\\R"))
+                .filter(line -> line.contains("=")).map(line -> line.split("=", 2))
+                .collect(java.util.stream.Collectors.toMap(pair -> pair[0], pair -> pair[1]));
+        var applyOutput = new ByteArrayOutputStream();
+        assertEquals(0, invokeBaselineCommand(
+                new String[]{"personal-installation-baseline", "apply", INSTALLATION,
+                        operation.toString(), BENEFICIARY, fields.get("authorization"),
+                        "a".repeat(64), "b".repeat(64), "c".repeat(64),
+                        ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
+                        sha256(configuration), "d".repeat(64), "e".repeat(64), protection.toString(),
+                        "f".repeat(64), "1".repeat(64), evidence.localContextMac()},
+                env, configuration + "\n" + confirmation + "\n" + token + "\n"
+                        + fields.get("capability") + "\n",
+                applyOutput, (issuer, raw) -> humanJwt));
+        assertTrue(applyOutput.toString().startsWith("Established prospective baseline "));
+
+        var successorUnsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration,
+                sha256(configuration), "7".repeat(64), "8".repeat(64), "9".repeat(64), null);
+        var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                successorUnsigned.installation(), successorUnsigned.predecessorOperationsManifest(),
+                successorUnsigned.successorOperationsManifest(), successorUnsigned.candidateManifest(),
+                successorUnsigned.releaseManifest(), successorUnsigned.configurationSchema(),
+                successorUnsigned.configurationObservation(), successorUnsigned.configurationObservationSha256(),
+                successorUnsigned.runtimeObservationSha256(), successorUnsigned.stateObservationSha256(),
+                successorUnsigned.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(
+                        successorUnsigned, SERVICE_SECRET));
+        var successorOutput = new ByteArrayOutputStream();
+        assertEquals(0, invokeBaselineCommand(
+                new String[]{"personal-installation-baseline", "successor", INSTALLATION,
+                        "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                        ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, sha256(configuration),
+                        "7".repeat(64), "8".repeat(64), "9".repeat(64), successor.localContextMac()},
+                env, configuration + "\n", successorOutput, (issuer, raw) -> humanJwt));
+        assertTrue(successorOutput.toString().startsWith("Recorded baseline="));
+        assertEquals("CONSUMED", db.queryForObject("""
+                SELECT state FROM exceptional_installation_recovery_authorizations WHERE authorization_id = ?
+                """, String.class, UUID.fromString(fields.get("authorization"))));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_baselines WHERE installation_id = ?
+                """, Integer.class, INSTALLATION));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_successor_receipts
+                 WHERE successor_operations_manifest_sha256 = ?
+                """, Integer.class, "4".repeat(64)));
+    }
+
+    private int invokeBaselineCommand(String[] args, Map<String, String> env, String input,
+                                      ByteArrayOutputStream output,
+                                      BiFunction<String, String, Jwt> decode) {
+        var errorOutput = new ByteArrayOutputStream();
+        try (PrintStream out = new PrintStream(output, true, StandardCharsets.UTF_8);
+             PrintStream err = new PrintStream(errorOutput, true, StandardCharsets.UTF_8)) {
+            int result = PersonalInstallationBaselineCommand.invoke(
+                    args, env, new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)),
+                    out, err, Clock.fixed(NOW, ZoneOffset.UTC), decode);
+            if (result != 0) {
+                throw new AssertionError(errorOutput.toString(StandardCharsets.UTF_8));
+            }
+            return result;
+        }
+    }
+
+    @Test
+    void prospectiveBaselineRejectsUnboundConfigurationAndChangedPlan() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        VerifiedRecoveryHuman owner = human(BENEFICIARY, "baseline-human-0002");
+        UUID operation = UUID.randomUUID();
+        String configuration = """
+                {"schemaVersion":"1","canonicalizer":"devlog-config-canonical-v1",
+                 "observationSchema":"devlog-config-observation-v1","members":[]}
+                """.strip();
+        var unsigned = new ProspectiveInstallationBaselineService.Evidence(
+                INSTALLATION, ISSUER, BENEFICIARY, operation, "a".repeat(64), "b".repeat(64),
+                "c".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
+                configuration, sha256(configuration), "d".repeat(64), "e".repeat(64), UUID.randomUUID(),
+                "f".repeat(64), "1".repeat(64), null);
+        var evidence = new ProspectiveInstallationBaselineService.Evidence(
+                unsigned.installation(), unsigned.issuer(), unsigned.subject(), unsigned.operationId(),
+                unsigned.operationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.protectionReference(),
+                unsigned.protectionSha256(), unsigned.protectionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signForOperations(unsigned, SERVICE_SECRET));
+        String plan = ProspectiveInstallationBaselineService.planDigest(evidence);
+        String confirmation = "AUTHORIZE PERSONAL PROSPECTIVE BASELINE "
+                + INSTALLATION + " " + operation + " " + plan;
+        var authorization = transactions.execute(status ->
+                baseline.issue(evidence, owner, confirmation, SERVICE_SECRET));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.apply(evidence, owner, authorization.authorizationId(),
+                        "A".repeat(43), confirmation, SERVICE_SECRET)));
+        var changed = new ProspectiveInstallationBaselineService.Evidence(
+                evidence.installation(), evidence.issuer(), evidence.subject(), evidence.operationId(),
+                evidence.operationsManifest(), evidence.candidateManifest(), evidence.releaseManifest(),
+                evidence.configurationSchema(), evidence.configurationObservation(),
+                evidence.configurationObservationSha256(), evidence.runtimeObservationSha256(),
+                "2".repeat(64), evidence.protectionReference(), evidence.protectionSha256(),
+                evidence.protectionEvidenceSha256(), evidence.localContextMac());
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.apply(changed, owner, authorization.authorizationId(),
+                        authorization.capability(), confirmation, SERVICE_SECRET)));
+        assertEquals("ISSUED", db.queryForObject("""
+                SELECT state FROM exceptional_installation_recovery_authorizations
+                 WHERE authorization_id = ?
+                """, String.class, authorization.authorizationId()));
+    }
+
+    @Test
+    void prospectiveBaselineAuthorizationExpiresAndCanOnlyBeRevokedBeforeConsumption() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        VerifiedRecoveryHuman owner = human(BENEFICIARY, "baseline-human-0003");
+        UUID operation = UUID.randomUUID();
+        String configuration = """
+                {"schemaVersion":"1","canonicalizer":"devlog-config-canonical-v1",
+                 "observationSchema":"devlog-config-observation-v1","members":[]}
+                """.strip();
+        var unsigned = new ProspectiveInstallationBaselineService.Evidence(
+                INSTALLATION, ISSUER, BENEFICIARY, operation, "a".repeat(64), "b".repeat(64),
+                "c".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
+                configuration, sha256(configuration), "d".repeat(64), "e".repeat(64), UUID.randomUUID(),
+                "f".repeat(64), "1".repeat(64), null);
+        var evidence = new ProspectiveInstallationBaselineService.Evidence(
+                unsigned.installation(), unsigned.issuer(), unsigned.subject(), unsigned.operationId(),
+                unsigned.operationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.protectionReference(),
+                unsigned.protectionSha256(), unsigned.protectionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signForOperations(unsigned, SERVICE_SECRET));
+        String plan = ProspectiveInstallationBaselineService.planDigest(evidence);
+        String confirmation = "AUTHORIZE PERSONAL PROSPECTIVE BASELINE "
+                + INSTALLATION + " " + operation + " " + plan;
+        var authorization = transactions.execute(status ->
+                baseline.issue(evidence, owner, confirmation, SERVICE_SECRET));
+        var expired = new ProspectiveInstallationBaselineService(db,
+                Clock.fixed(NOW.plusSeconds(ProspectiveInstallationBaselineService.AUTHORIZATION_LIFETIME.toSeconds()
+                        + 1), ZoneOffset.UTC));
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                expired.apply(evidence, owner, authorization.authorizationId(), authorization.capability(),
+                        confirmation, SERVICE_SECRET)));
+        assertEquals("ISSUED", db.queryForObject("""
+                SELECT state FROM exceptional_installation_recovery_authorizations
+                 WHERE authorization_id = ?
+                """, String.class, authorization.authorizationId()));
+
+        String revoke = "REVOKE PERSONAL BASELINE AUTHORIZATION "
+                + authorization.authorizationId() + " " + INSTALLATION + " " + BENEFICIARY;
+        transactions.executeWithoutResult(status ->
+                expired.revoke(INSTALLATION, ISSUER, authorization.authorizationId(), owner, revoke));
+        assertEquals("REVOKED", db.queryForObject("""
+                SELECT state FROM exceptional_installation_recovery_authorizations
+                 WHERE authorization_id = ?
+                """, String.class, authorization.authorizationId()));
+        assertEquals(2, db.queryForObject("""
+                SELECT count(*) FROM exceptional_installation_recovery_events
+                 WHERE authorization_id = ?
+                """, Integer.class, authorization.authorizationId()));
+        assertThrows(RuntimeException.class, () -> transactions.executeWithoutResult(status ->
+                expired.revoke(INSTALLATION, ISSUER, authorization.authorizationId(), owner, revoke)));
+    }
+
+    @Test
+    void exceptionalBaselineIsUnavailableAfterAnyOperatorEnrollmentRecord() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        UUID enrollment = UUID.randomUUID();
+        db.update("""
+                INSERT INTO personal_installation_operator_enrollments
+                    (operation_id, installation_id, issuer, operator_subject, enrollment_mode,
+                     state, approved_by_subject)
+                VALUES (?, ?, ?, ?, 'FRESH_BOOTSTRAP', 'ACTIVE', ?)
+                """, enrollment, INSTALLATION, ISSUER, BENEFICIARY, BENEFICIARY);
+        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.assess(INSTALLATION, ISSUER, human(BENEFICIARY, "baseline-human-0004"),
+                        UUID.randomUUID())));
+    }
+
+    @Test
+    void freshBootstrapCannotPrecedeProspectiveBaseline() {
+        assertThrows(RuntimeException.class, () -> transactions.execute(status -> service.enroll(
+                INSTALLATION, ISSUER, human(BENEFICIARY, "bootstrap-before-baseline-01"),
+                human(BENEFICIARY, "bootstrap-before-baseline-02"), "FRESH_BOOTSTRAP",
+                UUID.randomUUID(), "ENROLL PERSONAL OPERATOR " + INSTALLATION + " " + BENEFICIARY)));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM personal_installation_operator_enrollments
+                 WHERE installation_id = ?
+                """, Integer.class, INSTALLATION));
     }
 
     @Test
@@ -559,5 +992,14 @@ class PersonalOwnershipRecoveryServicePostgresTest {
             builder.claim("act", Map.of("sub", "delegator"));
         }
         return builder.build();
+    }
+
+    private static String sha256(String value) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new IllegalStateException(exception);
+        }
     }
 }
