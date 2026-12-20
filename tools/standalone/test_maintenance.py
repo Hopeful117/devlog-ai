@@ -431,11 +431,14 @@ class MaintenanceTest(unittest.TestCase):
             self.assertFalse(maintenance.owner_guard(
                 self.root, None, 42, "personal-installation-baseline:apply"))
             manager_mode["value"] = "prospective-baseline-establish"
-            for operation in ("assess", "authorize", "apply", "reconcile"):
+            for operation in ("assess", "authorize", "apply", "reconcile", "revoke"):
                 self.assertTrue(maintenance.owner_guard(
                     self.root, None, 42, f"personal-installation-baseline:{operation}"))
-            self.assertFalse(maintenance.owner_guard(
-                self.root, None, 42, "personal-installation-baseline:revoke"))
+            for mode in ("prospective-baseline-assess", "prospective-baseline-reconcile",
+                         "operations-successor"):
+                manager_mode["value"] = mode
+                self.assertFalse(maintenance.owner_guard(
+                    self.root, None, 42, "personal-installation-baseline:revoke"))
             manager_mode["value"] = "prospective-baseline-revoke"
             self.assertTrue(maintenance.owner_guard(
                 self.root, None, 42, "personal-installation-baseline:revoke"))

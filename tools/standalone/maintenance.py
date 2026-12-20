@@ -319,7 +319,8 @@ def owner_guard(root, record, fd, command):
             "apply": {"prospective-baseline-establish"},
             "reconcile": {"prospective-baseline-reconcile", "prospective-baseline-establish"},
             "successor": {"operations-successor"},
-            "revoke": {"prospective-baseline-revoke"},
+            # Establishment can revoke a reconciled ISSUED authorization after a lost response.
+            "revoke": {"prospective-baseline-revoke", "prospective-baseline-establish"},
         }.get(baseline_mode, set())
         if mode not in allowed_manager_modes:
             return False

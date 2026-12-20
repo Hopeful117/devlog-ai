@@ -3063,8 +3063,9 @@ def _baseline_runtime_observations(root: Path, installation: str):
     }
 
 
-def _baseline_protection(root: Path, backup: Path, identity: Path, installation: str):
+def _baseline_protection(root: Path, backup: Path, identity: Path, installation: str, *, expected=None):
     recovery = sibling("recovery")
+    initial_sha = backup_digest(backup)
     manifest = recovery.verify_file(backup, identity)
     recovery.assert_restore_inventory(manifest)
     if (manifest.get("installationId") != installation
@@ -3073,12 +3074,14 @@ def _baseline_protection(root: Path, backup: Path, identity: Path, installation:
             or manifest.get("consistency", {}).get("writersVerifiedStopped") is not True):
         raise CutoverBlocked("encrypted protection did not independently verify stopped writers")
     backup_sha = backup_digest(backup)
-    if not _is_sha256(backup_sha):
+    if not _is_sha256(backup_sha) or initial_sha != backup_sha:
         raise CutoverBlocked("encrypted protection digest is invalid")
     protection_id = manifest.get("backupSetId")
     if not _is_uuid(protection_id):
         raise CutoverBlocked("verified protection has no valid backup-set identity")
     manifest_sha = hashlib.sha256(_baseline_json(manifest)).hexdigest()
+    if expected is not None and (protection_id, backup_sha, manifest_sha) != expected:
+        raise CutoverBlocked("protection changed after EIRA issuance; revoke and reconcile before retry")
     return manifest, protection_id, backup_sha, manifest_sha
 
 
@@ -3436,6 +3439,9 @@ def establish_prospective_baseline(args):
             config + "\n" + exact_confirmation + "\n" + apply_token + "\n"
             + authorization["capability"] + "\n"
         ).encode("utf-8")
+        # A failed protection check is a refusal before dispatch, never a lost Core response.
+        _baseline_protection(root, backup, identity, installation,
+                             expected=(protection_reference, protection_sha, protection_evidence_sha))
         try:
             result = _personal_baseline_core(root, fd, apply_args, apply_input)
         except CutoverBlocked:

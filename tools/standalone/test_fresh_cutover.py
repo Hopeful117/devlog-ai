@@ -1396,6 +1396,28 @@ class OperatorAuthenticationTest(unittest.TestCase):
 
 
 class ProspectiveBaselineConfigurationTest(unittest.TestCase):
+    def test_consumption_requires_same_backup_set_bytes_and_verified_manifest(self):
+        recovery = Mock(spec=["verify_file", "assert_restore_inventory"])
+        recovery.verify_file.return_value = {
+            "installationId": INSTALLATION, "backupSetId": UUID,
+            "consistency": {"mode": "all-compose-services-stopped; PostgreSQL cleanly stopped",
+                            "writersVerifiedStopped": True},
+        }
+        args = (self.root, self.root / "backup.age", self.root / "key", INSTALLATION)
+        with patch.object(cutover, "sibling", return_value=recovery), \
+                patch.object(cutover, "backup_digest", return_value=SHA) as digest:
+            expected = cutover._baseline_protection(*args)[1:]
+            cutover._baseline_protection(*args, expected=expected)
+            for index in range(3):
+                different = list(expected)
+                different[index] = SHA_B
+                with self.assertRaisesRegex(cutover.CutoverBlocked, "protection changed"):
+                    cutover._baseline_protection(*args, expected=tuple(different))
+            digest.side_effect = [SHA, SHA_B]
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "digest is invalid"):
+                cutover._baseline_protection(*args, expected=expected)
+            self.assertEqual(recovery.verify_file.call_count, 6)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
