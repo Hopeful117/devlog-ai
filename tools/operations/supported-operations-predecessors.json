@@ -45,6 +45,56 @@
       "operationsVersion": "ops-11",
       "manifestSha256": "6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495",
       "archiveSha256": "a8f781dac5553c37031e2ed91d9b24f2904259f4d3d725b8e7eb151b02432c4d"
+    },
+    {
+      "operationsVersion": "ops-13",
+      "manifestSha256": "e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3",
+      "archiveSha256": "7c06b7372b9834840b7cb30eefac8e7104c27013b2f23ec999051cf3931dd9d1"
+    },
+    {
+      "operationsVersion": "ops-14",
+      "manifestSha256": "13fec7671abe6b9e218b460968bd5dd23625a24a12450d17b56bc920f612288f",
+      "archiveSha256": "b32a0a01eba977b31d401f980832a45238e07c4d24426147ec85dc8226a29124"
+    },
+    {
+      "operationsVersion": "ops-15",
+      "manifestSha256": "89e08cd29a74962ab63107e74afafce0ec122874d590957b7f8b2dc1e9394aca",
+      "archiveSha256": "582a8b2a14752f56589569e824db8d8bc11f10bac486456f77988ab0fd9f4520"
+    },
+    {
+      "operationsVersion": "ops-16",
+      "manifestSha256": "c83b8e32232ff9b8d3bb66a381c093add254f62b6a2a2668bc3ccf0727a3f81a",
+      "archiveSha256": "e1b5b10637127ebf8868c1e52a25c4fc2961521eaa22fa0178624aba44ff657a"
+    },
+    {
+      "operationsVersion": "ops-17",
+      "manifestSha256": "16c1c273ac418c775227b7989a4e84680015c66257b7f9f288d9b7c7c120b3ba",
+      "archiveSha256": "2788921f63aa7e38fac23c61cd3f36af4469e2615054333c56d88bd00e6a9551"
+    },
+    {
+      "operationsVersion": "ops-18",
+      "manifestSha256": "f576a7c0f180c384f9f4c7125a3e496c575d781b2aa9ef8b63738ac6e3d5111a",
+      "archiveSha256": "59f969d5805196edb66b37e67e184534d5f4f4e8b41ff402600cb7d3c0406c88"
+    },
+    {
+      "operationsVersion": "ops-19",
+      "manifestSha256": "db94c1755c18582fcd2b36d2bd8957651e1a748700b01ea69fb0b29407661669",
+      "archiveSha256": "6817577ecad36e1f44c34c38ae4d6a7a4a7d8863b6cccba4b0be28d3e36c665b"
+    },
+    {
+      "operationsVersion": "ops-20",
+      "manifestSha256": "2495385e32b96cfbd9a2e402c418ebf88501155e15fc83b5a81a6edf78fa431f",
+      "archiveSha256": "6dd564b524ea32ca6ea13f1b8bb6a4c60069d466861ae29fb751f3643ceecbff"
+    },
+    {
+      "operationsVersion": "ops-21",
+      "manifestSha256": "40f8600e0e070455f119e98460b8ecf26d65a91fb656f965dc7544bc211bf652",
+      "archiveSha256": "82b320c5758e9be1f6a978b4f851ada344618fd06ca683cc4ddc28dd740bc311"
+    },
+    {
+      "operationsVersion": "ops-22",
+      "manifestSha256": "710e1fc5a17d07d6ad681ad1098272bf3b86c7031a6b63597d5a5782096f1243",
+      "archiveSha256": "7846a076854f7d6999c906b03e4cb360d0bb4767ac08fff77681ab9bbe07473a"
     }
   ]
 }

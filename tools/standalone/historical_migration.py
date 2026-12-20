@@ -10,6 +10,7 @@ import datetime as dt
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import json
 import math
 import mmap
@@ -4055,7 +4056,8 @@ def import_historical_keycloak(source_export: Path, target_root: Path,
             source_meta["version"], keycloak_image_version(image_ref),
         )
         # Fail closed before any compose-up: Compose would reuse a non-internal network.
-        verify_recovery_network(installation_id, _prepared_network_id(root, installation_id))
+        verify_recovery_network(installation_id, _prepared_network_id(root, installation_id),
+                                expected_subnet=_prepared_network_subnet(root, installation_id))
         advance_operation_record(root, record, "KEYCLOAK_IMPORT_POSSIBLE")
         postgres_ids, services = _target_postgres_containers(installation_id)
         if not postgres_ids:
@@ -4292,6 +4294,7 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         verify_recovery_network(
             record["targetInstallationId"],
             _prepared_network_id(root, record["targetInstallationId"]),
+            expected_subnet=_prepared_network_subnet(root, record["targetInstallationId"]),
         )
         advance_operation_record(
             root, record, "FLYWAY_POSSIBLE", migration="POSSIBLE",
@@ -4334,6 +4337,7 @@ def start_historical_target(target_root: Path, operation_id: str) -> dict:
         verify_recovery_network(
             record["targetInstallationId"],
             _prepared_network_id(root, record["targetInstallationId"]),
+            expected_subnet=_prepared_network_subnet(root, record["targetInstallationId"]),
         )
         advance_operation_record(root, record, "TARGET_STARTED")
         return {
@@ -4784,8 +4788,29 @@ def _prepared_network_id(root: Path, installation_id: str) -> str:
     return network["id"]
 
 
+def _prepared_network_subnet(root: Path, installation_id: str) -> str:
+    """Return the exact installation-owned /28 selected before target creation."""
+    try:
+        record = json.loads(
+            (root / ".target-preparation.json").read_text(encoding="utf-8"),
+            object_pairs_hook=_unique_pairs,
+        )
+        network = record["network"]
+        subnet = ipaddress.ip_network(network["subnet"], strict=True)
+        allowed = ipaddress.ip_network("10.253.240.0/20")
+        if (record.get("installationId") != installation_id
+                or network.get("name") != f"{installation_id}_default"
+                or network.get("internal") is not True
+                or subnet.version != 4 or subnet.prefixlen != 28
+                or not subnet.subnet_of(allowed)):
+            raise ValueError
+        return str(subnet)
+    except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        raise MigrationBlocked("target preparation has no valid installation-owned subnet") from error
+
+
 def verify_recovery_network(installation_id: str, network_id, *,
-                            require_empty: bool = False) -> None:
+                            require_empty: bool = False, expected_subnet: str | None = None) -> None:
     """Fail closed unless the target network has the recovery topology, observed in Docker.
 
     Recovery topology is an internal bridge network created by bootstrap during
@@ -4806,11 +4831,16 @@ def verify_recovery_network(installation_id: str, network_id, *,
         row = json.loads(inspected.stdout) if inspected.returncode == 0 else None
     except (OSError, UnicodeError, json.JSONDecodeError, subprocess.TimeoutExpired) as error:
         raise MigrationBlocked("target recovery network cannot be verified") from error
-    labels = (row.get("Labels") or {}) if type(row) is dict else {}
+    if type(row) is not dict:
+        raise MigrationBlocked("target recovery network cannot be verified")
+    labels = row.get("Labels") or {}
+    configured = (row.get("IPAM") or {}).get("Config") or []
+    actual_subnets = {item.get("Subnet") for item in configured if isinstance(item, dict)}
     if (type(row) is not dict or not isinstance(network_id, str)
             or row.get("Id") != network_id
             or row.get("Internal") is not True
             or row.get("Driver") != "bridge"
+            or (expected_subnet is not None and actual_subnets != {expected_subnet})
             or labels.get("com.docker.compose.project") != installation_id
             or labels.get("com.docker.compose.network") != "default"):
         raise MigrationBlocked(
@@ -4881,7 +4911,8 @@ def verify_prepared_target_storage(root: Path, installation_id: str,
     if (network.get("internal") is not True
             or network.get("name") != f"{installation_id}_default"):
         raise MigrationBlocked("prepared target network was not created with the recovery topology")
-    verify_recovery_network(installation_id, network.get("id"), require_empty=True)
+    verify_recovery_network(installation_id, network.get("id"), require_empty=True,
+                            expected_subnet=_prepared_network_subnet(root, installation_id))
     for logical in TARGET_PERSISTENT_VOLUMES:
         volume = record["volumes"][logical]
         name = f"{installation_id}_{logical}"
@@ -6010,7 +6041,7 @@ def _published_bindings(row: dict) -> set:
 
 
 def verify_operational_topology(installation_id: str, previous_network_id: str,
-                                frontend_port: int) -> dict:
+                               frontend_port: int, expected_subnet: str | None = None) -> dict:
     """Observe the operational topology in Docker; fail closed on any difference."""
     rows = _target_service_rows(installation_id)
     names = [(row.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service")
@@ -6020,8 +6051,11 @@ def verify_operational_topology(installation_id: str, previous_network_id: str,
     network_name = f"{installation_id}_default"
     network = _inspect_network(network_name)
     labels = network.get("Labels") or {}
+    configured = (network.get("IPAM") or {}).get("Config") or []
+    actual_subnets = {item.get("Subnet") for item in configured if isinstance(item, dict)}
     if (network.get("Internal") is not False or network.get("Driver") != "bridge"
             or network.get("Id") == previous_network_id
+            or (expected_subnet is not None and actual_subnets != {expected_subnet})
             or labels.get("com.docker.compose.project") != installation_id
             or labels.get("com.docker.compose.network") != "default"):
         raise MigrationBlocked("operational network does not match the required topology")
@@ -6331,7 +6365,9 @@ def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statem
         if (fresh.assert_target_stopped(sys.modules[__name__], project) != validated["targetFenceSha256"]
                 or fresh.volume_identity(f"{project}_postgres-data") != binding["targetVolumeIdentity"]):
             raise MigrationBlocked("fresh handoff stopped destination changed")
-        verify_recovery_network(project, network)
+        verify_recovery_network(
+            project, network, expected_subnet=_prepared_network_subnet(root, project),
+        )
         _verify_target_volume_ownership(project)
         _verify_target_membership(project, _inspect_network(f"{project}_default"), stopped_allowed=True)
         if not release:
@@ -6358,7 +6394,9 @@ def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statem
             health = wait_for_target_health(project, operational=True)
             if set(health["services"]) != OPERATIONAL_SERVICES or set(health["services"].values()) != {"healthy"}:
                 raise MigrationBlocked("fresh operational target does not have five observed healthy services")
-            topology = verify_operational_topology(project, network, port)
+            topology = verify_operational_topology(
+                project, network, port, _prepared_network_subnet(root, project),
+            )
             if runtime.volume_inventory(project) != volumes:
                 raise MigrationBlocked("fresh Compose volume identities changed during operational startup")
             if fresh.observe_fence(sys.modules[__name__], binding) != binding["sourceFenceSha256"]:
@@ -6421,7 +6459,10 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
             _verify_target_volume_ownership(installation_id)
             _verify_resumable_target(installation_id)
         else:
-            verify_recovery_network(installation_id, previous_network_id)
+            verify_recovery_network(
+                installation_id, previous_network_id,
+                expected_subnet=_prepared_network_subnet(root, installation_id),
+            )
             _verify_target_volume_ownership(installation_id)
             _verify_target_membership(installation_id, _inspect_network(f"{installation_id}_default"))
         env = _recovery_module().env_values(root / ".env")
@@ -6439,6 +6480,7 @@ def release_historical_target(target_root: Path, operation_id: str, statement: s
             health = wait_for_target_health(installation_id, operational=True)
             topology = verify_operational_topology(
                 installation_id, previous_network_id, int(frontend_port),
+                _prepared_network_subnet(root, installation_id),
             )
             write_new_evidence(root, operation_id, "operational-topology.json",
                                {"health": health, "topology": topology, "resumed": resume})

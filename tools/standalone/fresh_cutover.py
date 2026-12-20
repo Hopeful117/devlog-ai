@@ -239,6 +239,21 @@ def _observation_fresh(observation: dict | None, now: float) -> bool:
     return -5 <= age <= OBSERVATION_MAX_AGE_SECONDS
 
 
+V109_RELEASE = "b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e"
+V109_CANDIDATE = "67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6"
+V109_FINGERPRINT = "15f1b7608f360da813d5bc0d9cff33d5b8c98415e01131ceee9cd84bea7db6b3"
+
+
+def stage_rules(stage, binding):
+    rules = EVIDENCE_RULES[stage]
+    if stage == "TARGET_VALIDATED" and binding.get("v109Release") == V109_RELEASE:
+        rules = dict(rules)
+        del rules["flywayV108Direct"]
+        rules["flywayV109Direct"] = lambda value: value == "SUCCEEDED"
+        rules["migrationFingerprint"] = lambda value: value == V109_FINGERPRINT
+    return rules
+
+
 def _binding_of(record: dict) -> dict:
     return record["binding"]
 
@@ -831,11 +846,14 @@ def _validate_record(record) -> None:
         evidence = entry.get("evidence") if isinstance(entry, dict) else None
         if not isinstance(evidence, dict) or evidence.get("operationId") != record["operationId"]:
             raise CutoverBlocked("cutover journal evidence is not bound to its operation")
-        for key, predicate in EVIDENCE_RULES[names[index]].items():
+        for key, predicate in stage_rules(names[index], binding).items():
             if key not in evidence or not predicate(evidence[key]):
                 raise CutoverBlocked(f"cutover journal evidence field {key} is malformed")
     if stages:
         auth = stages[0]["evidence"]
+        if ("v109Release" in binding or "v109Release" in auth) and (
+                binding.get("v109Release") != V109_RELEASE or auth.get("v109Release") != V109_RELEASE):
+            raise CutoverBlocked("V109 source identity is not bound to preparation")
         if (binding.get("operationId") != record["operationId"]
                 or binding.get("installationId") != auth.get("targetInstallationId")
                 or binding.get("sourceVolumeIdentity") != auth.get("sourceVolumeIdentity")
@@ -1527,7 +1545,7 @@ class SourceRecoveryActions(SourceRecoveryObservation):
         descriptor = maintenance.acquire(self.root, timeout=0)
         try:
             maintenance.assert_available(self.root, descriptor)
-            sibling("deploy").require_selected_operations(self.root, self.expected_release_manifest)
+            require_recovery_release(self.root, self.expected_release_manifest)
         except Exception:
             os.close(descriptor)
             raise
@@ -1786,7 +1804,7 @@ def _append(root: Path, record: dict, stage: str, evidence: dict, *, complete=Fa
         raise CutoverBlocked(f"stage {stage} cannot follow the journaled sequence")
     if evidence.get("operationId") != record["operationId"]:
         raise CutoverBlocked("evidence is not bound to this operation")
-    for key, predicate in EVIDENCE_RULES[stage].items():
+    for key, predicate in stage_rules(stage, record["binding"]).items():
         if key not in evidence or not predicate(evidence[key]):
             raise CutoverBlocked(f"evidence field {key} is missing or does not satisfy its rule")
     binding = record["binding"]
@@ -1799,6 +1817,8 @@ def _append(root: Path, record: dict, stage: str, evidence: dict, *, complete=Fa
         binding["targetDestinationSha256"] = evidence["targetDestinationSha256"]
         if "preparation" in evidence:
             binding["preparation"] = evidence["preparation"]
+        if "v109Release" in evidence:
+            binding["v109Release"] = evidence["v109Release"]
     elif stage == "SOURCE_FENCED":
         if evidence["sourceVolumeIdentity"] != binding.get("sourceVolumeIdentity"):
             raise CutoverBlocked("source volume identity changed after operator authorization")
@@ -1836,7 +1856,8 @@ def _append(root: Path, record: dict, stage: str, evidence: dict, *, complete=Fa
             raise CutoverBlocked("activation targets a different project than the bound target")
     record["stages"].append({"stage": stage, "evidence": {
         "operationId": record["operationId"],
-        **{key: evidence[key] for key in EVIDENCE_RULES[stage]},
+        **{key: evidence[key] for key in stage_rules(stage, binding)},
+        **({"v109Release": binding["v109Release"]} if stage == "AUTHORIZED" and "v109Release" in binding else {}),
         **({"preparation": evidence["preparation"]} if stage == "AUTHORIZED" and "preparation" in evidence else {}),
     }})
     record["revision"] = len(record["stages"])
@@ -2020,6 +2041,65 @@ def run(root: Path, actions, *, clock=time.time, operation_id: str | None = None
     return record
 
 
+def require_recovery_release(root, release):
+    """A fenced source cannot be probed for live health. Verify its retained deployment instead."""
+    deploy = sibling("deploy")
+    if release != V109_RELEASE:
+        return deploy.require_selected_operations(root, release)
+    journal = read_journal(root)
+    if not journal or journal["binding"].get("v109Release") != release:
+        raise CutoverBlocked("V109 recovery requires the matching preparation journal")
+    selected, _, _, _ = transition_deployment(root)
+    return selected
+
+
+def transition_deployment(root):
+    deploy = sibling("deploy")
+    maintenance = sibling("maintenance")
+    selected = deploy.require_selected_operations(
+        root, V109_RELEASE, channel="DEVELOPMENT", candidate_sha256=V109_CANDIDATE)
+    record = maintenance.read_record(root)
+    if (not record or record["lastProvenStage"] != "VERIFIED"
+            or record["target"]["manifestSha256"] != V109_RELEASE
+            or os.path.lexists(root / deploy.DEVELOPMENT_POLICY)
+            or read_private_evidence(root / ".source-update-receipt.json")
+            != read_private_evidence(root / maintenance.RECORD_NAME)):
+        raise CutoverBlocked("V109 requires the completed original transition and retained receipt")
+    try:
+        deploy.verify_operations_successor_continuity(root, record, selected)
+    except deploy.DeploymentBlocked as error:
+        raise CutoverBlocked("V109 Operations successor continuity is not established") from error
+    runtime, verified = deploy.target_from_operation_record(root, record["target"])
+    distribution = record["target"]["distribution"]
+    if (verified.candidate_manifest_sha256 != "sha256:" + V109_CANDIDATE
+            or distribution["installationScope"] != "ONE_TIME_SOURCE_UPDATE"
+            or deploy.active_development_target(root, V109_RELEASE) is None
+            or (root / ".active-release").read_text().strip() != V109_RELEASE):
+        raise CutoverBlocked("V109 candidate does not match the authorized source")
+    return selected, deploy, record, runtime
+
+
+def verified_transition_source(root, fd=None):
+    _, deploy, record, runtime = transition_deployment(root)
+    distribution = record["target"]["distribution"]
+    if deploy.database_fingerprint(root, maintenance_fd=fd) != V109_FINGERPRINT:
+        raise CutoverBlocked("V109 migration or candidate does not match the authorized source")
+    rows = deploy.observe_target(root, runtime, V109_RELEASE, candidate_manifest_sha256=V109_CANDIDATE,
+                                 distribution=distribution)
+    if {service: row["ID"] for service, row in rows.items()} != record.get("verifiedContainers"):
+        raise CutoverBlocked("V109 source containers changed since deployment")
+    return record
+
+
+def validate_applied_release(historical, history, migrations, release, development):
+    if development != (release == V109_RELEASE) or (development and migrations.get("109") != -1425619701):
+        raise CutoverBlocked("fresh reconstruction release differs from authorized schema")
+    latest = "109" if development else "108"
+    historical.validate_flyway_history(history, migrations, expected_latest=latest)
+    if latest not in migrations or set(migrations) != {row["version"] for row in history if row["version"]}:
+        raise CutoverBlocked("reconstruction requires the exact already-applied image migration set")
+
+
 class OperatorActions:
     """Prepare a fresh cluster from the already migrated standalone installation."""
 
@@ -2050,6 +2130,7 @@ class OperatorActions:
             raise CutoverBlocked("operator did not authorize preparation for the exact source and destination")
         return {
             "operatorAuthorizationSha256": digest(challenge),
+            **({"v109Release": V109_RELEASE} if "v109Release" in self.bound else {}),
             "targetInstallationId": installation_id,
             "sourceVolumeIdentity": source_volume_identity,
             "targetDestinationSha256": destination_sha256,
@@ -2092,6 +2173,9 @@ class OperatorActions:
         release_digest = (self.root / ".active-release").read_text(encoding="ascii").strip()
         historical.verified_release_provenance(self.root, release_digest)
         historical._require_maintenance_compose_profile(self.root, release_digest)
+        if os.path.lexists(self.root / ".active-development-target.json") or release_digest == V109_RELEASE:
+            verified_transition_source(self.root)
+            self.bound["v109Release"] = V109_RELEASE
         values = recovery.effective_release_values(self.root)
         historical._verify_local_digest_images(
             values, ("POSTGRES_IMAGE", "CORE_IMAGE", "AI_ENGINE_IMAGE", "KEYCLOAK_IMAGE", "FRONTEND_IMAGE"))
@@ -2133,6 +2217,8 @@ class OperatorActions:
         maintenance = sibling("maintenance")
         self.descriptor = maintenance.acquire(self.root)
         maintenance.assert_available(self.root, self.descriptor)
+        if "v109Release" in self.bound:
+            verified_transition_source(self.root, self.descriptor)
         owner = maintenance.lock_owner_pid(self.descriptor, maintenance.installation_identity(self.root))
         return {"maintenanceLock": "HELD", "lockOwnerPid": owner}
 
@@ -2263,9 +2349,9 @@ class OperatorActions:
             core_image = recovery.effective_release_values(root)["CORE_IMAGE"]
             migrations = historical.target_image_flyway_migrations(core_image)
             history = historical.flyway_history_from_target(postgres, "devlog_bootstrap", password)
-            historical.validate_flyway_history(history, migrations, expected_latest="108")
-            if "108" not in migrations or set(migrations) != {row["version"] for row in history if row["version"]}:
-                raise CutoverBlocked("fresh reconstruction is limited to the exact already-applied V108 release")
+            release = read_private_evidence(root / ".active-release").decode("ascii").strip()
+            development = "v109Release" in self.bound
+            validate_applied_release(historical, history, migrations, release, development)
             before = historical.postgres_logical_inventory(postgres, "devlog_bootstrap", password)
             up = recovery.compose_cli(root, target, "up", "-d", "--no-build", "--pull", "never", "--wait",
                                       "--wait-timeout", "300", *VALIDATION_SERVICES)
@@ -2283,7 +2369,12 @@ class OperatorActions:
                              self.bound["installationId"], ISSUER)["action"] != "NOOP":
                 raise CutoverBlocked("target installation identity is not already protected")
             history = historical.flyway_history_from_target(rows["postgres"]["Id"], "devlog_bootstrap", password)
-            historical.validate_flyway_history(history, migrations, expected_latest="108")
+            validate_applied_release(historical, history, migrations, release, development)
+            if development:
+                fingerprint = sibling("deploy")._read_fingerprint(
+                    root, {name: row["Id"] for name, row in rows.items()})
+                if fingerprint != V109_FINGERPRINT:
+                    raise CutoverBlocked("restored migration fingerprint differs from authenticated V109")
             if sql(RESERVATION_SQL) != ["true"]:
                 raise CutoverBlocked("first-project reservation protection did not verify")
             counts = sql("SELECT (SELECT count(*) FROM public.projects), "
@@ -2320,7 +2411,8 @@ class OperatorActions:
             raise CutoverBlocked("target configuration changed during validation")
         return {
             "targetProject": target,
-            "flywayV108Direct": "SUCCEEDED",
+            **({"flywayV109Direct": "SUCCEEDED", "migrationFingerprint": fingerprint}
+               if development else {"flywayV108Direct": "SUCCEEDED"}),
             "reservationProtection": "PASS",
             "keycloakUserAuthentication": "PASS",
             "keycloakAuthenticationMethod": "OPERATOR_BROWSER_AND_CORE_ACCESS",
@@ -2355,7 +2447,9 @@ class OperatorActions:
             raise CutoverBlocked("destination configuration differs from the authenticated backup")
         for item in manifest["payloads"]:
             name = item["path"]
-            if name.startswith(("installation/secrets/", "installation/releases/")) or name == "installation/.active-release":
+            if name.startswith(("installation/secrets/", "installation/releases/", "installation/development-candidates/")) or name in {
+                    "installation/.active-release", "installation/.active-development-target.json",
+                    "installation/.source-update-receipt.json"}:
                 retained = root / Path(name).relative_to("installation")
                 if retained.is_symlink() or recovery.digest_file(retained)[1] != item["sha256"]:
                     raise CutoverBlocked("destination release or protected setting differs from the authenticated backup")
@@ -2382,8 +2476,10 @@ def diagnose_source_recovery(root, backup, destination, operation_id, release_di
               or manifest["source"]["workflow"]["path"] != deploy.OPERATIONS_WORKFLOW
               or candidate_digest != selected.digest
               or candidate_dir != root / operations.VERSIONS_DIR / selected.digest
-              or release_digest not in manifest["applicationTargets"]):
+              or (release_digest != V109_RELEASE and release_digest not in manifest["applicationTargets"])):
             raise CutoverBlocked("official diagnosis requires the selected Operations distribution for this application release")
+        if release_digest == V109_RELEASE:
+            require_recovery_release(root, release_digest)
         if selected.manifest["source"]["repository"] == operations.LOCAL_CANDIDATE_REPOSITORY:
             operations.local_candidate_installation(root)
         original = read_journal(root)
@@ -2439,7 +2535,7 @@ def reconcile_pre_fence(root, backup, destination, operation_id, release_digest,
                 or {"kind": "operations", "operationsManifestSha256": selected.digest} not in manifest["predecessors"]):
             raise CutoverBlocked("diagnostic candidate does not bind the selected Operations and application release")
     else:
-        deploy.require_selected_operations(root, release_digest)
+        require_recovery_release(root, release_digest)
         if directory != root / operations.VERSIONS_DIR / selected.digest or candidate_digest != selected.digest:
             raise CutoverBlocked("reconciliation requires the selected Operations manager")
         if local:
@@ -2487,7 +2583,7 @@ def reconcile_pre_fence(root, backup, destination, operation_id, release_digest,
         os.close(descriptor)
 
 
-def owner_source(root, record, *, restarted_after=None):
+def owner_source(root, record, *, restarted_after=None, additive_fd=None):
     """Re-establish the reconciled live source, allowing only an authenticated tooling transition."""
     maintenance = sibling("maintenance")
     if (not is_pre_fence_failure(record) or _boundary_crossed(record)
@@ -2510,6 +2606,24 @@ def owner_source(root, record, *, restarted_after=None):
             or selected.manifest["source"]["repository"] != sibling("deploy").REPOSITORY):
         raise CutoverBlocked("owner recovery requires selected Operations")
     release = (root / ".active-release").read_text().strip()
+    if additive_fd is not None and release == V109_RELEASE:
+        # A protected deployment necessarily recreated the containers. Bind the
+        # new identities to its verified journal, not to the pre-update IDs.
+        verified_transition_source(root, additive_fd)
+        if sibling("runtime_identity").volume_inventory(installation) != observed["volumeIdentities"]:
+            raise CutoverBlocked("source storage differs after the protected update")
+        observer = SourceRecoveryObservation(root, backup_output=None, target_destination=None,
+                                             source_volume_identities=None, expected_release_manifest=release)
+        if not observer.no_restore_resources_since(observed["observedAt"]):
+            raise CutoverBlocked("conflicting reconstruction since pre-fence reconciliation")
+        for row in sibling("historical_migration")._target_service_rows(installation):
+            if row["HostConfig"]["RestartPolicy"]["Name"] != "unless-stopped":
+                raise CutoverBlocked("updated service restart policy changed")
+            if restarted_after is not None and (
+                    datetime.datetime.fromisoformat(row["State"]["StartedAt"].replace("Z", "+00:00")).timestamp()
+                    < restarted_after or row["RestartCount"] != 0):
+                raise CutoverBlocked("updated service did not resume cleanly after protection")
+        return configuration_digest(root, recovery)
     if not operations.declares_application_target(selected.manifest, channel="STABLE", manifest_sha256=release):
         raise CutoverBlocked("selected Operations cannot recover the current Stable source")
     authority = selected.manifest
@@ -2661,7 +2775,7 @@ def _personal_owner_core(root: Path, fd: int, arguments: list[str], input_data: 
 def _personal_baseline_core(root: Path, fd: int, arguments: list[str],
                             input_data: bytes = b"") -> bytes:
     env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
-    installation = maintenance.installation_identity(root)
+    installation = sibling("maintenance").installation_identity(root)
     if len(arguments) > 1 and arguments[1] == installation:
         arguments = [arguments[0], *arguments[2:]]
     command = [str(root / "compose.sh"), "personal-installation-baseline", *arguments]
@@ -2901,8 +3015,10 @@ def _baseline_runtime_observations(root: Path, installation: str):
     binding, release_digest = released
     if binding.get("installationId") != installation:
         raise CutoverBlocked("released runtime belongs to a different installation")
-    release_path = root / "releases" / release_digest / "release-manifest.json"
-    manifest = deployment.verify_manifest_with_release_tool(release_path, artifacts=False)
+    target = deployment.active_development_target(root, release_digest)
+    if target is None or not target.candidate_manifest_sha256:
+        raise CutoverBlocked("the active authenticated Development target is unavailable")
+    manifest = deployment.runtime_manifest(target.manifest, target)
     rows = deployment.observe_runtime(root, manifest, stopped=False)
     migration = _baseline_migration_fingerprint(root, rows["postgres"]["ID"])
     stable_services = {
@@ -2926,9 +3042,6 @@ def _baseline_runtime_observations(root: Path, installation: str):
         "writerState": "all supported application services running healthy",
         "maintenanceCoordinator": "exclusive-installation-lock-held",
     })).hexdigest()
-    target = deployment.active_development_target(root, release_digest)
-    if target is None:
-        raise CutoverBlocked("the active authenticated Development target is unavailable")
     operations = sibling("operations")
     selected = (root / ".active-operations").read_text(encoding="ascii").strip()
     if not _is_sha256(selected):
@@ -2940,7 +3053,7 @@ def _baseline_runtime_observations(root: Path, installation: str):
         "binding": binding,
         "releaseDigest": release_digest,
         "releaseManifest": manifest,
-        "candidateDigest": target.candidate_id.removeprefix("sha256:"),
+        "candidateDigest": target.candidate_manifest_sha256.removeprefix("sha256:"),
         "operationsDigest": selected,
         "operationsManifest": operations_manifest,
         "rows": rows,
@@ -3539,7 +3652,7 @@ def recover_personal_owner(args):
         else:
             if not record or record["operationId"] != args.operation_id:
                 raise CutoverBlocked("the exact retained pre-fence operation is required")
-            source_configuration = owner_source(root, record)
+            source_configuration = owner_source(root, record, additive_fd=fd)
             released_source = None
         env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
         installation = (maintenance.installation_identity(root) if released_source is not None
@@ -3623,7 +3736,7 @@ def recover_personal_owner(args):
             if released_source is not None:
                 if _personal_owner_released_source(root) != released_source:
                     raise CutoverBlocked("released source identity changed during operator enrollment protection")
-            elif owner_source(root, record, restarted_after=started) != source_configuration:
+            elif owner_source(root, record, restarted_after=started, additive_fd=fd) != source_configuration:
                 raise CutoverBlocked("source identity changed during operator enrollment protection")
             approval = f"ENROLL PERSONAL OPERATOR {installation} {args.subject}"
             _challenge("Confirm the exact personal operator enrollment:\n" + approval, approval)
@@ -3703,7 +3816,7 @@ def recover_personal_owner(args):
             if len(rows) == 5 and all(r["State"].get("Health", {}).get("Status") == "healthy" for r in rows):
                 break
             time.sleep(2)
-        if owner_source(root, record, restarted_after=started) != source_configuration:
+        if owner_source(root, record, restarted_after=started, additive_fd=fd) != source_configuration:
             raise CutoverBlocked("authoritative source changed during protection capture")
         release_digest = (root / ".active-release").read_text(encoding="ascii").strip()
         if not _is_sha256(release_digest):
@@ -3740,7 +3853,7 @@ def recover_personal_owner(args):
         authorization_mac = _personal_owner_protection_mac(
             root, installation, args.project, args.subject, args.operator,
             protection_reference, checksum, release_digest, digest)
-        if owner_source(root, record) != source_configuration:
+        if owner_source(root, record, additive_fd=fd) != source_configuration:
             raise CutoverBlocked("authoritative source changed before recovery authorization")
         auth_payload = (exact_approval + "\n" + auth_beneficiary + "\n" + auth_operator + "\n").encode("ascii")
         auth_output = _personal_owner_core(root, fd, [
@@ -3761,7 +3874,7 @@ def recover_personal_owner(args):
         apply_mac = _personal_owner_protection_mac(
             root, installation, args.project, args.subject, args.operator,
             protection_reference, checksum, release_digest, digest)
-        if owner_source(root, record) != source_configuration:
+        if owner_source(root, record, additive_fd=fd) != source_configuration:
             raise CutoverBlocked("authoritative source changed before recovery apply")
         apply_payload = (apply_beneficiary + "\n" + apply_operator + "\n"
                          + authorization["capability"] + "\n").encode("ascii")
@@ -3931,7 +4044,7 @@ def main(argv=None) -> int:
             raise CutoverBlocked("source recovery requires an interactive operator terminal")
         operations = sibling("operations")
         deploy = sibling("deploy")
-        selected = deploy.require_selected_operations(root, args.expected_release_manifest)
+        selected = require_recovery_release(root, args.expected_release_manifest)
         _, manifest = operations.verify_directory(
             Path(__file__).resolve().parent, selected["operationsManifestSha256"],
         )

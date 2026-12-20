@@ -19,6 +19,14 @@ not be retried. Reconcile this record with the canonical Story registry when
 DevLog is operational; do not invent a Story number, UUID, task, synthesis, or
 registry status.
 
+On 2026-12-18, the human explicitly approved the reviewed actual-predecessor
+compatibility implementation and authorized its normal commit/PR/CI/merge
+workflow, publication and verification of the Operations-only bridge,
+registration of its exact authenticated predecessor identity, production of
+the Development-target Operations successor, and continuous continuation of
+the already approved commissioning sequence. This records authorization, not
+completion or acceptance of any operational objective.
+
 ADR-093 is accepted as a documentary decision by the human, without a claimed
 Decision registry UUID or registry transition. ADR-092 remains ACCEPTED,
 ADR-090 PROPOSED, ADR-089 DRAFT, A3 and Freshness B1 remain in force, and
@@ -365,15 +373,13 @@ the permanent destination remains absent. Do not bypass the selected-manager
 contract or edit the source installation directly.
 
 Accordingly, successful artifact signing and internal rehearsal do not satisfy
-the actual-source Operations compatibility gate. Any bridge would require an
-Operations version accepted by `ops-11` (Stable-only target semantics), then a
-subsequent Development-target Operations version whose predecessor is
-officially supported. The workflow currently obtains Operations predecessors
-only from the committed supported-predecessor registry. Whether to authorize
-that additional permanent Operations release and registry update is unresolved;
-no such release, registry change, source activation, ownership grant, writer
-transfer, or Desktop interaction is claimed. HD-IL-13 remains provisional and
-unaccepted.
+the actual-source Operations compatibility gate. The human subsequently
+explicitly approved the bounded actual-predecessor compatibility correction,
+the permanent Operations-only bridge and exact predecessor registration, a
+Development-target Operations successor, and continuous continuation through
+the already authorized commissioning sequence. This approval does not establish
+that any publication, installation, protected operation, ownership change,
+writer transfer, or Desktop interaction has occurred.
 
 ## Approved prospective-baseline extension (2026-12-19)
 
@@ -500,6 +506,50 @@ prospective baseline; that successor-consumer gate remains outstanding, as do
 artifact publication, Core/application exact-pair compatibility, and every
 live commissioning criterion.
 
+### Publication status (2026-12-20)
+
+The isolated update stopped at `TARGET_SELECTED` with an image identity
+mismatch. Operation `dcbad391a67249b99c451304d32b6274` remains `UNKNOWN`;
+encrypted backup `8c3423d5-878c-4402-bd7a-0a83ec833673` verified independently.
+The retained Development candidate does not bind the local V110 build.
+The request to produce V110 early remains subject to AC34. No successor
+consumption or publication is claimed.
+
+### Compatibility-gate implementation and review
+
+The prepublication gate now verifies the supplied predecessor's exact archive,
+manifest inventory, release record and Sigstore attestation before loading and
+executing that predecessor's own manager. In its isolated installation it
+checks incoming archive acceptance, refusal of a wrong predecessor and
+malformed target, exact Stable-target acceptance, refusal of a different
+Stable identity, and preservation of the Stable application selector. The
+selected incoming manager's Development-target identity checks remain
+channel-specific. The current-manager rehearsal remains a separate check and
+does not substitute for predecessor behavior.
+
+The independent review's Stable-target coverage finding was corrected. Its
+follow-up requested focused non-regular/symlink archive tests; those tests were
+added and passed. Validation evidence: the full standalone suite passed 788
+tests before the final two focused archive-path cases were added; the
+Operations-focused suite then passed 67 tests, and the added archive-path test
+passed individually. The final local prepublication rehearsal using the exact
+authenticated `ops-11` manager passed for the `ops-13` Stable-target bundle
+(local Operations manifest
+`3d172c5e035f61e8ca6d0a70c16864483488c06228c4cbe866aed034201632b6`).
+The authenticated `ops-11` manager also continued to refuse the preserved
+signed `ops-12` Development-target archive. These are implementation and
+prepublication evidence only: `ops-13` has not yet been officially published,
+and this is not final signed-chain or actual-source commissioning evidence.
+`actionlint` and `pyflakes` were unavailable locally and are not claimed as
+passed; repository CI remains required.
+
+At this checkpoint the source remains on rc.23 / `ops-11`, the permanent
+destination is absent, and no new Operations release or registry entry,
+application activation, ownership grant, writer transfer, or Desktop
+interaction has occurred. Canonical DevLog Story/ADR registry reconciliation
+remains pending because the prior Story Agent returned a null execution error;
+no canonical identifier or status is inferred.
+
 ## Implementation exclusions and stop conditions
 
 Do not publish Stable, weaken release attestation, change unrelated GitHub
@@ -513,3 +563,274 @@ Stop only at a demonstrated architectural contradiction, mandatory security or
 protection failure, unavailable prerequisite, uncertain critical outcome, or
 human-only action. At each stop preserve all source/data/backup/signed-artifact
 evidence and report the exact gate and smallest next action.
+
+## Official Operations bridge publication
+
+The compatibility correction merged as [PR #399](https://github.com/Hopeful117/devlog-ai/pull/399)
+at `04a558cac61314677a9612759b8d246fe3d016d9`. All nine PR check runs reached
+success after merge; the Operations tooling validator and Fast Validation Gate
+passed, while unrelated application suites were skipped by impact classification.
+
+The official Operations release workflow run
+[50376163016](https://github.com/Hopeful117/devlog-ai/actions/runs/50376163016)
+completed successfully on `main` and published the Operations-only `ops-13`
+release. The release tag resolves to the same main commit. Its archive SHA-256
+is `7c06b7372b9834840b7cb30eefac8e7104c27013b2f23ec999051cf3931dd9d1`;
+the embedded Operations manifest SHA-256 is
+`e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3`.
+The manifest declares the exact Stable rc.23 target
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d` and
+the authenticated `ops-11` predecessor
+`6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`.
+GitHub lists both the archive and Sigstore bundle as release assets; the
+workflow's online and offline attestation verification and prepublication gate
+completed successfully. The exact ops-13 manifest and archive digests are now
+added to the supported predecessor registry so a successor can name this
+verified bridge. That registry change still requires its own CI/merge before
+the successor workflow may consume it.
+
+This is publication and artifact evidence only. No `ops-13` installation,
+application activation, enrollment, ownership grant, writer transfer,
+permanent destination, Desktop adoption, successor artifact, canonical DevLog
+registry reconciliation, or global Operational Acceptance is claimed.
+
+## Development successor artifact and selected-manager inventory refusal
+
+PR [#400](https://github.com/Hopeful117/devlog-ai/pull/400) merged at
+`c363b9f46b9c69940ce408dd2e5e4c49606dd861`; its Fast Validation Gate and
+Operations tooling checks passed. The merged predecessor registry now contains
+the exact `ops-13` archive and manifest digests above.
+
+Development-only Operations workflow run
+[50378403180](https://github.com/Hopeful117/devlog-ai/actions/runs/50378403180)
+completed successfully on retry attempt 2. Attempt 1 failed at checkout with a
+GitHub HTTP 503 before producing a bundle; the workflow's documented failed-job
+rerun rebuilt the same declared inputs. The successful run attested the
+Development-only `ops-14` artifact and skipped permanent publication. Its
+archive SHA-256 is
+`b32a0a01eba977b31d401f980832a45238e07c4d24426147ec85dc8226a29124`; its
+Operations manifest SHA-256 is
+`13fec7671abe6b9e218b460968bd5dd23625a24a12450d17b56bc920f612288f`.
+The manifest names exact predecessor `ops-13`
+(`e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3`),
+Stable rc.23 target
+`2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d`, and the
+previously verified and authorized Development candidate/release pair
+`67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6` /
+`b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e`.
+Downloaded run artifacts matched the embedded predicate and summary digests;
+the official gate passed and the attestation job completed its online and
+bundled verification. This is a run artifact, not a permanent Operations
+release or an installed successor.
+
+The first supported actual-source bridge installation was then attempted
+through the selected authenticated `ops-11` manager. The local installer
+verifier accepted the official provenance/bundle, then the manager refused
+before changing the selection with
+`operations version inventory does not match its manifest`.
+Read-only inspection found the selected `ops-11` directory contains an extra
+`__pycache__` entry: all 23 manifest-listed files are present and match their
+hashes, with no missing files. The source selectors remain rc.23 /
+`ops-11`, the permanent destination remains absent, and no application,
+ownership, writer, or Desktop operation occurred. Do not remove the cache,
+alter the installation, invoke another manager, or retry by bypassing this
+inventory check. Determine a supported, provenance-preserving way to restore
+the selected manager's exact inventory before any installation retry. Global
+Operational Acceptance remains suspended.
+
+## One-time authorized cache quarantine; ordinary maintenance still blocked
+
+The human explicitly authorized a single cache-only integrity remediation
+despite the ordinary ops-11 maintenance refusal, limited to installation
+`devlog-cda8c6278d8748ec`, selected manager
+`6e2f99fcce958a36c554124e8fc3c60ac87669129b82d556bb1021cd4d496495`, and
+historical operation `84942b15-df32-4bdb-aa2e-69298cabab4c`. The authorization
+did not waive mandatory security guarantees and did not extend to installing
+Operations artifacts or any further maintenance.
+
+With the existing per-installation kernel maintenance lock exclusively held,
+the exact single undeclared `__pycache__` directory was reversibly moved to a
+private quarantine outside the selected manager. Its contents and metadata
+were preserved. No signed file, manifest, selector, operational journal,
+application data, credential, service or backup was changed. The 23 declared
+files were again checked against the authenticated ops-11 archive. The genuine,
+unmodified `verify_directory()` and `classify()` then passed, with exact
+selected identity and no undeclared entries. The quarantine and pre/post
+evidence are recorded in the existing HD-IL-13 investigation; private
+host-specific evidence remains outside the repository.
+
+The actual supported `reconcile-pre-fence` command also succeeded for the exact
+operation, verifying the source was never fenced, the boundary was not crossed,
+no backup/destination or reconstruction resources existed, and all four source
+volumes. It did not rewrite the historical journal or use the unrelated
+operation's recovery journal.
+
+The normal `maintenance.acquire()` gate was then tested independently and
+still refused with `an unresolved fresh cutover blocks other maintenance
+operations`. The one-time exception is exhausted and does not authorize an
+ops-13 install. The source remains on rc.23 / ops-11; no application activation
+or other commissioning mutation occurred. Global Operational Acceptance
+remains suspended pending a supported resolution of this exact legacy-manager
+maintenance refusal.
+
+## 2026-12-18 — Operations installed; one-time application path blocked
+
+The previous ordinary refusal stands, but it does not govern the signed
+`install-operations` entry point. The existing pre-fence activation branch
+worked without extending the quarantine exception. After a signed CLI
+rehearsal, the source actually transitioned ops-11 → ops-13 → ops-14.
+Both returned `INSTALLED` and reconciled as `SELECTED`. Application rc.23,
+the source writer, service identities, volumes and journals were preserved.
+
+Selected ops-14 preflight requires permanent policy before it reaches the
+ADR-093 one-time transition. Migration observation remains `UNKNOWN` under
+the retained Compose guard. Fresh validation requires V108 despite the V109
+candidate. See the [commissioning investigation](../../investigations/hd-il-13-permanent-installation-and-claude-desktop-adoption.md)
+for the exact controls and results. Protected application activation and all
+downstream demonstrations remain blocked. Global Operational Acceptance is
+suspended.
+
+## Contract alignment authorized after #403
+
+The human authorized one combined Operations correction for the exact
+Stable-to-Development transition, restricted migration observation and V109
+reconstruction, including their required protection, ownership and permanent
+update interactions. The earlier ops-14 preflight refusal remains evidence.
+No new canonical Story identifier or acceptance state is implied.
+
+The transition is a planning path on the reconciled original source only.
+Human confirmation, independent backup verification and durable consumption
+remain mandatory before staging. The migration observer uses the verified
+container identities and fixed reads; the ordinary Compose `exec` guard stays
+closed. V109 requires the exact Development pair, observed migration evidence
+and direct image/history equality. A consumed source receipt is historical
+evidence; use on the released destination additionally requires its own
+permanent designation. See the [commissioning investigation](../../investigations/hd-il-13-permanent-installation-and-claude-desktop-adoption.md)
+for validation and operational status.
+
+The isolated rc.23 → V109 activation and encrypted fresh-cluster restore
+passed on 2026-12-19 after aligning both authenticated archive readers.
+The host's automatic Docker network allocation failed; the isolated proof
+used explicit fixture-only addressing. Production commissioning requires
+available network capacity before fencing. Human acceptance remains pending.
+
+After [PR #404](https://github.com/Hopeful117/devlog-ai/pull/404) and
+[Development-only run 50469820512](https://github.com/Hopeful117/devlog-ai/actions/runs/50469820512),
+signed ops-15 was independently verified, rehearsed and installed on the
+original source. The active application remains rc.23. Official preflight
+returned `COMPATIBLE` with verified backup readiness and the same measured
+source fingerprint as reconciliation. The next gate is exact human
+confirmation for protected one-time activation. See the investigation for
+artifact identities and commissioning limits. Operational Acceptance remains
+suspended; canonical registry reconciliation is pending.
+
+On 2026-12-19 the operator confirmed the exact transition and signed ops-15
+activated V109 on the authoritative source. Independent backup verification,
+consumed permit, live fingerprint, five healthy services and four preserved
+volumes are recorded in the commissioning investigation. The original source
+remains the only writer. The read-only additive reconciliation command was
+refused; the Operations wrapper duplicates the installation argument expected
+by Core. AC14 and human commissioning remain open. Any successor must preserve
+the original activation identity and address the selected-manager equality
+checks before installation. No enrollment or project grant occurred.
+
+## 2026-12-19 — bounded invocation, networking, and successor continuity
+
+The implementation continuation is isolated on `hdil13-ops16-continuity`,
+based on `97b05f45`. The original `ops-15` activation remains the authority;
+its receipt and active V109 application were verified read-only. The selected
+Operations digest still equals the exact manager recorded at activation, so
+no successor relationship is being inferred.
+
+The approved bounded changes:
+
+- correct the shared Compose-to-Core ownership invocation by validating and
+  forwarding the manager-supplied installation identity exactly once;
+- allocate an explicit installation-owned Docker `/28` only after observing
+  current IPAM and host routes, preserve its subnet through the internal and
+  operational network checks, and avoid daemon-wide or unrelated network
+  changes; and
+- preserve signed Operations successor artifacts and require authenticated,
+  exact predecessor/install evidence plus unchanged application, runtime, and
+  original activation identity in both fresh-cutover and Desktop eligibility.
+
+Validation passed: deployment-manager (63), bootstrap/historical workflow
+(85), fresh-cutover/Operations/acquisition (165), and Desktop selection (4)
+focused tests; Python compilation; Bash syntax; and `git diff --check`. A live
+isolated `/28` fixture was created, verified empty and exact, and removed by
+its exact ID. Read-only inspection confirmed zero installed successors and
+unchanged V109/ops-15 selection. Independent security review passed with no
+material issue identified; an independent engineering review is pending.
+
+These are implementation and focused validation results, not commissioning
+acceptance. No successor artifact was published or installed, and no operator
+enrollment, ownership grant, destination creation, writer transfer, Desktop
+interaction, or recurring update occurred. DevLog context retrieval failed
+with an execution error; no canonical registry identity or status is inferred.
+The source remains the sole writer and global Operational Acceptance remains
+suspended.
+
+The independent engineering review found that an interrupted Operations
+installation retry did not compare the incoming attestation bundle with the
+bundle digest recorded in its durable intent. The retry now refuses any
+incoming bundle whose digest differs, and a regression test covers that case.
+The deployment-manager suite passes **64 tests** after the correction. The
+combined deployment/fresh-cutover/Operations suite passes **229 tests**. The
+reviewer confirmed the targeted finding resolved and noted that the regression
+exercises the shared retry guard directly rather than invoking the entire
+installation flow; the install path calls that guard before installation. No
+live installation state changed.
+
+PR #407's Fast Validation Gate subsequently failed with four errors. Local
+verbose discovery reproduced those errors in two historical-migration fixtures
+which omitted the new prepared-network record before target start/Keycloak
+import. The fixtures now bind the expected installation ID and `/28`.
+Both failing tests pass, as does the full `test_historical_migration` module
+(92 tests). The complete Fast Validation Gate then passed with 802 tests and
+zero failures/errors (local candidate identity
+`449f776043a29a5441a9a455f0416a116b7147742905e47573964ceaf34a8d32`). This is
+local validation, not CI or release attestation. Commit
+`45228543dc263bc96c96444ddb8f151f54993a2b` passed all nine required PR checks
+in run `50480370903`; PR #407 merged as
+`aed4c1728dc06a9cca7a81601dfff914033d8918`. No production installation state
+changed.
+
+Post-merge inspection found ops-15 is an authenticated Development-only
+predecessor without a public release. The Operations successor workflow did
+not yet resolve its exact manifest/archive identity or reacquire the original
+signed run `50469820512`. A follow-up change now pins those verified bytes and
+their original run for Development-only successor validation; focused tests
+pass. With the workflow-pinned `actionlint` installed in an isolated temporary
+environment, Operations integrity passed (workflow lint and deterministic
+bundle validation); the focused exact-predecessor tests passed after the final
+archive-digest assertion. An unsigned local ops-16 rehearsal archive passed
+the disposable prepublication gate against authenticated ops-15 with the
+recorded Stable and Development target set; it was not published or installed.
+Full gate/PR validation remain pending. DevLog Story Agent context retrieval
+failed twice with an execution error, so canonical registry status remains
+unknown. No signed ops-16 release, ownership grant, writer transfer, Desktop
+session, or recurring update is claimed.
+
+PR #408 subsequently merged to `main` as
+`2dc334be505b6da511594f88b20cf6283e2b428f`; the Fast Validation Gate passed
+803 tests, although its local evidence remained `BLOCKED` because the scoped
+candidate identity changed during the check (`sourceStable: false`); the
+official PR gate passed. Official Development-only ops-16 run `50483173710` passed its
+hosted prepublication gate and attestation verification. Its archive digest is
+`e1b5b10637127ebf8868c1e52a25c4fc2961521eaa22fa0178624aba44ff657a` and its
+manifest digest is
+`c83b8e32232ff9b8d3bb66a381c093add254f62b6a2a2668bc3ccf0727a3f81a`.
+Selected ops-15 installed it successfully without changing the active rc.23
+application, original V109 activation receipt, or observed healthy runtime.
+
+Commissioning is now blocked at the first successor continuity edge:
+ops-15 predates the transition-journal code and did not retain the ops-16
+archive/bundle or create its installation-bound transition record. Selected
+ops-16 therefore refuses the continuity check, and additive-owner reconciliation
+reports `V109 Operations successor continuity is not established`. Do not
+fabricate retrospective evidence, replay activation, or attempt ownership
+enrollment/grant until a governed recovery path resolves that edge. No
+destination, writer transfer, Desktop session, or recurring update exists;
+the original source remains the sole writer and global Operational Acceptance
+remains suspended. DevLog canonical registry status remains unknown after the
+previous Story Agent execution errors.

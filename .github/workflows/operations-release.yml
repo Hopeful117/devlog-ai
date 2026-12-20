@@ -107,6 +107,97 @@ jobs:
             > "$RUNNER_TEMP/operations-predecessors.txt"
           mkdir -p "$RUNNER_TEMP/operations-predecessors"
           while read -r _ version; do
+            if [[ "$version" == ops-14 ]]; then
+              # Development-only predecessor: no public release. The gate below
+              # pins archive + manifest and verifies the signed predicate before
+              # loading any predecessor implementation.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50378403180 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50378403180 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-15 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50469820512 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50469820512 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-16 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50483173710 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50483173710 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-17 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50491505460 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50491505460 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-18 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50494525212 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50494525212 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-19 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50496732569 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50496732569 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-20 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50498288159 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50498288159 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-21 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50499600442 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50499600442 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
+            if [[ "$version" == ops-22 ]]; then
+              # Development-only predecessor: preserve the exact authenticated
+              # archive and predicate from its original main workflow run.
+              [[ "$DEVELOPMENT_ONLY" == true ]]
+              dest="$RUNNER_TEMP/operations-predecessors/$version"
+              gh run download 50503634678 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$dest"
+              gh run download 50503634678 -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$dest"
+              mv "$dest/operations-predicate.json" "$dest/operations-release.json"
+              continue
+            fi
             # The attested archive is fetched through the public acquisition path and checked by the gate.
             bash tools/standalone/bootstrap.sh fetch-operations "$version" "$RUNNER_TEMP/operations-predecessors/$version"
           done < "$RUNNER_TEMP/operations-predecessors.txt"

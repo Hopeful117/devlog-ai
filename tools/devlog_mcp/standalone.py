@@ -28,6 +28,9 @@ def select(root, manager, digest):
     fd = manager.maintenance.acquire_observation_lock(root)
     try:
         record = manager.maintenance.read_record(root)
+        reconstructed = record is None
+        if reconstructed:
+            record = manager.released_transition(root)
         if (not record or record["outcome"] != "SUCCEEDED"
                 or record["lastProvenStage"] != "VERIFIED"
                 or record["installationId"] != manager.maintenance.installation_identity(root)):
@@ -35,14 +38,17 @@ def select(root, manager, digest):
         target = record["target"]
         distribution = target.get("distribution", {})
         if (distribution.get("channel") != "DEVELOPMENT"
-                or distribution.get("installationScope") != "PERMANENT_PERSONAL"):
+                or distribution.get("installationScope") != (
+                    "ONE_TIME_SOURCE_UPDATE" if reconstructed else "PERMANENT_PERSONAL")):
             raise RuntimeError("permanent Development operation required")
         candidate = distribution["candidateManifestSha256"]
         selected = manager.require_selected_operations(
             root, target["manifestSha256"], channel="DEVELOPMENT", candidate_sha256=candidate,
         )
-        if selected["operationsManifestSha256"] != digest or distribution["operationsManifestSha256"] != digest:
-            raise RuntimeError("Operations selection differs from the verified deployment")
+        if selected["operationsManifestSha256"] != digest:
+            raise RuntimeError("Operations manager is not the exact authenticated selected inventory")
+        activation = manager.historical_v109_activation(root)
+        manager.verify_operations_successor_continuity(root, activation, selected)
         runtime, verified = manager.target_from_operation_record(root, target)
         manager.observe_target(root, runtime, target["manifestSha256"],
                                candidate_manifest_sha256=candidate, distribution=distribution)

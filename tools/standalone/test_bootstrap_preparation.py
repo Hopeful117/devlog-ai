@@ -23,6 +23,14 @@ import verify_manifest
 
 class BootstrapPreparationTest(unittest.TestCase):
     def run_preparation(self, root, inventory=""):
+        mock_bin = root / "mock-bin"
+        mock_bin.mkdir(exist_ok=True)
+        docker = mock_bin / "docker"
+        docker.write_text("#!/bin/sh\n[ \"$1 $2\" = 'network ls' ] && exit 0\nexit 1\n")
+        docker.chmod(0o755)
+        ip = mock_bin / "ip"
+        ip.write_text("#!/bin/sh\nprintf '[]\\n'\n")
+        ip.chmod(0o755)
         script = r'''
 source "$1"
 docker() {
@@ -42,7 +50,7 @@ prepare_empty_storage "$2" devlog-0123456789abcdef "$(printf 'a%.0s' {1..64})"
             capture_output=True,
             check=False,
             env={
-                "PATH": "/usr/bin:/bin",
+                "PATH": f"{mock_bin}:/usr/bin:/bin",
                 "INVENTORY_NETWORKS": inventory,
                 "INVENTORY_VOLUMES": "",
             },
@@ -57,6 +65,15 @@ prepare_empty_storage "$2" devlog-0123456789abcdef "$(printf 'a%.0s' {1..64})"
             self.assertEqual(record["installationId"], "devlog-0123456789abcdef")
             self.assertEqual(record["manifestSha256"], "a" * 64)
             self.assertEqual(record["network"]["id"], "network-id-test")
+            self.assertEqual(record["network"]["subnet"], "10.253.240.0/28")
+            self.assertEqual(
+                (root / ".target-network.override.yaml").read_text(),
+                "networks:\n  default:\n    ipam:\n      config:\n        - subnet: 10.253.240.0/28\n",
+            )
+            self.assertEqual(
+                (root / ".target-network.override.yaml").stat().st_mode & 0o777,
+                0o600,
+            )
             self.assertEqual(set(record["volumes"]), {
                 "postgres-data", "keycloak-data", "ai-data", "core-workspaces",
             })

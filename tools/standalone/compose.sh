@@ -237,6 +237,28 @@ if [[ -n "$selected_release_digest" || -f "$root/.active-release" ]]; then
   fi
 fi
 compose=(docker compose --env-file .env --project-name "$compose_project" -f "$compose_file")
+if [[ -e "$root/.target-network.override.yaml" || -L "$root/.target-network.override.yaml" ]]; then
+  python3 -I - "$root" "$installation_id" <<'PY'
+import json,os,stat,sys
+from pathlib import Path
+root=Path(sys.argv[1]); installation=sys.argv[2]
+record_path=root/".target-preparation.json"; override=root/".target-network.override.yaml"
+try:
+    record=json.loads(record_path.read_text(encoding="utf-8"))
+    network=record["network"]; subnet=network["subnet"]
+    info=override.stat(follow_symlinks=False)
+    expected=("networks:\n  default:\n    ipam:\n      config:\n        - subnet: "+subnet+"\n").encode("ascii")
+    if (record["installationId"]!=installation or network["name"]!=installation+"_default"
+            or not network["internal"] or not isinstance(subnet,str)
+            or not stat.S_ISREG(info.st_mode) or info.st_uid!=os.geteuid()
+            or info.st_nlink!=1 or stat.S_IMODE(info.st_mode)!=0o600
+            or override.is_symlink() or override.read_bytes()!=expected):
+        raise ValueError
+except (OSError,UnicodeError,ValueError,KeyError,TypeError):
+    raise SystemExit(1)
+PY
+  compose+=(-f "$root/.target-network.override.yaml")
+fi
 if [[ "${DEVLOG_RECOVERY_SAFE_MODE:-false}" == "true" ]]; then
   [[ -f "$root/recovery.override.yaml" ]] || {
     printf 'Recovery blocked: isolated Compose override is missing.\n' >&2
@@ -280,12 +302,16 @@ fi
 if [[ "${1:-}" == personal-project-owner ]]; then
   # This command is accepted only from the selected Operations additive-owner manager
   # while it holds the installation maintenance descriptor.
-  if [[ $# -lt 3 || -z "${DEVLOG_MAINTENANCE_FD:-}" \
-        || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
+  if [[ $# -lt 4 || -z "${DEVLOG_MAINTENANCE_FD:-}" \
+        || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project \
+        || "${3:-}" != "$installation_id" ]]; then
     printf 'Personal ownership recovery blocked: selected protected Operations manager required.\n' >&2
     exit 1
   fi
-  exec "${compose[@]}" exec -T core java -jar /app/app.jar personal-project-owner "$2" "$installation_id" "${@:3}"
+  # Operations already supplies the installation identity. Validate it here and
+  # forward the typed Core contract unchanged; injecting it again shifts every
+  # command's positional arguments and makes Core refuse the request.
+  exec "${compose[@]}" exec -T core java -jar /app/app.jar personal-project-owner "${@:2}"
 fi
 if [[ "${1:-}" == personal-installation-baseline ]]; then
   # Only the selected prospective-baseline workflow may reach the typed Core command.

@@ -32,6 +32,8 @@ class DesktopSelectionTest(unittest.TestCase):
         maintenance.acquire_observation_lock.side_effect = lambda _: os.open(self.root, os.O_RDONLY)
         self.digest = "d" * 64
         self.manager.require_selected_operations.return_value = {"operationsManifestSha256": self.digest}
+        self.manager.historical_v109_activation.return_value = {"operationId": "activation"}
+        self.manager.verify_operations_successor_continuity.return_value = []
         self.distribution = {"channel": "DEVELOPMENT", "installationScope": "PERMANENT_PERSONAL",
                              "operationsManifestSha256": self.digest,
                              "candidateManifestSha256": "a" * 64}
@@ -61,12 +63,34 @@ class DesktopSelectionTest(unittest.TestCase):
 
     def test_disposable_or_unfinished_operation_refused_before_provenance(self):
         for item, key, value in ((self.distribution, "installationScope", "DISPOSABLE"),
-                                 (self.distribution, "operationsManifestSha256", "e" * 64),
+                                 (self.distribution, "installationScope", "ONE_TIME_SOURCE_UPDATE"),
                                  (self.record, "lastProvenStage", "DEPLOYMENT_VERIFIED"),
                                  (self.record, "installationId", "other")):
             with patch.dict(item, {key: value}), self.assertRaises(RuntimeError):
                 desktop.select(self.root, self.manager, self.digest)
         self.manager.target_from_operation_record.assert_not_called()
+        self.distribution["operationsManifestSha256"] = "e" * 64
+        self.manager.target_from_operation_record.return_value = ({}, Mock(
+            candidate_directory=self.root, manifest={"artifacts": {"mcp": {"sha256": "c" * 64}}}))
+        desktop.select(self.root, self.manager, self.digest)
+        self.manager.verify_operations_successor_continuity.assert_called_with(
+            self.root, {"operationId": "activation"},
+            {"operationsManifestSha256": self.digest},
+        )
+
+    def test_consumed_source_receipt_requires_verified_released_destination(self):
+        self.manager.maintenance.read_record.return_value = None
+        self.manager.released_transition.side_effect = RuntimeError("no permanent designation")
+        with self.assertRaisesRegex(RuntimeError, "no permanent designation"):
+            desktop.select(self.root, self.manager, self.digest)
+        self.manager.target_from_operation_record.assert_not_called()
+        self.manager.released_transition.side_effect = None
+        self.manager.released_transition.return_value = self.record
+        self.distribution["installationScope"] = "ONE_TIME_SOURCE_UPDATE"
+        self.manager.target_from_operation_record.return_value = (
+            {}, Mock(candidate_directory=self.root, manifest={"artifacts": {"mcp": {"sha256": "c" * 64}}}))
+        settings, _ = desktop.select(self.root, self.manager, self.digest)
+        self.assertEqual(settings["DEVLOG_MCP_JAR"], str(self.root / "mcp.artifact"))
 
     def test_runtime_mismatch_or_unsafe_client_refuses_selection(self):
         self.manager.target_from_operation_record.return_value = ({}, Mock())

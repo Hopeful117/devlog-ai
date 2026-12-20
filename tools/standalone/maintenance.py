@@ -193,6 +193,21 @@ def is_pre_fence_reconciliation_manager(pid: int) -> bool:
             and b"fresh-cutover" in command and b"reconcile-pre-fence" in command)
 
 
+def is_retrospective_operations_reconciliation_manager(root: Path, pid: int) -> bool:
+    """Recognize the selected manager's exact, installation-bound retrospective entry point."""
+    try:
+        command = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        selected = (root / ".active-operations").read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError):
+        return False
+    if (not re.fullmatch(r"[a-f0-9]{64}", selected) or len(command) < 6
+            or os.path.basename(command[3]) != b"deploy.py"
+            or command[4] != b"reconcile-first-operations-transition"
+            or command[5] != os.fsencode(str(root))):
+        return False
+    return Path(os.fsdecode(command[3])) == root / "operations" / selected / "deploy.py"
+
+
 def is_operations_activation_manager(pid: int) -> bool:
     """Recognize only the official staged Operations activation entry point."""
     try:
@@ -471,6 +486,80 @@ def installation_identity(root: Path) -> str:
     return identity
 
 
+def transition_manager(root, pid, failed, *, restore=False):
+    """Only the selected absolute Development updater on a reconciled original source."""
+    if not failed or has_runtime_binding(root) or historical_operation_pending(root):
+        return False
+    fresh = _fresh_cutover_module()
+    if (not fresh.is_pre_fence_failure(failed)
+            or failed.get("binding", {}).get("installationId") != installation_identity(root)
+            or not fresh.source_failure_resolved(root, failed)):
+        return False
+    try:
+        selected = fresh.sibling("operations").classify(root)
+        manager = root / "operations" / selected.digest / "deploy.py"
+        args = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+        if selected.state != "SELECTED" or os.path.lexists(root / ".development-policy.json"):
+            return False
+        if restore:
+            if args[1:] != [b"-I", b"-B", os.fsencode(manager), b"restore-restart-policy", os.fsencode(root), b""]:
+                return False
+            record = read_record(root)
+            if not record or record["lastProvenStage"] not in {"DEPLOYMENT_VERIFIED", "VERIFIED"}:
+                return False
+            distribution = record["target"].get("distribution", {})
+            return (record["outcome"] == "SUCCEEDED" and record["migration"] == "SUCCEEDED"
+                    and record.get("sourceUpdatePermit", {}).get("state") == "CONSUMED"
+                    and record["target"]["manifestSha256"] == fresh.V109_RELEASE
+                    and distribution.get("candidateManifestSha256") == fresh.V109_CANDIDATE
+                    and distribution.get("operationsManifestSha256") == selected.digest
+                    and distribution.get("installationScope") == "ONE_TIME_SOURCE_UPDATE"
+                    and fresh.sibling("operations").declares_application_target(
+                        selected.manifest, channel="DEVELOPMENT", manifest_sha256=fresh.V109_RELEASE,
+                        candidate_sha256=fresh.V109_CANDIDATE))
+        return (len(args) == 10
+                and args[1:6] == [b"-I", b"-B", os.fsencode(manager), b"development-update", os.fsencode(root)]
+                and args[6] == b"sha256:" + fresh.V109_CANDIDATE.encode("ascii")
+                and any(isinstance(t, dict) and t.get("channel") == "DEVELOPMENT"
+                        and t["releaseManifestSha256"] == fresh.V109_RELEASE
+                        and t["candidateManifestSha256"] == args[6][7:].decode("ascii")
+                        for t in selected.manifest["applicationTargets"]))
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def transition_guard(root, failed, fd, command):
+    if fd is None or command not in {"backup", "pull", "create", "up", "start"}:
+        return False
+    pid = lock_owner_pid(fd, installation_identity(root))
+    if not is_ancestor(pid, os.getppid()) or not transition_manager(root, pid, failed):
+        return False
+    record = read_record(root)
+    if not record or record["outcome"] != "IN_PROGRESS":
+        return False
+    distribution = record["target"].get("distribution", {})
+    candidate = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[6]
+    operations = _fresh_cutover_module().sibling("operations")
+    selected = operations.classify(root)
+    if (distribution.get("installationScope") != "ONE_TIME_SOURCE_UPDATE"
+            or distribution.get("operationsManifestSha256") != selected.digest
+            or candidate != b"sha256:" + distribution["candidateManifestSha256"].encode("ascii")
+            or not operations.declares_application_target(
+                selected.manifest, channel="DEVELOPMENT", manifest_sha256=record["target"]["manifestSha256"],
+                candidate_sha256=distribution["candidateManifestSha256"])):
+        return False
+    stage, migration = {
+        "backup": ("WRITERS_STOPPED", "NOT_ATTEMPTED"),
+        "start": ("RESTORING_SOURCE", "NOT_ATTEMPTED"),
+        "pull": ("TARGET_STAGED", "NOT_ATTEMPTED"),
+        "create": ("TARGET_SELECTED", "POSSIBLE"),
+        "up": ("TARGET_CREATED", "POSSIBLE"),
+    }[command]
+    return (record["lastProvenStage"] == stage and record["migration"] == migration
+            and (command in {"backup", "start"} or
+                 (record["backupSetId"] and record.get("sourceUpdatePermit", {}).get("state") == "CONSUMED")))
+
+
 def acquire(root: Path, timeout: float = 3.0) -> int:
     identity = installation_identity(root)
     fresh_cutover = read_fresh_cutover_record(root)
@@ -484,11 +573,16 @@ def acquire(root: Path, timeout: float = 3.0) -> int:
         or is_fresh_release_manager(os.getpid())
         or (is_pre_fence_reconciliation_manager(os.getpid())
             and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover))
+        or (is_retrospective_operations_reconciliation_manager(root, os.getpid())
+            and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover)
+            and _fresh_cutover_module().source_failure_resolved(root, fresh_cutover))
         or (owner_manager_mode(root, os.getpid())
             and _fresh_cutover_module().is_pre_fence_failure(fresh_cutover)
             and _fresh_cutover_module().source_failure_resolved(root, fresh_cutover))
         or source_recovery_succeeded(root, fresh_cutover)
         or recovery_tool_activation
+        or transition_manager(root, os.getpid(), fresh_cutover)
+        or transition_manager(root, os.getpid(), fresh_cutover, restore=True)
     ):
         raise MaintenanceError("an unresolved fresh cutover blocks other maintenance operations")
     return _acquire_lock(root, identity, timeout)
@@ -686,6 +780,10 @@ def read_record(root: Path) -> dict | None:
 
 
 def validate_record(root: Path, record: dict) -> None:
+    validate_record_identity(installation_identity(root), record)
+
+
+def validate_record_identity(installation: str, record: dict) -> None:
     if type(record) is not dict or type(record.get("recordVersion")) is not int or record["recordVersion"] != RECORD_VERSION:
         raise MaintenanceError("operation record shape is invalid")
     required = {
@@ -696,7 +794,7 @@ def validate_record(root: Path, record: dict) -> None:
         raise MaintenanceError("operation record contains unsupported fields")
     if not OPERATION_ID.fullmatch(str(record["operationId"])):
         raise MaintenanceError("operation record identifier is invalid")
-    if record["installationId"] != installation_identity(root):
+    if record["installationId"] != installation:
         raise MaintenanceError("operation record belongs to another installation")
     if any(not isinstance(record[key], str) for key in (
         "installationId", "lastProvenStage", "migration", "outcome"
@@ -933,6 +1031,7 @@ def main() -> None:
                 and has_manager_ancestor(os.getppid(), is_fresh_cutover_manager)
             )
             if (command not in {"ps", "stop", "config"} and not source_recovery_start
+                    and not transition_guard(root, fresh_cutover, fd, command)
                     and not owner_guard(root, fresh_cutover, fd, command)):
                 raise MaintenanceError("an unresolved fresh cutover blocks Compose changes")
         fresh_target = read_fresh_target_record(root)
@@ -1028,7 +1127,8 @@ def main() -> None:
             raise MaintenanceError("fresh destination backup is blocked pending its separate cutover")
         released_runtime(root, verify_volumes=True)
         fresh_cutover = read_fresh_cutover_record(root)
-        if fresh_cutover is not None and not owner_guard(root, fresh_cutover, fd, "backup"):
+        if (fresh_cutover is not None and not owner_guard(root, fresh_cutover, fd, "backup")
+                and not transition_guard(root, fresh_cutover, fd, "backup")):
             owner = lock_owner_pid(fd, installation_identity(root))
             if (not is_fresh_cutover_manager(owner) or not is_ancestor(owner, os.getppid())
                     or fresh_cutover.get("outcome") != "IN_PROGRESS"

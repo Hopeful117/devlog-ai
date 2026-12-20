@@ -97,6 +97,37 @@ class OperationsTest(unittest.TestCase):
     def install(self):
         return operations.install(self.root, self.staged, self.manifest_bytes, self.manifest)
 
+    def test_predecessor_compatibility_fixture_preserves_exact_stable_or_development_selector(self):
+        stable = "a" * 64
+        development_release = "b" * 64
+        self.assertEqual(prepublication_gate.predecessor_application_selection({
+            "applicationTargets": [stable],
+        }), stable)
+        self.assertEqual(prepublication_gate.predecessor_application_selection({
+            "applicationTargets": [{
+                "channel": "DEVELOPMENT",
+                "candidateManifestSha256": "c" * 64,
+                "releaseManifestSha256": development_release,
+            }],
+        }), development_release)
+
+    def test_predecessor_compatibility_fixture_refuses_ambiguous_or_malformed_selector(self):
+        for manifest in (
+            {"applicationTargets": []},
+            {"applicationTargets": ["a" * 64, "b" * 64]},
+            {"applicationTargets": [
+                {"channel": "DEVELOPMENT", "releaseManifestSha256": "c" * 64},
+                {"channel": "DEVELOPMENT", "releaseManifestSha256": "d" * 64},
+            ]},
+            {"applicationTargets": [{
+                "channel": "DEVELOPMENT", "releaseManifestSha256": "not-a-digest",
+            }]},
+        ):
+            with self.subTest(manifest=manifest), self.assertRaisesRegex(
+                prepublication_gate.GateFailure, "one exact predecessor application identity",
+            ):
+                prepublication_gate.predecessor_application_selection(manifest)
+
     def test_application_targets_keep_stable_and_development_identities_disjoint(self):
         manifest = dict(self.manifest)
         candidate, embedded = "d" * 64, "e" * 64
@@ -728,8 +759,64 @@ class PublicationContractTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="ops-publication-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        import prepublication_gate
+        self.prepublication_gate = prepublication_gate
         import operations_predecessors
         self.predecessors = operations_predecessors
+
+    def test_predecessor_attestation_binds_exact_archive_and_release_record(self):
+        archive = self.tmp / "archive.tar.gz"
+        archive.write_bytes(b"authenticated operations archive")
+        digest = sha(archive.read_bytes())
+        record = {"operationsVersion": "ops-11", "archiveSha256": digest}
+        statement = {
+            "predicateType": self.prepublication_gate.OPERATIONS_PREDICATE,
+            "predicate": record,
+            "subject": [{"digest": {"sha256": digest}}],
+        }
+        completed = subprocess.CompletedProcess(
+            ["gh"], 0, stdout=json.dumps([{
+                "attestation": {},
+                "verificationResult": {"statement": statement},
+            }]), stderr="",
+        )
+        manifest = {
+            "source": {
+                "repository": self.prepublication_gate.OPERATIONS_REPOSITORY,
+                "sha": "a" * 40,
+                "workflow": {
+                    "path": self.prepublication_gate.OPERATIONS_WORKFLOW,
+                    "sha": "b" * 40,
+                },
+            },
+        }
+        with patch.object(self.prepublication_gate.subprocess, "run", return_value=completed):
+            self.prepublication_gate.verify_predecessor_provenance(archive, self.tmp / "bundle", manifest, record)
+
+        statement["subject"][0]["digest"]["sha256"] = "0" * 64
+        completed.stdout = json.dumps([statement])
+        with patch.object(self.prepublication_gate.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(SystemExit, "does not bind"):
+                self.prepublication_gate.verify_predecessor_provenance(
+                    archive, self.tmp / "bundle", manifest, record,
+                )
+
+    def test_predecessor_archive_must_be_a_regular_non_symlink_file(self):
+        source = self.predecessor_dir()
+        for kind in ("symlink", "fifo"):
+            with self.subTest(kind=kind):
+                directory = self.tmp / kind
+                shutil.copytree(source, directory)
+                archive = directory / OPS1_FIXTURE.name
+                if kind == "symlink":
+                    real_archive = directory / "archive-bytes"
+                    archive.rename(real_archive)
+                    archive.symlink_to(real_archive.name)
+                else:
+                    archive.unlink()
+                    os.mkfifo(archive)
+                with self.assertRaisesRegex(SystemExit, "safe regular file"):
+                    self.prepublication_gate.supplied_predecessor(directory)
 
     def build(self, name, predecessors, targets=None, development=None):
         built = build_operations_bundle.build(argparse.Namespace(
@@ -743,7 +830,22 @@ class PublicationContractTest(unittest.TestCase):
     def predecessor_dir(self):
         directory = self.tmp / "predecessor"
         directory.mkdir(exist_ok=True)
-        shutil.copy(OPS1_FIXTURE, directory / OPS1_FIXTURE.name)
+        archive = directory / OPS1_FIXTURE.name
+        shutil.copy(OPS1_FIXTURE, archive)
+        with tarfile.open(archive, "r:gz") as packaged:
+            manifest = operations.read_manifest_bytes(
+                packaged.extractfile(operations.MANIFEST_NAME).read(),
+            )
+        (directory / "devlog-operations-ops-1.sigstore.jsonl").write_text("{}\n")
+        (directory / "operations-release.json").write_text(json.dumps({
+            "operationsVersion": "ops-1",
+            "archiveSha256": sha(archive.read_bytes()),
+            "operationsManifestSha256": OPS1_MANIFEST_SHA256,
+            "controlSetSha256": manifest["controlSetSha256"],
+            "source": {"repository": manifest["source"]["repository"],
+                       "sha": manifest["source"]["sha"]},
+            "workflow": manifest["source"]["workflow"],
+        }, sort_keys=True) + "\n")
         return directory
 
     def gate(self, archive, predecessors=None, targets=None, development=None, retained=None):
@@ -756,7 +858,15 @@ class PublicationContractTest(unittest.TestCase):
         for directory in (self.predecessor_dir(),) if predecessors is None else predecessors:
             argv += ["--predecessor-release", str(directory)]
         argv += ["--summary", str(self.tmp / "summary.json")]
-        return prepublication_gate.main(argv)
+        # Unit-test the current gate's post-boundary checks independently from
+        # historical-manager compatibility. The latter is verified against the
+        # actual signed ops-11 artifact by the release prepublication workflow.
+        with patch.object(prepublication_gate, "verify_predecessor_provenance"), \
+                patch.object(prepublication_gate, "load_predecessor_manager", return_value=(None, {})), \
+                patch.object(prepublication_gate, "exercise_predecessor_install", return_value={
+                    "authenticatedPredecessorVersion": "ops-test",
+                }):
+            return prepublication_gate.main(argv)
 
     def test_retained_source_is_explicit_and_pinned_to_verified_predecessor(self):
         source = "334d4724cbd533d6bc27c1b2c480a67d4cf320b7b218d7c6ad1b7529b6c4f4eb"
@@ -789,12 +899,183 @@ class PublicationContractTest(unittest.TestCase):
         self.assertEqual(resolve(self.OPS1), [(self.OPS1, "ops-1")])
         ops8 = "9e83005b692f54526da916aad958f0f1f27287ce0eaa732c62ffa5bb126dd8b8"
         self.assertEqual(resolve(ops8), [(ops8, "ops-8")])
+        ops13 = "e3cac561677ed83b46eef15dee9a9062c6e0258369e88de35f5054cf917580e3"
+        self.assertEqual(resolve(ops13), [(ops13, "ops-13")])
+        ops15 = "89e08cd29a74962ab63107e74afafce0ec122874d590957b7f8b2dc1e9394aca"
+        self.assertEqual(resolve(ops15), [(ops15, "ops-15")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-15")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "582a8b2a14752f56589569e824db8d8bc11f10bac486456f77988ab0fd9f4520",
+        )
+        ops16 = "c83b8e32232ff9b8d3bb66a381c093add254f62b6a2a2668bc3ccf0727a3f81a"
+        self.assertEqual(resolve(ops16), [(ops16, "ops-16")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-16")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "e1b5b10637127ebf8868c1e52a25c4fc2961521eaa22fa0178624aba44ff657a",
+        )
+        ops17 = "16c1c273ac418c775227b7989a4e84680015c66257b7f9f288d9b7c7c120b3ba"
+        self.assertEqual(resolve(ops17), [(ops17, "ops-17")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-17")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "2788921f63aa7e38fac23c61cd3f36af4469e2615054333c56d88bd00e6a9551",
+        )
+        ops18 = "f576a7c0f180c384f9f4c7125a3e496c575d781b2aa9ef8b63738ac6e3d5111a"
+        self.assertEqual(resolve(ops18), [(ops18, "ops-18")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-18")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "59f969d5805196edb66b37e67e184534d5f4f4e8b41ff402600cb7d3c0406c88",
+        )
+        ops19 = "db94c1755c18582fcd2b36d2bd8957651e1a748700b01ea69fb0b29407661669"
+        self.assertEqual(resolve(ops19), [(ops19, "ops-19")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-19")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "6817577ecad36e1f44c34c38ae4d6a7a4a7d8863b6cccba4b0be28d3e36c665b",
+        )
+        ops20 = "2495385e32b96cfbd9a2e402c418ebf88501155e15fc83b5a81a6edf78fa431f"
+        self.assertEqual(resolve(ops20), [(ops20, "ops-20")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-20")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "6dd564b524ea32ca6ea13f1b8bb6a4c60069d466861ae29fb751f3643ceecbff",
+        )
+        ops21 = "40f8600e0e070455f119e98460b8ecf26d65a91fb656f965dc7544bc211bf652"
+        self.assertEqual(resolve(ops21), [(ops21, "ops-21")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-21")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "82b320c5758e9be1f6a978b4f851ada344618fd06ca683cc4ddc28dd740bc311",
+        )
+        ops22 = "710e1fc5a17d07d6ad681ad1098272bf3b86c7031a6b63597d5a5782096f1243"
+        self.assertEqual(resolve(ops22), [(ops22, "ops-22")])
+        entry = next(item for item in self.predecessors.load()
+                     if item["operationsVersion"] == "ops-22")
+        self.assertEqual(
+            entry["archiveSha256"],
+            "7846a076854f7d6999c906b03e4cb360d0bb4767ac08fff77681ab9bbe07473a",
+        )
         self.assertEqual(resolve(""), [])
         for declared in ("*", "0" * 64, "75BC" + self.OPS1[4:], self.OPS1[:-1],
                          f"{self.OPS1},{self.OPS1}", ops8[:-1]):
             with self.subTest(declared=declared):
                 with self.assertRaises(SystemExit):
                     resolve(declared)
+
+    def test_development_only_ops15_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-15 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50469820512 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50469820512 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+        self.assertIn('mv "$dest/operations-predicate.json" "$dest/operations-release.json"', workflow)
+
+    def test_development_only_ops16_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-16 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50483173710 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50483173710 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+
+    def test_development_only_ops17_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-17 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50491505460 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50491505460 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+
+    def test_development_only_ops18_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-18 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50494525212 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50494525212 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+
+    def test_development_only_ops19_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-19 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50496732569 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50496732569 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+
+    def test_development_only_ops20_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-20 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50498288159 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50498288159 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+
+    def test_development_only_ops21_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-21 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50499600442 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50499600442 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
+
+    def test_development_only_ops22_predecessor_uses_its_pinned_signed_run(self):
+        workflow = (Path(__file__).resolve().parents[2] /
+                    ".github/workflows/operations-release.yml").read_text()
+        self.assertIn('if [[ "$version" == ops-22 ]]; then', workflow)
+        self.assertIn(
+            'gh run download 50503634678 -R "$GITHUB_REPOSITORY" -n operations-bundle',
+            workflow,
+        )
+        self.assertIn(
+            'gh run download 50503634678 -R "$GITHUB_REPOSITORY" -n operations-attestation',
+            workflow,
+        )
 
     def test_the_builder_refuses_an_unlisted_operations_predecessor(self):
         with self.assertRaises(SystemExit):
@@ -806,7 +1087,7 @@ class PublicationContractTest(unittest.TestCase):
         declared = [item for item in manifest["predecessors"] if item["kind"] == "operations"]
         self.assertEqual(declared, [{"kind": "operations", "operationsManifestSha256": self.OPS1}])
 
-    def test_the_gate_proves_the_ops1_to_candidate_transition_on_the_final_archive(self):
+    def test_the_gate_proves_the_candidate_transition_after_predecessor_compatibility(self):
         summary = self.tmp / "summary.json"
         self.assertEqual(self.gate(self.build("candidate", [self.OPS1])), 0)
         result = json.loads(summary.read_text())

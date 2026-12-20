@@ -62,7 +62,10 @@ def write_preparation(target: Path, digest: str) -> None:
     record = {
         "recordVersion": 1, "installationId": INSTALLATION, "manifestSha256": digest,
         "state": "EMPTY_STORAGE_PREPARED",
-        "network": {"name": f"{INSTALLATION}_default", "id": "n" * 64, "internal": True},
+        "network": {
+            "name": f"{INSTALLATION}_default", "id": "n" * 64, "internal": True,
+            "subnet": "10.253.240.0/28",
+        },
         "volumes": {name: {"name": f"{INSTALLATION}_{name}", "state": "EMPTY_CREATED"}
                     for name in migration.TARGET_PERSISTENT_VOLUMES},
         "applicationServicesStarted": False, "flywayExecuted": False,
@@ -75,6 +78,7 @@ def write_preparation(target: Path, digest: str) -> None:
 def recovery_network_row(**overrides) -> dict:
     row = {
         "Id": "n" * 64, "Driver": "bridge", "Internal": True, "Containers": {},
+        "IPAM": {"Config": [{"Subnet": "10.253.240.0/28"}]},
         "Labels": {"com.docker.compose.project": INSTALLATION,
                    "com.docker.compose.network": "default"},
     }
@@ -357,11 +361,16 @@ class RecoveryTopologyTest(unittest.TestCase):
         target, digest = make_target(self)
         write_preparation(target, digest)
         self.assertEqual(migration._prepared_network_id(target, INSTALLATION), "n" * 64)
+        self.assertEqual(
+            migration._prepared_network_subnet(target, INSTALLATION), "10.253.240.0/28",
+        )
         record = json.loads((target / ".target-preparation.json").read_text())
         record["network"]["internal"] = False
         (target / ".target-preparation.json").write_text(json.dumps(record))
         with self.assertRaisesRegex(migration.MigrationBlocked, "recovery network"):
             migration._prepared_network_id(target, INSTALLATION)
+        with self.assertRaisesRegex(migration.MigrationBlocked, "subnet"):
+            migration._prepared_network_subnet(target, INSTALLATION)
 
 
 class AuthorizationTest(unittest.TestCase):
@@ -647,6 +656,7 @@ class HealthAndCutoverTest(unittest.TestCase):
 
     def test_cutover_needs_its_own_authorization_and_release_records_write_boundary(self):
         target, digest = make_target(self)
+        write_preparation(target, digest)
         record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
         for stage in migration.OPERATION_STAGES[1:migration.OPERATION_STAGES.index("TARGET_VALIDATED") + 1]:
             kwargs = {}
@@ -684,6 +694,7 @@ class HealthAndCutoverTest(unittest.TestCase):
 
     def authorized_for_release(self):
         target, digest = make_target(self)
+        write_preparation(target, digest)
         record = migration.new_operation_record(target, FINGERPRINT, str(uuid.uuid4()), digest)
         for stage in migration.OPERATION_STAGES[1:migration.OPERATION_STAGES.index("CUTOVER_AUTHORIZED") + 1]:
             kwargs = {"migration": "POSSIBLE"} if stage == "FLYWAY_POSSIBLE" else {}
@@ -1134,6 +1145,29 @@ class TargetComposeWrapperTest(unittest.TestCase):
                           if "=" in line)
             return result, values
 
+    def run_owner_wrapper(self, command):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "install"
+            (root / "secrets").mkdir(parents=True, mode=0o700)
+            shutil.copy2(Path(migration.__file__).with_name("compose.sh"), root / "compose.sh")
+            (root / "compose.sh").chmod(0o700)
+            (root / ".project").write_text("devlog-0123456789abcdef\n")
+            (root / ".env").write_text("")
+            (root / "maintenance.py").write_text("import sys\nsys.exit(0)\n")
+            for name in ("postgres-bootstrap", "devlog-db", "keycloak-db",
+                         "keycloak-admin", "devlog-service-auth"):
+                (root / "secrets" / name).write_text("a" * 64)
+            (root / "secrets" / "devlog-credential-encryption").write_text("A" * 43 + "=")
+            binary = Path(temporary) / "docker"
+            binary.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+            binary.chmod(0o700)
+            return subprocess.run(
+                ["bash", str(root / "compose.sh"), *command],
+                capture_output=True, timeout=30,
+                env={"PATH": f"{temporary}:{os.environ['PATH']}", "HOME": temporary,
+                     "DEVLOG_MAINTENANCE_FD": "42"},
+            )
+
     def test_optional_secret_file_is_the_only_credential_source(self):
         result, values = self.run_wrapper(optional={"llm-api-key": "sk-file-value\n"})
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1186,6 +1220,31 @@ class TargetComposeWrapperTest(unittest.TestCase):
                 self.assertIn(b"Recovery blocked:", result.stderr)
         result, _ = self.run_wrapper(project_binding=project, environment=environment, command=("up", "-d", "core"))
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_owner_core_contract_forwards_installation_exactly_once(self):
+        installation = "devlog-0123456789abcdef"
+        operation = "84942b15-df32-4bdb-aa2e-69298cabab4c"
+        result = self.run_owner_wrapper(
+            ("personal-project-owner", "reconcile", installation, operation),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = result.stdout.decode().splitlines()
+        self.assertEqual(args[-4:], ["personal-project-owner", "reconcile", installation, operation])
+        self.assertEqual(args[-4:].count(installation), 1)
+
+    def test_owner_core_contract_refuses_wrong_or_missing_installation(self):
+        installation = "devlog-0123456789abcdef"
+        for supplied in ("devlog-fedcba9876543210",):
+            result = self.run_owner_wrapper(
+                ("personal-project-owner", "reconcile", supplied, "84942b15-df32-4bdb-aa2e-69298cabab4c"),
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"selected protected Operations manager required", result.stderr)
+        result = self.run_owner_wrapper(
+            ("personal-project-owner", "reconcile", "84942b15-df32-4bdb-aa2e-69298cabab4c"),
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"selected protected Operations manager required", result.stderr)
 
 
 def write_realm(directory: Path, name: str = "devlog", **fields) -> Path:
