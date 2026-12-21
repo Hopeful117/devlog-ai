@@ -1153,3 +1153,61 @@ the trust boundary stated explicitly.
 
 AC33 is not recommended for acceptance until the D3 and D5 decisions are made and the D11 open question
 is confirmed. AC34 is not claimed.
+
+## Remaining AC33 blockers resolved — V111, canonical transition content, initial establishment (2026-12-21)
+
+Implements ADR-093 D12 (approved corrections for D3, D5, and D11). The earlier records above are
+historical and are not rewritten. This section supersedes the D11 never-established interpretation in the
+2026-12-21 partial record above, which is retained as history. No acceptance or AC34 claim is made.
+
+### Migrations
+- V110 restored to its originally published content (`06648be0`); the transition column is no longer in V110.
+- V111 (`V111__persist_prospective_successor_transition_content.sql`) adds the transition hash and content
+  columns with a pair constraint. Successor recording requires the V111 column; Python's gate requires V110 and
+  V111 both successful.
+- Historical inventory now counts 111 migrations (`test_historical_migration.py`).
+- Isolated fixture `devlog-0123456789abcdef` untouched. V111 does not resolve its TARGET_SELECTED / UNKNOWN
+  outcome, and this change does not make it reusable.
+
+### Canonical transition content (Core)
+- `ApplicationTransitionContent` (new): verifies the exact canonical body against the authenticated hash and
+  the verified continuity, the recorded chain, and the observations. Strict parsing, duplicate keys refused,
+  exact key set, canonical form, schema v2.
+- Successor command (`personal-installation-baseline successor`): the second private stdin line is the body.
+  Core refuses a missing, mismatched, malformed, or inconsistent body before any receipt write.
+- Replay compares the stored hash and the stored content exactly.
+
+### Initial authority establishment (D11, corrected)
+- Ownership recovery requires the D6 establishment ceremony for a never-established installation. Recorded
+  history without a baseline fails closed. A tip without an applicable baseline is refused.
+- Establishment does not call the continuity check. There is no circular prerequisite.
+
+### Python / Java contract
+- Python `fresh_cutover._personal_owner_stdin` serializes the owner stdin with the tip last. Empty means no
+  baseline row, read from the installation's database.
+- Python `deploy.record_baseline_successor` sends the observation line then the canonical body. The body's
+  `from` identity comes from the chain tip, which Core verifies against its own chain.
+- Java `PersonalOwnerRecoveryCommand.selectedManagerTip` and `PersonalInstallationBaselineCommand` parse the
+  same order.
+
+### Tests executed locally
+- Java (Testcontainers PostgreSQL 17, offline): `PersonalOwnershipRecoveryServicePostgresTest` 23/23,
+  `PersonalOwnerRecoveryCommandTest` 4/4, `ApplicationTransitionContentTest` 7/7 (pure). The Postgres test
+  set includes the D11 refusal, the content-bound successor tests, and the no-side-effect checks.
+- Java migration sequence: `AiUserConfigurationPostgresIntegrationTest` and
+  `ProjectOwnershipGrantMigrationPostgresTest` pass with the latest version expected as 111.
+- Python (`tools/standalone`): full suite of `test_fresh_cutover`, `test_operations`, `test_deploy`,
+  `test_maintenance`, `test_historical_migration`. The handoff test checks the V111 gate and that the
+  canonical body's hash equals the transition argument.
+
+### AC33 coverage matrix after this checkpoint
+
+| Obligation | C1 Core ownership | C2 Core successor | C3 Python continuity | C4 Python successor record |
+|---|---|---|---|---|
+| Authenticated continuity | Implemented; tests: continuity, D11 refusal, tip reader | Implemented; predecessor chain tests | Implemented (unchanged) | Implemented; V111 gate |
+| Application transition content | Not applicable (C1 consumes the tip) | Implemented: `ApplicationTransitionContentTest` (7), successor content-bound tests | Implemented for V109 source (unchanged) | Implemented: canonical body on stdin; handoff test |
+| Operation gates | Existing gate tests pass with the new digest | Existing refusal tests pass | Existing (unchanged) | Existing (unchanged) |
+
+Implementation evidence and operational acceptance evidence are kept separate. The matrix above is
+implementation evidence only. It is not operational acceptance. The next human decisions are the three
+residuals in ADR-093 D12.
