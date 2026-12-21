@@ -516,6 +516,14 @@ final class PersonalOwnershipRecoveryService {
             if (tip != null) {
                 throw blocked("Selected-manager tip has no applicable prospective baseline.");
             }
+            // ADR-093 D6 establishment is recorded by an append-only authorization. Any recorded
+            // authorization without its baseline row is unexplained absence, never a continuity bypass.
+            boolean authorizationRecorded = baselineTableExists && Boolean.TRUE.equals(db.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM exceptional_installation_recovery_authorizations"
+                            + " WHERE installation_id = ? AND issuer = ?)", Boolean.class, installation, issuer));
+            if (authorizationRecorded) {
+                throw blocked("Baseline authority is recorded without a baseline; ownership recovery is refused.");
+            }
             return "none";
         }
         requireProspectiveBaseline(installation, issuer);

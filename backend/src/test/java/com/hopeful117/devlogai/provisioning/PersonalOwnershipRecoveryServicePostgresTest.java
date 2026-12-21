@@ -1120,6 +1120,52 @@ class PersonalOwnershipRecoveryServicePostgresTest {
     }
 
     @Test
+    void recordedBaselineAuthorityWithoutBaselineRowRefusesOwnershipRecovery() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        VerifiedRecoveryHuman owner = human(BENEFICIARY, "absent-baseline-human");
+        UUID operation = UUID.randomUUID();
+        String configDigest = sha256(CONFIG_TEXT);
+        var unsigned = new ProspectiveInstallationBaselineService.Evidence(
+                INSTALLATION, ISSUER, BENEFICIARY, operation, "a".repeat(64), "b".repeat(64), "c".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, CONFIG_TEXT, configDigest,
+                "d".repeat(64), "e".repeat(64), UUID.randomUUID(), "f".repeat(64), "1".repeat(64), null);
+        var evidence = new ProspectiveInstallationBaselineService.Evidence(
+                unsigned.installation(), unsigned.issuer(), unsigned.subject(), unsigned.operationId(),
+                unsigned.operationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.protectionReference(),
+                unsigned.protectionSha256(), unsigned.protectionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signForOperations(unsigned, SERVICE_SECRET));
+        String confirmation = "AUTHORIZE PERSONAL PROSPECTIVE BASELINE "
+                + INSTALLATION + " " + operation + " " + ProspectiveInstallationBaselineService.planDigest(evidence);
+        // Establishment was authorized (ADR-093 D6) but never applied: no baseline row exists.
+        transactions.execute(status -> baseline.issue(evidence, owner, confirmation, SERVICE_SECRET));
+        assertEquals(0, db.queryForObject(
+                "SELECT count(*) FROM prospective_installation_baselines", Integer.class));
+
+        UUID enrollment = enrollment(UUID.randomUUID());
+        UUID project = projectWithOwner("absent-owner");
+        UUID protection = UUID.randomUUID();
+        assertThrowsBlocked("Baseline authority is recorded without a baseline; ownership recovery is refused.",
+                () -> service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "absent-plan-01"),
+                        human(OPERATOR, "absent-operator-01"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), null));
+        assertThrowsBlocked("Selected-manager tip has no applicable prospective baseline.",
+                () -> service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "absent-plan-02"),
+                        human(OPERATOR, "absent-operator-02"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null),
+                        tipForSuccessor("a".repeat(64), "b".repeat(64), "c".repeat(64), "7".repeat(64),
+                                "8".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA)));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM ownership_recovery_authorizations", Integer.class));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM personal_installation_operator_enrollments
+                 WHERE operation_id = ? AND state = 'ACTIVE'
+                """, Integer.class, enrollment));
+    }
+
+    @Test
     void successorApplicationIdentityChangeRequiresAuthenticatedTransition() {
         ProspectiveInstallationBaselineService baseline =
                 new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));

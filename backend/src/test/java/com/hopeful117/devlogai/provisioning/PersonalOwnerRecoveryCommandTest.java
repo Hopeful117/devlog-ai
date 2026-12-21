@@ -15,6 +15,7 @@ import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PersonalOwnerRecoveryCommandTest {
@@ -106,5 +107,34 @@ class PersonalOwnerRecoveryCommandTest {
     private static final class UUIDS {
         static final String project = "b43a2f6d-f30d-45cd-af30-078602cc30d9";
         static final String protection = "0be72ac0-f7c6-4d86-bd36-0116f970cb36";
+    }
+
+    @Test
+    void selectedManagerTipLineIsOptionalOnlyWhenEmptyAndAlwaysFailsClosedOtherwise() {
+        var secret = "1".repeat(64);
+        // Empty line: no prospective baseline is claimed; Core decides applicability in the service.
+        assertEquals(null, PersonalOwnerRecoveryCommand.selectedManagerTip(
+                new java.io.ByteArrayInputStream("\n".getBytes(StandardCharsets.US_ASCII)), secret));
+        // Truncated input (no newline) is refused rather than treated as "no tip".
+        assertThrows(FirstProjectProvisioning.Blocked.class, () -> PersonalOwnerRecoveryCommand.selectedManagerTip(
+                new java.io.ByteArrayInputStream("".getBytes(StandardCharsets.US_ASCII)), secret));
+        assertThrows(FirstProjectProvisioning.Blocked.class, () -> PersonalOwnerRecoveryCommand.selectedManagerTip(
+                new java.io.ByteArrayInputStream("devlog-0123456789abcdef|4".getBytes(StandardCharsets.US_ASCII)),
+                secret));
+        // Malformed or unauthenticated tips are refused.
+        assertThrows(FirstProjectProvisioning.Blocked.class, () -> PersonalOwnerRecoveryCommand.selectedManagerTip(
+                new java.io.ByteArrayInputStream("devlog-0123456789abcdef|x\n".getBytes(StandardCharsets.US_ASCII)),
+                secret));
+        String unauthenticated = INSTALLATION + "|" + "4".repeat(64) + "|" + "5".repeat(64) + "|" + "6".repeat(64)
+                + "|devlog-config-observation-v1|" + "b".repeat(64) + "|" + "7".repeat(64) + "|" + "8".repeat(64)
+                + "|" + "0".repeat(64) + "\n";
+        assertThrows(FirstProjectProvisioning.Blocked.class, () -> PersonalOwnerRecoveryCommand.selectedManagerTip(
+                new java.io.ByteArrayInputStream(unauthenticated.getBytes(StandardCharsets.US_ASCII)), secret));
+        // A verified tip is parsed and returned.
+        String verified = INSTALLATION + "|" + "4".repeat(64) + "|" + "5".repeat(64) + "|" + "6".repeat(64)
+                + "|devlog-config-observation-v1|" + "b".repeat(64) + "|" + "7".repeat(64) + "|" + "8".repeat(64)
+                + "|2b9aaf3446b02e6817b345dde524c2670371b3741e8e8b2a6727cf0f7ce2d743\n";
+        assertEquals(INSTALLATION, PersonalOwnerRecoveryCommand.selectedManagerTip(
+                new java.io.ByteArrayInputStream(verified.getBytes(StandardCharsets.US_ASCII)), secret).installation());
     }
 }

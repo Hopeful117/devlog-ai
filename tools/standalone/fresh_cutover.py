@@ -2856,8 +2856,42 @@ def _baseline_hmac(secret: str, domain: str, value: bytes) -> str:
 SELECTED_MANAGER_DOMAIN = "devlog-selected-manager-tip-v1"
 
 
-def _personal_owner_selected_manager_tip(root: Path, installation: str) -> str:
-    """ADR-093 D9: authenticated selected-manager tip for the protected ownership command."""
+def _personal_owner_stdin(lines: list[str], tip: str) -> bytes:
+    """Serialize protected owner stdin: the ordered private lines, then the selected-manager tip line.
+
+    Core reads this exact order. An empty tip line means no prospective baseline is recorded.
+    """
+    return "".join(value + "\n" for value in [*lines, tip]).encode("ascii")
+
+
+def _prospective_baseline_recorded(root: Path, installation: str, fd: int) -> bool:
+    """Ask the installation's own database whether a prospective baseline row exists (ADR-093 D6)."""
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation):
+        raise CutoverBlocked("the installation identity is malformed")
+    query = ("SELECT CASE WHEN to_regclass('prospective_installation_baselines') IS NULL THEN 'f' "
+             "ELSE (SELECT EXISTS (SELECT 1 FROM prospective_installation_baselines "
+             "WHERE installation_id = '" + installation + "'))::text END")
+    try:
+        completed = subprocess.run(
+            [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
+             "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", query],
+            cwd=root, env=dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd)), stdin=subprocess.DEVNULL,
+            capture_output=True, pass_fds=(fd,), timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CutoverBlocked("the prospective baseline state could not be read") from error
+    if completed.returncode or completed.stdout.strip() not in (b"t", b"f"):
+        raise CutoverBlocked("the prospective baseline state is malformed")
+    return completed.stdout.strip() == b"t"
+
+
+def _personal_owner_selected_manager_tip(root: Path, installation: str, fd: int) -> str:
+    """ADR-093 D9/D1: authenticated selected-manager tip, or an empty line when no baseline is recorded.
+
+    Core decides applicability. A wrong choice here can only cause a refusal, never a bypass.
+    """
+    if not _prospective_baseline_recorded(root, installation, fd):
+        return ""
     active = _baseline_runtime_observations(root, installation)
     secret = _baseline_secret(root)
     observation = _baseline_configuration_observation(root, active["rows"], secret)
@@ -3800,7 +3834,8 @@ def recover_personal_owner(args):
             output = _personal_owner_core(root, fd, [
                 "plan", installation, args.project, args.subject, args.operator, manifest["backupSetId"],
                 backup_sha256, release_digest,
-            ], (beneficiary_token + "\n" + operator_token + "\n" + plan_mac + "\n").encode("ascii"))
+            ], _personal_owner_stdin([beneficiary_token, operator_token, plan_mac],
+                                     _personal_owner_selected_manager_tip(root, installation, fd)))
             sys.stdout.buffer.write(output)
             return 0
 
@@ -3854,10 +3889,9 @@ def recover_personal_owner(args):
             "plan", installation, args.project, args.subject, args.operator, protection_reference,
             checksum, release_digest,
         ]
-        tip = _personal_owner_selected_manager_tip(root, installation)
-        plan = _personal_owner_core(root, fd, core_plan_args,
-                                    (beneficiary_token + "\n" + operator_token + "\n"
-                                     + plan_mac + "\n" + tip + "\n").encode("ascii"))
+        plan = _personal_owner_core(root, fd, core_plan_args, _personal_owner_stdin(
+            [beneficiary_token, operator_token, plan_mac],
+            _personal_owner_selected_manager_tip(root, installation, fd)))
         digest = _core_plan_digest(plan)
         sys.stdout.buffer.write(plan)
 
@@ -3879,12 +3913,11 @@ def recover_personal_owner(args):
             protection_reference, checksum, release_digest, digest)
         if owner_source(root, record, additive_fd=fd) != source_configuration:
             raise CutoverBlocked("authoritative source changed before recovery authorization")
-        auth_payload = (exact_approval + "\n" + auth_beneficiary + "\n" + auth_operator + "\n").encode("ascii")
         auth_output = _personal_owner_core(root, fd, [
             "authorize", installation, args.project, args.subject, args.operator, protection_reference,
             checksum, release_digest, operation, digest,
-        ], auth_payload + (authorization_mac + "\n" + _personal_owner_selected_manager_tip(
-            root, installation) + "\n").encode("ascii"))
+        ], _personal_owner_stdin([exact_approval, auth_beneficiary, auth_operator, authorization_mac],
+                                 _personal_owner_selected_manager_tip(root, installation, fd)))
         authorization = _core_authorization(auth_output)
         if authorization["operation"] != operation or authorization["digest"] != digest:
             raise CutoverBlocked("Core authorization does not match the durable manager intent")
@@ -3901,14 +3934,12 @@ def recover_personal_owner(args):
             protection_reference, checksum, release_digest, digest)
         if owner_source(root, record, additive_fd=fd) != source_configuration:
             raise CutoverBlocked("authoritative source changed before recovery apply")
-        apply_payload = (apply_beneficiary + "\n" + apply_operator + "\n"
-                         + authorization["capability"] + "\n").encode("ascii")
         try:
             result = _personal_owner_core(root, fd, [
                 "apply", installation, authorization["authorization"], operation, args.project,
                 args.subject, args.operator, protection_reference, checksum, release_digest, digest,
-            ], apply_payload + (apply_mac + "\n" + _personal_owner_selected_manager_tip(
-                root, installation) + "\n").encode("ascii"))
+            ], _personal_owner_stdin([apply_beneficiary, apply_operator, authorization["capability"], apply_mac],
+                                     _personal_owner_selected_manager_tip(root, installation, fd)))
         except CutoverBlocked:
             # The Core receipt is authoritative after a lost response. Never repeat the mutation
             # until this exact operation has been reconciled.

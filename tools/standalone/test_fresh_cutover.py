@@ -1515,11 +1515,12 @@ class SuccessorTransitionAndSelectedManagerTipTest(unittest.TestCase):
                   "runtimeSha256": "7" * 64, "stateSha256": "8" * 64, "rows": {}}
 
         def tip():
-            with patch.object(cutover, "_baseline_runtime_observations", return_value=active), \
+            with patch.object(cutover, "_prospective_baseline_recorded", return_value=True), \
+                    patch.object(cutover, "_baseline_runtime_observations", return_value=active), \
                     patch.object(cutover, "_baseline_secret", return_value="1" * 64), \
                     patch.object(cutover, "_baseline_configuration_observation", return_value=observation):
                 return cutover._personal_owner_selected_manager_tip(
-                    Path("/nonexistent-installation"), "devlog-0123456789abcdef").split("|")
+                    Path("/nonexistent-installation"), "devlog-0123456789abcdef", 9).split("|")
 
         fields = tip()
         self.assertEqual(len(fields), 9)
@@ -1529,6 +1530,41 @@ class SuccessorTransitionAndSelectedManagerTipTest(unittest.TestCase):
         self.assertRegex(fields[8], r"^[0-9a-f]{64}$")
         active["stateSha256"] = "9" * 64
         self.assertNotEqual(fields[8], tip()[8])
+
+
+
+class OwnerStdinContractTest(unittest.TestCase):
+    """ADR-093 D1/D2: protected owner stdin order and the empty-tip rule that Core reads."""
+
+    def test_owner_stdin_places_tip_last_and_empty_tip_is_an_empty_line(self):
+        self.assertEqual(cutover._personal_owner_stdin(["beneficiary", "operator", "mac"], "tip"),
+                         b"beneficiary\noperator\nmac\ntip\n")
+        self.assertEqual(cutover._personal_owner_stdin(["beneficiary", "operator", "mac"], ""),
+                         b"beneficiary\noperator\nmac\n\n")
+
+    def test_tip_is_empty_without_recorded_baseline_and_never_reads_runtime_state(self):
+        with patch.object(cutover, "_prospective_baseline_recorded", return_value=False), \
+                patch.object(cutover, "_baseline_runtime_observations") as observations:
+            tip = cutover._personal_owner_selected_manager_tip(Path("/unused"), "devlog-0123456789abcdef", 9)
+        self.assertEqual(tip, "")
+        observations.assert_not_called()
+
+    def test_baseline_state_query_is_strict_about_its_output(self):
+        def run(stdout, returncode=0):
+            return subprocess.CompletedProcess([], returncode, stdout, b"")
+
+        with patch.object(cutover.subprocess, "run", return_value=run(b"t\n")):
+            self.assertTrue(cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9))
+        with patch.object(cutover.subprocess, "run", return_value=run(b"f\n")):
+            self.assertFalse(cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9))
+        with patch.object(cutover.subprocess, "run", return_value=run(b"yes\n")), \
+                self.assertRaisesRegex(cutover.CutoverBlocked, "malformed"):
+            cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9)
+        with patch.object(cutover.subprocess, "run", return_value=run(b"", 1)), \
+                self.assertRaisesRegex(cutover.CutoverBlocked, "malformed"):
+            cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9)
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "identity is malformed"):
+            cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123'; DROP", 9)
 
 
 if __name__ == "__main__":
