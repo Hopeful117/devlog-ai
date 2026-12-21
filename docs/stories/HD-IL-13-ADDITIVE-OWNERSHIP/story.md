@@ -1378,3 +1378,14 @@ Authority: ADR-093 section "D23–D28". The previous AC34 wording ("authenticate
 **Revised AC34 acceptance criteria (pending the option chosen):** the gate must still bind the observed successor receipt to the exact baseline, installation, predecessor, successor and applicable application identities; refuse `NO_BASELINE`, deferred recording, unresolved outcomes, missing receipts and mismatched identities; and fail closed. These criteria are not weakened by D23.
 
 **Post-publication validation (mandatory, D24):** acquisition of the published attested Development candidate through the production path; protected activation; post-activation observation; operational acceptance gate.
+
+
+## Exceptional V111 candidate publication (ADR-093 D29–D35, 2026-12-22)
+
+Authority: ADR-093 section "D29–D35". Status before dispatch: authorized, not yet executed.
+
+- **Bootstrap dependency demonstrated.** AC34 needs an authenticated application foundation with V110, V111 and an active Development selector. The selector is written only by `activate_release` (deploy.py:2662) after materialization and attestation (deploy.py:153). The published candidate `v0.0.0-dev.50129347850` (source `0927a92`) predates V110 and V111. The authoritative installation is at V109. The workflow publishes before attesting.
+- **Exception (one-time).** One official Development candidate publication from `main` at `29ca3a27be3b39c256851dd16cfe13884ef3d25e`, containing AC33 and V110/V111, without the unmerged AC34 gate. Temporarily superseded requirement: the AC34 ordering in the Story's "mandatory pre-publication gates" wording. Restored after AC34 is demonstrated and the gate is merged.
+- **Unchanged controls.** Artifact identity and provenance, attestation and verification, authentication, authorization, production guards, D21 scope.
+- **Protected.** `devlog-cda8c6278d8748ec` and `devlog-0123456789abcdef` are not to be activated or modified.
+- **AC34 status.** Open. Not demonstrated by the publication. Operational acceptance remains open.
