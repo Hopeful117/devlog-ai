@@ -1232,3 +1232,77 @@ publication; no activation of V110 or V111 in an operational installation; no ch
 no Flyway history rewrite; no AC34 work.
 
 Implementation and validation evidence for this item is recorded in the next section once executed.
+
+### Implementation and validation evidence (ADR-093 D13, 2026-12-21)
+
+**Residual A — establishment after enrolment.** `ProspectiveInstallationBaselineService.assess`, `issue` and
+`apply` no longer refuse an installation that has an operator enrolment. Unchanged: the explicit EIRA with
+confirmation, single use, expiry, atomic consumption and receipt; the exact installation binding; the verified
+human and protection evidence; refusal of baseline replacement; and refusal of unexplained absence in ownership
+recovery. Enrolment alone still does not authorise establishment or recovery.
+
+**Residual B — migration fingerprint applicability.** The mechanism is the Operations Flyway-history digest
+(`fresh_cutover._baseline_migration_fingerprint`). Core reproduces it as `migrationHistoryDigest`. Successor
+recording requires transition content, verifies it, and then compares its `migrationFingerprint` with the live
+digest under a SHARE ROW EXCLUSIVE lock on `flyway_schema_history`. Historical receipts are not re-compared
+(exact replay returns the original receipt after a later migration). The Operations and Core formulas are pinned
+to one shared vector, `d4bde157…06a`, checked by `MigrationDigestVectorTest` (Python) and
+`ApplicationTransitionContentTest` (Java).
+
+**Residual C — personal designation.** Ownership recovery requires the baseline to be PERSONAL (CHECK constraint),
+bound to a CONSUMED EIRA on the same operation, installation, issuer, human subject, plan and confirmation digest.
+Expiry is checked at establishment only.
+
+**Classification of observations (mission §10).**
+
+| Observation | Class | Rationale |
+|---|---|---|
+| `stateObservationSha256` contains a migration component that Core does not decompose | Category 2 (non-blocking) | The explicit migration fingerprint, which the approved mechanism names, is verified at the same boundary and produced in the same protected observation. The state hash is MAC-authenticated by Operations. Human to confirm the classification. |
+| Core verifies only the Flyway-history component; the AI Engine schema component is verified only by the Operations deployment observation | Category 2 | Stated scope of D13 item 2; Core cannot reproduce the schema observer. |
+| Historical-receipt usability after a later migration is exercised by inserting a simulated history row into the isolated test container | Category 3 (verification limitation) | Test emulation of Flyway history; no operational database was touched. |
+| The two-argument `recordSuccessor` overload always refuses now | Category 2 | Retained for refusal tests; could be removed. |
+| No end-to-end owner run against a live installation | Not AC33 evidence | Out of scope of this checkpoint; AC34 is not started. |
+
+**Tests executed locally (this checkpoint).**
+- Focused Java (Maven offline, `-Dtest` set): `PersonalOwnershipRecoveryServicePostgresTest` 32/32;
+  `PersonalOwnerRecoveryCommandTest` 4/4; `ApplicationTransitionContentTest` 8/8;
+  `ProspectiveSuccessorV111AbsentPostgresTest` 1/1 (V106–V110 only, refusal before any receipt);
+  `AiUserConfigurationPostgresIntegrationTest` 2/2; `ProjectOwnershipGrantMigrationPostgresTest` 1/1. Total 48/48.
+- Standalone Python, one complete execution from `tools/standalone`:
+  `python3 -B -m unittest test_fresh_cutover test_operations test_deploy test_maintenance test_historical_migration`
+  → Ran 386 tests, OK.
+- `git diff --check` clean. V110 identical to `06648be0`. V111 unchanged from the previous checkpoint.
+
+**Refusal coverage (establishment and ownership).**
+- Authorised establishment before enrolment: `prospectiveBaselineConsumesExactPlanAuthorityAtomicallyAndReconcilesReadOnly`.
+- Authorised establishment after enrolment: `initialEstablishmentAfterOperatorEnrollmentIsAuthorizedAndNeverReplacesABaseline`.
+- Enrolment without establishment authority is insufficient, and no recovery authority, membership or receipt is
+  written: `neverEstablishedOwnershipRecoveryIsRefusedUntilInitialEstablishmentCompletes`.
+- Existing baseline cannot be replaced: asserted in the after-enrolment test.
+- Unexpected absence is refused: `recordedBaselineAuthorityWithoutBaselineRowRefusesOwnershipRecovery`.
+- Migration fingerprint accepted, refused, malformed, missing, and historical replay:
+  `successorRecordingAcceptsTheCurrentDatabaseFingerprint`,
+  `successorRecordingRefusesMigrationFingerprintThatDoesNotMatchTheCurrentDatabase`,
+  `successorRecordingRefusesMalformedMigrationEvidence`, `successorRecordingRefusesMissingMigrationEvidence`,
+  `historicalSuccessorRemainsUsableAfterLaterMigrationWithoutRecheck`.
+- Personal designation: `ownershipRecoveryRefusesInconsistentOriginatingAuthority`,
+  `ownershipRecoveryRefusesUnconsumedOriginatingAuthority`, `ownershipRecoveryRefusesMismatchedOriginatingConfirmation`
+  (each refuses with no recovery authorisation written). The wrong-installation tip is refused by
+  the existing test at "Selected-manager tip belongs to another installation."
+
+### AC33 coverage matrix — D13 checkpoint
+
+Status values: IMPLEMENTED AND VERIFIED (IMPL+V); IMPLEMENTED BUT NOT VERIFIED (IMPL); PARTIALLY IMPLEMENTED (PART);
+MISSING; NOT APPLICABLE (N/A, with reason). Earlier matrices above are retained as history.
+
+| Obligation | C1 Core ownership recovery | C2 Core successor continuity | C3 Python continuity verification | C4 Python successor recording |
+|---|---|---|---|---|
+| Authenticated continuity (tip / MAC) | IMPL+V: `selectedManagerTipIsAuthenticated…`, `ownershipPlanRequiresLatestVerifiedSelectedManagerContinuity` | IMPL+V: `successorTransitionIsCoveredByAuthenticatedMac`, predecessor chain tests | IMPL+V: existing Python suite (unchanged) | IMPL+V: handoff test in `test_operations` |
+| Canonical transition content | N/A: C1 consumes the tip, not transition bodies | IMPL+V: `ApplicationTransitionContentTest` (8), content-bound replay | IMPL+V: existing (V109 source, unchanged) | IMPL+V: body on stdin equals hash argument (`test_operations`) |
+| Migration fingerprint applicability (residual B) | N/A: ownership does not read migration fingerprints; continuity is through the tip | IMPL+V for the Flyway-history component: live recheck under lock; accept/refuse/replay tests. PART: state-observation migration component not decomposed (Category 2) | N/A: C3 does not record; applicability is enforced at recording (C2/C4) | IMPL+V: same digest rule; cross-language vector `d4bde157…06a` (Python and Java) |
+| Initial authority establishment (residual A) | IMPL+V: after- and before-enrolment establishment, replacement refusal, unexplained absence, enrolment-only refusal | N/A: successor path does not establish | N/A | N/A |
+| Personal designation authority (residual C) | IMPL+V: inconsistent human subject, unconsumed, mismatched confirmation refused; PERSONAL scope by CHECK constraint; wrong-installation tip refused | N/A: continuity records do not designate | N/A | N/A |
+| V111 capability gate | N/A | IMPL+V: `ProspectiveSuccessorV111AbsentPostgresTest` | N/A | IMPL+V: gate requires V110 and V111 (`test_historical_migration`, `test_operations`) |
+| Operation gates, replay, atomicity | IMPL+V: existing replay, concurrency and rollback tests (32 in class) | IMPL+V: existing exact-replay and conflict tests; lock now includes `flyway_schema_history` | IMPL+V: Python suite 386 OK | IMPL+V: Python suite 386 OK |
+
+Implementation evidence is not operational acceptance. AC34 is not started.
