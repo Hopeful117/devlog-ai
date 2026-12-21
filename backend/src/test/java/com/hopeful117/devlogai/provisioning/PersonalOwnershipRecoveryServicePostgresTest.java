@@ -483,6 +483,31 @@ class PersonalOwnershipRecoveryServicePostgresTest {
     }
 
     @Test
+    void successorContinuityRefusesUnsupportedConfigurationSchemaBeforeRecording() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        String configuration = "{\"schemaVersion\":\"2\",\"canonicalizer\":\"devlog-config-canonical-v1\","
+                + "\"observationSchema\":\"devlog-config-observation-v1\",\"members\":[]}";
+        var unsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration,
+                sha256(configuration), "7".repeat(64), "8".repeat(64), "9".repeat(64), null);
+        var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                unsigned.installation(), unsigned.predecessorOperationsManifest(),
+                unsigned.successorOperationsManifest(), unsigned.candidateManifest(),
+                unsigned.releaseManifest(), unsigned.configurationSchema(),
+                unsigned.configurationObservation(), unsigned.configurationObservationSha256(),
+                unsigned.runtimeObservationSha256(), unsigned.stateObservationSha256(),
+                unsigned.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET));
+        var error = assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.recordSuccessor(successor, SERVICE_SECRET)));
+        assertEquals("Configuration observation schema is unsupported.", error.getMessage());
+        assertEquals(0, db.queryForObject(
+                "SELECT count(*) FROM prospective_installation_successor_receipts", Integer.class));
+    }
+
+    @Test
     void prospectiveBaselineAuthorizationExpiresAndCanOnlyBeRevokedBeforeConsumption() {
         ProspectiveInstallationBaselineService baseline =
                 new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
