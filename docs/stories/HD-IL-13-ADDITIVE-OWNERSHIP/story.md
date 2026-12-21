@@ -1066,3 +1066,90 @@ Verification performed locally (no CI yet):
 The AC33 obligation is not declared satisfied by this record. Human acceptance of
 AC33 and of the G3 residual remains a separate gate. AC34 is not claimed. No merge,
 no publication, and no activation are authorized by this record.
+
+## Final AC33 corrections — partial, human decisions required (2026-12-21)
+
+This record covers the corrections requested after G1/G2. It is partial: D3 and D5 each need a
+human decision before the migration or the successor contract may change further. Nothing here
+claims AC33 or AC34 acceptance. The branch is not pushed for this checkpoint.
+
+### D1 — initial establishment versus continuity (implemented, ADR-093 D11)
+
+- Core (`PersonalOwnershipRecoveryService.requireSelectedManagerContinuity`): baseline row present →
+  tip required and verified; no row and no recorded establishment authority → empty-tip path with
+  existing gates; no row but recorded establishment authority → refused as unexplained absence;
+  non-null tip without a row → refused.
+- Owner command (`PersonalOwnerRecoveryCommand.selectedManagerTip`): empty line means no tip; truncated
+  input is refused.
+- Python (`fresh_cutover._personal_owner_selected_manager_tip`): sends the empty line only when the
+  installation's own database reports no baseline row. A wrong choice can only cause a refusal.
+- Tests: `recordedBaselineAuthorityWithoutBaselineRowRefusesOwnershipRecovery` (Java, Testcontainers),
+  `PersonalOwnerRecoveryCommandTest` tip-reader cases (Java), `OwnerStdinContractTest` and the
+  baseline-state query tests (Python).
+
+### D2 — command contract tests (implemented)
+
+- Python serializer `_personal_owner_stdin` places the ordered private lines and the tip last for plan,
+  authorize, and apply. Tests assert exact bytes for present and empty tips.
+- Java `PersonalOwnerRecoveryCommand.selectedManagerTip` tests cover empty, truncated, malformed,
+  unauthenticated, and verified inputs.
+- Scope note: the call sites in `recover_personal_owner` are checked by reading, not by an end-to-end
+  owner run. An end-to-end run needs a live installation and was not attempted.
+
+### D3 — V110 in-place modification: NOT eligible on current evidence (human decision required)
+
+Evidence gathered read-only:
+- V110 is introduced only by `06648be0` and exists only on `hd-il-13-v110-review`. No other branch
+  or tag contains it.
+- The authoritative installation and the active Development candidate were recorded at V109 in the
+  2026-12-21 checkpoint above. That checkpoint was not re-observed in this session.
+- Isolated fixture `devlog-0123456789abcdef`: `.standalone-operation.json` records operation
+  `dcbad391…` at `lastProvenStage=TARGET_SELECTED`, `migration=UNKNOWN`, `outcome=UNKNOWN`.
+  Its core and PostgreSQL containers are in Docker state `Created`, meaning they never started.
+- Its volume `devlog-0123456789abcdef_postgres-data` is root-owned and not readable by this session.
+  Flyway history therefore could not be read without starting a container against that volume, which
+  was not done.
+
+Conclusion: prior application of V110 to the isolated fixture cannot be ruled out with sufficient
+evidence. Per the mission, no further V110 modification is made. The in-place column added in
+`15844b1c` is already on the remote branch and is a human decision. Options for the human:
+(a) approve in-place retention, with the isolated fixture declared disposable and destroyed or verified
+first by its operator; (b) move the column to a forward V111 migration, which never rewrites applied
+history; (c) drop the column and accept that the successor receipt stores no transition hash.
+
+### D5 — application-transition validity (gap found; contract change needs approval)
+
+Trace, from producer to Core:
+- Producer: `deploy.record_baseline_successor` builds a canonical JSON body containing the installation,
+  predecessor and successor operations manifests, archive and attestation digests, `source`, the active
+  candidate and release digests, configuration/runtime/state observations, and the migration fingerprint.
+  Its SHA-256 is the transition hash.
+- Authenticity: the hash is sent to Core as an argument and is covered by the successor MAC keyed with
+  `DEVLOG_SERVICE_AUTH_SECRET`. The MAC proves that a holder of the service secret asserted this hash.
+- Core never receives the body. Core therefore cannot verify that the hash describes this installation,
+  this source-to-destination change, or this compatibility. Applicability of the candidate and release
+  is compared only with the recorded chain, and a change requires only a non-null hash.
+- Compatibility and authorization of the destination are checked in Python
+  (`operations.declares_application_target`, `active_development_target`), outside Core.
+
+Concrete gap: a non-null, MAC-covered hash proves origin, not content. Correction proposed (not
+implemented, because it changes the successor command's stdin contract): send the exact canonical body
+as a second line; Core checks `sha256(line) == transition hash`, parses the fields, and requires
+installation, predecessor, successor, candidate, release, and observation fields to equal the verified
+evidence and the recorded chain. Compatibility and artifact provenance remain Operations and artifact
+trust boundaries; Core cannot verify them from the hash.
+
+Decision needed: approve the proposed body-binding contract change, or accept origin-only binding with
+the trust boundary stated explicitly.
+
+### Matrix status after this checkpoint
+
+| Obligation | C1 Core ownership | C2 Core successor | C3 Python continuity | C4 Python successor record |
+|---|---|---|---|---|
+| Authenticated continuity | VERIFIED when baseline exists; empty-tip path for never-established state; recorded-authority absence refused | VERIFIED (predecessor chain) | VERIFIED (unchanged) | VERIFIED (unchanged) |
+| Application identity transition | origin only (D5 gap) | origin only (D5 gap) | VERIFIED for source (V109) | origin only (D5 gap) |
+| Installation binding | VERIFIED | VERIFIED | VERIFIED | VERIFIED |
+| Operation gates | VERIFIED (existing tests) | VERIFIED | VERIFIED | VERIFIED |
+
+AC33 is not recommended for acceptance until the D3 and D5 decisions are made and the D11 open question
+is confirmed. AC34 is not claimed.
