@@ -215,6 +215,37 @@ jobs:
           python3 tools/release/release.py manifest built
           python3 tools/release/development_candidate.py assemble-payload built \
             built/inventory.json payload
+      - name: Rehearse AC34 prospective baseline and V111 successor before publication
+        working-directory: tooling
+        env:
+          SOURCE_SHA: ${{ needs.authorize.outputs.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          OPERATIONS_PREDECESSOR_DIR: ${{ runner.temp }}/authenticated-ops-predecessor
+        run: |
+          set -euo pipefail
+          # A report from an earlier attempt must never satisfy this gate.
+          rm -f built/baseline-successor-gate.json built/baseline-successor-failure.json
+          auth_image=$(python3 -c 'import json; inventory = json.load(open("built/inventory.json")); mapping = json.load(open("local-image-map.json")); print(mapping[inventory["images"]["ai-engine"]])')
+          set +e
+          python3 tools/release/baseline_successor_runners.py built ../source \
+            "$OPERATIONS_PREDECESSOR_DIR" --auth-image "$auth_image" \
+            --run-id "$GITHUB_RUN_ID" --source-sha "$SOURCE_SHA"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            if [ -f built/baseline-successor-failure.json ]; then
+              {
+                echo "### AC34 rehearsal refused (publication blocked)"
+                echo '```json'
+                cat built/baseline-successor-failure.json
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$status"
+          fi
+          candidate_sha=$(sha256sum built/release-manifest.json | cut -d' ' -f1)
+          python3 tools/release/baseline_successor_gate.py verify built/baseline-successor-gate.json \
+            --run-id "$GITHUB_RUN_ID" --source-sha "$SOURCE_SHA" --candidate-sha "$candidate_sha"
       - name: Publish digest-bound Development image subjects and payload
         id: packages
         working-directory: tooling
