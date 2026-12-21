@@ -112,6 +112,7 @@ jobs:
     timeout-minutes: 100
     permissions:
       contents: read
+      actions: read
       packages: write
       attestations: write
       id-token: write
@@ -215,6 +216,21 @@ jobs:
           python3 tools/release/release.py manifest built
           python3 tools/release/development_candidate.py assemble-payload built \
             built/inventory.json payload
+      - name: Download the pinned authenticated ops-23 predecessor artifacts
+        working-directory: tooling
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: Hopeful117/devlog-ai
+          OPERATIONS_PREDECESSOR_DIR: ${{ runner.temp }}/authenticated-ops-predecessor
+        run: |
+          set -euo pipefail
+          # Same acquisition as operations-release.yml's bootstrap predecessor: the pin names the
+          # run that produced the bytes. Bytes and provenance are checked by the gate, not trusted here.
+          run_id=$(python3 -c 'import sys; sys.path.insert(0, "tools/operations"); import authenticated_bootstrap_predecessors as bootstrap; print(bootstrap.resolve("c04577d64174f8e776b1313fd5ceeb82c781fd12710a529aa8b0a04a6e14d5e8")["workflowRunId"])')
+          rm -rf "$OPERATIONS_PREDECESSOR_DIR"
+          mkdir -p "$OPERATIONS_PREDECESSOR_DIR"
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$OPERATIONS_PREDECESSOR_DIR"
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$OPERATIONS_PREDECESSOR_DIR"
       - name: Rehearse AC34 prospective baseline and V111 successor before publication
         working-directory: tooling
         env:

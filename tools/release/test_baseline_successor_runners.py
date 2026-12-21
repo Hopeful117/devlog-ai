@@ -190,5 +190,27 @@ class WorkflowGateOrderingTest(unittest.TestCase):
         self.assertNotIn("password", self.gate_step.lower())
 
 
+    def test_ops_predecessor_is_downloaded_from_the_pinned_run_before_the_gate(self):
+        start = self.text.index("\n      - name: Download the pinned authenticated ops-23")
+        download = self.text[start:self.text.index("\n      - name: Rehearse AC34", start)]
+        self.assertLess(start, self.text.index("\n      - name: Rehearse AC34"))
+        self.assertIn("workflowRunId", download)
+        self.assertIn("gh run download", download)
+        self.assertIn("-n operations-bundle", download)
+        self.assertIn("-n operations-attestation", download)
+        self.assertIn("OPERATIONS_PREDECESSOR_DIR", download)
+        self.assertIn("actions: read", self.text)
+
+    def test_pinned_predecessor_run_matches_the_authenticated_pin(self):
+        import json
+        pins = json.loads((Path(__file__).resolve().parents[2] / "tools" / "operations"
+                           / "authenticated-bootstrap-predecessors.json").read_text())
+        ops23 = next(pin for pin in pins["predecessors"] if pin["operationsVersion"] == "ops-23")
+        self.assertEqual(ops23["manifestSha256"], runners.OPERATIONS_PREDECESSOR_SHA)
+        self.assertEqual(ops23["workflowRunId"], "50505785939")
+        download = self.text.split("Download the pinned")[1].split("Rehearse AC34")[0]
+        self.assertIn(ops23["manifestSha256"], download)
+
+
 if __name__ == "__main__":
     unittest.main()
