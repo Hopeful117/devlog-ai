@@ -1327,7 +1327,7 @@ installation. This remains an operational validation limitation and is not evide
 
 ## AC34 rehearsal implementation (approved D20–D22)
 
-**Status: implementation complete for fake-backed validation. Official rehearsal not executed. AC34 not accepted. Operational acceptance not claimed.**
+**Status (superseded 2026-12-22 by D23–D28): the runners and gate are implemented and fake-backed-tested, but the isolated fixture cannot reach the required Development application foundation under the current enforcing code. AC34 is blocked on a further decision (see ADR-093 D27). Official rehearsal not executed. AC34 not accepted. Operational acceptance not claimed.**
 
 Approved decisions applied:
 
@@ -1354,3 +1354,27 @@ Validation performed (fake-backed, unit or contract evidence only, not operation
 - `baseline_successor_gate` and `baseline_successor_runners` unit tests: 30 passing, covering binding, refusal, redaction, and the workflow ordering contract.
 - Existing `test_release_workflows`, `test_development_candidate` and the rest of that suite: passing.
 - Workflow YAML parses; the AC34 step precedes the publication step.
+
+
+## AC34 scope clarification and feasibility outcome (ADR-093 D23–D28, 2026-12-22)
+
+Authority: ADR-093 section "D23–D28". The previous AC34 wording ("authenticated introduction … and a demonstrated compatible successor are mandatory pre-publication gates") is kept unchanged; it is not reinterpreted in place.
+
+**Four distinct stages (D26):**
+
+1. Pre-publication Operations succession validation: AC34. Authenticated introduction of the ops-23 predecessor, authorized prospective baseline establishment, actual consumption by a compatible Operations successor, and applicability of the rehearsed application artifacts. Mandatory before publication.
+2. Official artifact distribution and attestation: the Development candidate workflow's existing publish and attest operations, in their existing order.
+3. Post-publication Development acquisition and activation: genuine authenticated acquisition and protected activation of the published, attested candidate. Mandatory before operational acceptance; tracked here, not waived (D24).
+4. Final operational acceptance: separate gate; not claimed by passing stage 1.
+
+**Unchanged guarantees (D25):** no new trust root; no candidate attestation substitution; D21 limited to the same-run provenance mechanism for unpublished Operations artifacts; production candidate verification, acquisition, authentication, authorization, protection and activation are unchanged.
+
+**Feasibility outcome (D27): not feasible without a further decision.** `record_baseline_successor` requires V110 and V111 (deploy.py:1917) and an active Development selector for the exact release and candidate (deploy.py:1937, reader at deploy.py:585). The selector is written only by `activate_release` (deploy.py:2662) after a materialized, attested Development target (deploy.py:153). The only verified published Development candidate found (`v0.0.0-dev.50129347850`, source `0927a92`) predates V110 and V111. Therefore no supported configuration gives the isolated fixture a compatible application foundation before publication.
+
+**Consequence for the runner.** `open_fixture` correctly refuses when `.development-policy.json` or `.active-development-target.json` is absent. It cannot be made to pass without fabricating the selector or substituting attestation, both prohibited. No change to production guards was made.
+
+**Options requiring a human decision (not implemented):** (a) separately authorize publication of a V111 candidate, then rehearse AC34 against it before its activation, which requires a revised ordering decision; (b) revise the pre-publication scope to Operations succession alone with a separately approved fixture that does not consume the Development selector, which requires a production-guard decision; (c) keep AC34 open until a supported Development-selector path exists.
+
+**Revised AC34 acceptance criteria (pending the option chosen):** the gate must still bind the observed successor receipt to the exact baseline, installation, predecessor, successor and applicable application identities; refuse `NO_BASELINE`, deferred recording, unresolved outcomes, missing receipts and mismatched identities; and fail closed. These criteria are not weakened by D23.
+
+**Post-publication validation (mandatory, D24):** acquisition of the published attested Development candidate through the production path; protected activation; post-activation observation; operational acceptance gate.
