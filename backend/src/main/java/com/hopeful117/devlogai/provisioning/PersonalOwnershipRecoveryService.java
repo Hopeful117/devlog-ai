@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -63,6 +64,9 @@ final class PersonalOwnershipRecoveryService {
                 || !List.of("LEGACY_EXCEPTIONAL", "FRESH_BOOTSTRAP", "REPLACEMENT")
                 .contains(mode)) {
             throw blocked("Operator enrollment requires two fresh human proofs and exact confirmation.");
+        }
+        if ("FRESH_BOOTSTRAP".equals(mode)) {
+            requireProspectiveBaseline(installation, issuer);
         }
         String actor = approvalProof.subject();
         db.execute("SET LOCAL lock_timeout = '10s'");
@@ -169,6 +173,12 @@ final class PersonalOwnershipRecoveryService {
     Plan plan(String installation, String issuer, UUID project, VerifiedRecoveryHuman beneficiaryProof,
               VerifiedRecoveryHuman operatorProof,
               VerifiedPersonalProtection protection) {
+        return plan(installation, issuer, project, beneficiaryProof, operatorProof, protection, null);
+    }
+
+    Plan plan(String installation, String issuer, UUID project, VerifiedRecoveryHuman beneficiaryProof,
+              VerifiedRecoveryHuman operatorProof,
+              VerifiedPersonalProtection protection, ProspectiveInstallationBaselineService.SelectedManagerTip tip) {
         requireInstallation(installation, issuer);
         requireDistinctProofs(beneficiaryProof, operatorProof, issuer);
         String beneficiary = beneficiaryProof.subject();
@@ -179,6 +189,9 @@ final class PersonalOwnershipRecoveryService {
             throw blocked("One exact project and Core-verified protection evidence are required.");
         }
         Enrollment enrollment = requireActiveOperator(installation, issuer, approver);
+        if ("FRESH_BOOTSTRAP".equals(enrollment.mode())) {
+            requireProspectiveBaseline(installation, issuer);
+        }
         if (!Boolean.TRUE.equals(db.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM projects WHERE id = ?)", Boolean.class, project))) {
             throw blocked("The selected project does not exist in this installation.");
@@ -201,8 +214,9 @@ final class PersonalOwnershipRecoveryService {
                  WHERE project_id = ? ORDER BY id
                 """, (row, index) -> row.getObject("id", UUID.class) + "|"
                 + row.getString("principal_id") + "|" + row.getString("role"), project);
+        String tipDigest = requireSelectedManagerContinuity(installation, issuer, tip);
         String digest = digest(installation, issuer, project, beneficiary, approver,
-                enrollment.operationId(), protection, membershipSnapshot);
+                enrollment.operationId(), protection, membershipSnapshot, tipDigest);
         return new Plan(installation, issuer, project, beneficiary, approver,
                 enrollment.operationId(), protection.backupSetId(), protection.evidenceSha256(),
                 membershipSnapshot, digest);
@@ -212,6 +226,15 @@ final class PersonalOwnershipRecoveryService {
                         VerifiedRecoveryHuman beneficiaryProof, VerifiedRecoveryHuman operatorProof,
                         VerifiedPersonalProtection protection, UUID operationId,
                         String authorizedDigest, String exactConfirmation) {
+        return issue(installation, issuer, project, beneficiaryProof, operatorProof, protection, operationId,
+                authorizedDigest, exactConfirmation, null);
+    }
+
+    Authorization issue(String installation, String issuer, UUID project,
+                        VerifiedRecoveryHuman beneficiaryProof, VerifiedRecoveryHuman operatorProof,
+                        VerifiedPersonalProtection protection, UUID operationId,
+                        String authorizedDigest, String exactConfirmation,
+                        ProspectiveInstallationBaselineService.SelectedManagerTip tip) {
         requireDistinctProofs(beneficiaryProof, operatorProof, issuer);
         String beneficiary = beneficiaryProof.subject();
         String approver = operatorProof.subject();
@@ -223,7 +246,7 @@ final class PersonalOwnershipRecoveryService {
         db.execute("LOCK TABLE projects, project_memberships, project_ownership_grants, "
                 + "personal_installation_operator_enrollments, ownership_recovery_authorizations "
                 + "IN SHARE ROW EXCLUSIVE MODE");
-        Plan current = plan(installation, issuer, project, beneficiaryProof, operatorProof, protection);
+        Plan current = plan(installation, issuer, project, beneficiaryProof, operatorProof, protection, tip);
         if (!current.digest().equals(authorizedDigest)) {
             throw blocked("The final ownership plan changed; review and confirm the current plan.");
         }
@@ -317,6 +340,14 @@ final class PersonalOwnershipRecoveryService {
     Outcome apply(UUID authorizationId, UUID operationId, UUID project,
                   VerifiedRecoveryHuman beneficiaryProof, VerifiedRecoveryHuman operatorProof,
                   String authorizedDigest, VerifiedPersonalProtection protection, String capability) {
+        return apply(authorizationId, operationId, project, beneficiaryProof, operatorProof, authorizedDigest,
+                protection, capability, null);
+    }
+
+    Outcome apply(UUID authorizationId, UUID operationId, UUID project,
+                  VerifiedRecoveryHuman beneficiaryProof, VerifiedRecoveryHuman operatorProof,
+                  String authorizedDigest, VerifiedPersonalProtection protection, String capability,
+                  ProspectiveInstallationBaselineService.SelectedManagerTip tip) {
         String beneficiary = beneficiaryProof.subject();
         String approver = operatorProof.subject();
         requireDistinctProofs(beneficiaryProof, operatorProof, FirstProjectCommand.ISSUER);
@@ -388,7 +419,7 @@ final class PersonalOwnershipRecoveryService {
         requireInstallation(authorization.installation(), authorization.issuer());
         requireActiveOperator(authorization.installation(), authorization.issuer(), approver);
         Plan current = plan(authorization.installation(), authorization.issuer(), project,
-                beneficiaryProof, operatorProof, protection);
+                beneficiaryProof, operatorProof, protection, tip);
         if (!current.enrollmentOperation().equals(authorization.enrollmentOperation())
                 || !current.digest().equals(authorizedDigest)) {
             throw blocked("The approved project, operator enrollment, or protection state changed.");
@@ -469,6 +500,109 @@ final class PersonalOwnershipRecoveryService {
         return rows.getFirst();
     }
 
+    /**
+     * ADR-093 D9/D10: Core verifies that the selected-manager tip names the latest recorded continuity state
+     * of the applicable prospective baseline. Returns the tip digest bound into the ownership plan digest.
+     * Without any prospective baseline no tip may be supplied.
+     */
+    private String requireSelectedManagerContinuity(String installation, String issuer,
+            ProspectiveInstallationBaselineService.SelectedManagerTip tip) {
+        boolean baselineTableExists = Boolean.TRUE.equals(db.queryForObject(
+                "SELECT to_regclass('prospective_installation_baselines') IS NOT NULL", Boolean.class));
+        boolean baselineExists = baselineTableExists && Boolean.TRUE.equals(db.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM prospective_installation_baselines"
+                        + " WHERE installation_id = ? AND issuer = ?)", Boolean.class, installation, issuer));
+        if (!baselineExists) {
+            // ADR-093 D11: absence of a baseline is never positive authorization. Ownership recovery requires
+            // the explicit initial authority establishment ceremony (ADR-093 D6) to have completed first.
+            if (tip != null) {
+                throw blocked("Selected-manager tip has no applicable prospective baseline.");
+            }
+            boolean authorizationRecorded = baselineTableExists && Boolean.TRUE.equals(db.queryForObject(
+                    "SELECT EXISTS (SELECT 1 FROM exceptional_installation_recovery_authorizations"
+                            + " WHERE installation_id = ? AND issuer = ?)", Boolean.class, installation, issuer));
+            if (authorizationRecorded) {
+                throw blocked("Baseline authority is recorded without a baseline; ownership recovery is refused.");
+            }
+            throw blocked("Ownership recovery requires completed initial authority establishment.");
+        }
+        requireProspectiveBaseline(installation, issuer);
+        if (tip == null) {
+            throw blocked("Ownership recovery requires authenticated selected-manager continuity.");
+        }
+        if (!installation.equals(tip.installation())) {
+            throw blocked("Selected-manager tip belongs to another installation.");
+        }
+        if (!ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA.equals(tip.configurationSchema())) {
+            throw blocked("Configuration observation schema is unsupported.");
+        }
+        Map<String, Object> baseline = db.queryForMap("""
+                SELECT baseline_id, operations_manifest_sha256, candidate_manifest_sha256,
+                       release_manifest_sha256, configuration_observation_sha256,
+                       runtime_observation_sha256, state_observation_sha256
+                  FROM prospective_installation_baselines
+                 WHERE installation_id = ? AND issuer = ?
+                """, installation, issuer);
+        List<Map<String, Object>> receipts = db.queryForList("""
+                SELECT successor_operations_manifest_sha256, candidate_manifest_sha256,
+                       release_manifest_sha256, configuration_observation_sha256,
+                       runtime_observation_sha256, state_observation_sha256
+                  FROM prospective_installation_successor_receipts
+                 WHERE baseline_id = ?
+                 ORDER BY recorded_at DESC, receipt_id DESC LIMIT 1
+                """, baseline.get("baseline_id"));
+        Map<String, Object> latest = receipts.isEmpty() ? Map.of(
+                "successor_operations_manifest_sha256", baseline.get("operations_manifest_sha256"),
+                "candidate_manifest_sha256", baseline.get("candidate_manifest_sha256"),
+                "release_manifest_sha256", baseline.get("release_manifest_sha256"),
+                "configuration_observation_sha256", baseline.get("configuration_observation_sha256"),
+                "runtime_observation_sha256", baseline.get("runtime_observation_sha256"),
+                "state_observation_sha256", baseline.get("state_observation_sha256")) : receipts.getFirst();
+        if (!tip.successorOperationsManifest().equals(latest.get("successor_operations_manifest_sha256"))) {
+            throw blocked("Selected-manager tip does not name the latest recorded continuity state.");
+        }
+        if (!tip.candidateManifest().equals(latest.get("candidate_manifest_sha256"))
+                || !tip.releaseManifest().equals(latest.get("release_manifest_sha256"))) {
+            throw blocked("Application identity is not applicable to the recorded continuity chain.");
+        }
+        if (!tip.configurationObservationSha256().equals(latest.get("configuration_observation_sha256"))
+                || !tip.runtimeObservationSha256().equals(latest.get("runtime_observation_sha256"))
+                || !tip.stateObservationSha256().equals(latest.get("state_observation_sha256"))) {
+            throw blocked("Selected-manager observations are stale or inapplicable.");
+        }
+        return ProspectiveInstallationBaselineService.selectedManagerDigest(tip);
+    }
+
+    private void requireProspectiveBaseline(String installation, String issuer) {
+        if (!Boolean.TRUE.equals(db.queryForObject("""
+                SELECT EXISTS (
+                    SELECT 1
+                      FROM prospective_installation_baselines b
+                      JOIN exceptional_installation_recovery_authorizations a
+                        ON a.authorization_id = b.authorization_id
+                       AND a.operation_id = b.operation_id
+                       AND a.installation_id = b.installation_id
+                     WHERE b.installation_id = ? AND b.issuer = ? AND b.installation_scope = 'PERSONAL'
+                       AND b.purpose = 'ESTABLISH_PROSPECTIVE_BASELINE'
+                       AND b.configuration_schema_version = 'devlog-config-observation-v1'
+                       AND jsonb_typeof(b.configuration_observation) = 'object'
+                       AND b.configuration_observation ->> 'schemaVersion' = '1'
+                       AND b.configuration_observation ->> 'canonicalizer' = 'devlog-config-canonical-v1'
+                       AND b.configuration_observation ->> 'observationSchema' = b.configuration_schema_version
+                       AND a.purpose = b.purpose AND a.state = 'CONSUMED'
+                       AND a.consumed_at IS NOT NULL
+                       AND a.issuer = b.issuer AND a.human_subject = b.establishing_human_subject
+                       AND a.confirmation_sha256 = b.confirmation_sha256
+                       AND a.final_plan_sha256 = b.final_plan_sha256
+                       AND a.operations_manifest_sha256 = b.operations_manifest_sha256
+                       AND a.candidate_manifest_sha256 = b.candidate_manifest_sha256
+                       AND a.release_manifest_sha256 = b.release_manifest_sha256
+                )
+                """, Boolean.class, installation, issuer))) {
+            throw blocked("Fresh personal bootstrap requires an applicable immutable prospective baseline.");
+        }
+    }
+
     private static void requireDistinctProofs(VerifiedRecoveryHuman beneficiary,
                                               VerifiedRecoveryHuman operator, String issuer) {
         if (beneficiary == null || operator == null || !issuer.equals(beneficiary.issuer())
@@ -498,8 +632,8 @@ final class PersonalOwnershipRecoveryService {
 
     static String digest(String installation, String issuer, UUID project, String beneficiary, String approver,
                          UUID enrollmentOperation, VerifiedPersonalProtection protection,
-                         List<String> membershipSnapshot) {
-        StringBuilder canonical = new StringBuilder("personal-additive-owner-v1\n")
+                         List<String> membershipSnapshot, String selectedManagerTipDigest) {
+        StringBuilder canonical = new StringBuilder("personal-additive-owner-v2\n")
                 .append(installation).append('\n').append(issuer).append('\n').append(project).append('\n')
                 .append(beneficiary).append('\n').append(approver).append('\n')
                 .append(enrollmentOperation).append("\nPROJECT_OWNER\n")
@@ -507,6 +641,7 @@ final class PersonalOwnershipRecoveryService {
                 .append(protection.backupSha256()).append('\n')
                 .append(protection.sourceReleaseSha256()).append('\n')
                 .append(protection.evidenceSha256()).append('\n');
+        canonical.append("selected-manager ").append(selectedManagerTipDigest).append('\n');
         membershipSnapshot.forEach(row -> canonical.append(row).append('\n'));
         return sha256(canonical.toString());
     }

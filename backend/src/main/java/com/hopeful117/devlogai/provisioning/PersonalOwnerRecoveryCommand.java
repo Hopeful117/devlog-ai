@@ -114,8 +114,9 @@ public final class PersonalOwnerRecoveryCommand {
                     VerifiedPersonalProtection protection = VerifiedPersonalProtection.verify(
                             installation, issuer, project, beneficiarySubject, operatorSubject, backupSet,
                             backupDigest, releaseDigest, null, line(input), serviceSecret);
+                    var tip = selectedManagerTip(input, serviceSecret);
                     var result = tx.execute(status -> service.plan(
-                            installation, issuer, project, beneficiary, operator, protection));
+                            installation, issuer, project, beneficiary, operator, protection, tip));
                     out.printf("Plan digest: %s%nProject: %s%nBeneficiary: %s%nOperator: %s%n",
                             result.digest(), result.project(), result.beneficiary(), result.approver());
                     out.printf("Existing membership snapshot rows: %d%n", result.membershipSnapshot().size());
@@ -137,8 +138,9 @@ public final class PersonalOwnerRecoveryCommand {
                     VerifiedPersonalProtection protection = VerifiedPersonalProtection.verify(
                             installation, issuer, project, beneficiarySubject, operatorSubject, backupSet,
                             backupDigest, releaseDigest, digest, line(input), serviceSecret);
+                    var tip = selectedManagerTip(input, serviceSecret);
                     var result = tx.execute(status -> service.issue(installation, issuer, project,
-                            beneficiary, operator, protection, operation, digest, confirmation));
+                            beneficiary, operator, protection, operation, digest, confirmation, tip));
                     // This is a one-time capability. It is returned only to the manager's captured
                     // pipe; the manager must retain it in memory and must never journal or log it.
                     out.printf("authorization=%s%noperation=%s%nexpires=%s%ndigest=%s%ncapability=%s%n",
@@ -163,8 +165,9 @@ public final class PersonalOwnerRecoveryCommand {
                     VerifiedPersonalProtection protection = VerifiedPersonalProtection.verify(
                             installation, issuer, project, beneficiarySubject, operatorSubject, backupSet,
                             backupDigest, releaseDigest, digest, line(input), serviceSecret);
+                    var tip = selectedManagerTip(input, serviceSecret);
                     var result = tx.execute(status -> service.apply(authorization, operation, project,
-                            beneficiary, operator, digest, protection, capability));
+                            beneficiary, operator, digest, protection, capability, tip));
                     out.printf("%s additive owner grant operation %s; membership %s; plan %s.%n",
                             result.applied() ? "Applied" : "Reconciled", result.operationId(),
                             result.membership(), result.digest());
@@ -202,6 +205,38 @@ public final class PersonalOwnerRecoveryCommand {
                                                 String agent, BiFunction<String, String, Jwt> decode) {
         return VerifiedRecoveryHuman.verify(issuer, subject, new ByteArrayInputStream(line(input)
                 .getBytes(StandardCharsets.US_ASCII)), clock, agent, decode);
+    }
+
+    /**
+     * ADR-093 D9/D1: the protected manager sends an empty line when no prospective baseline exists, and an
+     * authenticated tip otherwise. Core still decides whether that choice is applicable; an empty line here
+     * can only lead to a refusal when a baseline exists. Truncated input (EOF before newline) is refused.
+     */
+    static ProspectiveInstallationBaselineService.SelectedManagerTip selectedManagerTip(
+            InputStream input, String serviceSecret) {
+        try {
+            java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            int next;
+            boolean terminated = false;
+            while ((next = input.read()) != -1) {
+                if (next == '\n') {
+                    terminated = true;
+                    break;
+                }
+                if (bytes.size() >= MAX_LINE) {
+                    throw blocked("Required private input is oversized.");
+                }
+                bytes.write(next);
+            }
+            if (!terminated) {
+                throw blocked("Required private input is incomplete.");
+            }
+            String tipLine = bytes.toString(StandardCharsets.US_ASCII).strip();
+            return tipLine.isEmpty() ? null
+                    : ProspectiveInstallationBaselineService.parseSelectedManagerTip(tipLine, serviceSecret);
+        } catch (IOException exception) {
+            throw blocked("Required private input could not be read.");
+        }
     }
 
     private static String line(InputStream input) {

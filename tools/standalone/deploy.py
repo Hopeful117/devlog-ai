@@ -1862,6 +1862,151 @@ def verify_operations_provenance(archive: Path, manifest: dict, bundle: Path | N
         raise DeploymentBlocked("operations provenance verification found no attestation")
 
 
+def _baseline_chain_application_identity(root: Path, installation: str, maintenance_fd: int,
+                                         environment: dict) -> tuple[str, str]:
+    """Return the candidate and release recorded at the chain tip; Core verifies this value against its own chain."""
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation):
+        raise DeploymentBlocked("the installation identity is malformed")
+    query = (
+        "SELECT COALESCE((SELECT r.candidate_manifest_sha256 || ' ' || r.release_manifest_sha256 "
+        "FROM prospective_installation_successor_receipts r "
+        "JOIN prospective_installation_baselines b ON b.baseline_id = r.baseline_id "
+        "WHERE b.installation_id = '" + installation + "' "
+        "ORDER BY r.recorded_at DESC, r.receipt_id DESC LIMIT 1), "
+        "(SELECT b.candidate_manifest_sha256 || ' ' || b.release_manifest_sha256 "
+        "FROM prospective_installation_baselines b WHERE b.installation_id = '" + installation + "'), '')"
+    )
+    try:
+        completed = subprocess.run(
+            [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
+             "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", query],
+            cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+            pass_fds=(maintenance_fd,), timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("the recorded application identity could not be read") from error
+    parts = completed.stdout.decode("ascii", errors="strict").strip().split(" ")
+    if completed.returncode or len(parts) != 2 or not all(re.fullmatch(r"[0-9a-f]{64}", part) for part in parts):
+        raise DeploymentBlocked("the recorded application identity is unavailable or malformed")
+    return parts[0], parts[1]
+
+
+def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str, successor: str,
+                              archive: Path, bundle: Path | None, manifest: dict) -> dict | None:
+    """Ask Core to append continuity evidence after a verified manager transition."""
+    if maintenance.historical_operation_pending(root):
+        raise DeploymentBlocked("an unresolved operational outcome prevents baseline succession")
+    prior_operation = maintenance.read_record(root)
+    if maintenance.is_recoverable_pre_boundary_failure(prior_operation):
+        # Recovery-safe tool activation must not inspect or start the stopped
+        # application; consume baseline continuity after that outcome is
+        # reconciled by its protected workflow.
+        return {"deferred": "unresolved failed pre-boundary outcome"}
+    fresh = maintenance._fresh_cutover_module()
+    cutover_journal = fresh.read_journal(root)
+    if (cutover_journal and cutover_journal.get("outcome") == "FAILED_PRE_BOUNDARY"
+            and not fresh.source_failure_resolved(root, cutover_journal)):
+        return {"deferred": "unresolved failed cutover outcome"}
+    environment = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(maintenance_fd))
+    try:
+        migration = subprocess.run(
+            [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U",
+             "devlog_bootstrap", "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc",
+             # V111 is the forward transition-persistence capability; V110 alone is insufficient.
+             "SELECT (SELECT count(*) FROM flyway_schema_history "
+             "WHERE version IN ('110', '111') AND success) = 2"],
+            cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+            pass_fds=(maintenance_fd,), timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("Core migration state could not be checked before succession") from error
+    if migration.returncode:
+        raise DeploymentBlocked("Core migration state is unavailable before succession")
+    if migration.stdout.strip() == b"f":
+        return None
+    if migration.stdout.strip() != b"t":
+        raise DeploymentBlocked("Core returned malformed baseline migration evidence")
+    installation = maintenance.installation_identity(root)
+    active = fresh._baseline_runtime_observations(root, installation)
+    if active["operationsDigest"] != successor:
+        raise DeploymentBlocked("Core baseline consumer did not observe the selected successor manager")
+    selected_target = active_development_target(root, active["releaseDigest"])
+    if selected_target is None or not operations.declares_application_target(
+            manifest, channel="DEVELOPMENT", manifest_sha256=active["releaseDigest"],
+            candidate_sha256=active["candidateDigest"]):
+        raise DeploymentBlocked("successor does not declare the exact active authenticated application")
+
+    secret = fresh._baseline_secret(root)
+    observation = fresh._baseline_configuration_observation(root, active["rows"], secret)
+    configuration_sha = hashlib.sha256(observation.encode("utf-8")).hexdigest()
+    attestation_sha = hashlib.sha256(bundle.read_bytes()).hexdigest() if bundle is not None else None
+    # ADR-093 D5: the chain tip's recorded application identity is the source of the transition.
+    source_identity = _baseline_chain_application_identity(root, installation, maintenance_fd, environment)
+    transition = {
+        "schemaVersion": 2,
+        "installationId": installation,
+        "predecessorOperationsManifestSha256": predecessor,
+        "successorOperationsManifestSha256": successor,
+        "archiveSha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+        "attestationBundleSha256": attestation_sha,
+        "source": manifest["source"],
+        "candidateManifestSha256": active["candidateDigest"],
+        "releaseManifestSha256": active["releaseDigest"],
+        "configurationObservationSha256": configuration_sha,
+        "runtimeObservationSha256": active["runtimeSha256"],
+        "stateObservationSha256": active["stateSha256"],
+        "migrationFingerprint": active["migrationFingerprint"],
+        "applicationTransition": {
+            "fromCandidateManifestSha256": source_identity[0],
+            "fromReleaseManifestSha256": source_identity[1],
+            "toCandidateManifestSha256": active["candidateDigest"],
+            "toReleaseManifestSha256": active["releaseDigest"],
+        },
+    }
+    transition_body = json.dumps(transition, sort_keys=True, separators=(",", ":"))
+    transition_sha = hashlib.sha256(transition_body.encode("utf-8")).hexdigest()
+    local_mac = fresh._baseline_successor_evidence_mac(
+        installation, predecessor, successor, active["candidateDigest"], active["releaseDigest"],
+        configuration_sha, active["runtimeSha256"], active["stateSha256"], transition_sha, secret,
+        application_transition=transition_sha,
+    )
+    arguments = [
+        "successor", predecessor, successor, active["candidateDigest"], active["releaseDigest"],
+        fresh.BASELINE_CONFIG_SCHEMA, configuration_sha, active["runtimeSha256"],
+        active["stateSha256"], transition_sha, local_mac, transition_sha,
+    ]
+    command = [str(root / "compose.sh"), "personal-installation-baseline", *arguments]
+    try:
+        completed = subprocess.run(
+            command, cwd=root, env=environment,
+            input=(observation + "\n" + transition_body + "\n").encode("utf-8"),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(maintenance_fd,),
+            timeout=120, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("Core baseline succession could not be reconciled") from error
+    if completed.returncode:
+        # The typed Core operation is idempotent for the exact transition
+        # evidence, so a lost response is reconciled by one identical call.
+        try:
+            completed = subprocess.run(
+                command, cwd=root, env=environment,
+                input=(observation + "\n" + transition_body + "\n").encode("utf-8"),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(maintenance_fd,),
+                timeout=120, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise DeploymentBlocked("Core baseline succession outcome remains uncertain") from error
+    if completed.returncode:
+        raise DeploymentBlocked("Core refused or could not reconcile baseline successor evidence")
+    output = completed.stdout.decode("utf-8", errors="strict").strip()
+    if output.startswith("NO_BASELINE "):
+        return None
+    if not output.startswith(("Recorded baseline=", "Reconciled baseline=")):
+        raise DeploymentBlocked("Core returned malformed baseline successor reconciliation evidence")
+    return {"coreReconciliation": output, "transitionEvidenceSha256": transition_sha}
+
+
 def install_operations(root_value: str, archive_value: str, *, bundle_value: str | None = None,
                        verify_provenance=verify_operations_provenance) -> dict:
     """Install an attested operations bundle as a versioned, atomically selected directory."""
@@ -1953,6 +2098,11 @@ def install_operations(root_value: str, archive_value: str, *, bundle_value: str
                 raise DeploymentBlocked(str(error)) from error
             if continuity_record is not None:
                 after = _operations_runtime_snapshot(root)
+                baseline_reconciliation = record_baseline_successor(
+                    root, fd, predecessor, successor_digest, archive, bundle, manifest,
+                )
+                if baseline_reconciliation is not None:
+                    result["prospectiveBaselineSuccessor"] = baseline_reconciliation
                 _complete_operations_transition(
                     root, continuity_record, after,
                     "INSTALLED" if result.get("result") == "INSTALLED" else "RECONCILED_INSTALLED",

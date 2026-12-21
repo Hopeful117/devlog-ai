@@ -1051,6 +1051,363 @@ historical and does not replace a compatible exact-current-source artifact.
 Canonical registry reconciliation remains unavailable; no global Operational
 Acceptance is claimed.
 
+## Exceptional installation recovery authority — concrete contract proposal (2026-12-19)
+
+**PROPOSED — design only; not accepted architecture or implementation authority.**
+Repository basis: `59b80f13e7e5410e4168f71e2948cd025b1ca9c3`. The retained
+checkpoint states installation `devlog-cda8c6278d8748ec`, selected `ops-23`,
+and active V109, but this design did not inspect the live installation. The
+historical `ops-15`→`ops-16` edge and historical configuration continuity
+remain unresolved; neither is repaired, inferred, nor reopened here.
+
+### Executive conclusion and exact blocker
+
+The only proportionate candidate grounded in current contracts is a
+**host-rooted, human-authenticated, Core-authorized, one-time prospective
+baseline ceremony**. Its initial root is not historical ownership, a
+pre-existing recovery credential, backup-key possession, or IdP administration.
+It is a new human architectural decision that, for this personal installation,
+the combination of (a) control of the local installation execution context,
+(b) fresh human authentication validated by Core against the configured issuer,
+and (c) exact human confirmation of a plan bound to the exact installation is
+sufficient to create *prospective* recovery authority. This combination proves
+current control and authentication within the accepted host/IdP threat model;
+it does not independently prove who originally owned or commissioned the
+installation.
+
+No existing record inspected establishes an earlier human-to-installation
+binding or pre-established recovery credential. ADR-093 D2 already specifies
+the analogous combination for operator enrollment, but expressly does not
+authorize it to create a pre-enrollment exceptional authority or baseline.
+That narrowly scoped normative extension, plus a Core-owned authority/receipt
+implementation, is indispensable. The design is **not ready for implementation
+authorization** until the human accepts the new trust assumption and ADR-093
+extension. Authenticated introduction via the stated ops-23 manager is
+plausible through `deploy.py:install_operations`, but exact signed successor
+compatibility and a later successor are not evidenced here. This is a material
+release gate, not a presumed pass.
+
+### Applicable contracts and three authority domains
+
+- **ADR-092 §§1–7, “Manager eligibility and activation”:** Development
+  provenance is separate from Stable; eligibility, compatibility, protection,
+  confirmation and activation are distinct. It confers no remote or
+  operational authority.
+- **ADR-093 D1–D5, D2a, “Non-authorization”:** Java Core owns domain
+  authorization; operator enrollment needs exact installation, fresh
+  Core-validated human token, local maintenance context and exact confirmation;
+  enrollment is durable and append-only; temporary grants are exact-plan,
+  short-lived, single-use; Operations supplies protection/serialization and
+  cannot write domain state directly. Host/DB or IdP administration alone and
+  backup keys are insufficient. No new signing-key infrastructure is
+  authorized.
+- **Story 0295:** encrypted consistent protection, recovery-key custody,
+  authenticated verification and isolated restore are distinct from live
+  authorization.
+- **Story 0297 and its maintenance procedure:** exact source identity,
+  protected operation, current writer, maintenance serialization and separate
+  cutover authorization remain required.
+- **HD-IL-13 provisional Story, “Required contracts” 1–9:** personal
+  designation comes only from explicit enrollment; host control/token alone
+  does not create owner rights; typed Core operation and forward-only durable
+  evidence are required. That provisional Story does not approve this new
+  baseline operation.
+
+Authority levels remain non-inheriting:
+
+1. **Exceptional Installation Recovery Authority (EIRA):** a temporary
+   authorization for one baseline-establishment operation, one installation,
+   one subject, one exact plan and protection evidence. It is not a permanent
+   role and has no restore, deployment, maintenance-bypass, writer-transfer,
+   operator-enrollment or project-membership permissions.
+2. **Trusted Personal Installation Operator:** existing ADR-093 durable
+   enrollment and its subsequent narrowly scoped operations. Baseline/EIRA
+   does not enroll the operator.
+3. **Project Owner:** project-level Core membership. Neither EIRA nor operator
+   status grants it.
+
+The same person may separately authenticate and act in these domains. This is
+not independent dual-person control.
+
+### Trust-root inventory and candidate comparison
+
+| Candidate | What exists / proves | Current-installation result |
+|---|---|---|
+| A. Existing recovery authority | ADR-093 contains operator-bound recovery authorization for additive ownership, issued only after enrollment. Story 0295 backup key proves decryption capability/protection only. | No pre-enrollment authority with baseline scope is established. Reusing the ownership receipt would violate its subject and purpose. |
+| B. Earlier human binding | ADR-093 specifies how a binding is created; inspected checkpoint has no established prior binding. Current IdP account control proves present authentication only. | Reject for this installation; do not infer an earlier enrollment. |
+| C. Dedicated credential | No pre-established recovery credential/provisioning root is evidenced. A credential generated now proves only possession of itself. | Cannot bootstrap current legitimacy. Do not reuse backup key or add signing infrastructure. Could be separately designed for clean future installations only if its initial enrollment root is defined. |
+| D. Personal recovery ceremony | ADR-093 provides reusable local maintenance, Core-validated human-token, exact-confirmation, and append-only evidence patterns. | Smallest candidate, conditional on explicit human acceptance that this is a new host-rooted prospective authority and a narrow ADR-093 extension. |
+| E. External authority | No existing external recovery service or certificate infrastructure is established. | Out of scope; if indispensable, this exceeds the approved complexity boundary and recovery direction should be suspended. |
+
+Evidence categories must not be conflated: ID token = current identity
+authentication; maintenance context = local installation control; runtime and
+configuration observation = current state; backup = recoverability; exact
+confirmation = human intent for a stated plan; only the proposed normative
+decision makes their combination eligible to authorize this exceptional
+prospective operation.
+
+### Recommended authority contract and bootstrap
+
+**Eligible actor:** a human subject authenticated by the configured DevLog
+issuer using the existing Core OIDC validation contract, acting locally through
+the selected, authenticated Operations manager. An agent/service subject is
+ineligible. No claim is made that this person is the historical owner.
+
+**Authority representation:** no permanent identity role and no independently
+generated signing key. Java Core creates a short-lived, random, single-use
+`BASELINE_ESTABLISHMENT` authorization only after validating the exact human
+proof, installation binding, read-only plan, independently verified
+operation-specific protection, and explicit exact-plan confirmation. Persist
+only the capability hash and bindings, with append-only issuance/consumption
+events. Bind installation ID/class, issuer, human subject, operation ID,
+selected Operations manifest/provenance, active Development candidate/release,
+configuration observation digest/version, current runtime/storage/migration/
+writer observations, protection identity, plan digest, expiry and confirmation.
+Core is issuer and verifier; Operations is a typed transport/execution
+coordinator, not an authority issuer. The existing Core OIDC verifier
+authenticates the token; the existing signed Operations provenance verifier
+authenticates the manager. The database/Core receipt verifier is authenticated
+as part of the selected application runtime. All of these are inside the
+explicit host/IdP trust boundary, not independent evidence against their total
+compromise.
+
+Concrete sequence:
+
+1. **Read-only eligibility:** selected manager authenticates its own exact
+   signed bundle and installation identity; confirms personal-installation
+   class, selected Operations and active application identities, writer,
+   storage, runtime and migration state. It records the historical gaps as
+   limitations. Unknown writer, unexplained current drift, conflicting writer,
+   unresolved critical operation or unsupported manager refuses. No mutation.
+2. **Human authentication:** human supplies a fresh issuer/audience/subject-
+   bound token; Core validates it. This proves current authentication only.
+3. **Initial authority establishment:** after the human is shown the stated
+   host-rooted trust limitation, Core validates local-maintenance context and
+   the subject-bound token. It does not silently persist a standing EIRA.
+   Initial establishment is coupled to the proposed baseline transaction;
+   no separate credential-enrollment step can self-authorize. If Core cannot
+   validate the human proof or exact installation, refuse.
+4. **Current-state plan:** Operations builds a canonical plan including the
+   versioned configuration observation and all state/protection identities.
+   Human reviews the concrete plan and confirms its exact digest. Plan changes
+   invalidate confirmation.
+5. **Protection:** acquire fresh encrypted protection using Story 0295;
+   independently verify authenticated contents and restore-check evidence in
+   an isolated path. Key possession authorizes no operation. Failure refuses.
+6. **Serialization and revalidation:** acquire existing maintenance lock;
+   re-read/bind the plan inputs. Core revalidates token freshness, installation,
+   exact plan, protection, authority eligibility and no prior baseline. Lock
+   contention or changed inputs refuse.
+7. **Durable intent and effect:** write the existing durable journal intent,
+   then Core atomically consumes the one-time authorization and records the
+   immutable baseline receipt and consumption evidence. No Operations direct
+   database write. Exact replay returns the same receipt; different replay
+   refuses.
+8. **Reconciliation:** after interruption, reconcile journal against Core
+   receipt while serialized. Do not retry an uncertain effect until the
+   receipt establishes whether it committed. If neither durable intent nor
+   effect exists, re-plan and obtain fresh confirmation/protection/authorization;
+   never revive expired authority.
+9. **Separate operator enrollment:** only after baseline is independently
+   verifiable, run the existing ADR-093 enrollment operation with its own
+   fresh proof, local context, protection and confirmation. Then, separately,
+   ownership recovery follows ADR-093's existing subject/project/plan/
+   authorization contract.
+
+Atomic unit: Core authorization consumption plus immutable baseline receipt
+and append-only event. Operations journal intent and Core outcome are
+reconciled, not treated as one cross-store transaction. Exact successful replay
+is idempotent; conflicting replay, repeated reset and unresolved outcome refuse.
+Revocation is available only before consumption through a protected Core
+transition; expiry is short-lived (proposed ten minutes, matching ADR-093 D3).
+
+**Normative change:** a narrow ADR-093 amendment must explicitly authorize
+this one pre-enrollment, personal-installation, host-rooted prospective
+operation and its trust assumption, while preserving all current exclusions.
+A distinct accepted decision is needed if the human prefers not to amend
+ADR-093. No REQ/OW change is established as necessary by the inspected
+contracts, but the canonical requirements decision register must be checked
+before acceptance. No amendment is made here.
+
+### Configuration-observation and baseline contract
+
+Proposed versioned observation (`schemaVersion` plus canonicalizer/verifier
+version) enumerates effective configuration members, source and precedence;
+binds installation identity, selected Operations manifest, active candidate
+and release manifests, observation time, and exact bytes/metadata semantics.
+Canonicalization must define UTF-8/line endings, path ordering, JSON
+normalization where applicable, symlink rejection, absent-vs-empty treatment,
+and allowed file modes. Future verifiers must understand the recorded schema
+and reject unknown required members rather than compare an opaque digest.
+
+Public/non-secret members may be represented by canonical values or hashes.
+Secret values must not enter ordinary receipts; hashing low-entropy secrets is
+not confidentiality. Secret-member verification uses the already-required
+encrypted protection to retain exact underlying bytes plus a keyed commitment
+inside that protected set; ordinary baseline evidence contains only member
+identifier/version and verification result. A future verifier authenticates
+and decrypts through the existing protected recovery process, reproduces the
+commitment, then discards plaintext. This is a proposed format, not a current
+capability. Any legitimate configuration change requires a governed,
+authenticated successor observation; it cannot overwrite the baseline or
+rewrite historical receipts.
+
+The immutable baseline records exact EIRA subject/issuer and authorization
+reference, operation/plan, establishing manager and artifact provenance,
+installation, application, configuration observation, current state,
+protection, time, and explicit historical limitations. Consumers must verify
+scope, integrity, current applicability and required successor chain, then
+still perform their own authorization, compatibility, protection, confirmation
+and writer checks. “Baseline exists, therefore allow” is prohibited.
+Invalid/inapplicable if integrity fails, installation/artifact binding differs,
+configuration or runtime has unexplained drift, protection cannot be verified,
+required verifier version is unsupported, or operation receipt is uncertain.
+It cannot establish past data integrity or absence of compromise.
+
+### Eligibility and refusal
+
+Eligible scope is only the exact existing personal installation. Require exact
+authenticated installation and selected Operations, authenticated active
+Development application, known current authoritative writer, explicit retained
+historical gaps, reproducible current configuration, known runtime/storage/
+migration state, fresh independently verified protection, eligible human
+token, exact confirmation, and effective exclusive serialization.
+
+Refuse managed/multi-tenant scope; wrong installation; unauthenticated or
+incompatible artifact; unknown human, agent impersonation, host/IdP proof
+failure; unauthorized purpose; missing/expired/revoked/consumed authority;
+plan substitution or replay conflict; current configuration/runtime/storage/
+migration drift; unknown/conflicting writer; invalid protection; lock failure;
+missing confirmation; unresolved critical outcome; attempted ownership,
+operator enrollment, restore, deployment, transfer or repeat reset. The known
+historical gap is preserved as a limitation, not treated as a current critical
+outcome or as permission to ignore one.
+
+### Authenticated implementation availability
+
+`tools/standalone/deploy.py:install_operations` (lines 772–811) verifies the
+incoming Operations provenance before acquiring the maintenance lock, checks
+released runtime support, then calls `operations.install` for versioned
+selection. `tools/standalone/operations.py` validates a selected predecessor
+against declared predecessor support (around lines 512–519). This is the
+existing candidate introduction mechanism; it is not an unauthenticated local
+execution path and does not inherently need operator enrollment or the future
+baseline. However, the current repository contains no verified ops-24 bundle
+and this design did not inspect ops-23's live selected manifest. Thus it is
+**not established** that the new manager will be accepted by ops-23, that
+maintenance eligibility permits this exact path, or that a subsequent
+compatible successor exists. The exact signed predecessor declaration,
+artifact provenance, actual ops-23 compatibility, and at least one later
+successor are mandatory pre-publication gates. If they cannot be met, stop:
+do not install by invoking an unselected manager, altering signed files or
+bypassing continuity. This is an unresolved feasibility prerequisite, not a
+reason to assume an automatic successor will solve it.
+
+### Focused threat and failure assessment
+
+| Threat | Control / assumption | Residual response |
+|---|---|---|
+| Unauthorized human claim / wrong identity | Core validates issuer, audience, subject and freshness; only local exact-installation ceremony; host/IdP are trusted boundaries. | A compromised IdP or host can impersonate; refuse identity mismatch. |
+| Host access mistaken for historical ownership | Receipt explicitly labels host-rooted prospective authorization and historical unknowns. | Historical ownership remains unproven. |
+| IdP admin impersonation | No claim to resist IdP compromise; exact token validation only. | Refuse invalid token; compromised trusted issuer remains residual risk. |
+| Self-generated recovery credential / backup key misuse | No signing credential; backup key only protects data. | No credential bootstrap; reject as authority. |
+| Agent impersonation | Human token and interactive exact confirmation; no service subject. | A compromised host can still manipulate local interaction; refuse non-human claims. |
+| Wrong installation/plan/operation or replay | Core-bound installation, operation and plan; short expiry, one-use hash, atomic consumption. | Exact replay returns same receipt; conflicting replay refuses. |
+| Interrupted before/after consumption; uncertain baseline | Durable intent, atomic Core receipt, serialized reconciliation. | No blind retry; reconcile first, otherwise stop. |
+| State/config substituted after verification | Exact plan and observation revalidated under lock; artifact/runtime bindings. | Drift refuses; host compromise remains. |
+| Historical evidence rewritten | Append-only receipt; no write path to historical journals/receipts. | No historical continuity claim. |
+| Baseline used for owner/writer authority or reset | Typed operation and consumer-specific gates; no scope inheritance; one baseline only. | Refuse out-of-scope use and unexplained reset. |
+| Successor misinterprets baseline | Versioned verifier contract and required consumer tests; unknown versions fail closed. | Unsupported successor refuses. |
+
+These are proposed controls, not validated behavior. No claim is made against a
+fully compromised host/DB administrator or IdP.
+
+### Concrete implementation impact and validation
+
+| Component | Existing responsibility | Conditional adaptation | Relative effort / validation |
+|---|---|---|---|
+| `tools/standalone/fresh_cutover.py` | Protected owner/cutover flows, exact confirmation and Core typed calls. | Dedicated baseline plan/authorize/apply/reconcile CLI path; no reuse of `FRESH_BOOTSTRAP` or legacy owner modes. | Medium; focused plan mutation, refusal, interruption tests. |
+| `tools/standalone/maintenance.py` | Installation identity, lock, availability and runtime checks. | Bind baseline plan and revalidate under existing exclusive lock. | Low-medium; concurrency and drift tests. |
+| `tools/standalone/deploy.py`, `operations.py` | Signed provenance, versioned manager install, selected predecessor validation. | Permit only authenticated compatible introduction and encode successor baseline support. | Medium; actual signed predecessor compatibility gate. |
+| Java Core authorization and receipt services (ADR-093’s owning Core path) | OIDC validation, typed ownership authorization, durable operation evidence. | New EIRA type, plan validation, one-use lifecycle, immutable baseline receipt and reconciliation. | High; transaction/replay/issuer/installation tests. |
+| Core persistence / forward migration | ADR-093 extends V108 ledger and adds enrollment/authorization evidence. | New distinct baseline event/receipt semantics; never edit prior migrations. | Medium-high; migration and append-only/restore tests. |
+| Configuration observation module (exact current path not established in inspected excerpts) | `deploy.py:protected_configuration` currently hashes selected files, including secret paths, and is not a reproducible semantic contract. | Versioned allow-list/canonicalizer and protected secret verification. | Medium-high; canonicalization, secret non-disclosure and future-reader tests. |
+| Baseline consumers | Existing continuity/eligibility logic requires authenticated evidence. | Explicitly accept prospective evidence only for prospective continuity; preserve each consumer's operation-specific gates. | Medium-high; consumer matrix and unknown-version fail-closed tests. |
+
+No new microservice, identity provider, external trust service, signing PKI,
+general trust registry or maintenance coordinator is proposed. Database schema
+change and durable EIRA/baseline records are required. No identity-provider
+configuration change or new cryptographic credential provisioning is
+required. If Core cannot bind/validate the existing human proof without a new
+identity subsystem, stop and escalate.
+
+Smallest validation after separate implementation authorization: focused Core
+issuer/subject/installation and exact-plan tests; no-token/agent/wrong-subject
+negative tests; configuration canonicalization and secret-disclosure tests;
+protection + maintenance integration; expiry/revocation/replay/interruption
+and uncertain-outcome reconciliation tests; preservation of historical
+receipts; exact signed ops-23 introduction and one later successor; then
+existing complete assessment path before any artifact publication. Do not run
+these tests as part of this design task. No paid VM or unrelated recovery
+campaign is justified by current contracts.
+
+### Ordering, remaining work and human decisions
+
+Required order if later approved: **architecture decision → implementation and
+isolated validation → authenticated compatible manager introduction →
+separately confirmed EIRA/baseline ceremony → ordinary ADR-093 operator
+enrollment → protected ownership reconciliation → separately authorized
+additive ownership recovery → access proof → network/cutover gates → strict
+documentary readiness → actual Claude Desktop adoption → protected recurring
+Development update.** Baseline does not waive any later gate or automatically
+enroll the operator.
+
+Relative effort: normative decision is small but material; Core EIRA/receipt
+and transaction semantics high; configuration observation medium-high;
+Operations integration and downstream continuity medium-high; authenticated
+introduction/successor unknown until exact artifacts; focused tests plus
+mandatory CI medium-high. Actual baseline is a separate protected operation.
+Ownership/access remains high, cutover high, Desktop adoption medium, recurring
+update medium-high. The authority is a bounded cross-component extension only
+if it reuses current OIDC, maintenance, protection, provenance and typed Core
+patterns. External trust infrastructure would exceed the boundary and should
+cause suspension of this recovery direction.
+
+Material decisions for the human:
+
+1. **Accept host-rooted prospective initial authority?** Recommend accept only
+   with explicit acknowledgement that local installation control plus fresh
+   Core-validated issuer authentication and exact confirmation authorize a new
+   prospective trust boundary, but prove neither historical ownership nor
+   absence of prior compromise. A compromised host administrator or IdP can
+   subvert it. Affects ADR-093 D2/D2a and its explicit host/IdP boundaries.
+   Alternative: reject and suspend current-installation recovery; external
+   authority is outside scope.
+2. **Approve distinct Core-owned EIRA and immutable baseline receipt?**
+   Recommend one exact-plan-bound, short-lived, revocable-before-use,
+   single-use authorization atomically consumed with its receipt; no standing
+   role and no permission inheritance. Requires Core code and forward schema
+   migration; affects ADR-093 D1/D3/D4/D5. Rejecting leaves no current
+   pre-enrollment authorization path.
+3. **Approve the versioned reproducible configuration-observation contract?**
+   Recommend protected secret verification and fail-closed future
+   interpretation as specified. Rejecting means the baseline cannot address
+   configuration continuity safely.
+4. **Require authenticated ops-23 introduction and one later compatible
+   successor as hard release gates?** Recommend yes; exact compatibility is
+   presently unknown and must be demonstrated, never inferred. If not feasible,
+   do not publish/install the mechanism and suspend this recovery direction.
+
+These decisions authorize no code, migration, artifact, authority enrollment,
+baseline establishment, or operational mutation. The exact missing prerequisite
+is human acceptance of the host-rooted trust assumption plus a normative
+ADR-093 extension; actual successor compatibility is a separate evidence gate.
+
+**No implementation, live installation access, artifact production, credential
+provisioning or operational mutation occurred.** Existing worktree edits were
+preserved. HD-IL-13 remains incomplete; Global Operational Acceptance remains
+suspended.
+
 ## Continuation — actual Operations predecessor compatibility correction (2026-12-18)
 
 The human explicitly approved the reviewed compatibility-gate implementation,
@@ -1719,3 +2076,78 @@ compilation, predecessor JSON validation, and `git diff --check` passed.
 These results are local evidence only; mandatory CI must validate the exact
 integrated revision before the governed source reconciliation can proceed.
 Global Operational Acceptance remains suspended.
+
+## Human-approved suspension of Installation & Lifecycle — 2026-12-21
+
+The human approved suspension of the entire operational epic after reviewing
+the remaining-work assessment in the preceding work checkpoint. The rationale
+is substantial remaining effort, low estimation confidence, unresolved
+integration risks, and opportunity cost for product development. Agent Response
+Reliability is now the primary development priority. This entry records the
+decision only; it is not operational acceptance, completion, cancellation, or
+a waiver, and it authorizes no operational implementation, validation campaign,
+artifact publication, or installation change.
+
+The existing lifecycle dispositions remain unchanged: Phases 06–08 retain
+their scope-limited accepted/completed status and exceptions; Phase 09 / Story
+0297 remains `IN_PROGRESS`; Phase 10 and the epic closure gate remain
+outstanding; global Operational Acceptance remains suspended. HD-IL-13 remains
+provisional and unaccepted. PR #418 remains open and unmerged at
+`6c2ae136bc8a3e31e7b80da2183d9a7fa44d446b`. Its nine successful CI checks are
+not operational evidence. AC33 remains an unresolved merge blocker; AC34
+remains an unresolved publication blocker. The isolated operation
+`dcbad391a67249b99c451304d32b6274` remains `UNKNOWN` at `TARGET_SELECTED`;
+encrypted backup `8c3423d5-878c-4402-bd7a-0a83ec833673` was independently
+verified. No successor consumption, publication, commissioning, or global
+acceptance is claimed.
+
+Preserve PR #418 and its branch/commit, the unmerged V110/EIRA/D8/Operations
+implementation, authoritative installation and its data/identities/
+configuration/backups, isolated fixture and journal, verified backup, and
+unrelated worktree modifications. Do not merge, publish, delete the branch,
+modify either installation, or resume operational work under this decision.
+Existing security, provenance, authentication, protection, reconciliation and
+single-writer requirements remain mandatory.
+
+Canonical DevLog registry reconciliation for the provisional HD-IL-13 Story
+remains unresolved: bounded Story Agent requests failed with execution errors,
+so no registry identifier or lifecycle transition is inferred.
+
+The 2026-12-21 assessment estimates, with low confidence, 4–7 active days
+optimistically (2–4 weeks realistically) for a minimum useful workflow on the
+existing installation, 8–15 days (3–6 weeks) for HD-IL-13, and 20–35 days
+(6–12 weeks) for full epic closure; artifact/CI and human-gate elapsed time is
+additional. A fresh standalone route is only a possible non-equivalent
+alternative and does not establish continuity with current data or identity.
+Any future resumption must first reassess actual product needs across personal
+development/daily use, reliable installation/update, historical recovery/
+migration, and external-user distribution/production acceptance. That future
+reassessment is not authorization to weaken or remove current requirements and
+is not performed here.
+
+## 2026-12-21 — Resumption, V110 checkpoint, and AC33 coverage
+
+The human resumed HD-IL-13 (see the Story and roadmap resumption sections).
+This section records the read-only checkpoint, the V110 fixture finding, and the
+AC33 coverage mapping. It is not validation or acceptance.
+
+- **Authoritative installation:** Flyway V109 (success); no V110. Active application
+  is the Development candidate `67b83597…` (V109 build, digest `2057cda9…`). Selected
+  Operations is ops-23 (`c04577…`), with transition records ops-17 through ops-23
+  SUCCEEDED and no ops-16 transition record. The earlier "ops-15 activated, ops-16
+  installed" handover is stale.
+- **V110 fixture:** operation `dcbad391…` remains `TARGET_SELECTED` / `UNKNOWN`. The
+  pinned candidate's core `2057cda9…` contains V109 only (source `2bdb648e`, PR #398).
+  V110 exists only in PR #418 head `6c2ae136`. The fixture's substituted local
+  rehearsal image contains V110 but has no registry digest, so the existing
+  verification rule correctly refuses it. No retry, no push, no activation.
+- **PR #418 head `6c2ae136bc8a3e31e7b80da2183d9a7fa44d446b`:** nine required check
+  runs are attached to this exact head (run `50667530547`, `pull_request`, SUCCESS).
+- **AC33:** coverage matrix recorded in the Story. Gaps G1 (Core ownership consumer
+  does not verify successor continuity to the selected manager) and G2 (current
+  application applicability is not bound in Core) remain open and require a human
+  decision. One unsupported-schema refusal regression test was added. AC33 is not
+  satisfied. AC34 is not claimed.
+- **Canonical registry:** HD-IL-13 status remains UNKNOWN.
+- **Unresolved, not diagnosed here:** frontend 401 and MCP 404 operational
+  observations.

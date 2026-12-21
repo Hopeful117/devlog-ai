@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "predecessors": [
+    {
+      "operationsVersion": "ops-23",
+      "manifestSha256": "c04577d64174f8e776b1313fd5ceeb82c781fd12710a529aa8b0a04a6e14d5e8",
+      "archiveSha256": "a3a5beac6f761a3b69802ee29cb1d254b1cbb6296689075331ebdf36f464e50a",
+      "attestationBundleSha256": "a07a304a1491d31cce348f6728d0fd6ed0c727befdc2fdcd331d88439befb89d",
+      "repository": "Hopeful117/devlog-ai",
+      "sourceSha": "da7ce9862df170ff4d190f5b0cbb6a656ebb66ea",
+      "workflowPath": ".github/workflows/operations-release.yml",
+      "workflowRunId": "50505785939",
+      "workflowRunAttempt": 1
+    }
+  ]
+}

@@ -18,14 +18,16 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent / "operations"))
 import operations  # noqa: E402
 import build_operations_bundle  # noqa: E402
+import authenticated_bootstrap_predecessors  # noqa: E402
 import deploy  # noqa: E402
+import operations_predecessors  # noqa: E402
 import prepublication_gate  # noqa: E402
 
 LEGACY = {name: f"legacy predecessor {name}\n".encode() for name in operations.ENTRY_POINTS}
@@ -1130,6 +1132,204 @@ class PublicationContractTest(unittest.TestCase):
         (directory / OPS1_FIXTURE.name).write_bytes(OPS1_FIXTURE.read_bytes() + b"x")
         with self.assertRaises(SystemExit):
             self.gate(self.build("tampered", [self.OPS1]), predecessors=[directory])
+
+
+class AuthenticatedBootstrapPredecessorTest(unittest.TestCase):
+    """A pinned signed bootstrap is separate from the legacy Operations registry."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ops-bootstrap-predecessor-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        predecessor_build = build_operations_bundle.build(argparse.Namespace(
+            output=str(self.tmp / "predecessor"), version="ops-99",
+            source_sha="b" * 40, workflow_path=".github/workflows/operations-release.yml",
+            workflow_sha="b" * 40, local_candidate=False, legacy_release=[],
+            operations_predecessor=[], bootstrap_operations_predecessor="",
+            application_target=[],
+            development_target=["1" * 64 + ":" + "2" * 64],
+        ))
+        self.archive = Path(predecessor_build["archive"])
+        original_dir = self.tmp / "original"
+        original_bytes = operations.extract_archive(self.archive, original_dir)
+        original_manifest = operations.read_manifest_bytes(original_bytes)
+        self.digest = predecessor_build["operationsManifestSha256"]
+        self.pin = {
+            "operationsVersion": "ops-99",
+            "manifestSha256": self.digest,
+            "archiveSha256": sha(self.archive.read_bytes()),
+            "attestationBundleSha256": "a" * 64,
+            "repository": "Hopeful117/devlog-ai",
+            "sourceSha": original_manifest["source"]["sha"],
+            "workflowPath": ".github/workflows/operations-release.yml",
+            "workflowRunId": "123456789",
+            "workflowRunAttempt": 1,
+        }
+
+    def build(self):
+        return build_operations_bundle.build(argparse.Namespace(
+            output=str(self.tmp / "candidate"), version="ops-100",
+            source_sha="c" * 40, workflow_path=".github/workflows/operations-release.yml",
+            workflow_sha="d" * 40, local_candidate=False, legacy_release=[],
+            operations_predecessor=[], bootstrap_operations_predecessor=self.digest,
+            application_target=[],
+            development_target=["1" * 64 + ":" + "2" * 64],
+        ))
+
+    def test_bootstrap_pin_is_not_added_to_the_supported_predecessor_registry(self):
+        actual_ops23 = "c04577d64174f8e776b1313fd5ceeb82c781fd12710a529aa8b0a04a6e14d5e8"
+        self.assertNotIn(actual_ops23, {
+            item["manifestSha256"] for item in operations_predecessors.load()
+        })
+        pinned = authenticated_bootstrap_predecessors.resolve(actual_ops23)
+        self.assertEqual(pinned["workflowRunId"], "50505785939")
+        with self.assertRaises(operations_predecessors.PredecessorRefusal):
+            operations_predecessors.resolve(actual_ops23)
+        with self.assertRaises(authenticated_bootstrap_predecessors.BootstrapPredecessorRefusal):
+            authenticated_bootstrap_predecessors.resolve("f" * 64)
+        with patch.object(authenticated_bootstrap_predecessors, "resolve", return_value=self.pin):
+            built = self.build()
+        staged = self.tmp / "candidate-staged"
+        manifest = operations.read_manifest_bytes(operations.extract_archive(Path(built["archive"]), staged))
+        self.assertEqual(
+            [item for item in manifest["predecessors"] if item["kind"] == "operations"],
+            [{"kind": "operations", "operationsManifestSha256": self.digest}],
+        )
+
+    def test_prepublication_gate_runs_the_pinned_predecessor_implementation(self):
+        bootstrap_dir = self.tmp / "bootstrap"
+        bootstrap_dir.mkdir()
+        archive = bootstrap_dir / "devlog-operations-ops-99.tar.gz"
+        shutil.copyfile(self.archive, archive)
+        bundle = bootstrap_dir / "devlog-operations-ops-99.sigstore.jsonl"
+        bundle.write_text("{}\n")
+        with patch.object(authenticated_bootstrap_predecessors, "resolve", return_value=self.pin):
+            built = self.build()
+        summary = self.tmp / "summary.json"
+        with (
+            patch.object(authenticated_bootstrap_predecessors, "resolve", return_value=self.pin),
+            patch.object(authenticated_bootstrap_predecessors, "load", return_value=[self.pin]),
+            patch.object(
+                authenticated_bootstrap_predecessors, "verify_directory",
+                return_value=(self.pin, archive, bundle),
+            ),
+        ):
+            result = prepublication_gate.main([
+                "--archive", built["archive"], "--version", "ops-100",
+                "--development-target", "1" * 64 + ":" + "2" * 64,
+                "--authenticated-bootstrap-predecessor", str(bootstrap_dir),
+                "--summary", str(summary),
+            ])
+        self.assertEqual(result, 0)
+        evidence = json.loads(summary.read_text())
+        self.assertEqual(evidence["predecessor"]["operationsManifestSha256"], self.digest)
+        self.assertEqual(evidence["authenticatedBootstrapPredecessor"]["workflowRunId"], "123456789")
+        self.assertTrue(evidence["checks"]["undeclaredPredecessorRefused"])
+        self.assertEqual(evidence["checks"]["transition"]["result"], "INSTALLED")
+
+
+class BaselineSuccessorHandoffTest(unittest.TestCase):
+    def test_selected_successor_handoff_binds_live_observations_and_core_receipt(self):
+        root = Path(tempfile.mkdtemp(prefix="baseline-successor-handoff-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".project").write_text("devlog-0123456789abcdef\n")
+        archive = root / "successor.tar.gz"
+        bundle = root / "successor.sigstore.jsonl"
+        archive.write_bytes(b"authenticated operations archive")
+        bundle.write_bytes(b"verified test bundle")
+        observation = json.dumps({
+            "schemaVersion": "1",
+            "canonicalizer": "devlog-config-canonical-v1",
+            "observationSchema": "devlog-config-observation-v1",
+            "members": [],
+        }, separators=(",", ":"), sort_keys=True)
+        active = {
+            "operationsDigest": "4" * 64, "candidateDigest": "5" * 64,
+            "releaseDigest": "6" * 64, "runtimeSha256": "7" * 64,
+            "stateSha256": "8" * 64, "migrationFingerprint": "9" * 64, "rows": {},
+        }
+
+        class Fresh:
+            BASELINE_CONFIG_SCHEMA = "devlog-config-observation-v1"
+
+            @staticmethod
+            def read_journal(_root):
+                return None
+
+            @staticmethod
+            def _baseline_runtime_observations(_root, _installation):
+                return active
+
+            @staticmethod
+            def _baseline_secret(_root):
+                return "1" * 64
+
+            @staticmethod
+            def _baseline_configuration_observation(_root, _rows, _secret):
+                return observation
+
+            @staticmethod
+            def _baseline_successor_evidence_mac(*_args, **_kwargs):
+                return "a" * 64
+
+        manifest = {"source": {"repository": "Hopeful117/devlog-ai",
+                               "sha": "b" * 40, "workflow": {"path": "release.yml", "sha": "c" * 40}}}
+        responses = [
+            subprocess.CompletedProcess([], 0, b"t", b""),
+            subprocess.CompletedProcess([], 0, ("5" * 64 + " " + "6" * 64 + "\n").encode("ascii"), b""),
+            subprocess.CompletedProcess(
+                [], 0, b"Recorded baseline=x receipt=y predecessor=z successor=w transition=q\n", b""),
+        ]
+        with patch.object(deploy.maintenance, "historical_operation_pending", return_value=False), \
+                patch.object(deploy.maintenance, "_fresh_cutover_module", return_value=Fresh), \
+                patch.object(deploy, "active_development_target", return_value=object()), \
+                patch.object(deploy.operations, "declares_application_target", return_value=True), \
+                patch.object(deploy.subprocess, "run", side_effect=responses) as run:
+            result = deploy.record_baseline_successor(
+                root, 31, "3" * 64, "4" * 64, archive, bundle, manifest,
+            )
+        self.assertEqual(result["coreReconciliation"].split()[0], "Recorded")
+        self.assertEqual(run.call_count, 3)
+        # V111 is the transition-persistence capability; V110 alone is insufficient.
+        self.assertIn("('110', '111')", run.call_args_list[0].args[0][-1])
+        core_call = run.call_args_list[2]
+        self.assertIn("successor", core_call.args[0])
+        self.assertEqual(core_call.kwargs["env"]["DEVLOG_MAINTENANCE_FD"], "31")
+        # ADR-093 D5: Core receives the exact canonical body after the observation, and its hash is the argument.
+        observation_line, body_line, trailing = core_call.kwargs["input"].decode().split("\n")
+        self.assertEqual(observation_line, observation)
+        self.assertEqual(trailing, "")
+        self.assertEqual(hashlib.sha256(body_line.encode("utf-8")).hexdigest(), core_call.args[0][-1])
+        body = json.loads(body_line)
+        self.assertEqual(body["schemaVersion"], 2)
+        self.assertEqual(body["applicationTransition"], {
+            "fromCandidateManifestSha256": "5" * 64, "fromReleaseManifestSha256": "6" * 64,
+            "toCandidateManifestSha256": "5" * 64, "toReleaseManifestSha256": "6" * 64,
+        })
+        self.assertEqual(body_line, json.dumps(body, sort_keys=True, separators=(",", ":")))
+        # The authenticated application transition is the final Core argument and
+        # the local MAC precedes it, so Core verifies both before recording.
+        self.assertEqual(core_call.args[0][-2], "a" * 64)
+        self.assertEqual(core_call.args[0][-1], result["transitionEvidenceSha256"])
+
+    def test_absent_v110_refuses_successor_before_core_is_called(self):
+        root = Path(tempfile.mkdtemp(prefix="baseline-successor-v110-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".project").write_text("devlog-0123456789abcdef\n")
+        archive = root / "successor.tar.gz"
+        archive.write_bytes(b"authenticated operations archive")
+        fresh = Mock(spec=["read_journal"])
+        fresh.read_journal.return_value = None
+        responses = [subprocess.CompletedProcess([], 0, b"f\n", b"")]
+        with patch.object(deploy.maintenance, "historical_operation_pending", return_value=False), \
+                patch.object(deploy.maintenance, "read_record", return_value=None), \
+                patch.object(deploy.maintenance, "_fresh_cutover_module", return_value=fresh), \
+                patch.object(deploy.subprocess, "run", side_effect=responses) as run:
+            result = deploy.record_baseline_successor(
+                root, 31, "3" * 64, "4" * 64, archive, None, {},
+            )
+        self.assertIsNone(result)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("psql", run.call_args.args[0])
 
 
 if __name__ == "__main__":

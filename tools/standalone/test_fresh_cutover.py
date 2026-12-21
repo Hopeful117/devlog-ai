@@ -1395,5 +1395,196 @@ class OperatorAuthenticationTest(unittest.TestCase):
         ]
 
 
+class ProspectiveBaselineConfigurationTest(unittest.TestCase):
+    def test_consumption_requires_same_backup_set_bytes_and_verified_manifest(self):
+        recovery = Mock(spec=["verify_file", "assert_restore_inventory"])
+        recovery.verify_file.return_value = {
+            "installationId": INSTALLATION, "backupSetId": UUID,
+            "consistency": {"mode": "all-compose-services-stopped; PostgreSQL cleanly stopped",
+                            "writersVerifiedStopped": True},
+        }
+        args = (self.root, self.root / "backup.age", self.root / "key", INSTALLATION)
+        with patch.object(cutover, "sibling", return_value=recovery), \
+                patch.object(cutover, "backup_digest", return_value=SHA) as digest:
+            expected = cutover._baseline_protection(*args)[1:]
+            cutover._baseline_protection(*args, expected=expected)
+            for index in range(3):
+                different = list(expected)
+                different[index] = SHA_B
+                with self.assertRaisesRegex(cutover.CutoverBlocked, "protection changed"):
+                    cutover._baseline_protection(*args, expected=tuple(different))
+            digest.side_effect = [SHA, SHA_B]
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "digest is invalid"):
+                cutover._baseline_protection(*args, expected=expected)
+            self.assertEqual(recovery.verify_file.call_count, 6)
+
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary.name)
+        for name in cutover.BASELINE_REQUIRED_CONFIGURATION:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("DATABASE_PASSWORD=low-entropy-secret\n" if name == ".env"
+                            else f"configuration:{name}\n", encoding="utf-8")
+            if name.startswith("secrets/"):
+                path.chmod(0o600)
+        self.secret = "f" * 64
+        service_names = tuple(cutover.BASELINE_RUNTIME_ENVIRONMENT)
+        self.rows = {name: {"ID": f"{index + 1:064x}"}
+                     for index, name in enumerate(service_names)}
+        self.environments = {
+            "core": ["SPRING_PROFILES_ACTIVE=standalone", "DB_PASSWORD=low-entropy-secret"],
+            "postgres": ["POSTGRES_USER=devlog_bootstrap",
+                         "POSTGRES_PASSWORD_FILE=/run/secrets/postgres-bootstrap"],
+            "keycloak": ["KC_DB=postgres", "KC_BOOTSTRAP_ADMIN_PASSWORD=low-entropy-secret"],
+            "ai-engine": ["LLM_PROVIDER=", "LLM_API_KEY=low-entropy-secret"],
+            "frontend": [],
+        }
+
+        def fake_run(argv, **kwargs):
+            container = argv[-1]
+            service = next(name for name, row in self.rows.items() if row["ID"] == container)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.environments[service]).encode(), b"")
+
+        patcher = patch.object(cutover.subprocess, "run", side_effect=fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(self.temporary.cleanup)
+
+    def test_observation_is_canonical_and_does_not_emit_low_entropy_secrets(self):
+        first = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        second = cutover._baseline_configuration_observation(
+            self.root, dict(reversed(list(self.rows.items()))), self.secret)
+        self.assertEqual(first, second)
+        self.assertNotIn("low-entropy-secret", first)
+        self.assertNotIn("DATABASE_PASSWORD=", first)
+        observation = json.loads(first)
+        self.assertEqual("1", observation["schemaVersion"])
+        self.assertEqual(cutover.BASELINE_CONFIG_SCHEMA, observation["observationSchema"])
+        identities = [member["memberId"] for member in observation["members"]]
+        self.assertEqual(sorted(identities), identities)
+        self.assertTrue(all(member["source"] and member["precedence"]
+                            for member in observation["members"]))
+        secret_member = next(member for member in observation["members"]
+                             if member["memberId"] == "container-env:core:DB_PASSWORD")
+        self.assertEqual("HMAC-SHA256", secret_member["commitmentKind"])
+        self.assertNotEqual(cutover.hashlib.sha256(b"low-entropy-secret").hexdigest(),
+                            secret_member["commitment"])
+
+    def test_observation_binds_configuration_files_and_effective_environment(self):
+        original = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        (self.root / ".env").write_text("DATABASE_PASSWORD=different\n", encoding="utf-8")
+        changed_file = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        self.assertNotEqual(original, changed_file)
+        self.environments["core"][0] = "SPRING_PROFILES_ACTIVE=prod"
+        changed_runtime = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        self.assertNotEqual(changed_file, changed_runtime)
+
+    def test_observation_refuses_unsafe_secret_permissions(self):
+        (self.root / "secrets" / "devlog-db").chmod(0o644)
+        with self.assertRaises(cutover.CutoverBlocked):
+            cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+
+
+class SuccessorTransitionAndSelectedManagerTipTest(unittest.TestCase):
+    def test_successor_mac_binds_transition_and_application_identity(self):
+        installation = "devlog-0123456789abcdef"
+        base = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "9" * 64, "1" * 64, application_transition="9" * 64)
+        self.assertRegex(base, r"^[0-9a-f]{64}$")
+        other_transition = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "3" * 64, "1" * 64, application_transition="9" * 64)
+        other_application = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "9" * 64, "1" * 64, application_transition="3" * 64)
+        omitted_application = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "9" * 64, "1" * 64)
+        self.assertNotEqual(base, other_transition)
+        self.assertNotEqual(base, other_application)
+        self.assertNotEqual(base, omitted_application)
+
+    def test_owner_selected_manager_tip_is_nine_fields_bound_to_live_state(self):
+        import hashlib
+        from unittest.mock import patch
+
+        observation = '{"members":[]}'
+        active = {"operationsDigest": "4" * 64, "candidateDigest": "5" * 64, "releaseDigest": "6" * 64,
+                  "runtimeSha256": "7" * 64, "stateSha256": "8" * 64, "rows": {}}
+
+        def tip():
+            with patch.object(cutover, "_prospective_baseline_recorded", return_value=True), \
+                    patch.object(cutover, "_baseline_runtime_observations", return_value=active), \
+                    patch.object(cutover, "_baseline_secret", return_value="1" * 64), \
+                    patch.object(cutover, "_baseline_configuration_observation", return_value=observation):
+                return cutover._personal_owner_selected_manager_tip(
+                    Path("/nonexistent-installation"), "devlog-0123456789abcdef", 9).split("|")
+
+        fields = tip()
+        self.assertEqual(len(fields), 9)
+        self.assertEqual(fields[:8], [
+            "devlog-0123456789abcdef", "4" * 64, "5" * 64, "6" * 64, cutover.BASELINE_CONFIG_SCHEMA,
+            hashlib.sha256(observation.encode("utf-8")).hexdigest(), "7" * 64, "8" * 64])
+        self.assertRegex(fields[8], r"^[0-9a-f]{64}$")
+        active["stateSha256"] = "9" * 64
+        self.assertNotEqual(fields[8], tip()[8])
+
+
+
+class OwnerStdinContractTest(unittest.TestCase):
+    """ADR-093 D1/D2: protected owner stdin order and the empty-tip rule that Core reads."""
+
+    def test_owner_stdin_places_tip_last_and_empty_tip_is_an_empty_line(self):
+        self.assertEqual(cutover._personal_owner_stdin(["beneficiary", "operator", "mac"], "tip"),
+                         b"beneficiary\noperator\nmac\ntip\n")
+        self.assertEqual(cutover._personal_owner_stdin(["beneficiary", "operator", "mac"], ""),
+                         b"beneficiary\noperator\nmac\n\n")
+
+    def test_tip_is_empty_without_recorded_baseline_and_never_reads_runtime_state(self):
+        with patch.object(cutover, "_prospective_baseline_recorded", return_value=False), \
+                patch.object(cutover, "_baseline_runtime_observations") as observations:
+            tip = cutover._personal_owner_selected_manager_tip(Path("/unused"), "devlog-0123456789abcdef", 9)
+        self.assertEqual(tip, "")
+        observations.assert_not_called()
+
+    def test_baseline_state_query_is_strict_about_its_output(self):
+        def run(stdout, returncode=0):
+            return subprocess.CompletedProcess([], returncode, stdout, b"")
+
+        with patch.object(cutover.subprocess, "run", return_value=run(b"t\n")):
+            self.assertTrue(cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9))
+        with patch.object(cutover.subprocess, "run", return_value=run(b"f\n")):
+            self.assertFalse(cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9))
+        with patch.object(cutover.subprocess, "run", return_value=run(b"yes\n")), \
+                self.assertRaisesRegex(cutover.CutoverBlocked, "malformed"):
+            cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9)
+        with patch.object(cutover.subprocess, "run", return_value=run(b"", 1)), \
+                self.assertRaisesRegex(cutover.CutoverBlocked, "malformed"):
+            cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9)
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "identity is malformed"):
+            cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123'; DROP", 9)
+
+
+class MigrationDigestVectorTest(unittest.TestCase):
+    """ADR-093 D13 residual B: the Operations Flyway digest is pinned to the vector Core verifies (ApplicationTransitionContentTest)."""
+
+    HISTORY = "1:-1234567:true\n2:42:true\n110:987654321:true\n111:-7:true"
+    VECTOR = "d4bde157547f4f39f0d2981208a29520fce09e67ef7beaa0daffc5764ce2d06a"
+
+    def test_operations_flyway_digest_matches_the_core_vector(self):
+        completed = subprocess.CompletedProcess([], 0, stdout=self.HISTORY.encode("utf-8"), stderr=b"")
+        with patch.object(cutover.subprocess, "run", return_value=completed):
+            digest = cutover._baseline_migration_fingerprint(Path("/unused"), "a" * 12)
+        self.assertEqual(self.VECTOR, digest)
+
+    def test_unsuccessful_history_is_refused_before_a_digest_is_produced(self):
+        completed = subprocess.CompletedProcess([], 0, stdout=b"1:1:false", stderr=b"")
+        with patch.object(cutover.subprocess, "run", return_value=completed):
+            with self.assertRaises(cutover.CutoverBlocked):
+                cutover._baseline_migration_fingerprint(Path("/unused"), "a" * 12)
+
+
 if __name__ == "__main__":
     unittest.main()

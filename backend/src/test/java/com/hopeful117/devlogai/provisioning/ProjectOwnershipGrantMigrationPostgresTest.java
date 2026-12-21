@@ -25,7 +25,7 @@ class ProjectOwnershipGrantMigrationPostgresTest {
     private static final String ISSUER = FirstProjectCommand.ISSUER;
 
     @Test
-    void v109AddsPersonalRecoveryAndPreservesExistingProjectsMembershipsAndRecoveryReceipts() throws Exception {
+    void v110AddsProspectiveBaselineWithoutChangingExistingOwnershipData() throws Exception {
         PGSimpleDataSource dataSource = new PGSimpleDataSource();
         dataSource.setUrl(POSTGRES.getJdbcUrl());
         dataSource.setUser(POSTGRES.getUsername());
@@ -66,6 +66,7 @@ class ProjectOwnershipGrantMigrationPostgresTest {
 
         db.execute(script("db/migration/V108__record_project_ownership_grants.sql"));
         db.execute(script("db/migration/V109__govern_personal_operator_additive_owner_recovery.sql"));
+        db.execute(script("db/migration/V110__record_prospective_installation_baselines.sql"));
 
         // Existing data is unchanged by the upgrade.
         assertEquals("Owned", db.queryForObject("SELECT name FROM projects WHERE id = ?", String.class, owned));
@@ -80,6 +81,9 @@ class ProjectOwnershipGrantMigrationPostgresTest {
         // The new grant schema exists and starts empty.
         assertEquals(0, db.queryForObject("SELECT count(*) FROM project_ownership_grants", Integer.class));
         assertEquals(0, db.queryForObject("SELECT count(*) FROM project_ownership_grant_changes", Integer.class));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM prospective_installation_baselines", Integer.class));
+        assertEquals(0, db.queryForObject(
+                "SELECT count(*) FROM exceptional_installation_recovery_authorizations", Integer.class));
 
         // The personal operator must be durably enrolled before an authorization can refer to it.
         UUID enrollment = UUID.randomUUID();

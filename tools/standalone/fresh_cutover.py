@@ -2772,6 +2772,783 @@ def _personal_owner_core(root: Path, fd: int, arguments: list[str], input_data: 
     return completed.stdout
 
 
+def _personal_baseline_core(root: Path, fd: int, arguments: list[str],
+                            input_data: bytes = b"") -> bytes:
+    env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
+    installation = sibling("maintenance").installation_identity(root)
+    if len(arguments) > 1 and arguments[1] == installation:
+        arguments = [arguments[0], *arguments[2:]]
+    command = [str(root / "compose.sh"), "personal-installation-baseline", *arguments]
+    try:
+        completed = subprocess.run(command, cwd=root, env=env, input=input_data,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   pass_fds=(fd,), timeout=90, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CutoverBlocked("the protected Core baseline command could not be completed") from error
+    if completed.returncode:
+        raise CutoverBlocked("Core refused the protected prospective-baseline operation")
+    return completed.stdout
+
+
+BASELINE_CONFIG_SCHEMA = "devlog-config-observation-v1"
+BASELINE_CONFIG_CANONICALIZER = "devlog-config-canonical-v1"
+BASELINE_REQUIRED_CONFIGURATION = (
+    ".env", ".project", "compose.yaml", "keycloak/devlog-realm.json",
+    "secrets/postgres-bootstrap", "secrets/devlog-db", "secrets/keycloak-db",
+    "secrets/keycloak-admin", "secrets/devlog-service-auth",
+    "secrets/devlog-credential-encryption",
+)
+BASELINE_OPTIONAL_CONFIGURATION = (
+    ".development-policy.json",
+)
+BASELINE_RUNTIME_ENVIRONMENT = {
+    "postgres": (
+        "POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD_FILE", "DEVLOG_DB_PASSWORD",
+        "KEYCLOAK_DB_PASSWORD", "DEVLOG_STANDALONE_INSTALLATION_ID", "KEYCLOAK_ISSUER_URI",
+    ),
+    "keycloak": (
+        "KC_DB", "KC_DB_URL", "KC_DB_USERNAME", "KC_DB_PASSWORD",
+        "KC_BOOTSTRAP_ADMIN_USERNAME", "KC_BOOTSTRAP_ADMIN_PASSWORD", "KC_HOSTNAME",
+        "KC_PROXY_HEADERS", "KC_HTTP_ENABLED", "KC_HOSTNAME_STRICT", "KC_HEALTH_ENABLED",
+    ),
+    "ai-engine": (
+        "CORE_BASE_URL", "LLM_PROVIDER", "LLM_MODEL", "LLM_MAX_RETRIES",
+        "EMBEDDING_PROVIDER", "ANTHROPIC_WORKSPACE_ID", "LLM_API_KEY", "EMBEDDING_API_KEY",
+        "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY",
+        "CHATGPT_OAUTH_ENABLED", "CHATGPT_REDIRECT_URI", "CHATGPT_EXT_AGENT_HOST_ID",
+        "CHATGPT_OAUTH_STORE_PATH", "DEVLOG_BINDING_STORE_PATH", "DEVLOG_CREDENTIAL_STORE_PATH",
+        "DEVLOG_CREDENTIAL_ENCRYPTION_KEY", "DEVLOG_SERVICE_AUTH_SECRET",
+    ),
+    "core": (
+        "DB_URL", "DB_USERNAME", "DB_PASSWORD", "AI_ENGINE_BASE_URL", "AI_ENGINE_PUBLIC_BASE_URL",
+        "COLLECTION_WORKSPACE_ROOT", "DEVLOG_SERVICE_AUTH_SECRET", "KEYCLOAK_ISSUER_URI",
+        "KEYCLOAK_AUDIENCE", "DEVLOG_STANDALONE_INSTALLATION_ID", "DEVLOG_RECOVERY_SAFE_MODE",
+        "REPOSITORY_OBSERVATION_ENABLED", "RETRIEVAL_BACKFILL_ENABLED",
+        "RETRIEVAL_ADR_INDEXING_ENABLED", "RETRIEVAL_ADR_ADMIN_TRIGGER_ENABLED",
+        "RETRIEVAL_ADR_SEMANTIC_ENABLED", "RETRIEVAL_LEXICAL_FULLTEXT_ENABLED",
+        "RETRIEVAL_EMBEDDING_MODEL", "RETRIEVAL_EMBEDDING_SPACE_PROVIDER",
+        "RETRIEVAL_EMBEDDING_SPACE_RESOLVED_MODEL", "RETRIEVAL_EMBEDDING_SPACE_PROFILE",
+        "RETRIEVAL_EMBEDDING_QUOTA_PROVIDER", "RETRIEVAL_EMBEDDING_QUOTA_SCOPE",
+        "RETRIEVAL_EMBEDDING_QUOTA_AGENT_RESUME_ENABLED", "REPOSITORY_CONTEXT_MAX_TOKENS",
+        "REPOSITORY_CONTEXT_DOCUMENT_MAX_CHARS", "REPOSITORY_CONTEXT_DOCUMENT_MAX_TOTAL_CHARS",
+        "AI_ENGINE_READ_TIMEOUT", "DEVICE_BASE_URL", "KEYCLOAK_MCP_ACTOR_CLIENT_ID",
+        "KEYCLOAK_MCP_AGENT_PRINCIPAL_ID", "KEYCLOAK_MCP_AGENT_PROJECTS", "SERVER_PORT",
+        "SPRING_PROFILES_ACTIVE",
+    ),
+    "frontend": (),
+}
+BASELINE_CONFIG_PREFIXES = (
+    "DEVLOG_", "KEYCLOAK_", "KC_", "LLM_", "EMBEDDING_", "CHATGPT_", "RETRIEVAL_",
+    "REPOSITORY_", "AI_ENGINE_", "DATABASE_", "DB_", "POSTGRES_", "OPENAI_",
+    "ANTHROPIC_", "GEMINI_", "GOOGLE_", "OPENROUTER_",
+)
+
+
+def _baseline_json(value) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def _baseline_hmac(secret: str, domain: str, value: bytes) -> str:
+    subkey = hmac.new(secret.encode("ascii"), domain.encode("ascii"), hashlib.sha256).digest()
+    return hmac.new(subkey, value, hashlib.sha256).hexdigest()
+
+
+SELECTED_MANAGER_DOMAIN = "devlog-selected-manager-tip-v1"
+
+
+def _personal_owner_stdin(lines: list[str], tip: str) -> bytes:
+    """Serialize protected owner stdin: the ordered private lines, then the selected-manager tip line.
+
+    Core reads this exact order. An empty tip line means no prospective baseline is recorded.
+    """
+    return "".join(value + "\n" for value in [*lines, tip]).encode("ascii")
+
+
+def _prospective_baseline_recorded(root: Path, installation: str, fd: int) -> bool:
+    """Ask the installation's own database whether a prospective baseline row exists (ADR-093 D6)."""
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation):
+        raise CutoverBlocked("the installation identity is malformed")
+    query = ("SELECT CASE WHEN to_regclass('prospective_installation_baselines') IS NULL THEN 'f' "
+             "ELSE (SELECT EXISTS (SELECT 1 FROM prospective_installation_baselines "
+             "WHERE installation_id = '" + installation + "'))::text END")
+    try:
+        completed = subprocess.run(
+            [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
+             "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", query],
+            cwd=root, env=dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd)), stdin=subprocess.DEVNULL,
+            capture_output=True, pass_fds=(fd,), timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CutoverBlocked("the prospective baseline state could not be read") from error
+    if completed.returncode or completed.stdout.strip() not in (b"t", b"f"):
+        raise CutoverBlocked("the prospective baseline state is malformed")
+    return completed.stdout.strip() == b"t"
+
+
+def _personal_owner_selected_manager_tip(root: Path, installation: str, fd: int) -> str:
+    """ADR-093 D9/D1: authenticated selected-manager tip, or an empty line when no baseline is recorded.
+
+    Core decides applicability. A wrong choice here can only cause a refusal, never a bypass.
+    """
+    if not _prospective_baseline_recorded(root, installation, fd):
+        return ""
+    active = _baseline_runtime_observations(root, installation)
+    secret = _baseline_secret(root)
+    observation = _baseline_configuration_observation(root, active["rows"], secret)
+    configuration_sha = hashlib.sha256(observation.encode("utf-8")).hexdigest()
+    fields = [installation, active["operationsDigest"], active["candidateDigest"], active["releaseDigest"],
+              BASELINE_CONFIG_SCHEMA, configuration_sha, active["runtimeSha256"], active["stateSha256"]]
+    canonical = (SELECTED_MANAGER_DOMAIN + "\n" + "".join(value + "\n" for value in fields)).encode("utf-8")
+    mac = _baseline_hmac(secret, SELECTED_MANAGER_DOMAIN, canonical)
+    return "|".join(fields + [mac])
+
+
+def _baseline_secret(root: Path) -> str:
+    path = root / "secrets" / "devlog-service-auth"
+    if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()):
+        raise CutoverBlocked("the existing installation protection-verification key is unavailable")
+    info = path.stat(follow_symlinks=False)
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+        raise CutoverBlocked("the existing installation protection-verification key is unsafe")
+    value = path.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise CutoverBlocked("the existing installation protection-verification key is malformed")
+    return value
+
+
+def _baseline_configuration_observation(root: Path, rows: dict[str, dict], secret: str) -> str:
+    """Canonical effective configuration evidence; raw values never leave this process."""
+    members = []
+    for relative in BASELINE_REQUIRED_CONFIGURATION:
+        path = root / relative
+        cursor = root
+        unsafe_parent = False
+        for component in Path(relative).parts[:-1]:
+            cursor = cursor / component
+            unsafe_parent = unsafe_parent or cursor.is_symlink()
+        if unsafe_parent or path.is_symlink() or not path.is_file():
+            raise CutoverBlocked("a required baseline configuration member is missing or unsafe")
+        info = path.stat(follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise CutoverBlocked("a required baseline configuration member is not a regular file")
+        if relative.startswith("secrets/") and (
+                info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600):
+            raise CutoverBlocked("a protected baseline secret has unsafe ownership or permissions")
+        if info.st_size > 1_048_576:
+            raise CutoverBlocked("a baseline configuration member exceeds its evidence bound")
+        raw = path.read_bytes()
+        digest = _baseline_hmac(
+            secret, "devlog-prospective-config-member-v1", relative.encode("utf-8") + b"\0" + raw)
+        members.append({
+            "memberId": "file:" + relative,
+            "source": "installation-filesystem:" + relative,
+            "precedence": "exact-selected-installation-file",
+            "present": True,
+            "mode": stat.S_IMODE(info.st_mode),
+            "commitment": digest,
+            "commitmentKind": "HMAC-SHA256",
+        })
+    for relative in BASELINE_OPTIONAL_CONFIGURATION:
+        path = root / relative
+        cursor = root
+        unsafe_parent = False
+        for component in Path(relative).parts[:-1]:
+            cursor = cursor / component
+            unsafe_parent = unsafe_parent or cursor.is_symlink()
+        if unsafe_parent or path.is_symlink():
+            raise CutoverBlocked("an optional baseline configuration member is a symlink")
+        present = path.exists()
+        if present and not path.is_file():
+            raise CutoverBlocked("an optional baseline configuration member is not a regular file")
+        raw = path.read_bytes() if present else b""
+        members.append({
+            "memberId": "file:" + relative,
+            "source": "installation-filesystem:" + relative,
+            "precedence": "exact-selected-installation-file",
+            "present": present,
+            "mode": stat.S_IMODE(path.stat(follow_symlinks=False).st_mode) if present else None,
+            "commitment": (_baseline_hmac(
+                secret, "devlog-prospective-config-member-v1",
+                relative.encode("utf-8") + b"\0" + raw) if present else None),
+            "commitmentKind": "HMAC-SHA256",
+        })
+
+    if set(rows) != set(BASELINE_RUNTIME_ENVIRONMENT):
+        raise CutoverBlocked("supported service inventory differs from the configuration contract")
+    for service in sorted(rows):
+        container_id = rows[service].get("ID")
+        if not re.fullmatch(r"[a-f0-9]{12,64}", str(container_id)):
+            raise CutoverBlocked("a service identity is unavailable for configuration observation")
+        try:
+            raw_env = subprocess.run(
+                ["docker", "inspect", "--type", "container", "--format", "{{json .Config.Env}}",
+                 container_id],
+                cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=20, check=False,
+            )
+            if raw_env.returncode:
+                raise ValueError
+            if len(raw_env.stdout) > 2_097_152:
+                raise ValueError
+            environment = json.loads(raw_env.stdout)
+            if not isinstance(environment, list) or len(environment) > 1024:
+                raise ValueError
+            parsed = {}
+            for entry in environment:
+                if not isinstance(entry, str) or "=" not in entry:
+                    raise ValueError
+                name, value = entry.split("=", 1)
+                if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or name in parsed
+                        or len(entry) > 65_536):
+                    raise ValueError
+                parsed[name] = value
+        except (OSError, subprocess.TimeoutExpired, ValueError, UnicodeDecodeError) as error:
+            raise CutoverBlocked("effective service configuration could not be observed safely") from error
+        for name, value in sorted(parsed.items()):
+            if (name.startswith(BASELINE_CONFIG_PREFIXES)
+                    and name not in BASELINE_RUNTIME_ENVIRONMENT[service]):
+                raise CutoverBlocked("an unsupported application configuration member was observed")
+        for name in BASELINE_RUNTIME_ENVIRONMENT[service]:
+            present = name in parsed
+            value = parsed.get(name, "")
+            raw = value.encode("utf-8")
+            digest = (_baseline_hmac(
+                secret, "devlog-prospective-config-member-v1",
+                f"{service}.{name}\0".encode() + raw) if present else None)
+            members.append({
+                "memberId": f"container-env:{service}:{name}",
+                "source": f"compose.yaml:services.{service}.environment.{name}",
+                "precedence": "effective-container-value-after-Compose-resolution",
+                "present": present,
+                "commitment": digest,
+                "commitmentKind": "HMAC-SHA256",
+            })
+    observation = {
+        "schemaVersion": "1",
+        "canonicalizer": BASELINE_CONFIG_CANONICALIZER,
+        "observationSchema": BASELINE_CONFIG_SCHEMA,
+        "members": sorted(members, key=lambda member: member["memberId"]),
+    }
+    return _baseline_json(observation).decode("utf-8")
+
+
+def _baseline_migration_fingerprint(root: Path, postgres_container: str) -> str:
+    if not re.fullmatch(r"[a-f0-9]{12,64}", postgres_container):
+        raise CutoverBlocked("verified PostgreSQL container identity is malformed")
+    query = (
+        "SELECT COALESCE(string_agg(COALESCE(version,'') || ':' || "
+        "COALESCE(checksum::text,'') || ':' || success::text, E'\\n' "
+        "ORDER BY installed_rank), '') FROM flyway_schema_history"
+    )
+    try:
+        result = subprocess.run(
+            ["docker", "exec", "-i", postgres_container, "psql", "-X", "-U", "devlog_bootstrap",
+             "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", query],
+            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise CutoverBlocked("Flyway migration state could not be read") from error
+    if result.returncode:
+        raise CutoverBlocked("Flyway migration state could not be verified")
+    try:
+        history = result.stdout.decode("utf-8", "strict").strip().splitlines()
+    except UnicodeDecodeError as error:
+        raise CutoverBlocked("Flyway migration state is malformed") from error
+    if not history or any(not row.endswith(":true") for row in history):
+        raise CutoverBlocked("Flyway history is empty or contains an unsuccessful migration")
+    return hashlib.sha256("\n".join(history).encode("utf-8")).hexdigest()
+
+
+def _baseline_runtime_observations(root: Path, installation: str):
+    deployment = sibling("deploy")
+    released = _personal_owner_released_source(root)
+    binding, release_digest = released
+    if binding.get("installationId") != installation:
+        raise CutoverBlocked("released runtime belongs to a different installation")
+    target = deployment.active_development_target(root, release_digest)
+    if target is None or not target.candidate_manifest_sha256:
+        raise CutoverBlocked("the active authenticated Development target is unavailable")
+    manifest = deployment.runtime_manifest(target.manifest, target)
+    rows = deployment.observe_runtime(root, manifest, stopped=False)
+    migration = _baseline_migration_fingerprint(root, rows["postgres"]["ID"])
+    stable_services = {
+        name: {
+            "project": row.get("Project"),
+            "image": row.get("Image"),
+            "state": row.get("State"),
+            "health": row.get("Health"),
+            "restartPolicy": row.get("RestartPolicy"),
+        }
+        for name, row in sorted(rows.items())
+    }
+    runtime_sha = hashlib.sha256(_baseline_json({
+        "installationId": installation,
+        "releaseManifestSha256": release_digest,
+        "services": stable_services,
+    })).hexdigest()
+    state_sha = hashlib.sha256(_baseline_json({
+        "migrationFingerprint": migration,
+        "servicesHealthy": stable_services,
+        "writerState": "all supported application services running healthy",
+        "maintenanceCoordinator": "exclusive-installation-lock-held",
+    })).hexdigest()
+    operations = sibling("operations")
+    selected = (root / ".active-operations").read_text(encoding="ascii").strip()
+    if not _is_sha256(selected):
+        raise CutoverBlocked("the selected Operations identity is malformed")
+    _, operations_manifest = operations.verify_directory(
+        root / operations.VERSIONS_DIR / selected, selected,
+    )
+    return {
+        "binding": binding,
+        "releaseDigest": release_digest,
+        "releaseManifest": manifest,
+        "candidateDigest": target.candidate_manifest_sha256.removeprefix("sha256:"),
+        "operationsDigest": selected,
+        "operationsManifest": operations_manifest,
+        "rows": rows,
+        "migrationFingerprint": migration,
+        "runtimeSha256": runtime_sha,
+        "stateSha256": state_sha,
+    }
+
+
+def _baseline_protection(root: Path, backup: Path, identity: Path, installation: str, *, expected=None):
+    recovery = sibling("recovery")
+    initial_sha = backup_digest(backup)
+    manifest = recovery.verify_file(backup, identity)
+    recovery.assert_restore_inventory(manifest)
+    if (manifest.get("installationId") != installation
+            or manifest.get("consistency", {}).get("mode")
+            != "all-compose-services-stopped; PostgreSQL cleanly stopped"
+            or manifest.get("consistency", {}).get("writersVerifiedStopped") is not True):
+        raise CutoverBlocked("encrypted protection did not independently verify stopped writers")
+    backup_sha = backup_digest(backup)
+    if not _is_sha256(backup_sha) or initial_sha != backup_sha:
+        raise CutoverBlocked("encrypted protection digest is invalid")
+    protection_id = manifest.get("backupSetId")
+    if not _is_uuid(protection_id):
+        raise CutoverBlocked("verified protection has no valid backup-set identity")
+    manifest_sha = hashlib.sha256(_baseline_json(manifest)).hexdigest()
+    if expected is not None and (protection_id, backup_sha, manifest_sha) != expected:
+        raise CutoverBlocked("protection changed after EIRA issuance; revoke and reconcile before retry")
+    return manifest, protection_id, backup_sha, manifest_sha
+
+
+def _baseline_plan_digest(installation: str, issuer: str, subject: str, operation: str,
+                          operations_digest: str, candidate_digest: str, release_digest: str,
+                          config_sha: str, runtime_sha: str, state_sha: str,
+                          protection_reference: str, protection_sha: str,
+                          protection_evidence_sha: str) -> str:
+    canonical = (
+        "devlog-prospective-installation-baseline-v1\n"
+        + installation + "\n" + issuer + "\n" + subject + "\n" + operation + "\n"
+        + "ESTABLISH_PROSPECTIVE_BASELINE\n" + operations_digest + "\n" + candidate_digest + "\n"
+        + release_digest + "\n" + BASELINE_CONFIG_SCHEMA + "\n" + config_sha + "\n"
+        + runtime_sha + "\n" + state_sha + "\n" + protection_reference + "\n"
+        + protection_sha + "\n" + protection_evidence_sha + "\n"
+        + "historical:ops-15-to-ops-16-unresolved\n"
+        + "historical:configuration-continuity-unresolved\n"
+        + "historical:ownership-unattributed\n"
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _baseline_evidence_mac(installation: str, subject: str, operation: str,
+                           operations_digest: str, candidate_digest: str, release_digest: str,
+                           config_sha: str, runtime_sha: str, state_sha: str,
+                           protection_reference: str, protection_sha: str,
+                           protection_evidence_sha: str, service_secret: str) -> str:
+    canonical = (
+        "devlog-prospective-baseline-evidence-v1\n"
+        + installation + "\n" + ISSUER + "\n" + subject + "\n" + operation + "\n"
+        + operations_digest + "\n" + candidate_digest + "\n" + release_digest + "\n"
+        + BASELINE_CONFIG_SCHEMA + "\n" + config_sha + "\n" + runtime_sha + "\n"
+        + state_sha + "\n" + protection_reference + "\n" + protection_sha + "\n"
+        + protection_evidence_sha + "\n"
+    ).encode("utf-8")
+    return _baseline_hmac(service_secret, "devlog-prospective-baseline-evidence-v1", canonical)
+
+
+def _baseline_successor_evidence_mac(installation: str, predecessor_operations: str,
+                                     successor_operations: str, candidate: str, release: str,
+                                     configuration_sha: str, runtime_sha: str, state_sha: str,
+                                     transition_sha: str, service_secret: str,
+                                     application_transition: str = "") -> str:
+    canonical = (
+        "devlog-prospective-baseline-successor-v1\n"
+        + installation + "\n" + predecessor_operations + "\n" + successor_operations + "\n"
+        + candidate + "\n" + release + "\n" + BASELINE_CONFIG_SCHEMA + "\n"
+        + configuration_sha + "\n" + runtime_sha + "\n" + state_sha + "\n"
+        + transition_sha + "\n" + (application_transition or "") + "\n"
+    ).encode("utf-8")
+    return _baseline_hmac(
+        service_secret, "devlog-prospective-baseline-successor-v1", canonical)
+
+
+def _baseline_result_fields(output: bytes) -> dict:
+    result = {}
+    for line in output.decode("utf-8", "strict").splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            if key in {"authorization", "operation", "expires", "plan", "capability"}:
+                result[key] = value
+    if (set(result) != {"authorization", "operation", "expires", "plan", "capability"}
+            or not _is_uuid(result["authorization"]) or not _is_uuid(result["operation"])
+            or not _is_sha256(result["plan"])
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", result["capability"])):
+        raise CutoverBlocked("Core did not return a complete exact-plan baseline authorization")
+    return result
+
+
+def establish_prospective_baseline(args):
+    """Establish the single prospective baseline under existing selected Operations controls."""
+    maintenance = sibling("maintenance")
+    root = maintenance.canonical_root(args.root)
+    expected_mode = "prospective-baseline-" + args.mode
+    if maintenance.owner_manager_mode(root, os.getpid()) != expected_mode:
+        raise CutoverBlocked("use the absolute selected Operations manager under python3 -I -B")
+    if any(os.environ.get(key) for key in (
+            "DEVLOG_COMPOSE_PROJECT", "DEVLOG_RECOVERY_SAFE_MODE", "DEVLOG_COMPOSE_RELEASE_DIGEST",
+            "DEVLOG_MAINTENANCE_FD")):
+        raise CutoverBlocked("prospective baseline refuses inherited runtime overrides")
+    if not _is_uuid(args.operation_id):
+        raise CutoverBlocked("baseline operation identity must be an exact UUID")
+    if args.mode in {"assess", "establish", "revoke"} and not _is_uuid(args.subject or ""):
+        raise CutoverBlocked("direct human subject must be an exact UUID")
+    if args.mode == "revoke" and not _is_uuid(args.authorization_id or ""):
+        raise CutoverBlocked("baseline authorization identity must be an exact UUID")
+    backup = args.backup_output.absolute() if args.backup_output else None
+    identity = args.recovery_identity.absolute() if args.recovery_identity else None
+    if args.mode == "establish" and (
+            backup is None or identity is None or backup.is_symlink() or identity.is_symlink()
+            or os.path.lexists(backup) or backup.resolve() != backup or identity.resolve() != identity):
+        raise CutoverBlocked("establishment requires new canonical backup and private identity paths")
+    if args.mode != "reconcile" and (
+            not sys.stdin.isatty() or not sys.stderr.isatty()):
+        raise CutoverBlocked("human authentication and exact confirmation require an interactive terminal")
+
+    fd = maintenance.acquire(root)
+    try:
+        maintenance.assert_available(root, fd)
+        verify_installed_guard(root)
+        if maintenance.historical_operation_pending(root):
+            raise CutoverBlocked("an unresolved historical operation prevents baseline establishment")
+        installation = maintenance.installation_identity(root)
+        if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation):
+            raise CutoverBlocked("installation identity is not eligible for prospective personal recovery")
+        operation = str(uuid.UUID(args.operation_id))
+
+        if args.mode == "reconcile":
+            result = _personal_baseline_core(root, fd, ["reconcile", installation, operation])
+            sys.stdout.buffer.write(result)
+            return 0
+        if args.mode == "revoke":
+            confirmation = (
+                f"REVOKE PERSONAL BASELINE AUTHORIZATION {args.authorization_id} "
+                f"{installation} {args.subject}"
+            )
+            _challenge("Confirm revocation of this unused baseline authorization:\n" + confirmation,
+                       confirmation)
+            token = _personal_owner_proof("Fresh DevLog browser ID token for baseline revocation: ")
+            result = _personal_baseline_core(root, fd, [
+                "revoke", installation, operation, args.authorization_id, args.subject,
+            ], (confirmation + "\n" + token + "\n").encode("ascii"))
+            _personal_owner_evidence(root, "BASELINE_AUTHORIZATION_REVOKED", operation, {
+                "authorizationId": args.authorization_id, "humanSubject": args.subject,
+                "installationId": installation,
+            })
+            sys.stdout.buffer.write(result)
+            return 0
+
+        active = _baseline_runtime_observations(root, installation)
+        service_secret = _baseline_secret(root)
+        config = _baseline_configuration_observation(root, active["rows"], service_secret)
+        config_sha = hashlib.sha256(config.encode("utf-8")).hexdigest()
+
+        human_token = _personal_owner_proof("Fresh DevLog browser ID token for prospective baseline assessment: ")
+        assessment = _personal_baseline_core(root, fd, [
+            "assess", installation, operation, args.subject,
+        ], (human_token + "\n").encode("ascii"))
+        if args.mode == "assess":
+            sys.stdout.buffer.write(assessment)
+            return 0
+
+        preliminary = hashlib.sha256(_baseline_json({
+            "schemaVersion": 1,
+            "operationId": operation,
+            "installationId": installation,
+            "issuer": ISSUER,
+            "subject": args.subject,
+            "operationsManifestSha256": active["operationsDigest"],
+            "candidateManifestSha256": active["candidateDigest"],
+            "releaseManifestSha256": active["releaseDigest"],
+            "configurationObservationSha256": config_sha,
+            "runtimeObservationSha256": active["runtimeSha256"],
+            "stateObservationSha256": active["stateSha256"],
+        })).hexdigest()
+        _personal_owner_evidence(root, "BASELINE_PREPARATION_INTENT", operation, {
+            "installationId": installation, "humanSubject": args.subject,
+            "operationsManifestSha256": active["operationsDigest"],
+            "candidateManifestSha256": active["candidateDigest"],
+            "releaseManifestSha256": active["releaseDigest"],
+            "configurationObservationSha256": config_sha,
+            "runtimeObservationSha256": active["runtimeSha256"],
+            "stateObservationSha256": active["stateSha256"],
+            "preliminaryPlanSha256": preliminary,
+        })
+        protection_challenge = (
+            f"PROTECT-PROSPECTIVE-BASELINE {installation} {operation} {preliminary}"
+        )
+        _challenge(
+            "Review the read-only eligibility and preliminary plan. Confirm only the fresh "
+            "encrypted protection step; this does not approve the final plan:\n" + protection_challenge,
+            protection_challenge,
+        )
+        env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
+        subprocess.run([str(root / "backup.sh"), str(backup), str(identity)], cwd=root, env=env,
+                       pass_fds=(fd,), stdin=subprocess.DEVNULL, check=True)
+        manifest, protection_reference, protection_sha, protection_evidence_sha = _baseline_protection(
+            root, backup, identity, installation)
+
+        # Backup stops every supported service and PostgreSQL. Re-observe after restart while
+        # retaining the installation maintenance descriptor; never infer fencing from the lock.
+        deployment = sibling("deploy")
+        deadline = time.monotonic() + 300
+        after = None
+        while time.monotonic() < deadline:
+            try:
+                after = _baseline_runtime_observations(root, installation)
+                break
+            except Exception:
+                time.sleep(2)
+        if after is None:
+            raise CutoverBlocked("services did not return to a healthy, observable state after protection")
+        if (after["releaseDigest"] != active["releaseDigest"]
+                or after["candidateDigest"] != active["candidateDigest"]
+                or after["operationsDigest"] != active["operationsDigest"]
+                or after["runtimeSha256"] != active["runtimeSha256"]
+                or after["migrationFingerprint"] != active["migrationFingerprint"]):
+            raise CutoverBlocked("runtime, storage, migration, writer, or release state drifted during protection")
+        after_config = _baseline_configuration_observation(root, after["rows"], service_secret)
+        if after_config != config:
+            raise CutoverBlocked("effective protected configuration changed during backup and restart")
+        expected_release = sibling("recovery").effective_release_values(root)
+        expected_images = {key: value for key, value in expected_release.items()
+                           if key.endswith("_IMAGE") and value}
+        if manifest.get("release") != expected_images:
+            raise CutoverBlocked("verified protection release identity differs from the active runtime")
+
+        runtime_sha = after["runtimeSha256"]
+        state_sha = hashlib.sha256(_baseline_json({
+            "migrationFingerprint": after["migrationFingerprint"],
+            "servicesHealthy": {
+                name: {
+                    "project": row.get("Project"), "image": row.get("Image"),
+                    "state": row.get("State"), "health": row.get("Health"),
+                    "restartPolicy": row.get("RestartPolicy"),
+                }
+                for name, row in sorted(after["rows"].items())
+            },
+            "writerState": "backup verified all supported application writers and PostgreSQL stopped",
+            "maintenanceCoordinator": "exclusive-installation-lock-held-through-core-reconciliation",
+        })).hexdigest()
+        plan = _baseline_plan_digest(
+            installation, ISSUER, args.subject, operation, after["operationsDigest"],
+            after["candidateDigest"], after["releaseDigest"], config_sha, runtime_sha, state_sha,
+            protection_reference, protection_sha, protection_evidence_sha,
+        )
+        exact_confirmation = (
+            f"AUTHORIZE PERSONAL PROSPECTIVE BASELINE {installation} {operation} {plan}"
+        )
+        print("Final prospective-baseline plan (secret-free):", flush=True)
+        print(json.dumps({
+            "installationId": installation,
+            "scope": "PERSONAL",
+            "humanSubject": args.subject,
+            "operationId": operation,
+            "operationsManifestSha256": after["operationsDigest"],
+            "candidateManifestSha256": after["candidateDigest"],
+            "releaseManifestSha256": after["releaseDigest"],
+            "configurationSchema": BASELINE_CONFIG_SCHEMA,
+            "configurationObservationSha256": config_sha,
+            "runtimeObservationSha256": runtime_sha,
+            "stateObservationSha256": state_sha,
+            "protectionReference": protection_reference,
+            "protectionSha256": protection_sha,
+            "protectionEvidenceSha256": protection_evidence_sha,
+            "finalPlanSha256": plan,
+            "historicalLimitations": [
+                "ops-15-to-ops-16 continuity unresolved",
+                "historical configuration continuity unresolved",
+                "historical ownership attribution unresolved",
+            ],
+        }, sort_keys=True, indent=2), flush=True)
+        _personal_owner_evidence(root, "BASELINE_INTENT", operation, {
+            "installationId": installation, "humanSubject": args.subject,
+            "operationsManifestSha256": after["operationsDigest"],
+            "candidateManifestSha256": after["candidateDigest"],
+            "releaseManifestSha256": after["releaseDigest"],
+            "configurationObservationSha256": config_sha,
+            "runtimeObservationSha256": runtime_sha, "stateObservationSha256": state_sha,
+            "protectionReference": protection_reference, "protectionSha256": protection_sha,
+            "protectionEvidenceSha256": protection_evidence_sha, "finalPlanSha256": plan,
+            "backupSetId": manifest["backupSetId"],
+        })
+        _challenge("Confirm only this exact final baseline plan:\n" + exact_confirmation,
+                   exact_confirmation)
+        authorization_token = _personal_owner_proof(
+            "Fresh DevLog browser ID token for exact final baseline authorization: ")
+        local_mac = _baseline_evidence_mac(
+            installation, args.subject, operation, after["operationsDigest"],
+            after["candidateDigest"], after["releaseDigest"], config_sha, runtime_sha, state_sha,
+            protection_reference, protection_sha, protection_evidence_sha, service_secret,
+        )
+        core_fields = [
+            after["operationsDigest"], after["candidateDigest"], after["releaseDigest"],
+            BASELINE_CONFIG_SCHEMA, config_sha, runtime_sha, state_sha, protection_reference,
+            protection_sha, protection_evidence_sha, local_mac,
+        ]
+        core_args = ["authorize", installation, operation, args.subject, *core_fields]
+        authorize_input = (
+            config + "\n" + exact_confirmation + "\n" + authorization_token + "\n"
+        ).encode("utf-8")
+        try:
+            auth_output = _personal_baseline_core(root, fd, core_args, authorize_input)
+        except CutoverBlocked:
+            # Issuance may have committed even if the command response was lost. Reconcile
+            # the exact operation before any retry and revoke an unconsumed authority whose
+            # one-time capability cannot be recovered from the manager process.
+            status = _personal_baseline_core(root, fd, ["reconcile", installation, operation])
+            status_text = status.decode("utf-8", "strict")
+            state_line = next((line for line in status_text.splitlines()
+                               if line.startswith("Baseline state: ")), "")
+            if (state_line == "Baseline state: ESTABLISHED"
+                    and f"plan={plan}" in status_text and "baseline=" in status_text):
+                sys.stdout.buffer.write(status)
+                _personal_owner_evidence(root, "BASELINE_RECONCILED", operation, {
+                    "finalPlanSha256": plan, "coreResult": status_text.strip(),
+                })
+                return 0
+            if state_line == "Baseline state: ISSUED" and f"plan={plan}" in status_text:
+                auth_id = next((line.partition("=")[2] for line in status_text.splitlines()
+                                if line.startswith("authorization=")), "")
+                if not _is_uuid(auth_id):
+                    raise CutoverBlocked("issued baseline authority could not be reconciled by identity")
+                revoke_confirmation = (
+                    f"REVOKE PERSONAL BASELINE AUTHORIZATION {auth_id} {installation} {args.subject}"
+                )
+                _challenge(
+                    "Core issued authority but its one-time capability was not received. Revoke it "
+                    "before retrying:\n" + revoke_confirmation,
+                    revoke_confirmation,
+                )
+                revoke_token = _personal_owner_proof(
+                    "Fresh DevLog browser ID token for lost-response authorization revocation: ")
+                revoked = _personal_baseline_core(root, fd, [
+                    "revoke", installation, operation, auth_id, args.subject,
+                ], (revoke_confirmation + "\n" + revoke_token + "\n").encode("ascii"))
+                _personal_owner_evidence(root, "BASELINE_AUTHORIZATION_REVOKED", operation, {
+                    "authorizationId": auth_id, "finalPlanSha256": plan,
+                    "reconciliation": "Core issued but response was lost; capability not retried",
+                })
+                raise CutoverBlocked(
+                    "Core issuance was reconciled and revoked; review and restart with a new operation")
+            if state_line != "Baseline state: NOT_STARTED":
+                _personal_owner_evidence(root, "BASELINE_UNKNOWN", operation, {
+                    "finalPlanSha256": plan, "reconciliation": status_text.strip(),
+                })
+                raise CutoverBlocked("Core issuance outcome is uncertain; preserve evidence and reconcile")
+            raise CutoverBlocked("Core confirms no authorization was issued; review before restarting")
+        authorization = _baseline_result_fields(auth_output)
+        if authorization["operation"] != operation or authorization["plan"] != plan:
+            raise CutoverBlocked("Core authorization differs from the durable final-plan intent")
+        _personal_owner_evidence(root, "BASELINE_AUTHORIZED", operation, {
+            "authorizationId": authorization["authorization"], "finalPlanSha256": plan,
+            "expiresAt": authorization["expires"], "installationId": installation,
+        })
+        apply_token = _personal_owner_proof(
+            "Fresh DevLog browser ID token for baseline consumption: ")
+        # Recheck the exact selected Operations, protected configuration and runtime directly
+        # before the Core transaction. Any drift after authorization requires revocation.
+        final_active = _baseline_runtime_observations(root, installation)
+        final_config = _baseline_configuration_observation(root, final_active["rows"], service_secret)
+        if (final_config != config or final_active["runtimeSha256"] != runtime_sha
+                or final_active["releaseDigest"] != after["releaseDigest"]
+                or final_active["operationsDigest"] != after["operationsDigest"]
+                or final_active["migrationFingerprint"] != after["migrationFingerprint"]):
+            raise CutoverBlocked("state changed after EIRA issuance; revoke and reconcile before retry")
+        _personal_owner_evidence(root, "BASELINE_APPLY_INTENT", operation, {
+            "authorizationId": authorization["authorization"], "finalPlanSha256": plan,
+            "installationId": installation,
+        })
+        apply_args = [
+            "apply", installation, operation, args.subject, authorization["authorization"],
+            *core_fields,
+        ]
+        apply_input = (
+            config + "\n" + exact_confirmation + "\n" + apply_token + "\n"
+            + authorization["capability"] + "\n"
+        ).encode("utf-8")
+        # A failed protection check is a refusal before dispatch, never a lost Core response.
+        _baseline_protection(root, backup, identity, installation,
+                             expected=(protection_reference, protection_sha, protection_evidence_sha))
+        try:
+            result = _personal_baseline_core(root, fd, apply_args, apply_input)
+        except CutoverBlocked:
+            # The Core receipt is authoritative. Never blindly repeat the transaction.
+            result = _personal_baseline_core(root, fd, ["reconcile", installation, operation])
+            state_line = next((line for line in result.decode("utf-8", "strict").splitlines()
+                               if line.startswith("Baseline state: ")), "")
+            reconciliation = result.decode("utf-8", "strict")
+            if (state_line == "Baseline state: ESTABLISHED"
+                    and f"authorization={authorization['authorization']}" in reconciliation
+                    and f"plan={plan}" in reconciliation
+                    and "baseline=" in reconciliation):
+                sys.stdout.buffer.write(result)
+                _personal_owner_evidence(root, "BASELINE_RECONCILED", operation, {
+                    "authorizationId": authorization["authorization"],
+                    "finalPlanSha256": plan, "coreResult": result.decode("utf-8", "replace").strip(),
+                })
+                return 0
+            if (state_line == "Baseline state: ISSUED"
+                    and f"authorization={authorization['authorization']}" in reconciliation
+                    and f"plan={plan}" in reconciliation):
+                revoke_confirmation = (
+                    f"REVOKE PERSONAL BASELINE AUTHORIZATION {authorization['authorization']} "
+                    f"{installation} {args.subject}"
+                )
+                _challenge(
+                    "Core proves the baseline transaction did not commit. Revoke the unused "
+                    "authorization; do not retry the critical effect:\n" + revoke_confirmation,
+                    revoke_confirmation,
+                )
+                revoke_token = _personal_owner_proof(
+                    "Fresh DevLog browser ID token for unused baseline authorization revocation: ")
+                revoked = _personal_baseline_core(root, fd, [
+                    "revoke", installation, operation, authorization["authorization"], args.subject,
+                ], (revoke_confirmation + "\n" + revoke_token + "\n").encode("ascii"))
+                _personal_owner_evidence(root, "BASELINE_AUTHORIZATION_REVOKED", operation, {
+                    "authorizationId": authorization["authorization"], "finalPlanSha256": plan,
+                    "reconciliation": "Core confirmed no baseline receipt; unused authority revoked",
+                })
+                raise CutoverBlocked(
+                    "Core confirmed no baseline receipt and revoked the unused authority; review and restart")
+            _personal_owner_evidence(root, "BASELINE_UNKNOWN", operation, {
+                "authorizationId": authorization["authorization"], "finalPlanSha256": plan,
+                "reconciliation": result.decode("utf-8", "replace").strip(),
+            })
+            raise CutoverBlocked("Core outcome is uncertain; preserve evidence and reconcile without retry")
+        _personal_owner_evidence(root, "BASELINE_ESTABLISHED", operation, {
+            "authorizationId": authorization["authorization"], "finalPlanSha256": plan,
+            "backupSetId": manifest["backupSetId"], "coreResult": result.decode("utf-8").strip(),
+        })
+        sys.stdout.buffer.write(result)
+        return 0
+    finally:
+        os.close(fd)
+
+
 def _personal_owner_protection_mac(root: Path, installation: str, project: str,
                                    beneficiary: str, approver: str, backup_set: str,
                                    backup_sha256: str, release_sha256: str,
@@ -3057,7 +3834,8 @@ def recover_personal_owner(args):
             output = _personal_owner_core(root, fd, [
                 "plan", installation, args.project, args.subject, args.operator, manifest["backupSetId"],
                 backup_sha256, release_digest,
-            ], (beneficiary_token + "\n" + operator_token + "\n" + plan_mac + "\n").encode("ascii"))
+            ], _personal_owner_stdin([beneficiary_token, operator_token, plan_mac],
+                                     _personal_owner_selected_manager_tip(root, installation, fd)))
             sys.stdout.buffer.write(output)
             return 0
 
@@ -3111,9 +3889,9 @@ def recover_personal_owner(args):
             "plan", installation, args.project, args.subject, args.operator, protection_reference,
             checksum, release_digest,
         ]
-        plan = _personal_owner_core(root, fd, core_plan_args,
-                                    (beneficiary_token + "\n" + operator_token + "\n"
-                                     + plan_mac + "\n").encode("ascii"))
+        plan = _personal_owner_core(root, fd, core_plan_args, _personal_owner_stdin(
+            [beneficiary_token, operator_token, plan_mac],
+            _personal_owner_selected_manager_tip(root, installation, fd)))
         digest = _core_plan_digest(plan)
         sys.stdout.buffer.write(plan)
 
@@ -3135,11 +3913,11 @@ def recover_personal_owner(args):
             protection_reference, checksum, release_digest, digest)
         if owner_source(root, record, additive_fd=fd) != source_configuration:
             raise CutoverBlocked("authoritative source changed before recovery authorization")
-        auth_payload = (exact_approval + "\n" + auth_beneficiary + "\n" + auth_operator + "\n").encode("ascii")
         auth_output = _personal_owner_core(root, fd, [
             "authorize", installation, args.project, args.subject, args.operator, protection_reference,
             checksum, release_digest, operation, digest,
-        ], auth_payload + (authorization_mac + "\n").encode("ascii"))
+        ], _personal_owner_stdin([exact_approval, auth_beneficiary, auth_operator, authorization_mac],
+                                 _personal_owner_selected_manager_tip(root, installation, fd)))
         authorization = _core_authorization(auth_output)
         if authorization["operation"] != operation or authorization["digest"] != digest:
             raise CutoverBlocked("Core authorization does not match the durable manager intent")
@@ -3156,13 +3934,12 @@ def recover_personal_owner(args):
             protection_reference, checksum, release_digest, digest)
         if owner_source(root, record, additive_fd=fd) != source_configuration:
             raise CutoverBlocked("authoritative source changed before recovery apply")
-        apply_payload = (apply_beneficiary + "\n" + apply_operator + "\n"
-                         + authorization["capability"] + "\n").encode("ascii")
         try:
             result = _personal_owner_core(root, fd, [
                 "apply", installation, authorization["authorization"], operation, args.project,
                 args.subject, args.operator, protection_reference, checksum, release_digest, digest,
-            ], apply_payload + (apply_mac + "\n").encode("ascii"))
+            ], _personal_owner_stdin([apply_beneficiary, apply_operator, authorization["capability"], apply_mac],
+                                     _personal_owner_selected_manager_tip(root, installation, fd)))
         except CutoverBlocked:
             # The Core receipt is authoritative after a lost response. Never repeat the mutation
             # until this exact operation has been reconciled.
@@ -3232,6 +4009,19 @@ def main(argv=None) -> int:
     additive_owner.add_argument("--enrollment-mode", choices=("LEGACY_EXCEPTIONAL", "FRESH_BOOTSTRAP"))
     additive_owner.add_argument("--backup-output", type=Path)
     additive_owner.add_argument("--recovery-identity", type=Path)
+    prospective_baseline = commands.add_parser(
+        "prospective-baseline",
+        help="establish or reconcile the one-time personal installation trust baseline",
+    )
+    prospective_baseline.add_argument(
+        "mode", choices=("assess", "establish", "reconcile", "revoke"),
+    )
+    prospective_baseline.add_argument("--root", required=True, type=Path)
+    prospective_baseline.add_argument("--operation-id", required=True)
+    prospective_baseline.add_argument("--subject")
+    prospective_baseline.add_argument("--authorization-id")
+    prospective_baseline.add_argument("--backup-output", type=Path)
+    prospective_baseline.add_argument("--recovery-identity", type=Path)
     reconcile_parser = commands.add_parser("reconcile", help="read-only status of the cutover journal")
     reconcile_parser.add_argument("root")
     inputs = argparse.ArgumentParser(add_help=False)
@@ -3273,6 +4063,8 @@ def main(argv=None) -> int:
         if not _is_uuid(args.operation_id):
             raise CutoverBlocked("personal ownership operation ID is malformed")
         return recover_personal_owner(args)
+    if args.command == "prospective-baseline":
+        return establish_prospective_baseline(args)
     if args.command == "reconcile":
         print(json.dumps(reconcile(Path(args.root).resolve(strict=True)), sort_keys=True))
         return 0

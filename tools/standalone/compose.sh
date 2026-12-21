@@ -83,6 +83,17 @@ if [[ "$compose_command" == personal-project-owner ]]; then
     *) printf 'Personal ownership recovery blocked: unsupported operation.\n' >&2; exit 1 ;;
   esac
 fi
+if [[ "$compose_command" == personal-installation-baseline ]]; then
+  case "${2:-}" in
+    assess) guard_command=personal-installation-baseline:assess ;;
+    authorize) guard_command=personal-installation-baseline:authorize ;;
+    apply) guard_command=personal-installation-baseline:apply ;;
+    reconcile) guard_command=personal-installation-baseline:reconcile ;;
+    successor) guard_command=personal-installation-baseline:successor ;;
+    revoke) guard_command=personal-installation-baseline:revoke ;;
+    *) printf 'Prospective installation baseline blocked: unsupported operation.\n' >&2; exit 1 ;;
+  esac
+fi
 python3 -I -B "$ops/maintenance.py" compose-guard "$root" \
   --fd "${DEVLOG_MAINTENANCE_FD:-}" --compose-command "$guard_command"
 
@@ -301,6 +312,16 @@ if [[ "${1:-}" == personal-project-owner ]]; then
   # forward the typed Core contract unchanged; injecting it again shifts every
   # command's positional arguments and makes Core refuse the request.
   exec "${compose[@]}" exec -T core java -jar /app/app.jar personal-project-owner "${@:2}"
+fi
+if [[ "${1:-}" == personal-installation-baseline ]]; then
+  # Only the selected prospective-baseline workflow may reach the typed Core command.
+  if [[ $# -lt 4 || -z "${DEVLOG_MAINTENANCE_FD:-}" \
+        || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
+    printf 'Prospective installation baseline blocked: selected protected Operations manager required.\n' >&2
+    exit 1
+  fi
+  exec "${compose[@]}" exec -T core java -jar /app/app.jar \
+    personal-installation-baseline "$2" "$installation_id" "${@:3}"
 fi
 if [[ "${1:-}" == assign-project-owner ]]; then
   # Story 0297 (V108): explicit assignment to ownerless projects only.

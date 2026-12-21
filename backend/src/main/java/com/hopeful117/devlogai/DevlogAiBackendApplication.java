@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.provisioning.FirstProjectCommand;
 import com.hopeful117.devlogai.provisioning.ProjectOwnerRecoveryCommand;
 import com.hopeful117.devlogai.provisioning.ProjectOwnershipAssignmentCommand;
 import com.hopeful117.devlogai.provisioning.PersonalOwnerRecoveryCommand;
+import com.hopeful117.devlogai.provisioning.PersonalInstallationBaselineCommand;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
@@ -41,6 +42,9 @@ public class DevlogAiBackendApplication {
 		}
 		if (args.length > 0 && PersonalOwnerRecoveryCommand.NAME.equals(args[0])) {
 			System.exit(PersonalOwnerRecoveryCommand.run(args));
+		}
+		if (args.length > 0 && PersonalInstallationBaselineCommand.NAME.equals(args[0])) {
+			System.exit(PersonalInstallationBaselineCommand.run(args));
 		}
 		SpringApplication.run(DevlogAiBackendApplication.class, args);
 	}

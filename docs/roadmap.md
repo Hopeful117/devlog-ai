@@ -242,6 +242,74 @@ defects found there are corrected before closure. Minor improvements may be
 deferred only with a documented justification. This gate adds no approval
 gates; it is a quality requirement on the existing process.
 
+### Human-approved suspension — 2026-12-21
+
+The human approved suspension of the **entire Installation & Lifecycle epic**
+after reviewing the remaining-work assessment in
+[`hd-il-13-permanent-installation-and-claude-desktop-adoption.md`](investigations/hd-il-13-permanent-installation-and-claude-desktop-adoption.md).
+The rationale is substantial remaining effort, low estimation confidence,
+unresolved integration and commissioning risks, and the opportunity cost to
+product development. Agent Response Reliability is now the primary development
+priority.
+
+This is a documentary suspension, not completion, operational acceptance,
+cancellation, or a waiver of any criterion. No new lifecycle status is inferred.
+Phases 06–08 retain their existing **scope-limited accepted/completed**
+dispositions and their documented exceptions; Phase 09 / Story 0297 remains
+`IN_PROGRESS`; Phase 10 and the epic closure gate remain outstanding. Global
+Operational Acceptance remains suspended.
+
+HD-IL-13 remains provisional and unaccepted. PR #418 remains open and unmerged
+at `6c2ae136bc8a3e31e7b80da2183d9a7fa44d446b`; its nine successful checks are
+CI evidence only. AC33 remains an unresolved merge blocker: consumers must
+prove current applicability and authenticated successor continuity. AC34
+remains an unresolved publication blocker: a compatible authenticated
+successor must consume the baseline before publication. No successor
+consumption, publication, commissioning, or operational acceptance is claimed.
+The isolated operation remains `UNKNOWN` at `TARGET_SELECTED`; the independently
+verified encrypted backup and all source, data, identity, configuration,
+artifact, fixture, journal, and unrelated worktree evidence are to be preserved.
+
+Canonical DevLog registry reconciliation for the provisional HD-IL-13 record
+remains unresolved because bounded Story Agent requests returned execution
+errors. No canonical identifier or lifecycle transition is asserted. The
+2026-12-21 assessment gives planning ranges of 4–7 active days optimistically
+(2–4 weeks realistically) for a minimum useful workflow on the existing
+installation, 8–15 days (3–6 weeks) for HD-IL-13, and 20–35 days (6–12 weeks)
+for epic closure. These are low-confidence estimates, not commitments; external
+artifact/CI and human-gate elapsed time is additional. The assessment also
+identifies a fresh standalone route only as a possible, non-equivalent
+alternative that does not establish continuity with existing data or identity.
+
+When operational work is later proposed for resumption, reassess actual product
+needs across personal development/daily use, reliable installation/update,
+historical installation recovery/migration, and external-user distribution/
+production-grade acceptance. This is a future reassessment requirement, not
+authorization to remove or weaken current requirements. No such reassessment
+or operational implementation is authorized by this suspension.
+
+### Human-approved resumption — 2026-12-21 (supersedes the suspension above)
+
+The human resumed and completes the Installation & Lifecycle epic. The
+suspension above is preserved as historical record and is superseded by this
+resumption. Claude is the primary implementation agent for the epic. The
+objective is operational reliability and sustainable development productivity,
+not operational perfection; completion may take several weeks.
+
+Priorities: resume HD-IL-13 from its existing checkpoint (not restarted);
+preserve applicable architectural decisions and security requirements; keep
+Answer Reliability and Relevance product work paused and Product Value
+Validation suspended. Recent frontend 401 and MCP 404 observations remain
+unresolved operational observations; their verification belongs to the existing
+operational acceptance scope and is not resolved by HD-IL-13 completion.
+
+This is a documentary resumption record. It claims no completion, acceptance,
+merge, publication, activation, or operational acceptance. HD-IL-13 remains
+provisional and unaccepted. PR #418 remains open and unmerged. Phase 09 /
+Story 0297 remains `IN_PROGRESS`; Phase 10 and the epic closure gate remain
+outstanding; global Operational Acceptance remains suspended. The canonical
+DevLog registry status of HD-IL-13 remains UNKNOWN.
+
 ## Future Evolution
 
 Potential future capabilities include:

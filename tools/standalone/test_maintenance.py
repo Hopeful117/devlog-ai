@@ -165,6 +165,53 @@ class MaintenanceTest(unittest.TestCase):
             child.kill()
             child.wait()
 
+    def test_selected_prospective_baseline_manager_invocation_is_recognized_from_real_argv(self):
+        digest = "b" * 64
+        manager = self.root / "operations" / digest / "deploy.py"
+        manager.parent.mkdir(parents=True)
+        manager.write_text("import time\ntime.sleep(10)\n")
+        (self.root / ".active-operations").write_text(digest)
+        child = subprocess.Popen([
+            sys.executable, "-I", "-B", str(manager), "fresh-cutover",
+            "prospective-baseline", "establish",
+        ])
+        try:
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                try:
+                    argv = Path(f"/proc/{child.pid}/cmdline").read_bytes().split(b"\0")
+                except OSError:
+                    argv = []
+                if b"establish" in argv:
+                    break
+                time.sleep(0.05)
+            self.assertEqual(
+                maintenance.owner_manager_mode(self.root, child.pid),
+                "prospective-baseline-establish",
+            )
+        finally:
+            child.kill()
+            child.wait()
+
+    def test_authenticated_operations_predecessor_is_recognized_after_successor_selection(self):
+        predecessor, successor = "b" * 64, "c" * 64
+        manager = self.root / "operations" / predecessor / "deploy.py"
+        manager.parent.mkdir(parents=True)
+        manager.write_text("import time\ntime.sleep(10)\n")
+        (self.root / "operations" / successor).mkdir()
+        (self.root / ".active-operations").write_text(successor)
+        child = subprocess.Popen([
+            sys.executable, "-I", "-B", str(manager), "install-operations",
+            str(self.root), str(self.root / "candidate.tar.gz"),
+        ])
+        try:
+            with mock.patch.object(maintenance, "operations_successor_declares", return_value=True):
+                self.assertEqual(maintenance.owner_manager_mode(self.root, child.pid),
+                                 "operations-successor")
+        finally:
+            child.kill()
+            child.wait()
+
     def test_transition_requires_selected_exact_argv_and_consumed_permit_before_pull(self):
         fresh = maintenance._fresh_cutover_module()
         operations = fresh.sibling("operations")
@@ -366,6 +413,59 @@ class MaintenanceTest(unittest.TestCase):
             with mock.patch.object(maintenance, "released_runtime", return_value={"project": "test"}):
                 self.assertTrue(maintenance.owner_guard(
                     self.root, {"outcome": "SUCCEEDED"}, 42, "personal-project-owner:enroll"))
+
+    def test_prospective_baseline_guard_is_typed_and_scoped_to_its_selected_manager(self):
+        manager_mode = {"value": "prospective-baseline-assess"}
+        with mock.patch.object(maintenance, "lock_owner_pid", return_value=123), \
+                mock.patch.object(maintenance, "owner_manager_mode",
+                                  side_effect=lambda *args: manager_mode["value"]), \
+                mock.patch.object(maintenance, "is_ancestor", return_value=True), \
+                mock.patch.object(maintenance, "historical_operation_pending", return_value=False), \
+                mock.patch.object(maintenance, "released_runtime", return_value={"project": "test"}):
+            self.assertTrue(maintenance.owner_guard(
+                self.root, None, 42, "personal-installation-baseline:assess"))
+            manager_mode["value"] = "prospective-baseline-reconcile"
+            self.assertTrue(maintenance.owner_guard(
+                self.root, None, 42, "personal-installation-baseline:reconcile"))
+            manager_mode["value"] = "prospective-baseline-assess"
+            self.assertFalse(maintenance.owner_guard(
+                self.root, None, 42, "personal-installation-baseline:apply"))
+            manager_mode["value"] = "prospective-baseline-establish"
+            for operation in ("assess", "authorize", "apply", "reconcile", "revoke"):
+                self.assertTrue(maintenance.owner_guard(
+                    self.root, None, 42, f"personal-installation-baseline:{operation}"))
+            for mode in ("prospective-baseline-assess", "prospective-baseline-reconcile",
+                         "operations-successor"):
+                manager_mode["value"] = mode
+                self.assertFalse(maintenance.owner_guard(
+                    self.root, None, 42, "personal-installation-baseline:revoke"))
+            manager_mode["value"] = "prospective-baseline-revoke"
+            self.assertTrue(maintenance.owner_guard(
+                self.root, None, 42, "personal-installation-baseline:revoke"))
+            manager_mode["value"] = "operations-successor"
+            self.assertTrue(maintenance.owner_guard(
+                self.root, None, 42, "personal-installation-baseline:successor"))
+            with mock.patch.object(maintenance, "historical_operation_pending", return_value=True):
+                self.assertFalse(maintenance.owner_guard(
+                    self.root, None, 42, "personal-installation-baseline:successor"))
+            self.assertFalse(maintenance.owner_guard(
+                self.root, None, 42, "exec"))
+
+    def test_baseline_backup_and_restart_require_the_selected_establishment_manager(self):
+        with mock.patch.object(maintenance, "lock_owner_pid", return_value=123), \
+                mock.patch.object(maintenance, "owner_manager_mode",
+                                  return_value="prospective-baseline-establish"), \
+                mock.patch.object(maintenance, "is_ancestor", return_value=True), \
+                mock.patch.object(maintenance, "has_manager_ancestor", return_value=True), \
+                mock.patch.object(maintenance, "historical_operation_pending", return_value=False):
+            self.assertTrue(maintenance.owner_guard(self.root, None, 42, "backup"))
+            self.assertTrue(maintenance.owner_guard(self.root, None, 42, "start"))
+        with mock.patch.object(maintenance, "lock_owner_pid", return_value=123), \
+                mock.patch.object(maintenance, "owner_manager_mode",
+                                  return_value="prospective-baseline-assess"), \
+                mock.patch.object(maintenance, "is_ancestor", return_value=True), \
+                mock.patch.object(maintenance, "has_manager_ancestor", return_value=True):
+            self.assertFalse(maintenance.owner_guard(self.root, None, 42, "backup"))
 
     def test_compose_start_exception_is_scoped_to_journaled_recovery_manager(self):
         fence = "a" * 64

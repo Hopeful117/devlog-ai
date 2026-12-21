@@ -236,9 +236,47 @@ def owner_manager_mode(root: Path, pid: int) -> str | None:
                     [b"revoke-operator"], [b"revoke-authorization"],
                 )):
             return "additive-" + args[6].decode("ascii")
+        if (args[1:6] == [b"-I", b"-B", os.fsencode(manager), b"fresh-cutover",
+                          b"prospective-baseline"]
+                and args[6:7] in (
+                    [b"assess"], [b"establish"], [b"reconcile"], [b"revoke"],
+                )):
+            return "prospective-baseline-" + args[6].decode("ascii")
+        # During a protected Operations transition the predecessor manager
+        # remains the lock owner after the selector switches. Accept only that
+        # exact installed predecessor when the newly selected, digest-verified
+        # successor declares it as its direct Operations predecessor.
+        if (len(args) >= 5 and args[1:3] == [b"-I", b"-B"]
+                and args[4] == b"install-operations"):
+            predecessor_manager = Path(os.fsdecode(args[3]))
+            predecessor_digest = predecessor_manager.parent.name
+            if (predecessor_manager == root / "operations" / predecessor_digest / "deploy.py"
+                    and re.fullmatch(r"[0-9a-f]{64}", predecessor_digest)
+                    and operations_successor_declares(root, selected, predecessor_digest)):
+                return "operations-successor"
     except (OSError, UnicodeError):
         pass
     return None
+
+
+def operations_successor_declares(root: Path, selected: str, predecessor: str) -> bool:
+    """Verify both installed manifests before recognizing a transition manager."""
+    try:
+        spec = importlib.util.spec_from_file_location(
+            "devlog_maintenance_operations", Path(__file__).with_name("operations.py"))
+        if spec is None or spec.loader is None:
+            return False
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _, successor = module.verify_directory(root / module.VERSIONS_DIR / selected, selected)
+        module.verify_directory(root / "operations" / predecessor, predecessor)
+        return any(
+            item == {"kind": "operations", "operationsManifestSha256": predecessor}
+            for item in successor["predecessors"]
+        ) and module.sha256_bytes((root / "operations" / predecessor
+                                   / module.MANIFEST_NAME).read_bytes()) == predecessor
+    except Exception:
+        return False
 
 
 def owner_guard(root, record, fd, command):
@@ -246,8 +284,13 @@ def owner_guard(root, record, fd, command):
     if command.startswith("personal-project-owner:"):
         personal_mode = command.partition(":")[2]
         command = "personal-project-owner"
+    baseline_mode = None
+    if command.startswith("personal-installation-baseline:"):
+        baseline_mode = command.partition(":")[2]
+        command = "personal-installation-baseline"
     if fd is None or command not in {
-        "recover-project-owner", "personal-project-owner", "backup", "start",
+        "recover-project-owner", "personal-project-owner", "personal-installation-baseline",
+        "backup", "start",
     }:
         return False
     pid = lock_owner_pid(fd, installation_identity(root))
@@ -268,11 +311,31 @@ def owner_guard(root, record, fd, command):
         }.get(personal_mode, set())
         if mode not in allowed_manager_modes:
             return False
+    if command == "personal-installation-baseline":
+        allowed_manager_modes = {
+            "assess": {"prospective-baseline-assess", "prospective-baseline-establish",
+                       "prospective-baseline-reconcile"},
+            "authorize": {"prospective-baseline-establish"},
+            "apply": {"prospective-baseline-establish"},
+            "reconcile": {"prospective-baseline-reconcile", "prospective-baseline-establish"},
+            "successor": {"operations-successor"},
+            # Establishment can revoke a reconciled ISSUED authorization after a lost response.
+            "revoke": {"prospective-baseline-revoke", "prospective-baseline-establish"},
+        }.get(baseline_mode, set())
+        if mode not in allowed_manager_modes:
+            return False
+        if (baseline_mode == "successor" and not historical_operation_pending(root)
+                and released_runtime(root, verify_volumes=True) is not None):
+            return True
     if command == "recover-project-owner" and mode.startswith("additive-"):
         return False
     operation_mode = mode.removeprefix("additive-")
-    if command not in {"recover-project-owner", "personal-project-owner"}:
-        if operation_mode not in {"apply", "enroll"}:
+    if command in {"backup", "start"}:
+        allowed_operation_modes = {
+            "backup": {"apply", "enroll", "prospective-baseline-establish"},
+            "start": {"apply", "enroll", "prospective-baseline-establish"},
+        }[command]
+        if operation_mode not in allowed_operation_modes:
             return False
         backup = Path(__file__).with_name("backup.sh")
         def installed_backup(process):
@@ -291,8 +354,21 @@ def owner_guard(root, record, fd, command):
                 "enroll", "plan", "apply", "reconcile",
                 "revoke-operator", "revoke-authorization",
             }
-        return command in {"backup", "start"} and operation_mode in {"apply", "enroll"}
+        if command == "personal-installation-baseline":
+            return baseline_mode in {"assess", "authorize", "apply", "reconcile", "successor", "revoke"}
+        return command in {"backup", "start"} and operation_mode in {
+            "apply", "enroll", "prospective-baseline-establish",
+        }
     if (command == "personal-project-owner" and record.get("outcome") == "SUCCEEDED"
+            and not historical_operation_pending(root)
+            and released_runtime(root, verify_volumes=True) is not None):
+        return True
+    if (command == "personal-installation-baseline" and record.get("outcome") == "SUCCEEDED"
+            and not historical_operation_pending(root)
+            and released_runtime(root, verify_volumes=True) is not None):
+        return True
+    if (command == "personal-installation-baseline" and record
+            and source_recovery_succeeded(root, record)
             and not historical_operation_pending(root)
             and released_runtime(root, verify_volumes=True) is not None):
         return True
@@ -921,17 +997,25 @@ def main() -> None:
         record = read_record(root)
         command = args.compose_command
         fd = None
-        if command in MUTATING_COMMANDS or command == "personal-project-owner" or args.fd:
+        if (command in MUTATING_COMMANDS or command == "personal-project-owner"
+                or command.startswith("personal-installation-baseline:") or args.fd):
             fd = validate_inherited(root, args.fd or "")
         historical = read_historical_record(root)
         fresh_cutover = read_fresh_cutover_record(root)
         personal_owner_command = command.startswith("personal-project-owner:")
+        personal_baseline_command = command.startswith("personal-installation-baseline:")
         if personal_owner_command and not owner_guard(root, fresh_cutover, fd, command):
             raise MaintenanceError("personal ownership recovery requires its exact selected Operations action")
+        if personal_baseline_command and not owner_guard(root, fresh_cutover, fd, command):
+            raise MaintenanceError("prospective baseline requires its exact selected Operations action")
         if (personal_owner_command
                 and (fresh_cutover is None or fresh_cutover.get("outcome") == "SUCCEEDED")
                 and released_runtime(root, verify_volumes=True) is None):
             raise MaintenanceError("personal ownership recovery requires a verified released installation")
+        if (personal_baseline_command
+                and (fresh_cutover is None or fresh_cutover.get("outcome") == "SUCCEEDED")
+                and released_runtime(root, verify_volumes=True) is None):
+            raise MaintenanceError("prospective baseline requires a verified released installation")
         if fresh_cutover is not None and not source_recovery_succeeded(root, fresh_cutover):
             recovery = read_source_recovery_record(root)
             source_recovery_start = (
