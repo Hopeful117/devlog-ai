@@ -1324,3 +1324,33 @@ Core keeps validation of integrity, binding, continuity and applicability of the
 
 **Explicit operational validation limitation.** No end-to-end owner recovery run has been executed against a live
 installation. This remains an operational validation limitation and is not evidence for AC33.
+
+## AC34 rehearsal implementation (approved D20–D22)
+
+**Status: implementation complete for fake-backed validation. Official rehearsal not executed. AC34 not accepted. Operational acceptance not claimed.**
+
+Approved decisions applied:
+
+- **D20 — ephemeral synthetic credentials.** `ephemeral_credentials()` in `tools/release/baseline_successor_runners.py` generates the synthetic human per run, passes them to the existing `provision_human` path over stdin, never writes them to files or argv, and redacts them from diagnostics. No GitHub secret or repository-stored credential is introduced.
+- **D21 — existing provenance mechanism.** The ops-23 predecessor is verified through `authenticated_bootstrap_predecessors.verify_directory`, which checks the pinned archive and bundle bytes and the existing `deploy.verify_operations_provenance`. The successor bundle is built in-run and installed through the existing `candidate_upgrade` same-run path, which applies the digest-matched substitution for unpublished operations archives only. No new trust root and no change to production verifiers.
+- **D22 — integration.** The gate runs in `development-candidate.yml` after the candidate rehearsal and before any image or payload publication.
+
+Components:
+
+- `tools/release/baseline_successor_gate.py` — binds the Core establishment line (`Established|Reconciled prospective baseline …`) and the Core successor receipt (`Recorded|Reconciled baseline= receipt= predecessor= successor= transition=`) to this run: installation identity, pinned predecessor, built successor digest, candidate manifest digest, release digest observed across both steps, and the transition digest. Refuses missing, mismatched, deferred, ambiguous, or malformed evidence. `verify` mode checks a report against the run ID, source SHA and candidate digest.
+- `tools/release/baseline_successor_runners.py` — orders the real steps (build successor, open isolated fixture, establish, consume) and writes failure evidence to `baseline-successor-failure.json` with redaction. `real_dependencies()` is the only place that imports Docker, Keycloak or standalone-installer code.
+- Workflow step: deletes any prior report, runs the gate, fails the job on refusal and writes the redacted refusal to the job summary, then verifies the report against the run's identities.
+
+Remaining real-execution requirements (not yet satisfied):
+
+1. **Ops-23 predecessor acquisition.** No repository mechanism downloads the pinned ops-23 archive and bundle into `$RUNNER_TEMP/authenticated-ops-predecessor`. Until one exists, the step refuses and publication stays blocked.
+2. **Active Development application policy.** The fixture refuses unless `.development-policy.json` and `.active-development-target.json` exist. Those files come from the production Development activation path (`fresh_cutover`/`recovery`), which the candidate-upgrade fixture does not run.
+3. **Synthetic human subject.** `provision_human` is assumed to print the Keycloak subject as a UUID. That contract is unverified.
+4. **Auth image.** The OIDC helper runs in the candidate AI-engine image, assumed to provide Python. Unverified.
+5. **Operational execution.** The first real execution is the official GitHub Actions run, which the human must authorize separately.
+
+Validation performed (fake-backed, unit or contract evidence only, not operational rehearsal evidence):
+
+- `baseline_successor_gate` and `baseline_successor_runners` unit tests: 30 passing, covering binding, refusal, redaction, and the workflow ordering contract.
+- Existing `test_release_workflows`, `test_development_candidate` and the rest of that suite: passing.
+- Workflow YAML parses; the AC34 step precedes the publication step.
