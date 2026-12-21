@@ -1343,7 +1343,7 @@ Components:
 
 Remaining real-execution requirements (not yet satisfied):
 
-1. **Ops-23 predecessor acquisition.** No repository mechanism downloads the pinned ops-23 archive and bundle into `$RUNNER_TEMP/authenticated-ops-predecessor`. Until one exists, the step refuses and publication stays blocked.
+1. **Ops-23 predecessor acquisition (implemented).** The workflow downloads `operations-bundle` and `operations-attestation` from the pinned run (`workflowRunId` of the ops-23 pin, the same layout `operations-release.yml` uses for its bootstrap predecessor) into `$RUNNER_TEMP/authenticated-ops-predecessor`. The bytes and provenance are checked by `verify_directory`, not trusted from the download. Remaining dependency: these artifacts must still be retained by GitHub (they were unexpired at the time of this change); an expired artifact makes the step fail closed. The job gains `actions: read` for this cross-run download.
 2. **Active Development application policy.** The fixture refuses unless `.development-policy.json` and `.active-development-target.json` exist. Those files come from the production Development activation path (`fresh_cutover`/`recovery`), which the candidate-upgrade fixture does not run.
 3. **Synthetic human subject.** `provision_human` is assumed to print the Keycloak subject as a UUID. That contract is unverified.
 4. **Auth image.** The OIDC helper runs in the candidate AI-engine image, assumed to provide Python. Unverified.
