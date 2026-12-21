@@ -1306,3 +1306,21 @@ MISSING; NOT APPLICABLE (N/A, with reason). Earlier matrices above are retained 
 | Operation gates, replay, atomicity | IMPL+V: existing replay, concurrency and rollback tests (32 in class) | IMPL+V: existing exact-replay and conflict tests; lock now includes `flyway_schema_history` | IMPL+V: Python suite 386 OK | IMPL+V: Python suite 386 OK |
 
 Implementation evidence is not operational acceptance. AC34 is not started.
+
+## AC33 acceptance-readiness — human classification record (2026-12-21)
+
+**Human decision.** The state-observation migration component (`stateObservationSha256` includes the migration
+component, which Core does not decompose) is accepted as Category 2, non-blocking for AC33, within the approved
+Core and Operations trust boundary. This does not waive mandatory security guarantees or operational acceptance
+requirements. Operations keeps artifact provenance, deployment observations and AI Engine schema verification.
+Core keeps validation of integrity, binding, continuity and applicability of the evidence it consumes.
+
+**Distinct stages (not merged by this record).**
+- *AC33 implementation acceptance*: the implementation and focused validation recorded above, subject to applicable CI
+  on the final PR head.
+- *AC34 pre-publication validation*: not started; to be performed under the existing official Development candidate
+  workflow in a separate mission.
+- *Subsequent operational acceptance*: not claimed by AC33.
+
+**Explicit operational validation limitation.** No end-to-end owner recovery run has been executed against a live
+installation. This remains an operational validation limitation and is not evidence for AC33.
