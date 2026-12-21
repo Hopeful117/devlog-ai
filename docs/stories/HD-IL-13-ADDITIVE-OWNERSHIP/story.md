@@ -1003,3 +1003,66 @@ runs are attached to this exact head (run `50667530547`, `pull_request`, all SUC
 The AC33 coverage matrix above records the mapping. The workflow gate
 (`refs/heads/main` only, `development-candidate.yml` `authorize`) is unchanged.
 The official build, publication, and merge are not authorized by this record.
+
+## AC33 implementation — ADR-093 D9 and D10 (2026-12-21)
+
+Approved decisions D1 (Core-owned successor continuity) and D2 (authenticated
+application identity transitions) are recorded in [ADR-093](../../decisions/ADR-093.md)
+as D9 and D10. This section records their implementation and supersedes the
+G1/G2 status in the matrix above. The matrix above is kept as the historical
+record of PR #418 head `6c2ae136`.
+
+Implementation summary:
+- **C1 (Core ownership).** `PersonalOwnerRecoveryCommand` (plan, authorize, apply)
+  reads one extra protected stdin line: the selected-manager tip
+  (`installation|successor|candidate|release|schema|configSha|runtimeSha|stateSha|mac`).
+  `ProspectiveInstallationBaselineService.parseSelectedManagerTip` verifies its
+  MAC under domain `devlog-selected-manager-tip-v1` with `DEVLOG_SERVICE_AUTH_SECRET`.
+  `PersonalOwnershipRecoveryService.requireSelectedManagerContinuity` requires the tip
+  to name the latest recorded successor (or the baseline when no receipt exists),
+  its candidate and release, and its configuration/runtime/state observations.
+  The tip digest is bound into the plan digest, which moves to `personal-additive-owner-v2`.
+- **C2 (Core successor).** `SuccessorEvidence` carries `applicationTransitionSha256`,
+  covered by the successor MAC and stored in `prospective_installation_successor_receipts.application_transition_sha256`
+  (V110). A candidate or release change without a transition is refused;
+  replay compares the stored transition.
+- **C3 (Python continuity).** Unchanged.
+- **C4 (Python successor record).** `record_baseline_successor` passes the
+  transition hash as the fourteenth Core argument and binds it into the local MAC;
+  V110 presence is required before any Core call.
+
+Compatibility: plan digests of v1 are not reinterpreted. Any pending v1
+ownership authorization must be revoked or re-planned before apply. Existing
+callers (`fresh_cutover.py`, `deploy.py`, `PersonalInstallationBaselineCommand`) are
+updated in the same change. V110 is unreleased and unmerged, so its new column is
+added in place.
+
+Updated AC33 status for PR #418 after this change (local verification only; no CI yet):
+
+| Obligation | C1 Core ownership | C2 Core successor | C4 Python successor record |
+|---|---|---|---|
+| Authenticated successor continuity | IMPLEMENTED AND VERIFIED (G1 closed): tip MAC, latest-receipt comparison; tests `ownershipPlanRequiresLatestVerifiedSelectedManagerContinuity`, `selectedManagerTipIsAuthenticatedAndCrossLanguageStable` | unchanged (VERIFIED) | unchanged (VERIFIED) |
+| Current applicability | IMPLEMENTED AND VERIFIED against the recorded chain: candidate/release/observation mismatch refused in the same test. Live currency is established by the MAC-authenticated tip produced by the protected manager | IMPLEMENTED AND VERIFIED (G2 closed): identity change without transition refused; `successorApplicationIdentityChangeRequiresAuthenticatedTransition`, `successorTransitionIsCoveredByAuthenticatedMac` | IMPLEMENTED AND VERIFIED: transition MAC binding (`test_fresh_cutover.py` `SuccessorTransitionAndSelectedManagerTipTest`), argument order (`test_operations.py` handoff test) |
+| Supported schema | IMPLEMENTED AND VERIFIED for refusal: tip schema other than `devlog-config-observation-v1` refused (`ownershipPlanRequiresLatestVerifiedSelectedManagerContinuity`) | IMPLEMENTED AND VERIFIED (unchanged) | IMPLEMENTED AND VERIFIED (unchanged) |
+| Integrity of successor hash fields | IMPLEMENTED AND VERIFIED: tip MAC and plan digest | IMPLEMENTED AND VERIFIED: `application_transition_sha256` is MAC-covered, stored, and replay-compared (`successorTransitionIsCoveredByAuthenticatedMac`) | IMPLEMENTED AND VERIFIED: `transition_sha` is the final Core argument and inside the local MAC (`test_operations.py` handoff test; `test_fresh_cutover.py`) |
+| Installation binding | IMPLEMENTED AND VERIFIED: tip installation must equal the selected installation (`Selected-manager tip belongs to another installation.`) | unchanged | unchanged |
+| Operation-specific gates | unchanged; the existing gate tests still pass with the new digest | unchanged | `record_baseline_successor` returns `None` without a Core call when V110 is absent (`test_absent_v110_refuses_successor_before_core_is_called`) |
+
+Gap status after this change:
+- **G1 — CLOSED** by ADR-093 D9 (Core verifies authenticated continuity).
+- **G2 — CLOSED** by ADR-093 D10 (identity changes need an authenticated transition).
+- **G3 — PARTIALLY CLOSED → CLOSED for the listed refusals.** Added: C1 unsupported schema
+  (via tip), C2 unsupported schema (existing), C4 V110 absence, C4 transition
+  integrity. Not added: a Java-side test for the tip stdin parsing in
+  `PersonalOwnerRecoveryCommand` (the command is covered only by the Python payload
+  tests and by compile-time signature checks).
+
+Verification performed locally (no CI yet):
+- `./backend/mvnw -pl backend test -Dtest=PersonalOwnershipRecoveryServicePostgresTest`
+  (offline, Testcontainers PostgreSQL 17): 21 tests, 0 failures, 0 errors.
+- `python3 -B -m unittest test_fresh_cutover test_operations test_deploy test_maintenance`
+  in `tools/standalone`: 289 tests, OK.
+
+The AC33 obligation is not declared satisfied by this record. Human acceptance of
+AC33 and of the G3 residual remains a separate gate. AC34 is not claimed. No merge,
+no publication, and no activation are authorized by this record.
