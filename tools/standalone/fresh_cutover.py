@@ -2853,6 +2853,22 @@ def _baseline_hmac(secret: str, domain: str, value: bytes) -> str:
     return hmac.new(subkey, value, hashlib.sha256).hexdigest()
 
 
+SELECTED_MANAGER_DOMAIN = "devlog-selected-manager-tip-v1"
+
+
+def _personal_owner_selected_manager_tip(root: Path, installation: str) -> str:
+    """ADR-093 D9: authenticated selected-manager tip for the protected ownership command."""
+    active = _baseline_runtime_observations(root, installation)
+    secret = _baseline_secret(root)
+    observation = _baseline_configuration_observation(root, active["rows"], secret)
+    configuration_sha = hashlib.sha256(observation.encode("utf-8")).hexdigest()
+    fields = [installation, active["operationsDigest"], active["candidateDigest"], active["releaseDigest"],
+              BASELINE_CONFIG_SCHEMA, configuration_sha, active["runtimeSha256"], active["stateSha256"]]
+    canonical = (SELECTED_MANAGER_DOMAIN + "\n" + "".join(value + "\n" for value in fields)).encode("utf-8")
+    mac = _baseline_hmac(secret, SELECTED_MANAGER_DOMAIN, canonical)
+    return "|".join(fields + [mac])
+
+
 def _baseline_secret(root: Path) -> str:
     path = root / "secrets" / "devlog-service-auth"
     if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()):
@@ -3123,13 +3139,14 @@ def _baseline_evidence_mac(installation: str, subject: str, operation: str,
 def _baseline_successor_evidence_mac(installation: str, predecessor_operations: str,
                                      successor_operations: str, candidate: str, release: str,
                                      configuration_sha: str, runtime_sha: str, state_sha: str,
-                                     transition_sha: str, service_secret: str) -> str:
+                                     transition_sha: str, service_secret: str,
+                                     application_transition: str = "") -> str:
     canonical = (
         "devlog-prospective-baseline-successor-v1\n"
         + installation + "\n" + predecessor_operations + "\n" + successor_operations + "\n"
         + candidate + "\n" + release + "\n" + BASELINE_CONFIG_SCHEMA + "\n"
         + configuration_sha + "\n" + runtime_sha + "\n" + state_sha + "\n"
-        + transition_sha + "\n"
+        + transition_sha + "\n" + (application_transition or "") + "\n"
     ).encode("utf-8")
     return _baseline_hmac(
         service_secret, "devlog-prospective-baseline-successor-v1", canonical)
@@ -3837,9 +3854,10 @@ def recover_personal_owner(args):
             "plan", installation, args.project, args.subject, args.operator, protection_reference,
             checksum, release_digest,
         ]
+        tip = _personal_owner_selected_manager_tip(root, installation)
         plan = _personal_owner_core(root, fd, core_plan_args,
                                     (beneficiary_token + "\n" + operator_token + "\n"
-                                     + plan_mac + "\n").encode("ascii"))
+                                     + plan_mac + "\n" + tip + "\n").encode("ascii"))
         digest = _core_plan_digest(plan)
         sys.stdout.buffer.write(plan)
 
@@ -3865,7 +3883,8 @@ def recover_personal_owner(args):
         auth_output = _personal_owner_core(root, fd, [
             "authorize", installation, args.project, args.subject, args.operator, protection_reference,
             checksum, release_digest, operation, digest,
-        ], auth_payload + (authorization_mac + "\n").encode("ascii"))
+        ], auth_payload + (authorization_mac + "\n" + _personal_owner_selected_manager_tip(
+            root, installation) + "\n").encode("ascii"))
         authorization = _core_authorization(auth_output)
         if authorization["operation"] != operation or authorization["digest"] != digest:
             raise CutoverBlocked("Core authorization does not match the durable manager intent")
@@ -3888,7 +3907,8 @@ def recover_personal_owner(args):
             result = _personal_owner_core(root, fd, [
                 "apply", installation, authorization["authorization"], operation, args.project,
                 args.subject, args.operator, protection_reference, checksum, release_digest, digest,
-            ], apply_payload + (apply_mac + "\n").encode("ascii"))
+            ], apply_payload + (apply_mac + "\n" + _personal_owner_selected_manager_tip(
+                root, installation) + "\n").encode("ascii"))
         except CutoverBlocked:
             # The Core receipt is authoritative after a lost response. Never repeat the mutation
             # until this exact operation has been reconciled.

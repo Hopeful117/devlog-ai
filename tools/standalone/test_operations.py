@@ -18,7 +18,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -1268,7 +1268,7 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
                 return observation
 
             @staticmethod
-            def _baseline_successor_evidence_mac(*_args):
+            def _baseline_successor_evidence_mac(*_args, **_kwargs):
                 return "a" * 64
 
         manifest = {"source": {"repository": "Hopeful117/devlog-ai",
@@ -1292,6 +1292,30 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
         self.assertIn("successor", core_call.args[0])
         self.assertEqual(core_call.kwargs["env"]["DEVLOG_MAINTENANCE_FD"], "31")
         self.assertEqual(core_call.kwargs["input"], (observation + "\n").encode())
+        # The authenticated application transition is the final Core argument and
+        # the local MAC precedes it, so Core verifies both before recording.
+        self.assertEqual(core_call.args[0][-2], "a" * 64)
+        self.assertEqual(core_call.args[0][-1], result["transitionEvidenceSha256"])
+
+    def test_absent_v110_refuses_successor_before_core_is_called(self):
+        root = Path(tempfile.mkdtemp(prefix="baseline-successor-v110-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".project").write_text("devlog-0123456789abcdef\n")
+        archive = root / "successor.tar.gz"
+        archive.write_bytes(b"authenticated operations archive")
+        fresh = Mock(spec=["read_journal"])
+        fresh.read_journal.return_value = None
+        responses = [subprocess.CompletedProcess([], 0, b"f\n", b"")]
+        with patch.object(deploy.maintenance, "historical_operation_pending", return_value=False), \
+                patch.object(deploy.maintenance, "read_record", return_value=None), \
+                patch.object(deploy.maintenance, "_fresh_cutover_module", return_value=fresh), \
+                patch.object(deploy.subprocess, "run", side_effect=responses) as run:
+            result = deploy.record_baseline_successor(
+                root, 31, "3" * 64, "4" * 64, archive, None, {},
+            )
+        self.assertIsNone(result)
+        self.assertEqual(run.call_count, 1)
+        self.assertIn("psql", run.call_args.args[0])
 
 
 if __name__ == "__main__":

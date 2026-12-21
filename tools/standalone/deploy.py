@@ -1931,11 +1931,12 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
     local_mac = fresh._baseline_successor_evidence_mac(
         installation, predecessor, successor, active["candidateDigest"], active["releaseDigest"],
         configuration_sha, active["runtimeSha256"], active["stateSha256"], transition_sha, secret,
+        application_transition=transition_sha,
     )
     arguments = [
         "successor", predecessor, successor, active["candidateDigest"], active["releaseDigest"],
         fresh.BASELINE_CONFIG_SCHEMA, configuration_sha, active["runtimeSha256"],
-        active["stateSha256"], transition_sha, local_mac,
+        active["stateSha256"], transition_sha, local_mac, transition_sha,
     ]
     command = [str(root / "compose.sh"), "personal-installation-baseline", *arguments]
     try:

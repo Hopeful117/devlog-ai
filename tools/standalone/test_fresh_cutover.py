@@ -1486,5 +1486,50 @@ class ProspectiveBaselineConfigurationTest(unittest.TestCase):
             cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
 
 
+class SuccessorTransitionAndSelectedManagerTipTest(unittest.TestCase):
+    def test_successor_mac_binds_transition_and_application_identity(self):
+        installation = "devlog-0123456789abcdef"
+        base = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "9" * 64, "1" * 64, application_transition="9" * 64)
+        self.assertRegex(base, r"^[0-9a-f]{64}$")
+        other_transition = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "3" * 64, "1" * 64, application_transition="9" * 64)
+        other_application = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "9" * 64, "1" * 64, application_transition="3" * 64)
+        omitted_application = cutover._baseline_successor_evidence_mac(
+            installation, "a" * 64, "4" * 64, "5" * 64, "6" * 64, "b" * 64, "7" * 64, "8" * 64,
+            "9" * 64, "1" * 64)
+        self.assertNotEqual(base, other_transition)
+        self.assertNotEqual(base, other_application)
+        self.assertNotEqual(base, omitted_application)
+
+    def test_owner_selected_manager_tip_is_nine_fields_bound_to_live_state(self):
+        import hashlib
+        from unittest.mock import patch
+
+        observation = '{"members":[]}'
+        active = {"operationsDigest": "4" * 64, "candidateDigest": "5" * 64, "releaseDigest": "6" * 64,
+                  "runtimeSha256": "7" * 64, "stateSha256": "8" * 64, "rows": {}}
+
+        def tip():
+            with patch.object(cutover, "_baseline_runtime_observations", return_value=active), \
+                    patch.object(cutover, "_baseline_secret", return_value="1" * 64), \
+                    patch.object(cutover, "_baseline_configuration_observation", return_value=observation):
+                return cutover._personal_owner_selected_manager_tip(
+                    Path("/nonexistent-installation"), "devlog-0123456789abcdef").split("|")
+
+        fields = tip()
+        self.assertEqual(len(fields), 9)
+        self.assertEqual(fields[:8], [
+            "devlog-0123456789abcdef", "4" * 64, "5" * 64, "6" * 64, cutover.BASELINE_CONFIG_SCHEMA,
+            hashlib.sha256(observation.encode("utf-8")).hexdigest(), "7" * 64, "8" * 64])
+        self.assertRegex(fields[8], r"^[0-9a-f]{64}$")
+        active["stateSha256"] = "9" * 64
+        self.assertNotEqual(fields[8], tip()[8])
+
+
 if __name__ == "__main__":
     unittest.main()
