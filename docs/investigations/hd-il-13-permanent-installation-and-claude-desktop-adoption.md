@@ -2076,3 +2076,78 @@ compilation, predecessor JSON validation, and `git diff --check` passed.
 These results are local evidence only; mandatory CI must validate the exact
 integrated revision before the governed source reconciliation can proceed.
 Global Operational Acceptance remains suspended.
+
+## Human-approved suspension of Installation & Lifecycle — 2026-12-21
+
+The human approved suspension of the entire operational epic after reviewing
+the remaining-work assessment in the preceding work checkpoint. The rationale
+is substantial remaining effort, low estimation confidence, unresolved
+integration risks, and opportunity cost for product development. Agent Response
+Reliability is now the primary development priority. This entry records the
+decision only; it is not operational acceptance, completion, cancellation, or
+a waiver, and it authorizes no operational implementation, validation campaign,
+artifact publication, or installation change.
+
+The existing lifecycle dispositions remain unchanged: Phases 06–08 retain
+their scope-limited accepted/completed status and exceptions; Phase 09 / Story
+0297 remains `IN_PROGRESS`; Phase 10 and the epic closure gate remain
+outstanding; global Operational Acceptance remains suspended. HD-IL-13 remains
+provisional and unaccepted. PR #418 remains open and unmerged at
+`6c2ae136bc8a3e31e7b80da2183d9a7fa44d446b`. Its nine successful CI checks are
+not operational evidence. AC33 remains an unresolved merge blocker; AC34
+remains an unresolved publication blocker. The isolated operation
+`dcbad391a67249b99c451304d32b6274` remains `UNKNOWN` at `TARGET_SELECTED`;
+encrypted backup `8c3423d5-878c-4402-bd7a-0a83ec833673` was independently
+verified. No successor consumption, publication, commissioning, or global
+acceptance is claimed.
+
+Preserve PR #418 and its branch/commit, the unmerged V110/EIRA/D8/Operations
+implementation, authoritative installation and its data/identities/
+configuration/backups, isolated fixture and journal, verified backup, and
+unrelated worktree modifications. Do not merge, publish, delete the branch,
+modify either installation, or resume operational work under this decision.
+Existing security, provenance, authentication, protection, reconciliation and
+single-writer requirements remain mandatory.
+
+Canonical DevLog registry reconciliation for the provisional HD-IL-13 Story
+remains unresolved: bounded Story Agent requests failed with execution errors,
+so no registry identifier or lifecycle transition is inferred.
+
+The 2026-12-21 assessment estimates, with low confidence, 4–7 active days
+optimistically (2–4 weeks realistically) for a minimum useful workflow on the
+existing installation, 8–15 days (3–6 weeks) for HD-IL-13, and 20–35 days
+(6–12 weeks) for full epic closure; artifact/CI and human-gate elapsed time is
+additional. A fresh standalone route is only a possible non-equivalent
+alternative and does not establish continuity with current data or identity.
+Any future resumption must first reassess actual product needs across personal
+development/daily use, reliable installation/update, historical recovery/
+migration, and external-user distribution/production acceptance. That future
+reassessment is not authorization to weaken or remove current requirements and
+is not performed here.
+
+## 2026-12-21 — Resumption, V110 checkpoint, and AC33 coverage
+
+The human resumed HD-IL-13 (see the Story and roadmap resumption sections).
+This section records the read-only checkpoint, the V110 fixture finding, and the
+AC33 coverage mapping. It is not validation or acceptance.
+
+- **Authoritative installation:** Flyway V109 (success); no V110. Active application
+  is the Development candidate `67b83597…` (V109 build, digest `2057cda9…`). Selected
+  Operations is ops-23 (`c04577…`), with transition records ops-17 through ops-23
+  SUCCEEDED and no ops-16 transition record. The earlier "ops-15 activated, ops-16
+  installed" handover is stale.
+- **V110 fixture:** operation `dcbad391…` remains `TARGET_SELECTED` / `UNKNOWN`. The
+  pinned candidate's core `2057cda9…` contains V109 only (source `2bdb648e`, PR #398).
+  V110 exists only in PR #418 head `6c2ae136`. The fixture's substituted local
+  rehearsal image contains V110 but has no registry digest, so the existing
+  verification rule correctly refuses it. No retry, no push, no activation.
+- **PR #418 head `6c2ae136bc8a3e31e7b80da2183d9a7fa44d446b`:** nine required check
+  runs are attached to this exact head (run `50667530547`, `pull_request`, SUCCESS).
+- **AC33:** coverage matrix recorded in the Story. Gaps G1 (Core ownership consumer
+  does not verify successor continuity to the selected manager) and G2 (current
+  application applicability is not bound in Core) remain open and require a human
+  decision. One unsupported-schema refusal regression test was added. AC33 is not
+  satisfied. AC34 is not claimed.
+- **Canonical registry:** HD-IL-13 status remains UNKNOWN.
+- **Unresolved, not diagnosed here:** frontend 401 and MCP 404 operational
+  observations.

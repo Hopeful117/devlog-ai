@@ -556,8 +556,9 @@ Do not publish Stable, weaken release attestation, change unrelated GitHub
 permissions, introduce broad privileges, alter old migrations, transfer
 historical identities, use direct SQL, drop lifecycle journals, disable
 protection, prune unrelated Docker resources, start another writer, delete
-recovery material, run provider evaluations, or begin Agent Response
-Reliability work.
+recovery material, or run provider evaluations. The original exclusion of
+Agent Response Reliability work is superseded by the human-approved
+2026-12-21 suspension recorded below.
 
 Stop only at a demonstrated architectural contradiction, mandatory security or
 protection failure, unavailable prerequisite, uncertain critical outcome, or
@@ -834,3 +835,171 @@ destination, writer transfer, Desktop session, or recurring update exists;
 the original source remains the sole writer and global Operational Acceptance
 remains suspended. DevLog canonical registry status remains unknown after the
 previous Story Agent execution errors.
+
+## Human-approved suspension — 2026-12-21
+
+The human approved suspension of the entire Installation & Lifecycle epic and
+made Agent Response Reliability the primary development priority. This
+provisional Story is suspended, not completed, accepted, cancelled, or waived;
+its provisional reference and unresolved canonical registry reconciliation
+remain unchanged. No lifecycle status or canonical Story identifier is inferred.
+
+PR #418 remains open and unmerged at
+`6c2ae136bc8a3e31e7b80da2183d9a7fa44d446b`. Its nine successful CI checks do
+not constitute operational acceptance. AC33 remains an unresolved merge
+blocker: consumers must establish integrity, installation binding, supported
+schema, current applicability, and authenticated successor continuity. AC34
+remains an unresolved publication blocker: an authenticated Operations
+introduction from exact ops-23 and a compatible later successor must consume
+the baseline before artifact publication. No successor consumption or
+publication is claimed.
+
+Preserve the authoritative installation, data, identities, configuration,
+backups and artifacts; the isolated fixture and its unresolved
+`TARGET_SELECTED` operation `dcbad391a67249b99c451304d32b6274`; independently
+verified encrypted backup `8c3423d5-878c-4402-bd7a-0a83ec833673`; and all
+unrelated worktree modifications. Do not merge or publish PR #418, delete its
+branch, modify either installation, or resume operational implementation under
+this suspension. The existing accepted security, provenance, authentication,
+protection, reconciliation, and single-writer requirements remain in force.
+
+## AC33 / AC34 distinction — normative clarification (2026-12-21)
+
+This clarification distinguishes the approved requirement text from the
+documentary labels "merge blocker" and "publication blocker" used in PR #418
+handover records. It records no acceptance and changes no requirement.
+
+**AC33 (text, lines 453–455 of this file):** each prospective consumer checks
+integrity, installation binding, schema support, current applicability and
+authenticated successor continuity while retaining its own operation-specific
+gates. The text names no release, publication, registry, or candidate
+requirement and does not require execution with a published or registry-pinned
+V110 candidate. Its evidence is consumer-side verification, which the PR head
+implements in part: integrity and installation-binding checks and successor
+continuity (`deploy.py` `verify_operations_successor_continuity`, with
+`test_deploy.py` continuity tests). The schema-support and current-applicability
+checks have not yet been mapped to specific code and tests on this head. The
+merge timing ("before merge") is not stated in the approved text; it is a
+documentary classification.
+
+**AC34 (text, lines 456–460 of this file):** an authenticated Operations
+introduction names the exact ops-23 predecessor, is validated by running that
+predecessor's implementation against isolated synthetic state, and does not add
+ops-23 to the legacy predecessor registry; one later compatible successor
+consumes the baseline before artifact publication. The approved text requires
+the consuming successor to be validated before artifact publication. It does
+not require the publication itself to precede merge.
+
+**Distinct operations (not identical evidence):**
+- Pushing a candidate image to the registry for rehearsal is storage, not
+  publication. In `development-candidate.yml`, the `Rehearse exact candidate
+  against the designated official predecessor` step (line 193) runs before the
+  `Publish digest-bound Development image subjects` step (line 218); the
+  rehearsal therefore precedes any registry push of the image subjects.
+- Attestation (lines 260–289) and the discovery reference (line 299) are
+  candidate eligibility steps, distinct from both storage and publication.
+- Publication of artifacts is the step AC34 gates.
+
+**Circularity assessment:** no circular dependency is established by the
+approved text. AC33 can be satisfied by consumer-side verification and isolated
+tests before merge. AC34 is gated by a successor consumption that the existing
+rehearsal design runs before publication. The remaining blocker is operational:
+the workflow accepts `refs/heads/main` only (`authorize` job, line 42 step), so
+the rehearsal of a genuine V110 candidate cannot run from PR #418's head without
+either a merge or a separately approved workflow change. Whether that is
+acceptable is a human decision, not something this clarification resolves.
+
+No implementation change was identified for AC33 within this clarification.
+No workflow change, merge, push, publication, or installation mutation was made.
+
+## AC33 coverage matrix — PR #418 head `6c2ae136` (2026-12-21)
+
+Scope: AC33 only, as approved text (lines 453–455). AC34 is not claimed. Status
+labels: IMPLEMENTED AND VERIFIED (code inspected and a test exercises it),
+IMPLEMENTED BUT NOT VERIFIED (code inspected, no test exercises that branch),
+PARTIALLY IMPLEMENTED, MISSING, NOT APPLICABLE.
+
+Prospective consumers identified: (C1) Core ownership recovery
+(`PersonalOwnershipRecoveryService`); (C2) Core successor continuity
+(`ProspectiveInstallationBaselineService.recordSuccessor`); (C3) Python
+continuity verification (`deploy.verify_operations_successor_continuity`,
+called from `fresh_cutover.transition_deployment`); (C4) Python successor
+recording (`deploy.record_baseline_successor`).
+
+| Obligation | C1 Core ownership | C2 Core successor | C3 Python continuity | C4 Python successor record |
+|---|---|---|---|---|
+| Integrity | IMPLEMENTED AND VERIFIED: append-only baseline (V110 trigger), DB CHECKs, baseline↔consumed-authorization join (`PersonalOwnershipRecoveryService` 478–503; test `prospectiveBaselineConsumesExactPlanAuthorityAtomicallyAndReconcilesReadOnly`, line 140) | IMPLEMENTED AND VERIFIED: config-observation SHA-256 and local-context MAC (`validateSuccessorEvidence` 482–502; tests `typedCoreCommand…` 329, conflicting replay in test 140) | IMPLEMENTED AND VERIFIED: archive and attestation-bundle SHA-256, `record` before/after equality (`deploy.py` 1681 ff; `test_deploy.py` 1724, 2145, 2202) | IMPLEMENTED BUT NOT VERIFIED for the successor-record hash field: `transition_sha` is computed but only the MAC covers it (`deploy.py` 1865 ff; covered indirectly by `test_operations.py` 1231) |
+| Installation binding | IMPLEMENTED AND VERIFIED: `installation_id`/`issuer` in the baseline join and `requireInstallation` (519–530; test 140) | IMPLEMENTED AND VERIFIED: `requireInstallation` (line 345–346; test 140) | IMPLEMENTED AND VERIFIED: `record.installationId` equals `installation_identity` (1681 ff; `test_deploy.py` 1724) | IMPLEMENTED AND VERIFIED: transition uses `maintenance.installation_identity(root)`; test 1231 |
+| Supported schema | IMPLEMENTED BUT NOT VERIFIED for the unsupported-value refusal: `configuration_schema_version`, `schemaVersion`, `canonicalizer`, `observationSchema` checked (489–493); no test names an unsupported schema for this consumer | IMPLEMENTED AND VERIFIED for refusal: `requireJsonSchema` 598–612 and `CONFIGURATION_SCHEMA` check; new test `successorContinuityRefusesUnsupportedConfigurationSchemaBeforeRecording` (`PersonalOwnershipRecoveryServicePostgresTest`) refuses schemaVersion "2" with no receipt written | IMPLEMENTED AND VERIFIED for manifest schema: `test_operations.py` 667 (unsupported manifest schema refused); transition `schemaVersion` = 1 checked (1681 ff) | IMPLEMENTED: migration `version '110' AND success` is required (`record_baseline_successor`); not separately tested |
+| Current applicability | PARTIALLY IMPLEMENTED: baseline manifests are compared only with the authorization's manifests (496–498). The Core consumer does not compare them with the currently selected Operations or active application. The Python caller does that check (see C3) | PARTIALLY IMPLEMENTED: successor candidate and release come from evidence and are stored; they are not compared with the baseline's candidate/release. The Python caller requires the exact active application (`record_baseline_successor`) | IMPLEMENTED AND VERIFIED for the V109 source: `transition_deployment` checks V109 candidate, `.active-release`, and `active_development_target`; `test_deploy.py` 904 | IMPLEMENTED AND VERIFIED for live handoff: selected successor equals `operationsDigest` and declares the exact active target (1902–1909); `test_operations.py` 1231 |
+| Authenticated successor continuity | MISSING IN CORE: `requireProspectiveBaseline` does not read `prospective_installation_successor_receipts` and has no selected-manager tip. Continuity is enforced by the Python caller (C3) before Core is invoked | IMPLEMENTED AND VERIFIED: predecessor must equal the latest receipt or the baseline manifest (452–456); conflicting replay refused; wrong lineage tested (test 140, around line 250–264) | IMPLEMENTED AND VERIFIED: exact chain walk to the selected manager, retrospective bridge only for the first edge (`deploy.py` 1681 ff; tests 1724–2202) | IMPLEMENTED AND VERIFIED: `record_baseline_successor` refuses unresolved outcomes and requires the selected successor (1865–1909; test 1231) |
+| Operation-specific gates | IMPLEMENTED AND VERIFIED: exact confirmation, fresh human proofs, operator enrollment exclusion, protection attestation (tests 329, 439, 557, 636) | IMPLEMENTED AND VERIFIED: authorization consumed by exact baseline; expiry and revocation tests (test 486) | IMPLEMENTED AND VERIFIED: permit consumption and journal (`test_deploy.py` 904) | NOT APPLICABLE beyond existing maintenance locks (test `test_maintenance.py` 454) |
+
+### Gaps found
+
+- **G1 (C1, continuity) — MISSING IN CORE.** The Core ownership consumer does not
+  verify authenticated successor continuity to the currently selected Operations
+  manager. It relies on the Python caller, which checks file-level transition
+  continuity. Closing G1 in Core needs the selected manager tip (or its MAC) to
+  cross the protected Core command boundary, and it changes the ownership plan
+  digest and command contract. That is a cross-layer contract change, not a
+  bounded implementation fix.
+- **G2 (C1 and C2, applicability) — PARTIALLY IMPLEMENTED.** Core does not bind
+  the current application identity to the baseline or the latest successor. The
+  Python caller does this for C3 and C4. Whether a successor may change the
+  application identity is not stated in the approved text; this is a
+  requirement question, not a defect.
+- **G3 (refusal tests) — PARTIALLY CLOSED.** The unsupported-schema refusal for
+  C2 now has a regression test (`successorContinuityRefusesUnsupportedConfigurationSchemaBeforeRecording`,
+  focused run: 17 tests, 0 failures, 0 errors, Testcontainers PostgreSQL 17). Still
+  unverified: the unsupported-schema refusal for C1 (baseline-consumer path, needs
+  a full baseline fixture) and the successor-record hash field in C4.
+
+Correction made: one regression test, a test-only change in
+`PersonalOwnershipRecoveryServicePostgresTest.java`. No production code changed.
+
+### Required human decision
+
+Decide whether G1 must be closed in Core before AC33 can be marked satisfied,
+and whether successors may change the application identity (G2). Options:
+(a) accept Python-enforced continuity for C1 as the approved design, and
+mark AC33 satisfied after G3 tests are added; (b) add a verified selected-tip
+argument to the Core ownership command, which is a contract change requiring
+approval.
+
+AC33 is therefore **not satisfied** by this matrix. AC34 is not claimed.
+
+## Human-approved resumption — 2026-12-21 (supersedes the suspension above)
+
+The human resumed the Installation & Lifecycle epic and HD-IL-13 from this
+checkpoint; the suspension above is historical record. This is a documentary
+resumption record that claims no completion, acceptance, merge, publication,
+activation, or operational acceptance, and it does not reset any AC or lifecycle
+status. The canonical registry status remains UNKNOWN.
+
+Read-only checkpoint, 2026-12-21 (authoritative installation `devlog-cda8c6278d8748ec`):
+- Flyway `devlog_ai` is at V109 (success). Migration V110 is not applied.
+- Active application is the Development candidate `67b83597…` (release `b0a580…`,
+  `v0.0.0-dev.50353398255`). Running core is `sha256:816681…`, which is
+  digest `2057cda9…`. The rc.23 → V109 transition is recorded as SUCCEEDED.
+- Selected Operations is ops-23 (`c04577…`). The transition history holds
+  ops-17 through ops-23, all SUCCEEDED. There is no ops-16 transition record.
+- The earlier handover's "ops-15 activated, ops-16 installed" description is
+  therefore stale. Current observation supersedes it; the ops-16 record gap remains
+  unexplained.
+
+V110 isolated fixture (`devlog-0123456789abcdef`): operation `dcbad391…` remains
+`TARGET_SELECTED` / `UNKNOWN`. The pinned Development candidate's core digest
+`2057cda9…` contains V109 only. The source revision `2bdb648e` (PR #398) has no
+V110 migration, so the candidate genuinely lacks V110. V110 exists only in PR #418
+head `6c2ae136`. A local, unpublished rehearsal image (`run-60600000001-1`, no
+registry digest) contains V110 and was substituted under the pinned identity. The
+existing verification rule correctly refuses that substitution. No activation was
+retried. No image was pushed.
+
+PR #418 head `6c2ae136bc8a3e31e7b80da2183d9a7fa44d446b`: the nine required check
+runs are attached to this exact head (run `50667530547`, `pull_request`, all SUCCESS).
+
+The AC33 coverage matrix above records the mapping. The workflow gate
+(`refs/heads/main` only, `development-candidate.yml` `authorize`) is unchanged.
+The official build, publication, and merge are not authorized by this record.
