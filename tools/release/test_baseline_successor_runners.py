@@ -1,0 +1,194 @@
+"""Contract tests for the AC34 runner orchestration, with every dependency injected.
+
+These exercise ordering, binding and redaction only. They are not operational rehearsal evidence.
+"""
+
+import contextlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from pathlib import Path
+
+import baseline_successor_gate as gate
+import baseline_successor_runners as runners
+from test_baseline_successor_gate import (
+    AUTHORIZATION, BASELINE, CANDIDATE, ESTABLISH_OUTPUT, INSTALLATION, PREDECESSOR, RELEASE, RUN, SUCCESSOR,
+    TRANSITION, RECEIPT, receipt_line,
+)
+
+SOURCE = "b" * 40
+MIGRATIONS = {"110", "111"}
+
+
+class Fakes:
+    """Injected fixture, ceremony and Operations stand-ins that record their calls."""
+
+    def __init__(self, *, establish_output=ESTABLISH_OUTPUT, receipt=None, deferred=False,
+                 exit_code=0, selected_digest=PREDECESSOR):
+        self.calls = []
+        self.establish_output = establish_output
+        self.receipt = receipt if receipt is not None else receipt_line()
+        self.deferred = deferred
+        self.exit_code = exit_code
+        self.selected_digest = selected_digest
+
+    @contextlib.contextmanager
+    def open_fixture(self, expected_predecessor):
+        self.calls.append(("open", expected_predecessor))
+        if self.selected_digest != expected_predecessor:
+            raise gate.GateRefusal("isolated fixture does not select the expected predecessor")
+        yield {"installationId": INSTALLATION, "root": "root"}
+        self.calls.append(("cleanup",))
+
+    def build_successor(self):
+        self.calls.append(("build",))
+        return "archive", SUCCESSOR
+
+    def establish_step(self, fixture):
+        self.calls.append(("establish",))
+        return runners.establish(
+            run_baseline=self.run_baseline, root=fixture["root"], installation=fixture["installationId"],
+            predecessor=PREDECESSOR, observed={"candidateManifestSha256": CANDIDATE,
+                                               "releaseManifestSha256": RELEASE},
+            operation_id=AUTHORIZATION, subject="55555555-5555-4555-8555-555555555555", image="img",
+            identity="identity", human=runners.ephemeral_credentials())
+
+    def run_baseline(self, root, operation, subject, *, image, username, password, identity):
+        self.calls.append(("ceremony",))
+        return {"exitCode": self.exit_code, "output": self.establish_output, "backupCreated": True,
+                "tokensObtained": 3, "confirmationsSupplied": 2}
+
+    def consume_step(self, fixture, archive):
+        self.calls.append(("consume", archive))
+        result = {"result": "INSTALLED", "installationId": INSTALLATION}
+        if self.deferred:
+            result["prospectiveBaselineSuccessor"] = {"deferred": "unresolved"}
+        else:
+            result["prospectiveBaselineSuccessor"] = {
+                "coreReconciliation": self.receipt, "transitionEvidenceSha256": TRANSITION}
+        return runners.consume(
+            install_operations=lambda root, path: result, observe=lambda root: {
+                "candidateManifestSha256": CANDIDATE, "releaseManifestSha256": RELEASE},
+            root=fixture["root"], successor_archive=archive)
+
+
+def run(fakes, directory, migrations=MIGRATIONS):
+    return runners.rehearse(
+        directory, run_id=RUN["runId"], source_sha=SOURCE, candidate_sha=CANDIDATE,
+        migrations=migrations, predecessor_sha=PREDECESSOR,
+        build_successor=fakes.build_successor, open_fixture=fakes.open_fixture,
+        establish_step=fakes.establish_step, consume_step=fakes.consume_step)
+
+
+class RehearsalOrderingTest(unittest.TestCase):
+    def test_builds_establishes_then_consumes_and_writes_a_bound_report(self):
+        fakes = Fakes()
+        with tempfile.TemporaryDirectory() as directory:
+            report = run(fakes, directory)
+            self.assertTrue((Path(directory) / gate.REPORT_NAME).exists())
+        self.assertEqual(report["successor"]["baselineId"], BASELINE)
+        order = [call[0] for call in fakes.calls]
+        self.assertEqual(order, ["build", "open", "establish", "ceremony", "consume", "cleanup"])
+
+    def test_refused_establishment_never_reaches_successor_installation(self):
+        fakes = Fakes(exit_code=1)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(gate.GateRefusal):
+                run(fakes, directory)
+            self.assertFalse((Path(directory) / gate.REPORT_NAME).exists())
+        self.assertNotIn("consume", [call[0] for call in fakes.calls])
+
+    def test_wrong_predecessor_on_fixture_refuses_before_any_ceremony(self):
+        fakes = Fakes(selected_digest="8" * 64)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(gate.GateRefusal, "predecessor"):
+            run(fakes, directory)
+        self.assertNotIn("ceremony", [call[0] for call in fakes.calls])
+
+    def test_missing_v111_refuses_before_building_anything(self):
+        fakes = Fakes()
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(gate.GateRefusal, "V111"):
+            run(fakes, directory, migrations={"110"})
+        self.assertEqual(fakes.calls, [])
+
+    def test_deferred_successor_is_refused_without_a_report(self):
+        fakes = Fakes(deferred=True)
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(gate.GateRefusal, "deferred"):
+                run(fakes, directory)
+            self.assertFalse((Path(directory) / gate.REPORT_NAME).exists())
+
+    def test_substituted_receipt_for_another_baseline_is_refused(self):
+        fakes = Fakes(receipt=receipt_line(baseline="77777777-7777-4777-8777-777777777777"))
+        with tempfile.TemporaryDirectory() as directory, self.assertRaisesRegex(gate.GateRefusal, "different baseline"):
+            run(fakes, directory)
+
+
+class CredentialHygieneTest(unittest.TestCase):
+    def test_ephemeral_credentials_are_unique_and_scoped_to_the_rehearsal(self):
+        first, second = runners.ephemeral_credentials(), runners.ephemeral_credentials()
+        self.assertNotEqual(first["password"], second["password"])
+        self.assertTrue(first["username"].startswith("rehearsal-"))
+
+    def test_redaction_removes_ephemeral_values_and_token_shapes(self):
+        credentials = runners.ephemeral_credentials()
+        text = (f"login {credentials['password']} admin {credentials['adminPassword']} "
+                "token eyJhbGciOi.abcdefghij.klmnopqrstu")
+        redacted = runners.redact(text)
+        self.assertNotIn(credentials["password"], redacted)
+        self.assertNotIn(credentials["adminPassword"], redacted)
+        self.assertNotIn("eyJhbGciOi", redacted)
+        self.assertIn("[REDACTED]", redacted)
+
+    def test_failure_record_contains_no_ephemeral_value(self):
+        credentials = runners.ephemeral_credentials()
+        with tempfile.TemporaryDirectory() as directory:
+            path = runners.write_failure(directory, gate.GateRefusal(f"leaked {credentials['password']}"))
+            content = path.read_text()
+        self.assertNotIn(credentials["password"], content)
+        self.assertEqual(json.loads(content)["result"], "REFUSED")
+
+    def test_provisioned_subject_must_be_an_exact_uuid(self):
+        self.assertEqual(runners.require_subject("55555555-5555-4555-8555-555555555555"),
+                         "55555555-5555-4555-8555-555555555555")
+        with self.assertRaises(gate.GateRefusal):
+            runners.require_subject("not-a-uuid")
+
+
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "development-candidate.yml"
+
+
+class WorkflowGateOrderingTest(unittest.TestCase):
+    """Static contract: the AC34 gate runs before any image or payload publication, fails closed,
+    and its success is verified against this run's identities."""
+
+    def setUp(self):
+        self.text = WORKFLOW.read_text(encoding="utf-8")
+        start = self.text.index("\n      - name: Rehearse AC34")
+        end = self.text.index("\n      - name: Publish digest-bound", start)
+        self.gate_step = self.text[start:end]
+        self.publish_index = self.text.index("\n      - name: Publish digest-bound")
+
+    def test_gate_precedes_every_publication_step(self):
+        for name in ("Publish digest-bound", "Create and attest candidate manifest", "Publish immutable"):
+            with self.subTest(step=name):
+                index = self.text.find("\n      - name: " + name)
+                self.assertNotEqual(index, -1)
+                self.assertGreater(index, self.text.index("\n      - name: Rehearse AC34"))
+        self.assertLess(self.text.index("\n      - name: Rehearse AC34"), self.publish_index)
+
+    def test_gate_failure_is_not_tolerated_and_success_is_verified(self):
+        self.assertNotIn("continue-on-error", self.gate_step)
+        self.assertIn("exit \"$status\"", self.gate_step)
+        self.assertIn("rm -f built/baseline-successor-gate.json", self.gate_step)
+        self.assertIn("baseline_successor_gate.py verify", self.gate_step)
+        self.assertIn("--run-id \"$GITHUB_RUN_ID\"", self.gate_step)
+        self.assertIn("--candidate-sha \"$candidate_sha\"", self.gate_step)
+
+    def test_no_secret_or_registry_credential_is_introduced(self):
+        self.assertNotIn("secrets.", self.gate_step)
+        self.assertNotIn("password", self.gate_step.lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

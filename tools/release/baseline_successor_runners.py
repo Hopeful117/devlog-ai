@@ -1,0 +1,231 @@
+"""AC34 runners: establish the prospective baseline, then consume it with a V111 successor.
+
+The ordering and the identity expectations live here; the acceptance decision lives in
+baseline_successor_gate.py. Everything that needs Docker, Keycloak or the standalone
+installer is injected, and `real_dependencies()` is the only place those modules are
+imported, so unit tests exercise the real ordering, redaction and binding without them.
+
+Credentials are generated per run, passed to the existing provisioning path over stdin,
+never written to files or argv, and removed from diagnostics. Failure evidence is redacted.
+"""
+
+import argparse
+import contextlib
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+
+import baseline_successor_gate as gate
+
+FAILURE_NAME = "baseline-successor-failure.json"
+# Pinned authenticated predecessor for the isolated AC34 fixture (tools/operations pin ops-23).
+OPERATIONS_PREDECESSOR_SHA = "c04577d64174f8e776b1313fd5ceeb82c781fd12710a529aa8b0a04a6e14d5e8"
+JWT = re.compile(r"eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}")
+# Every ephemeral value generated in this process; used only for redaction.
+_EPHEMERAL = []
+
+
+def ephemeral_credentials():
+    """Synthetic human credentials for one isolated rehearsal; never persisted."""
+    credentials = {
+        "username": "rehearsal-" + secrets.token_hex(6),
+        "password": secrets.token_urlsafe(24),
+        "adminUsername": "rehearsal-admin-" + secrets.token_hex(4),
+        "adminPassword": secrets.token_urlsafe(24),
+    }
+    _EPHEMERAL.extend((credentials["password"], credentials["adminPassword"]))
+    return credentials
+
+
+def redact(text):
+    """Remove every ephemeral value and token-shaped string from diagnostic text."""
+    for value in _EPHEMERAL:
+        text = text.replace(value, "[REDACTED]")
+    return JWT.sub("[REDACTED]", text)
+
+
+def require_subject(value):
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError as error:
+        raise gate.GateRefusal("provisioned human subject is not an exact UUID") from error
+
+
+def establish(*, run_baseline, root, installation, predecessor, observed, operation_id,
+               subject, image, identity, human):
+    """Run the protected establishment ceremony and bind its outcome to this run's identities."""
+    outcome = run_baseline(root, operation_id, subject, image=image, username=human["username"],
+                           password=human["password"], identity=identity)
+    return {**outcome, "installationId": installation,
+            "predecessorOperationsManifestSha256": predecessor,
+            "candidateManifestSha256": observed["candidateManifestSha256"],
+            "releaseManifestSha256": observed["releaseManifestSha256"]}
+
+
+def consume(*, install_operations, observe, root, successor_archive):
+    """Install the same-run successor through install-operations and record what was observed."""
+    observed = observe(root)
+    result = install_operations(root, successor_archive)
+    return {"installResult": result,
+            "candidateManifestSha256": observed["candidateManifestSha256"],
+            "releaseManifestSha256": observed["releaseManifestSha256"]}
+
+
+def rehearse(output_directory, *, run_id, source_sha, candidate_sha, migrations, predecessor_sha,
+             build_successor, open_fixture, establish_step, consume_step):
+    """Order the real steps. The successor is built first so its digest is fixed before the
+    fixture starts; the gate then refuses anything that is not bound to these identities."""
+    gate.require_capability(migrations)
+    successor_archive, successor_sha = build_successor()
+    with open_fixture(predecessor_sha) as fixture:
+        expected = {
+            "installationId": fixture["installationId"],
+            "predecessorOperationsManifestSha256": predecessor_sha,
+            "successorOperationsManifestSha256": successor_sha,
+            "candidateManifestSha256": candidate_sha,
+            "runId": run_id,
+            "sourceSha": source_sha,
+        }
+        return gate.run_gate(
+            output_directory,
+            expected=expected,
+            migrations=migrations,
+            establish=lambda: establish_step(fixture),
+            install_successor=lambda: consume_step(fixture, successor_archive),
+        )
+
+
+def write_failure(output_directory, error):
+    """Retain a bounded, redacted failure record; no ephemeral value is ever written."""
+    path = Path(output_directory) / FAILURE_NAME
+    path.write_text(json.dumps({"schemaVersion": 1, "result": "REFUSED",
+                                "reason": redact(str(error))[:2000]},
+                               sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+    return path
+
+
+def real_dependencies(work, built, operations_predecessor, auth_image):
+    """Compose the existing isolated fixture, PTY ceremony and same-run Operations helpers.
+
+    Imported lazily: these modules need Docker and the standalone installer tree.
+    """
+    import hashlib
+    from unittest import mock
+
+    import baseline_interactive_rehearsal as ceremony
+    import candidate_upgrade as cu
+    import deploy
+    import fresh_cutover
+    import release
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "operations"))
+    raw = (built / release.MANIFEST).read_bytes()
+    source = json.loads(raw)
+    candidate_sha = hashlib.sha256(raw).hexdigest()
+    # The authenticated ops predecessor: pinned bytes plus provenance, verified by the existing
+    # bootstrap predecessor check. Its manifest digest is the identity the successor must name.
+    import authenticated_bootstrap_predecessors as pinned
+    pin, predecessor_archive, _bundle = pinned.verify_directory(operations_predecessor, OPERATIONS_PREDECESSOR_SHA)
+    predecessor_sha = pin["manifestSha256"]
+    # The release predecessor is the fixed transition predecessor the candidate rehearsal already uses.
+    predecessor_directory = cu.verify_predecessor(work / "predecessors", *cu.FULL_TRANSITION_PREDECESSOR)
+
+    def observe(root):
+        return fresh_cutover._baseline_runtime_observations(root, deploy.maintenance.installation_identity(root))
+
+    def build_successor():
+        archive, built_bundle = cu.build_operations(
+            work, predecessor_directory, raw, source["source"]["sha"], source["workflow"]["sha"])
+        return archive, built_bundle["operationsManifestSha256"]
+
+    fixture_identity = work / "fixture-identity.age"
+    deploy.run_command(["age-keygen", "-o", str(fixture_identity)], cwd=work)
+    recovery_identity = work / "recovery-identity.age"
+
+    @contextlib.contextmanager
+    def open_fixture(expected_predecessor):
+        root, environment = cu.isolated_fixture(work, built, source, raw, predecessor_directory,
+                                                fixture_identity)
+        with mock.patch.dict(os.environ, environment, clear=True):
+            cu.check_compose_isolation(root, source)
+            try:
+                cu.start_fixture(root, "prospective baseline")
+                deploy.observe_runtime(root, source)
+                cu.seed(root)
+                staged = work / "predecessor-staged"
+                deploy.operations.extract_archive(predecessor_archive, staged)
+                cu.install_staged_operations(root, staged / "deploy.py", predecessor_archive, work)
+                selected = deploy.operations.classify(root)
+                if selected.state != "SELECTED" or selected.digest != expected_predecessor:
+                    raise gate.GateRefusal("isolated fixture does not select the expected predecessor")
+                for marker in (".development-policy.json", ".active-development-target.json"):
+                    # Created only by the production Development activation path; never fabricated here.
+                    if not os.path.lexists(root / marker):
+                        raise gate.GateRefusal("isolated fixture lacks an active Development application policy")
+                yield {"root": root, "installationId": deploy.maintenance.installation_identity(root),
+                       "auth_image": auth_image, "identity": recovery_identity}
+            finally:
+                cu.cleanup_fixture(root)
+
+    def establish_step(fixture):
+        root = fixture["root"]
+        human = ephemeral_credentials()
+        subject = require_subject(ceremony.provision_human(
+            root, image=fixture["auth_image"], username=human["username"], password=human["password"],
+            admin_username=human["adminUsername"], admin_password=human["adminPassword"]).strip())
+        return establish(
+            run_baseline=ceremony.run_baseline, root=root, installation=fixture["installationId"],
+            predecessor=predecessor_sha, observed=observe(root), operation_id=str(uuid.uuid4()),
+            subject=subject, image=fixture["auth_image"], identity=fixture["identity"], human=human)
+    def consume_step(fixture, successor_archive):
+        staged = work / "successor-staged"
+        deploy.operations.extract_archive(successor_archive, staged)
+
+        def install_operations(root, archive):
+            return cu.install_staged_operations(root, staged / "deploy.py", archive, work)
+
+        return consume(install_operations=install_operations, observe=observe,
+                       root=fixture["root"], successor_archive=successor_archive)
+
+    return {"candidate_sha": candidate_sha, "predecessor_sha": predecessor_sha,
+            "build_successor": build_successor, "open_fixture": open_fixture,
+            "establish_step": establish_step, "consume_step": consume_step,
+            "migrations_source": source}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("built", type=Path)
+    parser.add_argument("source_root", type=Path)
+    parser.add_argument("operations_predecessor", type=Path)
+    parser.add_argument("--auth-image", required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--source-sha", required=True)
+    args = parser.parse_args(argv)
+    try:
+        migrations = gate.candidate_migrations(args.source_root)
+        with tempfile.TemporaryDirectory(prefix="ac34-") as directory:
+            dependencies = real_dependencies(Path(directory), args.built,
+                                             args.operations_predecessor, args.auth_image)
+            rehearse(
+                args.built, run_id=args.run_id, source_sha=args.source_sha,
+                candidate_sha=dependencies["candidate_sha"], migrations=migrations,
+                predecessor_sha=dependencies["predecessor_sha"],
+                build_successor=dependencies["build_successor"],
+                open_fixture=dependencies["open_fixture"],
+                establish_step=dependencies["establish_step"],
+                consume_step=dependencies["consume_step"],
+            )
+    except Exception as error:  # fail closed: every refusal or fault blocks publication
+        write_failure(args.built, error)
+        sys.exit(f"AC34 baseline successor rehearsal refused: {redact(str(error))}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
