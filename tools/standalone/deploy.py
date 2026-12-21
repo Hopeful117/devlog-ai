@@ -1862,6 +1862,35 @@ def verify_operations_provenance(archive: Path, manifest: dict, bundle: Path | N
         raise DeploymentBlocked("operations provenance verification found no attestation")
 
 
+def _baseline_chain_application_identity(root: Path, installation: str, maintenance_fd: int,
+                                         environment: dict) -> tuple[str, str]:
+    """Return the candidate and release recorded at the chain tip; Core verifies this value against its own chain."""
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation):
+        raise DeploymentBlocked("the installation identity is malformed")
+    query = (
+        "SELECT COALESCE((SELECT r.candidate_manifest_sha256 || ' ' || r.release_manifest_sha256 "
+        "FROM prospective_installation_successor_receipts r "
+        "JOIN prospective_installation_baselines b ON b.baseline_id = r.baseline_id "
+        "WHERE b.installation_id = '" + installation + "' "
+        "ORDER BY r.recorded_at DESC, r.receipt_id DESC LIMIT 1), "
+        "(SELECT b.candidate_manifest_sha256 || ' ' || b.release_manifest_sha256 "
+        "FROM prospective_installation_baselines b WHERE b.installation_id = '" + installation + "'), '')"
+    )
+    try:
+        completed = subprocess.run(
+            [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
+             "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", query],
+            cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+            pass_fds=(maintenance_fd,), timeout=30, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentBlocked("the recorded application identity could not be read") from error
+    parts = completed.stdout.decode("ascii", errors="strict").strip().split(" ")
+    if completed.returncode or len(parts) != 2 or not all(re.fullmatch(r"[0-9a-f]{64}", part) for part in parts):
+        raise DeploymentBlocked("the recorded application identity is unavailable or malformed")
+    return parts[0], parts[1]
+
+
 def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str, successor: str,
                               archive: Path, bundle: Path | None, manifest: dict) -> dict | None:
     """Ask Core to append continuity evidence after a verified manager transition."""
@@ -1883,8 +1912,9 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
         migration = subprocess.run(
             [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U",
              "devlog_bootstrap", "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc",
-             "SELECT EXISTS (SELECT 1 FROM flyway_schema_history "
-             "WHERE version = '110' AND success)"],
+             # V111 is the forward transition-persistence capability; V110 alone is insufficient.
+             "SELECT (SELECT count(*) FROM flyway_schema_history "
+             "WHERE version IN ('110', '111') AND success) = 2"],
             cwd=root, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
             pass_fds=(maintenance_fd,), timeout=30, check=False,
         )
@@ -1910,8 +1940,10 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
     observation = fresh._baseline_configuration_observation(root, active["rows"], secret)
     configuration_sha = hashlib.sha256(observation.encode("utf-8")).hexdigest()
     attestation_sha = hashlib.sha256(bundle.read_bytes()).hexdigest() if bundle is not None else None
+    # ADR-093 D5: the chain tip's recorded application identity is the source of the transition.
+    source_identity = _baseline_chain_application_identity(root, installation, maintenance_fd, environment)
     transition = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "installationId": installation,
         "predecessorOperationsManifestSha256": predecessor,
         "successorOperationsManifestSha256": successor,
@@ -1924,10 +1956,15 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
         "runtimeObservationSha256": active["runtimeSha256"],
         "stateObservationSha256": active["stateSha256"],
         "migrationFingerprint": active["migrationFingerprint"],
+        "applicationTransition": {
+            "fromCandidateManifestSha256": source_identity[0],
+            "fromReleaseManifestSha256": source_identity[1],
+            "toCandidateManifestSha256": active["candidateDigest"],
+            "toReleaseManifestSha256": active["releaseDigest"],
+        },
     }
-    transition_sha = hashlib.sha256(
-        json.dumps(transition, sort_keys=True, separators=(",", ":")).encode("utf-8"),
-    ).hexdigest()
+    transition_body = json.dumps(transition, sort_keys=True, separators=(",", ":"))
+    transition_sha = hashlib.sha256(transition_body.encode("utf-8")).hexdigest()
     local_mac = fresh._baseline_successor_evidence_mac(
         installation, predecessor, successor, active["candidateDigest"], active["releaseDigest"],
         configuration_sha, active["runtimeSha256"], active["stateSha256"], transition_sha, secret,
@@ -1941,7 +1978,8 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
     command = [str(root / "compose.sh"), "personal-installation-baseline", *arguments]
     try:
         completed = subprocess.run(
-            command, cwd=root, env=environment, input=(observation + "\n").encode("utf-8"),
+            command, cwd=root, env=environment,
+            input=(observation + "\n" + transition_body + "\n").encode("utf-8"),
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(maintenance_fd,),
             timeout=120, check=False,
         )
@@ -1952,7 +1990,8 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
         # evidence, so a lost response is reconciled by one identical call.
         try:
             completed = subprocess.run(
-                command, cwd=root, env=environment, input=(observation + "\n").encode("utf-8"),
+                command, cwd=root, env=environment,
+                input=(observation + "\n" + transition_body + "\n").encode("utf-8"),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(maintenance_fd,),
                 timeout=120, check=False,
             )

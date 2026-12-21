@@ -306,7 +306,7 @@ class HistoricalInventoryTest(unittest.TestCase):
             str(compose_call[1]["pass_fds"][0]),
         )
 
-    def test_flyway_checksums_match_line_normalized_crc_and_validate_versions_through_v110(self):
+    def test_flyway_checksums_match_line_normalized_crc_and_validate_versions_through_v111(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             sql = root / "V1__fixture.sql"
@@ -320,7 +320,8 @@ class HistoricalInventoryTest(unittest.TestCase):
             Path(migration.__file__).resolve().parents[2]
             / "backend/src/main/resources/db/migration",
         )
-        self.assertEqual(len(migrations), 110)
+        self.assertEqual(len(migrations), 111)
+        self.assertIn("111", migrations)
         self.assertIn("106", migrations)
         self.assertIn("107", migrations)
         self.assertIn("108", migrations)

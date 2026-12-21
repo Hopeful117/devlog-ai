@@ -1275,6 +1275,7 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
                                "sha": "b" * 40, "workflow": {"path": "release.yml", "sha": "c" * 40}}}
         responses = [
             subprocess.CompletedProcess([], 0, b"t", b""),
+            subprocess.CompletedProcess([], 0, ("5" * 64 + " " + "6" * 64 + "\n").encode("ascii"), b""),
             subprocess.CompletedProcess(
                 [], 0, b"Recorded baseline=x receipt=y predecessor=z successor=w transition=q\n", b""),
         ]
@@ -1287,11 +1288,24 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
                 root, 31, "3" * 64, "4" * 64, archive, bundle, manifest,
             )
         self.assertEqual(result["coreReconciliation"].split()[0], "Recorded")
-        self.assertEqual(run.call_count, 2)
-        core_call = run.call_args_list[1]
+        self.assertEqual(run.call_count, 3)
+        # V111 is the transition-persistence capability; V110 alone is insufficient.
+        self.assertIn("('110', '111')", run.call_args_list[0].args[0][-1])
+        core_call = run.call_args_list[2]
         self.assertIn("successor", core_call.args[0])
         self.assertEqual(core_call.kwargs["env"]["DEVLOG_MAINTENANCE_FD"], "31")
-        self.assertEqual(core_call.kwargs["input"], (observation + "\n").encode())
+        # ADR-093 D5: Core receives the exact canonical body after the observation, and its hash is the argument.
+        observation_line, body_line, trailing = core_call.kwargs["input"].decode().split("\n")
+        self.assertEqual(observation_line, observation)
+        self.assertEqual(trailing, "")
+        self.assertEqual(hashlib.sha256(body_line.encode("utf-8")).hexdigest(), core_call.args[0][-1])
+        body = json.loads(body_line)
+        self.assertEqual(body["schemaVersion"], 2)
+        self.assertEqual(body["applicationTransition"], {
+            "fromCandidateManifestSha256": "5" * 64, "fromReleaseManifestSha256": "6" * 64,
+            "toCandidateManifestSha256": "5" * 64, "toReleaseManifestSha256": "6" * 64,
+        })
+        self.assertEqual(body_line, json.dumps(body, sort_keys=True, separators=(",", ":")))
         # The authenticated application transition is the final Core argument and
         # the local MAC precedes it, so Core verifies both before recording.
         self.assertEqual(core_call.args[0][-2], "a" * 64)
