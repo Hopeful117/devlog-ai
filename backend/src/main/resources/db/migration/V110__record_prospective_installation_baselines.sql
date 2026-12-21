@@ -134,6 +134,8 @@ CREATE TABLE prospective_installation_successor_receipts (
         CHECK (state_observation_sha256 ~ '^[0-9a-f]{64}$'),
     transition_evidence_sha256 CHAR(64) NOT NULL
         CHECK (transition_evidence_sha256 ~ '^[0-9a-f]{64}$'),
+    application_transition_sha256 CHAR(64)
+        CHECK (application_transition_sha256 IS NULL OR application_transition_sha256 ~ '^[0-9a-f]{64}$'),
     recorded_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (baseline_id, successor_operations_manifest_sha256),
     UNIQUE (baseline_id, transition_evidence_sha256)

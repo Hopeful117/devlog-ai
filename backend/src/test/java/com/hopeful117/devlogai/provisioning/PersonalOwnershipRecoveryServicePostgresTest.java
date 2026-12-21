@@ -189,7 +189,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         var unsignedSuccessor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
                 ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration, configDigest,
-                "7".repeat(64), "8".repeat(64), "9".repeat(64), null);
+                "7".repeat(64), "8".repeat(64), "9".repeat(64), null, "9".repeat(64));
         var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 unsignedSuccessor.installation(), unsignedSuccessor.predecessorOperationsManifest(),
                 unsignedSuccessor.successorOperationsManifest(), unsignedSuccessor.candidateManifest(),
@@ -198,7 +198,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 unsignedSuccessor.runtimeObservationSha256(), unsignedSuccessor.stateObservationSha256(),
                 unsignedSuccessor.transitionEvidenceSha256(),
                 ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        unsignedSuccessor, SERVICE_SECRET));
+                        unsignedSuccessor, SERVICE_SECRET), unsignedSuccessor.applicationTransitionSha256());
         var successorReceipt = transactions.execute(status ->
                 baseline.recordSuccessor(successor, SERVICE_SECRET));
         assertTrue(successorReceipt.created());
@@ -212,7 +212,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 successor.successorOperationsManifest(), successor.candidateManifest(),
                 successor.releaseManifest(), successor.configurationSchema(),
                 successor.configurationObservation(), successor.configurationObservationSha256(),
-                "f".repeat(64), successor.stateObservationSha256(), "e".repeat(64), null);
+                "f".repeat(64), successor.stateObservationSha256(), "e".repeat(64), null, "9".repeat(64));
         var conflictingReplay = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 conflictingReplayUnsigned.installation(), conflictingReplayUnsigned.predecessorOperationsManifest(),
                 conflictingReplayUnsigned.successorOperationsManifest(), conflictingReplayUnsigned.candidateManifest(),
@@ -223,7 +223,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 conflictingReplayUnsigned.stateObservationSha256(),
                 conflictingReplayUnsigned.transitionEvidenceSha256(),
                 ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        conflictingReplayUnsigned, SERVICE_SECRET));
+                        conflictingReplayUnsigned, SERVICE_SECRET), conflictingReplayUnsigned.applicationTransitionSha256());
         assertThrows(RuntimeException.class, () -> transactions.execute(status ->
                 baseline.recordSuccessor(conflictingReplay, SERVICE_SECRET)));
         String evolvedConfiguration = """
@@ -235,7 +235,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 INSTALLATION, "4".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64),
                 ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, evolvedConfiguration,
                 sha256(evolvedConfiguration),
-                "8".repeat(64), "9".repeat(64), "a".repeat(64), null);
+                "8".repeat(64), "9".repeat(64), "a".repeat(64), null, "9".repeat(64));
         var authenticatedNext = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 nextSuccessor.installation(), nextSuccessor.predecessorOperationsManifest(),
                 nextSuccessor.successorOperationsManifest(), nextSuccessor.candidateManifest(),
@@ -244,13 +244,13 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 nextSuccessor.runtimeObservationSha256(), nextSuccessor.stateObservationSha256(),
                 nextSuccessor.transitionEvidenceSha256(),
                 ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        nextSuccessor, SERVICE_SECRET));
+                        nextSuccessor, SERVICE_SECRET), nextSuccessor.applicationTransitionSha256());
         assertTrue(transactions.execute(status ->
                 baseline.recordSuccessor(authenticatedNext, SERVICE_SECRET)).created());
         var wrongLineage = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 INSTALLATION, "b".repeat(64), "c".repeat(64), "6".repeat(64), "7".repeat(64),
                 ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration, configDigest,
-                "8".repeat(64), "9".repeat(64), "d".repeat(64), null);
+                "8".repeat(64), "9".repeat(64), "d".repeat(64), null, "9".repeat(64));
         var signedWrongLineage = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 wrongLineage.installation(), wrongLineage.predecessorOperationsManifest(),
                 wrongLineage.successorOperationsManifest(), wrongLineage.candidateManifest(),
@@ -259,7 +259,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 wrongLineage.runtimeObservationSha256(), wrongLineage.stateObservationSha256(),
                 wrongLineage.transitionEvidenceSha256(),
                 ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        wrongLineage, SERVICE_SECRET));
+                        wrongLineage, SERVICE_SECRET), wrongLineage.applicationTransitionSha256());
         assertThrows(RuntimeException.class, () -> transactions.execute(status ->
                 baseline.recordSuccessor(signedWrongLineage, SERVICE_SECRET)));
         assertThrows(RuntimeException.class, () -> transactions.execute(status ->
@@ -271,7 +271,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         var unsupported = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 INSTALLATION, "5".repeat(64), "c".repeat(64), "6".repeat(64), "7".repeat(64),
                 ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, unsupportedConfiguration,
-                sha256(unsupportedConfiguration), "8".repeat(64), "9".repeat(64), "d".repeat(64), null);
+                sha256(unsupportedConfiguration), "8".repeat(64), "9".repeat(64), "d".repeat(64), null, "9".repeat(64));
         var signedUnsupported = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 unsupported.installation(), unsupported.predecessorOperationsManifest(),
                 unsupported.successorOperationsManifest(), unsupported.candidateManifest(),
@@ -280,14 +280,14 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 unsupported.runtimeObservationSha256(), unsupported.stateObservationSha256(),
                 unsupported.transitionEvidenceSha256(),
                 ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        unsupported, SERVICE_SECRET));
+                        unsupported, SERVICE_SECRET), unsupported.applicationTransitionSha256());
         assertThrows(RuntimeException.class, () -> transactions.execute(status ->
                 baseline.recordSuccessor(signedUnsupported, SERVICE_SECRET)));
         var wrongInstallation = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 "devlog-ffffffffffffffff", "5".repeat(64), "d".repeat(64), "6".repeat(64),
                 "7".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA,
                 evolvedConfiguration, sha256(evolvedConfiguration),
-                "8".repeat(64), "9".repeat(64), "e".repeat(64), null);
+                "8".repeat(64), "9".repeat(64), "e".repeat(64), null, "9".repeat(64));
         var signedWrongInstallation = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 wrongInstallation.installation(), wrongInstallation.predecessorOperationsManifest(),
                 wrongInstallation.successorOperationsManifest(), wrongInstallation.candidateManifest(),
@@ -296,7 +296,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 wrongInstallation.runtimeObservationSha256(), wrongInstallation.stateObservationSha256(),
                 wrongInstallation.transitionEvidenceSha256(),
                 ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        wrongInstallation, SERVICE_SECRET));
+                        wrongInstallation, SERVICE_SECRET), wrongInstallation.applicationTransitionSha256());
         assertThrows(RuntimeException.class, () -> transactions.execute(status ->
                 baseline.recordSuccessor(signedWrongInstallation, SERVICE_SECRET)));
         assertEquals(1, db.queryForObject("""
@@ -389,7 +389,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         var successorUnsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
                 ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration,
-                sha256(configuration), "7".repeat(64), "8".repeat(64), "9".repeat(64), null);
+                sha256(configuration), "7".repeat(64), "8".repeat(64), "9".repeat(64), null, "9".repeat(64));
         var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 successorUnsigned.installation(), successorUnsigned.predecessorOperationsManifest(),
                 successorUnsigned.successorOperationsManifest(), successorUnsigned.candidateManifest(),
@@ -398,13 +398,13 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 successorUnsigned.runtimeObservationSha256(), successorUnsigned.stateObservationSha256(),
                 successorUnsigned.transitionEvidenceSha256(),
                 ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        successorUnsigned, SERVICE_SECRET));
+                        successorUnsigned, SERVICE_SECRET), successorUnsigned.applicationTransitionSha256());
         var successorOutput = new ByteArrayOutputStream();
         assertEquals(0, invokeBaselineCommand(
                 new String[]{"personal-installation-baseline", "successor", INSTALLATION,
                         "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
                         ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, sha256(configuration),
-                        "7".repeat(64), "8".repeat(64), "9".repeat(64), successor.localContextMac()},
+                        "7".repeat(64), "8".repeat(64), "9".repeat(64), successor.localContextMac(), "9".repeat(64)},
                 env, configuration + "\n", successorOutput, (issuer, raw) -> humanJwt));
         assertTrue(successorOutput.toString().startsWith("Recorded baseline="));
         assertEquals("CONSUMED", db.queryForObject("""
@@ -491,7 +491,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         var unsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
                 ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration,
-                sha256(configuration), "7".repeat(64), "8".repeat(64), "9".repeat(64), null);
+                sha256(configuration), "7".repeat(64), "8".repeat(64), "9".repeat(64), null, "9".repeat(64));
         var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 unsigned.installation(), unsigned.predecessorOperationsManifest(),
                 unsigned.successorOperationsManifest(), unsigned.candidateManifest(),
@@ -499,7 +499,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 unsigned.configurationObservation(), unsigned.configurationObservationSha256(),
                 unsigned.runtimeObservationSha256(), unsigned.stateObservationSha256(),
                 unsigned.transitionEvidenceSha256(),
-                ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET));
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET), unsigned.applicationTransitionSha256());
         var error = assertThrows(RuntimeException.class, () -> transactions.execute(status ->
                 baseline.recordSuccessor(successor, SERVICE_SECRET)));
         assertEquals("Configuration observation schema is unsupported.", error.getMessage());
@@ -970,6 +970,213 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 UUID.randomUUID(), digest,
                 "AUTHORIZE PERSONAL PROJECT OWNER " + INSTALLATION + " " + project + " "
                         + BENEFICIARY + " " + digest));
+    }
+
+    private static final String CONFIG_TEXT = "{\"schemaVersion\":\"1\",\"canonicalizer\":\"devlog-config-canonical-v1\","
+            + "\"observationSchema\":\"devlog-config-observation-v1\",\"members\":[]}";
+
+    /** Establishes the personal baseline (ADR-093 D6) and records one successor (ADR-093 D8). */
+    private void establishBaselineAndSuccessor(String transitionSha) {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        VerifiedRecoveryHuman owner = human(BENEFICIARY, "continuity-baseline-human");
+        UUID operation = UUID.randomUUID();
+        String configDigest = sha256(CONFIG_TEXT);
+        var unsigned = new ProspectiveInstallationBaselineService.Evidence(
+                INSTALLATION, ISSUER, BENEFICIARY, operation, "a".repeat(64), "b".repeat(64), "c".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, CONFIG_TEXT, configDigest,
+                "d".repeat(64), "e".repeat(64), UUID.randomUUID(), "f".repeat(64), "1".repeat(64), null);
+        var evidence = new ProspectiveInstallationBaselineService.Evidence(
+                unsigned.installation(), unsigned.issuer(), unsigned.subject(), unsigned.operationId(),
+                unsigned.operationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.protectionReference(),
+                unsigned.protectionSha256(), unsigned.protectionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signForOperations(unsigned, SERVICE_SECRET));
+        String confirmation = "AUTHORIZE PERSONAL PROSPECTIVE BASELINE "
+                + INSTALLATION + " " + operation + " " + ProspectiveInstallationBaselineService.planDigest(evidence);
+        var authorization = transactions.execute(status ->
+                baseline.issue(evidence, owner, confirmation, SERVICE_SECRET));
+        transactions.execute(status -> baseline.apply(evidence, owner, authorization.authorizationId(),
+                authorization.capability(), confirmation, SERVICE_SECRET));
+        recordSuccessor(baseline, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                transitionSha, "9".repeat(64));
+    }
+
+    private void recordSuccessor(ProspectiveInstallationBaselineService baseline, String predecessor,
+                                 String successor, String candidate, String release, String transitionSha,
+                                 String transitionEvidence) {
+        var unsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, predecessor, successor, candidate, release,
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, CONFIG_TEXT, sha256(CONFIG_TEXT),
+                "7".repeat(64), "8".repeat(64), transitionEvidence, null, transitionSha);
+        var signed = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                unsigned.installation(), unsigned.predecessorOperationsManifest(),
+                unsigned.successorOperationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.transitionEvidenceSha256(),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET),
+                unsigned.applicationTransitionSha256());
+        transactions.execute(status -> baseline.recordSuccessor(signed, SERVICE_SECRET));
+    }
+
+    /** A protected tip naming the recorded successor "4" (ADR-093 D9). */
+    private static ProspectiveInstallationBaselineService.SelectedManagerTip tipForSuccessor(String successor,
+            String candidate, String release, String runtime, String state, String schema) {
+        var unsigned = new ProspectiveInstallationBaselineService.SelectedManagerTip(INSTALLATION, successor,
+                candidate, release, schema, sha256(CONFIG_TEXT), runtime, state, null);
+        return new ProspectiveInstallationBaselineService.SelectedManagerTip(INSTALLATION, successor, candidate,
+                release, schema, sha256(CONFIG_TEXT), runtime, state,
+                ProspectiveInstallationBaselineService.selectedManagerMac(unsigned, SERVICE_SECRET));
+    }
+
+    @Test
+    void selectedManagerTipIsAuthenticatedAndCrossLanguageStable() {
+        var tip = new ProspectiveInstallationBaselineService.SelectedManagerTip(INSTALLATION, "4".repeat(64),
+                "5".repeat(64), "6".repeat(64), "devlog-config-observation-v1", "b".repeat(64),
+                "7".repeat(64), "8".repeat(64), null);
+        // Vector produced by the protected Python manager (fresh_cutover._personal_owner_selected_manager_tip).
+        assertEquals("2b9aaf3446b02e6817b345dde524c2670371b3741e8e8b2a6727cf0f7ce2d743",
+                ProspectiveInstallationBaselineService.selectedManagerMac(tip, "1".repeat(64)));
+        String line = INSTALLATION + "|" + "4".repeat(64) + "|" + "5".repeat(64) + "|" + "6".repeat(64) + "|"
+                + "devlog-config-observation-v1|" + "b".repeat(64) + "|" + "7".repeat(64) + "|" + "8".repeat(64)
+                + "|2b9aaf3446b02e6817b345dde524c2670371b3741e8e8b2a6727cf0f7ce2d743";
+        var parsed = ProspectiveInstallationBaselineService.parseSelectedManagerTip(line, "1".repeat(64));
+        assertEquals(INSTALLATION, parsed.installation());
+        var error = assertThrows(RuntimeException.class, () ->
+                ProspectiveInstallationBaselineService.parseSelectedManagerTip(
+                        line.replace("|" + "8".repeat(64), "|" + "9".repeat(64)), "1".repeat(64)));
+        assertEquals("Selected-manager tip did not verify.", error.getMessage());
+        var malformed = assertThrows(RuntimeException.class, () ->
+                ProspectiveInstallationBaselineService.parseSelectedManagerTip(line + "|extra", "1".repeat(64)));
+        assertEquals("Selected-manager tip is incomplete or malformed.", malformed.getMessage());
+    }
+
+    @Test
+    void ownershipPlanRequiresLatestVerifiedSelectedManagerContinuity() {
+        establishBaselineAndSuccessor("9".repeat(64));
+        UUID enrollment = enrollment(UUID.randomUUID());
+        UUID project = projectWithOwner("old-owner");
+        UUID protection = UUID.randomUUID();
+        var latest = tipForSuccessor("4".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64),
+                "8".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA);
+        var planA = transactions.execute(status -> service.plan(INSTALLATION, ISSUER, project,
+                human(BENEFICIARY, "continuity-plan-01"), human(OPERATOR, "continuity-operator-01"),
+                protection(project, protection, BENEFICIARY, OPERATOR, null), latest));
+        assertEquals(64, planA.digest().length());
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM personal_installation_operator_enrollments
+                 WHERE operation_id = ? AND state = 'ACTIVE'
+                """, Integer.class, enrollment));
+
+        // Without a tip, an installation with a baseline is refused.
+        assertThrowsBlocked("Ownership recovery requires authenticated selected-manager continuity.", () ->
+                service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "continuity-plan-02"),
+                        human(OPERATOR, "continuity-operator-02"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), null));
+        // A tip naming the baseline manager instead of the latest recorded successor is stale.
+        assertThrowsBlocked("Selected-manager tip does not name the latest recorded continuity state.", () ->
+                service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "continuity-plan-03"),
+                        human(OPERATOR, "continuity-operator-03"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null),
+                        tipForSuccessor("a".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64),
+                                "8".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA)));
+        // A live runtime observation that differs from the recorded state is refused as stale.
+        assertThrowsBlocked("Selected-manager observations are stale or inapplicable.", () ->
+                service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "continuity-plan-04"),
+                        human(OPERATOR, "continuity-operator-04"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null),
+                        tipForSuccessor("4".repeat(64), "5".repeat(64), "6".repeat(64), "1".repeat(64),
+                                "8".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA)));
+        // An unsupported observation schema is refused before any digest is constructed.
+        assertThrowsBlocked("Configuration observation schema is unsupported.", () ->
+                service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "continuity-plan-05"),
+                        human(OPERATOR, "continuity-operator-05"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null),
+                        tipForSuccessor("4".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64),
+                                "8".repeat(64), "devlog-config-observation-v2")));
+        // Application identity not in the recorded chain is refused.
+        assertThrowsBlocked("Application identity is not applicable to the recorded continuity chain.", () ->
+                service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "continuity-plan-06"),
+                        human(OPERATOR, "continuity-operator-06"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null),
+                        tipForSuccessor("4".repeat(64), "2".repeat(64), "6".repeat(64), "7".repeat(64),
+                                "8".repeat(64), ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA)));
+        // A tip for another installation is refused.
+        var foreign = new ProspectiveInstallationBaselineService.SelectedManagerTip("devlog-ffffffffffffffff",
+                "4".repeat(64), "5".repeat(64), "6".repeat(64), "devlog-config-observation-v1",
+                sha256(CONFIG_TEXT), "7".repeat(64), "8".repeat(64), "0".repeat(64));
+        assertThrowsBlocked("Selected-manager tip belongs to another installation.", () ->
+                service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "continuity-plan-07"),
+                        human(OPERATOR, "continuity-operator-07"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), foreign));
+        // Refused attempts create no authorization, membership, or grant state.
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM ownership_recovery_authorizations", Integer.class));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM project_memberships WHERE project_id = ? AND principal_id = ?
+                """, Integer.class, project, BENEFICIARY));
+    }
+
+    @Test
+    void successorApplicationIdentityChangeRequiresAuthenticatedTransition() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        establishBaselineAndSuccessor("9".repeat(64));
+        // Unchanged identity may omit the transition (Operations-only successor).
+        recordSuccessor(baseline, "4".repeat(64), "e".repeat(64), "5".repeat(64), "6".repeat(64),
+                "2".repeat(64), "3".repeat(64));
+        // An identity change without authenticated transition evidence is refused.
+        var unexplained = assertThrows(RuntimeException.class, () ->
+                recordSuccessorExpectingFailure(baseline, "e".repeat(64), "f".repeat(64), "1".repeat(64),
+                        "6".repeat(64), null));
+        assertEquals("Application identity changed without authenticated transition evidence.",
+                unexplained.getMessage());
+        // The same change with an authenticated transition is accepted.
+        recordSuccessor(baseline, "e".repeat(64), "f".repeat(64), "1".repeat(64), "6".repeat(64),
+                "4".repeat(64), "5".repeat(64));
+        assertEquals(3, db.queryForObject(
+                "SELECT count(*) FROM prospective_installation_successor_receipts", Integer.class));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_successor_receipts
+                 WHERE successor_operations_manifest_sha256 = ? AND application_transition_sha256 = ?
+                """, Integer.class, "f".repeat(64), "4".repeat(64)));
+    }
+
+    @Test
+    void successorTransitionIsCoveredByAuthenticatedMac() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        establishBaselineAndSuccessor("9".repeat(64));
+        var unsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, "4".repeat(64), "e".repeat(64), "5".repeat(64), "6".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, CONFIG_TEXT, sha256(CONFIG_TEXT),
+                "7".repeat(64), "8".repeat(64), "2".repeat(64), null, "3".repeat(64));
+        String mac = ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET);
+        // Substituting the application transition after authentication must be refused.
+        var substituted = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                unsigned.installation(), unsigned.predecessorOperationsManifest(),
+                unsigned.successorOperationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
+                unsigned.configurationSchema(), unsigned.configurationObservation(),
+                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
+                unsigned.stateObservationSha256(), unsigned.transitionEvidenceSha256(), mac,
+                "0".repeat(64));
+        var error = assertThrows(RuntimeException.class, () -> transactions.execute(status ->
+                baseline.recordSuccessor(substituted, SERVICE_SECRET)));
+        assertEquals("Selected Operations successor and current-state evidence did not verify.", error.getMessage());
+        assertEquals(1, db.queryForObject(
+                "SELECT count(*) FROM prospective_installation_successor_receipts", Integer.class));
+    }
+
+    private void recordSuccessorExpectingFailure(ProspectiveInstallationBaselineService baseline,
+            String predecessor, String successor, String candidate, String release, String transitionSha) {
+        recordSuccessor(baseline, predecessor, successor, candidate, release, transitionSha, "5".repeat(64));
+    }
+
+    private static void assertThrowsBlocked(String message, org.junit.jupiter.api.function.Executable action) {
+        var error = assertThrows(RuntimeException.class, action);
+        assertEquals(message, error.getMessage());
     }
 
     private static VerifiedPersonalProtection protection(UUID project, UUID backupSet, String beneficiary,

@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 /**
@@ -71,7 +72,21 @@ final class ProspectiveInstallationBaselineService {
                              String candidateManifest, String releaseManifest, String configurationSchema,
                              String configurationObservation, String configurationObservationSha256,
                              String runtimeObservationSha256, String stateObservationSha256,
-                             String transitionEvidenceSha256, String localContextMac) {}
+                             String transitionEvidenceSha256, String localContextMac,
+                             String applicationTransitionSha256) {
+        /** Successor evidence without an application transition (identity must be unchanged). */
+        SuccessorEvidence(String installation, String predecessorOperationsManifest,
+                          String successorOperationsManifest, String candidateManifest, String releaseManifest,
+                          String configurationSchema, String configurationObservation,
+                          String configurationObservationSha256, String runtimeObservationSha256,
+                          String stateObservationSha256, String transitionEvidenceSha256,
+                          String localContextMac) {
+            this(installation, predecessorOperationsManifest, successorOperationsManifest, candidateManifest,
+                    releaseManifest, configurationSchema, configurationObservation,
+                    configurationObservationSha256, runtimeObservationSha256, stateObservationSha256,
+                    transitionEvidenceSha256, localContextMac, null);
+        }
+    }
     record SuccessorReceipt(String state, UUID receiptId, UUID baselineId, String installation,
                             String predecessorOperationsManifest, String successorOperationsManifest,
                             String candidateManifest, String releaseManifest,
@@ -431,6 +446,13 @@ final class ProspectiveInstallationBaselineService {
                 baseline.baselineId(), evidence.successorOperationsManifest());
         if (!existing.isEmpty()) {
             SuccessorReceipt prior = existing.getFirst();
+            String priorTransition = db.queryForObject("""
+                    SELECT application_transition_sha256 FROM prospective_installation_successor_receipts
+                     WHERE receipt_id = ?
+                    """, String.class, prior.receiptId());
+            if (!Objects.equals(priorTransition, evidence.applicationTransitionSha256())) {
+                throw blocked("Successor operation identity conflicts with its existing continuity receipt.");
+            }
             if (!prior.installation().equals(evidence.installation())
                     || !prior.predecessorOperationsManifest().equals(evidence.predecessorOperationsManifest())
                     || !prior.candidateManifest().equals(evidence.candidateManifest())
@@ -444,16 +466,26 @@ final class ProspectiveInstallationBaselineService {
             return prior;
         }
 
-        List<String> previous = db.query("""
-                SELECT successor_operations_manifest_sha256
+        List<ChainTip> previous = db.query("""
+                SELECT successor_operations_manifest_sha256, candidate_manifest_sha256,
+                       release_manifest_sha256
                   FROM prospective_installation_successor_receipts
                  WHERE baseline_id = ? ORDER BY recorded_at DESC, receipt_id DESC LIMIT 1
                  FOR SHARE
-                """, (row, index) -> row.getString(1), baseline.baselineId());
-        String expectedPredecessor = previous.isEmpty()
-                ? baseline.operationsManifest() : previous.getFirst();
-        if (!expectedPredecessor.equals(evidence.predecessorOperationsManifest())) {
+                """, (row, index) -> new ChainTip(row.getString(1), row.getString(2), row.getString(3)),
+                baseline.baselineId());
+        ChainTip chain = previous.isEmpty()
+                ? new ChainTip(baseline.operationsManifest(), baseline.candidateManifest(),
+                        baseline.releaseManifest())
+                : previous.getFirst();
+        if (!chain.successor().equals(evidence.predecessorOperationsManifest())) {
             throw blocked("Authenticated Operations successor does not continue the exact prior manager.");
+        }
+        // D10: an application identity change is legitimate only with authenticated transition evidence.
+        boolean identityChanged = !chain.candidate().equals(evidence.candidateManifest())
+                || !chain.release().equals(evidence.releaseManifest());
+        if (identityChanged && evidence.applicationTransitionSha256() == null) {
+            throw blocked("Application identity changed without authenticated transition evidence.");
         }
 
         UUID receiptId = UUID.randomUUID();
@@ -463,14 +495,15 @@ final class ProspectiveInstallationBaselineService {
                      successor_operations_manifest_sha256, candidate_manifest_sha256,
                      release_manifest_sha256, configuration_schema_version,
                      configuration_observation_sha256, configuration_observation,
-                     runtime_observation_sha256, state_observation_sha256, transition_evidence_sha256)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)
+                     runtime_observation_sha256, state_observation_sha256, transition_evidence_sha256,
+                     application_transition_sha256)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
                 """, receiptId, baseline.baselineId(), evidence.installation(),
                 evidence.predecessorOperationsManifest(), evidence.successorOperationsManifest(),
                 evidence.candidateManifest(), evidence.releaseManifest(), evidence.configurationSchema(),
                 evidence.configurationObservationSha256(), evidence.configurationObservation(),
                 evidence.runtimeObservationSha256(), evidence.stateObservationSha256(),
-                evidence.transitionEvidenceSha256());
+                evidence.transitionEvidenceSha256(), evidence.applicationTransitionSha256());
         return new SuccessorReceipt("RECORDED", receiptId, baseline.baselineId(), evidence.installation(),
                 evidence.predecessorOperationsManifest(), evidence.successorOperationsManifest(),
                 evidence.candidateManifest(), evidence.releaseManifest(),
@@ -495,6 +528,10 @@ final class ProspectiveInstallationBaselineService {
                 || serviceSecret == null || !serviceSecret.matches("[0-9a-f]{64}")) {
             throw blocked("Authenticated successor evidence is incomplete or malformed.");
         }
+        if (evidence.applicationTransitionSha256() != null
+                && !isSha256(evidence.applicationTransitionSha256())) {
+            throw blocked("Authenticated successor evidence is incomplete or malformed.");
+        }
         requireJsonSchema(evidence.configurationObservation());
         if (!constantEquals(successorEvidenceMac(evidence, serviceSecret), evidence.localContextMac())) {
             throw blocked("Selected Operations successor and current-state evidence did not verify.");
@@ -512,7 +549,9 @@ final class ProspectiveInstallationBaselineService {
                 + evidence.releaseManifest() + "\n" + evidence.configurationSchema() + "\n"
                 + evidence.configurationObservationSha256() + "\n"
                 + evidence.runtimeObservationSha256() + "\n" + evidence.stateObservationSha256() + "\n"
-                + evidence.transitionEvidenceSha256() + "\n";
+                + evidence.transitionEvidenceSha256() + "\n"
+                + (evidence.applicationTransitionSha256() == null ? "" : evidence.applicationTransitionSha256())
+                + "\n";
         return hmac(serviceSecret, "devlog-prospective-baseline-successor-v1", canonical);
     }
 
@@ -725,6 +764,55 @@ final class ProspectiveInstallationBaselineService {
                     && finalPlanSha256.equals(plan)
                     && confirmationSha256.equals(sha256(confirmation));
         }
+    }
+
+    private record ChainTip(String successor, String candidate, String release) {}
+
+    /**
+     * Selected-manager tip (ADR-093 D9). Produced by the protected manager from live observations and
+     * authenticated with the installation's protection-verification key under its own domain.
+     */
+    record SelectedManagerTip(String installation, String successorOperationsManifest,
+                              String candidateManifest, String releaseManifest, String configurationSchema,
+                              String configurationObservationSha256, String runtimeObservationSha256,
+                              String stateObservationSha256, String localContextMac) {}
+
+    static final String SELECTED_MANAGER_DOMAIN = "devlog-selected-manager-tip-v1";
+
+    static String selectedManagerCanonical(SelectedManagerTip tip) {
+        return SELECTED_MANAGER_DOMAIN + "\n" + tip.installation() + "\n" + tip.successorOperationsManifest()
+                + "\n" + tip.candidateManifest() + "\n" + tip.releaseManifest() + "\n"
+                + tip.configurationSchema() + "\n" + tip.configurationObservationSha256() + "\n"
+                + tip.runtimeObservationSha256() + "\n" + tip.stateObservationSha256() + "\n";
+    }
+
+    static String selectedManagerMac(SelectedManagerTip tip, String serviceSecret) {
+        return hmac(serviceSecret, SELECTED_MANAGER_DOMAIN, selectedManagerCanonical(tip));
+    }
+
+    static String selectedManagerDigest(SelectedManagerTip tip) {
+        return sha256(selectedManagerCanonical(tip));
+    }
+
+    /**
+     * Parses and authenticates one protected tip line:
+     * installation|successor|candidate|release|schema|configSha|runtimeSha|stateSha|mac.
+     */
+    static SelectedManagerTip parseSelectedManagerTip(String line, String serviceSecret) {
+        String[] fields = line == null ? new String[0] : line.split("\\|", -1);
+        if (fields.length != 9 || serviceSecret == null || !serviceSecret.matches("[0-9a-f]{64}")
+                || !fields[0].matches("devlog-[0-9a-f]{16}") || fields[4].isBlank()
+                || !isSha256(fields[1]) || !isSha256(fields[2]) || !isSha256(fields[3])
+                || !isSha256(fields[5]) || !isSha256(fields[6]) || !isSha256(fields[7])
+                || !isSha256(fields[8])) {
+            throw blocked("Selected-manager tip is incomplete or malformed.");
+        }
+        SelectedManagerTip tip = new SelectedManagerTip(fields[0], fields[1], fields[2], fields[3], fields[4],
+                fields[5], fields[6], fields[7], fields[8]);
+        if (!constantEquals(selectedManagerMac(tip, serviceSecret), tip.localContextMac())) {
+            throw blocked("Selected-manager tip did not verify.");
+        }
+        return tip;
     }
 
     private record BaselineRow(UUID baselineId, String installation, String issuer, UUID authorizationId,
