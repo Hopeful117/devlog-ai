@@ -113,4 +113,13 @@ class ApplicationTransitionContentTest {
                 ApplicationTransitionContent.verify(content, hash, EXPECTED));
         assertEquals(message, error.getMessage());
     }
+
+    /** ADR-093 D13 residual B: Core's digest of the Flyway history text equals the Operations vector. */
+    @Test
+    void flywayHistoryDigestMatchesTheOperationsVector() {
+        String history = "1:-1234567:true\n2:42:true\n110:987654321:true\n111:-7:true";
+        org.junit.jupiter.api.Assertions.assertEquals(
+                "d4bde157547f4f39f0d2981208a29520fce09e67ef7beaa0daffc5764ce2d06a",
+                ApplicationTransitionContent.sha256(history));
+    }
 }

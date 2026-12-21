@@ -175,6 +175,14 @@ final class ApplicationTransitionContent {
         return actual.equals(expected);
     }
 
+    /**
+     * ADR-093 D13: the migration fingerprint claimed by verified content. Call only after {@link #verify}; it is the
+     * Flyway-history digest that protected Operations computes and that Core reproduces against live state.
+     */
+    static String migrationFingerprint(String verifiedContent) {
+        return text(MAPPER.readTree(verifiedContent), "migrationFingerprint");
+    }
+
     private static String text(JsonNode node, String field) {
         JsonNode value = node.get(field);
         if (value == null || !value.isString()) {

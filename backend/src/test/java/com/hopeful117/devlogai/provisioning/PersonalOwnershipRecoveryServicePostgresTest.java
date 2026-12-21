@@ -51,6 +51,8 @@ class PersonalOwnershipRecoveryServicePostgresTest {
     private JdbcTemplate db;
     private TransactionTemplate transactions;
     private PersonalOwnershipRecoveryService service;
+    /** The live Flyway-history digest of this isolated database (ADR-093 D13, residual B). */
+    private String liveMigrationFingerprint;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -65,10 +67,13 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         db.execute("CREATE SCHEMA devlog_installation");
         db.execute("CREATE TABLE devlog_installation.identity (singleton boolean PRIMARY KEY, installation_id text, issuer text)");
         db.update("INSERT INTO devlog_installation.identity VALUES (true, ?, ?)", INSTALLATION, ISSUER);
+        db.execute(FLYWAY_HISTORY_DDL);
         var scripts = new ResourceDatabasePopulator();
         scripts.addScripts(new ClassPathResource("db/migration/V1__create_projects_table.sql"),
                 new ClassPathResource("db/migration/V54__create_project_memberships.sql"));
         scripts.execute(source);
+        recordFlywayHistory("V1__create_projects_table.sql");
+        recordFlywayHistory("V54__create_project_memberships.sql");
         for (String migration : List.of(
                 "V106__record_standalone_first_project.sql",
                 "V107__record_project_owner_recoveries.sql",
@@ -79,9 +84,33 @@ class PersonalOwnershipRecoveryServicePostgresTest {
             try (var stream = new ClassPathResource("db/migration/" + migration).getInputStream()) {
                 db.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
             }
+            recordFlywayHistory(migration);
         }
+        liveMigrationFingerprint = ProspectiveInstallationBaselineService.migrationHistoryDigest(db);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         service = new PersonalOwnershipRecoveryService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+    }
+
+    /** Isolated-container emulation of Flyway's history table for the subset of migrations applied here. */
+    private static final String FLYWAY_HISTORY_DDL = """
+            CREATE TABLE flyway_schema_history (
+                installed_rank INTEGER PRIMARY KEY,
+                version VARCHAR(50),
+                checksum INTEGER,
+                success BOOLEAN NOT NULL)
+            """;
+
+    private void recordFlywayHistory(String file) throws java.io.IOException {
+        byte[] bytes;
+        try (var stream = new ClassPathResource("db/migration/" + file).getInputStream()) {
+            bytes = stream.readAllBytes();
+        }
+        var crc = new java.util.zip.CRC32();
+        crc.update(bytes);
+        String version = file.substring(1, file.indexOf("__"));
+        db.update("INSERT INTO flyway_schema_history (installed_rank, version, checksum, success)"
+                + " VALUES ((SELECT COALESCE(MAX(installed_rank), 0) + 1 FROM flyway_schema_history), ?, ?, true)",
+                version, (int) crc.getValue());
     }
 
     @Test
@@ -536,20 +565,185 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 expired.revoke(INSTALLATION, ISSUER, authorization.authorizationId(), owner, revoke)));
     }
 
+    /** ADR-093 D13 residual A: an enrolled installation may complete the explicit ceremony; enrollment is not required to be absent. */
     @Test
-    void exceptionalBaselineIsUnavailableAfterAnyOperatorEnrollmentRecord() {
+    void initialEstablishmentAfterOperatorEnrollmentIsAuthorizedAndNeverReplacesABaseline() {
         ProspectiveInstallationBaselineService baseline =
                 new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
-        UUID enrollment = UUID.randomUUID();
-        db.update("""
-                INSERT INTO personal_installation_operator_enrollments
-                    (operation_id, installation_id, issuer, operator_subject, enrollment_mode,
-                     state, approved_by_subject)
-                VALUES (?, ?, ?, ?, 'FRESH_BOOTSTRAP', 'ACTIVE', ?)
-                """, enrollment, INSTALLATION, ISSUER, BENEFICIARY, BENEFICIARY);
-        assertThrows(RuntimeException.class, () -> transactions.execute(status ->
-                baseline.assess(INSTALLATION, ISSUER, human(BENEFICIARY, "baseline-human-0004"),
-                        UUID.randomUUID())));
+        UUID enrollment = enrollment(UUID.randomUUID());
+        establishBaseline();
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_baselines WHERE installation_id = ?
+                """, Integer.class, INSTALLATION));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM exceptional_installation_recovery_authorizations
+                 WHERE installation_id = ? AND state = 'CONSUMED'
+                """, Integer.class, INSTALLATION));
+        assertEquals("ACTIVE", db.queryForObject("""
+                SELECT state FROM personal_installation_operator_enrollments WHERE operation_id = ?
+                """, String.class, enrollment));
+        // Establishment never replaces an existing baseline, even for an enrolled installation.
+        assertThrowsBlocked("A prospective baseline already exists; reset is not supported.",
+                () -> transactions.execute(status -> baseline.assess(INSTALLATION, ISSUER,
+                        human(BENEFICIARY, "replace-human-01"), UUID.randomUUID())));
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM exceptional_installation_recovery_authorizations WHERE installation_id = ?
+                """, Integer.class, INSTALLATION));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM ownership_recovery_authorizations", Integer.class));
+    }
+
+    /** ADR-093 D13 residual A: establishment before enrollment remains possible. */
+    @Test
+    void initialEstablishmentRemainsPossibleBeforeOperatorEnrollment() {
+        establishBaseline();
+        assertEquals(1, db.queryForObject("""
+                SELECT count(*) FROM prospective_installation_baselines WHERE installation_id = ?
+                """, Integer.class, INSTALLATION));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM personal_installation_operator_enrollments WHERE installation_id = ?
+                """, Integer.class, INSTALLATION));
+    }
+
+    /** ADR-093 D13 residual B: refuse a claimed fingerprint that differs from the live Flyway history. */
+    @Test
+    void successorRecordingRefusesMigrationFingerprintThatDoesNotMatchTheCurrentDatabase() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        establishBaseline();
+        var forged = signedSuccessor("a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64), "3".repeat(64));
+        assertThrowsBlocked("Application transition migration fingerprint does not match the current database state.",
+                () -> transactions.execute(status ->
+                        baseline.recordSuccessor(forged.evidence(), forged.content(), SERVICE_SECRET)));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM prospective_installation_successor_receipts",
+                Integer.class));
+    }
+
+    /** ADR-093 D13 residual B: the current database fingerprint is accepted at the protected recording boundary. */
+    @Test
+    void successorRecordingAcceptsTheCurrentDatabaseFingerprint() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        establishBaseline();
+        var current = signedSuccessor("a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64), liveMigrationFingerprint);
+        assertTrue(transactions.execute(status ->
+                baseline.recordSuccessor(current.evidence(), current.content(), SERVICE_SECRET)).created());
+    }
+
+    /** ADR-093 D13 residual B: missing migration evidence (no transition content) is refused; no receipt is written. */
+    @Test
+    void successorRecordingRefusesMissingMigrationEvidence() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        establishBaseline();
+        var signed = signedSuccessor("a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64), liveMigrationFingerprint);
+        assertThrowsBlocked("Successor continuity requires authenticated application transition and migration evidence.",
+                () -> transactions.execute(status -> baseline.recordSuccessor(signed.evidence(), null, SERVICE_SECRET)));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM prospective_installation_successor_receipts",
+                Integer.class));
+    }
+
+    /** ADR-093 D13 residual B: malformed migration evidence is refused before any state is written. */
+    @Test
+    void successorRecordingRefusesMalformedMigrationEvidence() {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        establishBaseline();
+        var malformed = signedSuccessor("a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64), "not-a-fingerprint");
+        assertThrowsBlocked("Application transition evidence is malformed.",
+                () -> transactions.execute(status ->
+                        baseline.recordSuccessor(malformed.evidence(), malformed.content(), SERVICE_SECRET)));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM prospective_installation_successor_receipts",
+                Integer.class));
+    }
+
+    /**
+     * ADR-093 D13 residual B: a historical receipt is never re-compared with later state. After a later migration is
+     * recorded in the isolated history, the identical recorded evidence still replays to its original receipt.
+     */
+    @Test
+    void historicalSuccessorRemainsUsableAfterLaterMigrationWithoutRecheck() throws Exception {
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        establishBaseline();
+        var recorded = signedSuccessor("a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64), liveMigrationFingerprint);
+        var original = transactions.execute(status ->
+                baseline.recordSuccessor(recorded.evidence(), recorded.content(), SERVICE_SECRET));
+        // Simulated later authorized migration in the isolated test history (not an operational database).
+        db.update("INSERT INTO flyway_schema_history (installed_rank, version, checksum, success)"
+                + " VALUES ((SELECT MAX(installed_rank) + 1 FROM flyway_schema_history), '112', 0, true)");
+        assertFalse(liveMigrationFingerprint.equals(ProspectiveInstallationBaselineService.migrationHistoryDigest(db)));
+        var replay = transactions.execute(status ->
+                baseline.recordSuccessor(recorded.evidence(), recorded.content(), SERVICE_SECRET));
+        assertFalse(replay.created());
+        assertEquals(original.receiptId(), replay.receiptId());
+    }
+
+    /** ADR-093 D13 residual C: a corrupted originating authority (human subject) is refused by ownership recovery. */
+    @Test
+    void ownershipRecoveryRefusesInconsistentOriginatingAuthority() {
+        establishBaseline();
+        enrollment(UUID.randomUUID());
+        UUID project = projectWithOwner("inconsistent-authority-owner");
+        UUID protection = UUID.randomUUID();
+        withAuthorizationCorruption("UPDATE exceptional_installation_recovery_authorizations SET human_subject = ?",
+                "someone-else-" + UUID.randomUUID());
+        assertThrowsBlocked("Fresh personal bootstrap requires an applicable immutable prospective baseline.",
+                () -> service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "inconsistent-plan-01"),
+                        human(OPERATOR, "inconsistent-operator-01"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip()));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM ownership_recovery_authorizations", Integer.class));
+    }
+
+    /** ADR-093 D13 residual C: a baseline whose originating authority is not CONSUMED is refused. */
+    @Test
+    void ownershipRecoveryRefusesUnconsumedOriginatingAuthority() {
+        establishBaseline();
+        enrollment(UUID.randomUUID());
+        UUID project = projectWithOwner("unconsumed-authority-owner");
+        UUID protection = UUID.randomUUID();
+        withAuthorizationCorruption("UPDATE exceptional_installation_recovery_authorizations"
+                + " SET state = 'ISSUED', consumed_at = NULL");
+        assertThrowsBlocked("Fresh personal bootstrap requires an applicable immutable prospective baseline.",
+                () -> service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "unconsumed-plan-01"),
+                        human(OPERATOR, "unconsumed-operator-01"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip()));
+    }
+
+    /** ADR-093 D13 residual C: a baseline whose originating confirmation does not match is refused. */
+    @Test
+    void ownershipRecoveryRefusesMismatchedOriginatingConfirmation() {
+        establishBaseline();
+        enrollment(UUID.randomUUID());
+        UUID project = projectWithOwner("mismatched-confirmation-owner");
+        UUID protection = UUID.randomUUID();
+        withAuthorizationCorruption("UPDATE prospective_installation_baselines SET confirmation_sha256 = ?",
+                "e".repeat(64));
+        assertThrowsBlocked("Fresh personal bootstrap requires an applicable immutable prospective baseline.",
+                () -> service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "mismatch-plan-01"),
+                        human(OPERATOR, "mismatch-operator-01"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip()));
+    }
+
+    /**
+     * Test-only corruption of append-only authority evidence in the isolated container. Triggers are disabled only for
+     * the single statement and re-enabled in finally; the isolated database is discarded after the test class.
+     */
+    private void withAuthorizationCorruption(String sql, Object... args) {
+        db.execute("ALTER TABLE exceptional_installation_recovery_authorizations"
+                + " DISABLE TRIGGER exceptional_installation_authorization_transition");
+        db.execute("ALTER TABLE prospective_installation_baselines DISABLE TRIGGER prospective_installation_baselines_append_only");
+        try {
+            db.update(sql, args);
+        } finally {
+            db.execute("ALTER TABLE prospective_installation_baselines ENABLE TRIGGER prospective_installation_baselines_append_only");
+            db.execute("ALTER TABLE exceptional_installation_recovery_authorizations"
+                    + " ENABLE TRIGGER exceptional_installation_authorization_transition");
+        }
     }
 
     @Test
@@ -1000,12 +1194,19 @@ class PersonalOwnershipRecoveryServicePostgresTest {
     private record SignedSuccessor(ProspectiveInstallationBaselineService.SuccessorEvidence evidence,
                                    String content) {}
 
-    private static SignedSuccessor signedSuccessor(String predecessor, String successor, String candidate,
+    private SignedSuccessor signedSuccessor(String predecessor, String successor, String candidate,
             String release, String fromCandidate, String fromRelease, String configurationText,
             String runtime, String state) {
+        return signedSuccessor(predecessor, successor, candidate, release, fromCandidate, fromRelease,
+                configurationText, runtime, state, liveMigrationFingerprint);
+    }
+
+    private SignedSuccessor signedSuccessor(String predecessor, String successor, String candidate,
+            String release, String fromCandidate, String fromRelease, String configurationText,
+            String runtime, String state, String migrationFingerprint) {
         String configurationSha = sha256(configurationText);
         String content = transitionContent(predecessor, successor, candidate, release, fromCandidate, fromRelease,
-                configurationSha, runtime, state);
+                configurationSha, runtime, state, migrationFingerprint);
         String hash = ApplicationTransitionContent.sha256(content);
         String evidence = ApplicationTransitionContent.sha256("transition-evidence:" + successor);
         var unsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
@@ -1022,7 +1223,8 @@ class PersonalOwnershipRecoveryServicePostgresTest {
 
     /** Canonical application-transition body, byte-identical to the protected manager's canonical form. */
     static String transitionContent(String predecessor, String successor, String candidate, String release,
-            String fromCandidate, String fromRelease, String configurationSha, String runtime, String state) {
+            String fromCandidate, String fromRelease, String configurationSha, String runtime, String state,
+            String migrationFingerprint) {
         return "{\"applicationTransition\":{\"fromCandidateManifestSha256\":\"" + fromCandidate
                 + "\",\"fromReleaseManifestSha256\":\"" + fromRelease
                 + "\",\"toCandidateManifestSha256\":\"" + candidate
@@ -1031,7 +1233,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 + "\"candidateManifestSha256\":\"" + candidate + "\","
                 + "\"configurationObservationSha256\":\"" + configurationSha + "\","
                 + "\"installationId\":\"" + INSTALLATION + "\","
-                + "\"migrationFingerprint\":\"" + "2".repeat(64) + "\","
+                + "\"migrationFingerprint\":\"" + migrationFingerprint + "\","
                 + "\"predecessorOperationsManifestSha256\":\"" + predecessor + "\","
                 + "\"releaseManifestSha256\":\"" + release + "\","
                 + "\"runtimeObservationSha256\":\"" + runtime + "\","

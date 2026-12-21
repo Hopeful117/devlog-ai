@@ -590,6 +590,9 @@ final class PersonalOwnershipRecoveryService {
                        AND b.configuration_observation ->> 'canonicalizer' = 'devlog-config-canonical-v1'
                        AND b.configuration_observation ->> 'observationSchema' = b.configuration_schema_version
                        AND a.purpose = b.purpose AND a.state = 'CONSUMED'
+                       AND a.consumed_at IS NOT NULL
+                       AND a.issuer = b.issuer AND a.human_subject = b.establishing_human_subject
+                       AND a.confirmation_sha256 = b.confirmation_sha256
                        AND a.final_plan_sha256 = b.final_plan_sha256
                        AND a.operations_manifest_sha256 = b.operations_manifest_sha256
                        AND a.candidate_manifest_sha256 = b.candidate_manifest_sha256

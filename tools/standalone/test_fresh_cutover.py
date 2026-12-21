@@ -1567,5 +1567,24 @@ class OwnerStdinContractTest(unittest.TestCase):
             cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123'; DROP", 9)
 
 
+class MigrationDigestVectorTest(unittest.TestCase):
+    """ADR-093 D13 residual B: the Operations Flyway digest is pinned to the vector Core verifies (ApplicationTransitionContentTest)."""
+
+    HISTORY = "1:-1234567:true\n2:42:true\n110:987654321:true\n111:-7:true"
+    VECTOR = "d4bde157547f4f39f0d2981208a29520fce09e67ef7beaa0daffc5764ce2d06a"
+
+    def test_operations_flyway_digest_matches_the_core_vector(self):
+        completed = subprocess.CompletedProcess([], 0, stdout=self.HISTORY.encode("utf-8"), stderr=b"")
+        with patch.object(cutover.subprocess, "run", return_value=completed):
+            digest = cutover._baseline_migration_fingerprint(Path("/unused"), "a" * 12)
+        self.assertEqual(self.VECTOR, digest)
+
+    def test_unsuccessful_history_is_refused_before_a_digest_is_produced(self):
+        completed = subprocess.CompletedProcess([], 0, stdout=b"1:1:false", stderr=b"")
+        with patch.object(cutover.subprocess, "run", return_value=completed):
+            with self.assertRaises(cutover.CutoverBlocked):
+                cutover._baseline_migration_fingerprint(Path("/unused"), "a" * 12)
+
+
 if __name__ == "__main__":
     unittest.main()

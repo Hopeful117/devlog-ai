@@ -100,7 +100,6 @@ final class ProspectiveInstallationBaselineService {
         if (operationId == null) {
             throw blocked("A baseline operation identity is required.");
         }
-        requireNoPriorOperatorEnrollment(installation);
         if (baselineExists(installation)) {
             throw blocked("A prospective baseline already exists; reset is not supported.");
         }
@@ -130,7 +129,6 @@ final class ProspectiveInstallationBaselineService {
                 + "exceptional_installation_recovery_authorizations, "
                 + "exceptional_installation_recovery_events, "
                 + "personal_installation_operator_enrollments IN SHARE ROW EXCLUSIVE MODE");
-        requireNoPriorOperatorEnrollment(evidence.installation());
         if (baselineExists(evidence.installation())) {
             throw blocked("A prospective baseline already exists; reset is not supported.");
         }
@@ -229,8 +227,6 @@ final class ProspectiveInstallationBaselineService {
         if (baselineExists(evidence.installation())) {
             throw blocked("A baseline already exists for this installation; reset is not supported.");
         }
-        requireNoPriorOperatorEnrollment(evidence.installation());
-
         List<AuthorizationRow> rows = db.query("""
                 SELECT authorization_id, operation_id, installation_id, issuer, human_subject, purpose,
                        operations_manifest_sha256, candidate_manifest_sha256, release_manifest_sha256,
@@ -357,7 +353,10 @@ final class ProspectiveInstallationBaselineService {
      * This is continuity evidence only; it grants no authority and cannot change
      * the baseline or reactivate its consumed EIRA authorization.
      */
-    /** Records successor continuity without transition content; any application transition is refused. */
+    /**
+     * ADR-093 D13: continuity recorded without transition content carries no migration evidence and is always refused,
+     * except that an exact replay of a historical receipt is returned unchanged by {@link #recordSuccessor(SuccessorEvidence, String, String)}.
+     */
     SuccessorReceipt recordSuccessor(SuccessorEvidence evidence, String serviceSecret) {
         return recordSuccessor(evidence, null, serviceSecret);
     }
@@ -373,7 +372,7 @@ final class ProspectiveInstallationBaselineService {
         db.execute("SET LOCAL lock_timeout = '10s'");
         db.execute("LOCK TABLE prospective_installation_baselines, "
                 + "exceptional_installation_recovery_authorizations, "
-                + "prospective_installation_successor_receipts IN SHARE ROW EXCLUSIVE MODE");
+                + "prospective_installation_successor_receipts, flyway_schema_history IN SHARE ROW EXCLUSIVE MODE");
         List<BaselineRow> baselines = db.query("""
                 SELECT b.baseline_id, b.installation_id, b.issuer, b.authorization_id,
                        b.operations_manifest_sha256, b.configuration_schema_version, b.final_plan_sha256,
@@ -500,18 +499,18 @@ final class ProspectiveInstallationBaselineService {
         if (identityChanged && evidence.applicationTransitionSha256() == null) {
             throw blocked("Application identity changed without authenticated transition evidence.");
         }
-        if (evidence.applicationTransitionSha256() == null) {
-            if (transitionContent != null) {
-                throw blocked("Application transition content is not authorized without a transition hash.");
-            }
-        } else {
-            ApplicationTransitionContent.verify(transitionContent, evidence.applicationTransitionSha256(),
-                    new ApplicationTransitionContent.Expected(evidence.installation(),
-                            evidence.predecessorOperationsManifest(), evidence.successorOperationsManifest(),
-                            evidence.candidateManifest(), evidence.releaseManifest(),
-                            evidence.configurationObservationSha256(), evidence.runtimeObservationSha256(),
-                            evidence.stateObservationSha256(), chain.candidate(), chain.release()));
+        // ADR-093 D13 (residual B): every new successor must carry verified transition content, which names the
+        // migration fingerprint. Continuity evidence without it is refused as missing migration evidence.
+        if (evidence.applicationTransitionSha256() == null || transitionContent == null) {
+            throw blocked("Successor continuity requires authenticated application transition and migration evidence.");
         }
+        ApplicationTransitionContent.verify(transitionContent, evidence.applicationTransitionSha256(),
+                new ApplicationTransitionContent.Expected(evidence.installation(),
+                        evidence.predecessorOperationsManifest(), evidence.successorOperationsManifest(),
+                        evidence.candidateManifest(), evidence.releaseManifest(),
+                        evidence.configurationObservationSha256(), evidence.runtimeObservationSha256(),
+                        evidence.stateObservationSha256(), chain.candidate(), chain.release()));
+        requireCurrentMigrationFingerprint(ApplicationTransitionContent.migrationFingerprint(transitionContent));
 
         UUID receiptId = UUID.randomUUID();
         db.update("""
@@ -535,6 +534,35 @@ final class ProspectiveInstallationBaselineService {
                 evidence.configurationObservationSha256(), evidence.runtimeObservationSha256(),
                 evidence.stateObservationSha256(),
                 evidence.transitionEvidenceSha256(), true);
+    }
+
+    /**
+     * ADR-093 D13 (residual B): the Flyway-history digest, reproduced from {@code flyway_schema_history} exactly as
+     * protected Operations computes it: SHA-256 over the rows {@code version:checksum:success} ordered by
+     * {@code installed_rank}, joined by newline. Refuses an empty or unsuccessful history.
+     */
+    static String migrationHistoryDigest(JdbcTemplate db) {
+        Map<String, Object> history = db.queryForMap("""
+                SELECT COALESCE(string_agg(COALESCE(version, '') || ':' || COALESCE(checksum::text, '') || ':'
+                       || success::text, E'\\n' ORDER BY installed_rank), '') AS history_text,
+                       COALESCE(bool_and(success), false) AS all_successful
+                  FROM flyway_schema_history
+                """);
+        String text = (String) history.get("history_text");
+        if (text == null || text.isEmpty() || !Boolean.TRUE.equals(history.get("all_successful"))) {
+            throw blocked("Flyway migration history is empty or contains an unsuccessful migration.");
+        }
+        return sha256(text);
+    }
+
+    /**
+     * ADR-093 D13: fresh evidence describes the current database state, so the claimed fingerprint must equal the live
+     * digest under the recording transaction's SHARE ROW EXCLUSIVE lock on {@code flyway_schema_history}.
+     */
+    private void requireCurrentMigrationFingerprint(String claimed) {
+        if (claimed == null || !isSha256(claimed) || !constantEquals(claimed, migrationHistoryDigest(db))) {
+            throw blocked("Application transition migration fingerprint does not match the current database state.");
+        }
     }
 
     /** The successor receipt must have transition persistence; V110 alone is not sufficient (V111, ADR-093 D5). */
@@ -691,15 +719,6 @@ final class ProspectiveInstallationBaselineService {
         return Boolean.TRUE.equals(db.queryForObject("""
                 SELECT EXISTS (SELECT 1 FROM prospective_installation_baselines WHERE installation_id = ?)
                 """, Boolean.class, installation));
-    }
-
-    private void requireNoPriorOperatorEnrollment(String installation) {
-        if (Boolean.TRUE.equals(db.queryForObject("""
-                SELECT EXISTS (SELECT 1 FROM personal_installation_operator_enrollments
-                 WHERE installation_id = ?)
-                """, Boolean.class, installation))) {
-            throw blocked("Exceptional baseline establishment is available only before any operator enrollment.");
-        }
     }
 
     private void requireInstallation(String installation, String issuer) {
