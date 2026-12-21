@@ -1211,3 +1211,24 @@ historical and are not rewritten. This section supersedes the D11 never-establis
 Implementation evidence and operational acceptance evidence are kept separate. The matrix above is
 implementation evidence only. It is not operational acceptance. The next human decisions are the three
 residuals in ADR-093 D12.
+
+## D12 residuals — approved resolution, ADR-093 D13 (2026-12-21)
+
+Human decisions approved on 2026-12-21 and recorded in ADR-093 D13 before production edits:
+
+- **Residual A (establishment after enrollment).** An already-enrolled installation may complete the existing
+  D6 initial-establishment ceremony. Operator enrollment alone grants no personal authority. The restriction
+  "establishment only before any operator enrollment" is superseded in part. Every other D6 guarantee is kept.
+- **Residual B (migration fingerprint applicability).** The existing Operations Flyway-history digest is the
+  trusted mechanism. Core reproduces it inside the successor-recording transaction under a lock on
+  `flyway_schema_history` and refuses mismatches. Successor continuity without transition content (which
+  carries the fingerprint) is refused. Historical receipts are not re-compared with later state.
+- **Residual C (personal designation).** The baseline and its originating consumed EIRA remain the authority.
+  Ownership recovery additionally requires matching human subject and confirmation digest. Authorization expiry
+  is evaluated at establishment only.
+
+Scope exclusions for this item: no merge of PR #418; no Development candidate workflow; no release or image
+publication; no activation of V110 or V111 in an operational installation; no change to the isolated fixture;
+no Flyway history rewrite; no AC34 work.
+
+Implementation and validation evidence for this item is recorded in the next section once executed.
