@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -356,8 +357,18 @@ final class ProspectiveInstallationBaselineService {
      * This is continuity evidence only; it grants no authority and cannot change
      * the baseline or reactivate its consumed EIRA authorization.
      */
+    /** Records successor continuity without transition content; any application transition is refused. */
     SuccessorReceipt recordSuccessor(SuccessorEvidence evidence, String serviceSecret) {
+        return recordSuccessor(evidence, null, serviceSecret);
+    }
+
+    /**
+     * ADR-093 D5: records successor continuity. A non-null application-transition hash is accepted only with its
+     * exact canonical content, which Core verifies against the verified continuity and recorded chain.
+     */
+    SuccessorReceipt recordSuccessor(SuccessorEvidence evidence, String transitionContent, String serviceSecret) {
         validateSuccessorEvidence(evidence, serviceSecret);
+        requireTransitionPersistence();
         requireInstallation(evidence.installation(), FirstProjectCommand.ISSUER);
         db.execute("SET LOCAL lock_timeout = '10s'");
         db.execute("LOCK TABLE prospective_installation_baselines, "
@@ -446,11 +457,13 @@ final class ProspectiveInstallationBaselineService {
                 baseline.baselineId(), evidence.successorOperationsManifest());
         if (!existing.isEmpty()) {
             SuccessorReceipt prior = existing.getFirst();
-            String priorTransition = db.queryForObject("""
-                    SELECT application_transition_sha256 FROM prospective_installation_successor_receipts
-                     WHERE receipt_id = ?
-                    """, String.class, prior.receiptId());
-            if (!Objects.equals(priorTransition, evidence.applicationTransitionSha256())) {
+            Map<String, Object> priorTransition = db.queryForMap("""
+                    SELECT application_transition_sha256, application_transition_content
+                      FROM prospective_installation_successor_receipts WHERE receipt_id = ?
+                    """, prior.receiptId());
+            if (!Objects.equals(priorTransition.get("application_transition_sha256"),
+                    evidence.applicationTransitionSha256())
+                    || !Objects.equals(priorTransition.get("application_transition_content"), transitionContent)) {
                 throw blocked("Successor operation identity conflicts with its existing continuity receipt.");
             }
             if (!prior.installation().equals(evidence.installation())
@@ -487,6 +500,18 @@ final class ProspectiveInstallationBaselineService {
         if (identityChanged && evidence.applicationTransitionSha256() == null) {
             throw blocked("Application identity changed without authenticated transition evidence.");
         }
+        if (evidence.applicationTransitionSha256() == null) {
+            if (transitionContent != null) {
+                throw blocked("Application transition content is not authorized without a transition hash.");
+            }
+        } else {
+            ApplicationTransitionContent.verify(transitionContent, evidence.applicationTransitionSha256(),
+                    new ApplicationTransitionContent.Expected(evidence.installation(),
+                            evidence.predecessorOperationsManifest(), evidence.successorOperationsManifest(),
+                            evidence.candidateManifest(), evidence.releaseManifest(),
+                            evidence.configurationObservationSha256(), evidence.runtimeObservationSha256(),
+                            evidence.stateObservationSha256(), chain.candidate(), chain.release()));
+        }
 
         UUID receiptId = UUID.randomUUID();
         db.update("""
@@ -496,20 +521,32 @@ final class ProspectiveInstallationBaselineService {
                      release_manifest_sha256, configuration_schema_version,
                      configuration_observation_sha256, configuration_observation,
                      runtime_observation_sha256, state_observation_sha256, transition_evidence_sha256,
-                     application_transition_sha256)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?)
+                     application_transition_sha256, application_transition_content)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?)
                 """, receiptId, baseline.baselineId(), evidence.installation(),
                 evidence.predecessorOperationsManifest(), evidence.successorOperationsManifest(),
                 evidence.candidateManifest(), evidence.releaseManifest(), evidence.configurationSchema(),
                 evidence.configurationObservationSha256(), evidence.configurationObservation(),
                 evidence.runtimeObservationSha256(), evidence.stateObservationSha256(),
-                evidence.transitionEvidenceSha256(), evidence.applicationTransitionSha256());
+                evidence.transitionEvidenceSha256(), evidence.applicationTransitionSha256(), transitionContent);
         return new SuccessorReceipt("RECORDED", receiptId, baseline.baselineId(), evidence.installation(),
                 evidence.predecessorOperationsManifest(), evidence.successorOperationsManifest(),
                 evidence.candidateManifest(), evidence.releaseManifest(),
                 evidence.configurationObservationSha256(), evidence.runtimeObservationSha256(),
                 evidence.stateObservationSha256(),
                 evidence.transitionEvidenceSha256(), true);
+    }
+
+    /** The successor receipt must have transition persistence; V110 alone is not sufficient (V111, ADR-093 D5). */
+    private void requireTransitionPersistence() {
+        Boolean present = db.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM information_schema.columns
+                 WHERE table_name = 'prospective_installation_successor_receipts'
+                   AND column_name = 'application_transition_content')
+                """, Boolean.class);
+        if (!Boolean.TRUE.equals(present)) {
+            throw blocked("Successor transition persistence requires migration V111.");
+        }
     }
 
     private void validateSuccessorEvidence(SuccessorEvidence evidence, String serviceSecret) {

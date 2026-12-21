@@ -513,18 +513,18 @@ final class PersonalOwnershipRecoveryService {
                 "SELECT EXISTS (SELECT 1 FROM prospective_installation_baselines"
                         + " WHERE installation_id = ? AND issuer = ?)", Boolean.class, installation, issuer));
         if (!baselineExists) {
+            // ADR-093 D11: absence of a baseline is never positive authorization. Ownership recovery requires
+            // the explicit initial authority establishment ceremony (ADR-093 D6) to have completed first.
             if (tip != null) {
                 throw blocked("Selected-manager tip has no applicable prospective baseline.");
             }
-            // ADR-093 D6 establishment is recorded by an append-only authorization. Any recorded
-            // authorization without its baseline row is unexplained absence, never a continuity bypass.
             boolean authorizationRecorded = baselineTableExists && Boolean.TRUE.equals(db.queryForObject(
                     "SELECT EXISTS (SELECT 1 FROM exceptional_installation_recovery_authorizations"
                             + " WHERE installation_id = ? AND issuer = ?)", Boolean.class, installation, issuer));
             if (authorizationRecorded) {
                 throw blocked("Baseline authority is recorded without a baseline; ownership recovery is refused.");
             }
-            return "none";
+            throw blocked("Ownership recovery requires completed initial authority establishment.");
         }
         requireProspectiveBaseline(installation, issuer);
         if (tip == null) {

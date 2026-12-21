@@ -29,6 +29,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.function.BiFunction;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -73,7 +74,8 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 "V107__record_project_owner_recoveries.sql",
                 "V108__record_project_ownership_grants.sql",
                 "V109__govern_personal_operator_additive_owner_recovery.sql",
-                "V110__record_prospective_installation_baselines.sql")) {
+                "V110__record_prospective_installation_baselines.sql",
+                "V111__persist_prospective_successor_transition_content.sql")) {
             try (var stream = new ClassPathResource("db/migration/" + migration).getInputStream()) {
                 db.execute(new String(stream.readAllBytes(), StandardCharsets.UTF_8));
             }
@@ -84,25 +86,26 @@ class PersonalOwnershipRecoveryServicePostgresTest {
 
     @Test
     void enrollmentPlanAuthorizationAndGrantAreAtomicAndExactReplayDoesNotDuplicate() {
+        establishBaseline();
         UUID project = projectWithOwner("old-owner");
         UUID protection = UUID.randomUUID();
         var operatorEnrollment = enrollment(UUID.randomUUID());
 
         var plan = transactions.execute(status -> service.plan(INSTALLATION, ISSUER, project,
                 human(BENEFICIARY, "beneficiary-plan-01"), human(OPERATOR, "operator-plan-01"),
-                protection(project, protection, BENEFICIARY, OPERATOR, null)));
+                protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip()));
         String confirmation = "AUTHORIZE PERSONAL PROJECT OWNER " + INSTALLATION + " "
                 + project + " " + BENEFICIARY + " " + plan.digest();
         var authorization = transactions.execute(status -> service.issue(INSTALLATION, ISSUER, project,
                 human(BENEFICIARY, "beneficiary-auth-01"), human(OPERATOR, "operator-auth-01"),
                 protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
-                UUID.randomUUID(), plan.digest(), confirmation));
+                UUID.randomUUID(), plan.digest(), confirmation, baselineTip()));
         UUID operation = authorization.operationId();
 
         var outcome = transactions.execute(status -> service.apply(authorization.authorizationId(), operation,
                 project, human(BENEFICIARY, "beneficiary-apply-01"), human(OPERATOR, "operator-apply-01"),
                 plan.digest(), protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
-                authorization.capability()));
+                authorization.capability(), baselineTip()));
         assertTrue(outcome.applied());
         assertEquals(1, db.queryForObject("""
                 SELECT count(*) FROM project_memberships
@@ -123,7 +126,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         var replay = transactions.execute(status -> service.apply(authorization.authorizationId(), operation,
                 project, human(BENEFICIARY, "beneficiary-replay-01"), human(OPERATOR, "operator-replay-01"),
                 plan.digest(), protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
-                authorization.capability()));
+                authorization.capability(), baselineTip()));
         assertTrue(!replay.applied());
         assertEquals(outcome.membership(), replay.membership());
         assertEquals(1, db.queryForObject("""
@@ -186,25 +189,16 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         assertEquals(receipt.baselineId(), replay.baselineId());
         assertEquals(receipt.baselineId(), transactions.execute(status ->
                 baseline.reconcile(INSTALLATION, ISSUER, operation)).baselineId());
-        var unsignedSuccessor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
-                INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
-                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration, configDigest,
-                "7".repeat(64), "8".repeat(64), "9".repeat(64), null, "9".repeat(64));
-        var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
-                unsignedSuccessor.installation(), unsignedSuccessor.predecessorOperationsManifest(),
-                unsignedSuccessor.successorOperationsManifest(), unsignedSuccessor.candidateManifest(),
-                unsignedSuccessor.releaseManifest(), unsignedSuccessor.configurationSchema(),
-                unsignedSuccessor.configurationObservation(), unsignedSuccessor.configurationObservationSha256(),
-                unsignedSuccessor.runtimeObservationSha256(), unsignedSuccessor.stateObservationSha256(),
-                unsignedSuccessor.transitionEvidenceSha256(),
-                ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        unsignedSuccessor, SERVICE_SECRET), unsignedSuccessor.applicationTransitionSha256());
+        var signedFirst = signedSuccessor("a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), configuration, "7".repeat(64), "8".repeat(64));
+        var successor = signedFirst.evidence();
+        var successorContent = signedFirst.content();
         var successorReceipt = transactions.execute(status ->
-                baseline.recordSuccessor(successor, SERVICE_SECRET));
+                baseline.recordSuccessor(successor, successorContent, SERVICE_SECRET));
         assertTrue(successorReceipt.created());
         assertEquals(receipt.baselineId(), successorReceipt.baselineId());
         var successorReplay = transactions.execute(status ->
-                baseline.recordSuccessor(successor, SERVICE_SECRET));
+                baseline.recordSuccessor(successor, successorContent, SERVICE_SECRET));
         assertFalse(successorReplay.created());
         assertEquals(successorReceipt.receiptId(), successorReplay.receiptId());
         var conflictingReplayUnsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
@@ -231,22 +225,10 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                  "observationSchema":"devlog-config-observation-v1",
                  "members":[{"memberId":"file:.env","present":true,"commitment":"e"}]}
                 """.strip();
-        var nextSuccessor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
-                INSTALLATION, "4".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64),
-                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, evolvedConfiguration,
-                sha256(evolvedConfiguration),
-                "8".repeat(64), "9".repeat(64), "a".repeat(64), null, "9".repeat(64));
-        var authenticatedNext = new ProspectiveInstallationBaselineService.SuccessorEvidence(
-                nextSuccessor.installation(), nextSuccessor.predecessorOperationsManifest(),
-                nextSuccessor.successorOperationsManifest(), nextSuccessor.candidateManifest(),
-                nextSuccessor.releaseManifest(), nextSuccessor.configurationSchema(),
-                nextSuccessor.configurationObservation(), nextSuccessor.configurationObservationSha256(),
-                nextSuccessor.runtimeObservationSha256(), nextSuccessor.stateObservationSha256(),
-                nextSuccessor.transitionEvidenceSha256(),
-                ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        nextSuccessor, SERVICE_SECRET), nextSuccessor.applicationTransitionSha256());
+        var next = signedSuccessor("4".repeat(64), "5".repeat(64), "6".repeat(64), "7".repeat(64),
+                "5".repeat(64), "6".repeat(64), evolvedConfiguration, "8".repeat(64), "9".repeat(64));
         assertTrue(transactions.execute(status ->
-                baseline.recordSuccessor(authenticatedNext, SERVICE_SECRET)).created());
+                baseline.recordSuccessor(next.evidence(), next.content(), SERVICE_SECRET)).created());
         var wrongLineage = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 INSTALLATION, "b".repeat(64), "c".repeat(64), "6".repeat(64), "7".repeat(64),
                 ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration, configDigest,
@@ -386,26 +368,18 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 applyOutput, (issuer, raw) -> humanJwt));
         assertTrue(applyOutput.toString().startsWith("Established prospective baseline "));
 
-        var successorUnsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
-                INSTALLATION, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
-                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configuration,
-                sha256(configuration), "7".repeat(64), "8".repeat(64), "9".repeat(64), null, "9".repeat(64));
-        var successor = new ProspectiveInstallationBaselineService.SuccessorEvidence(
-                successorUnsigned.installation(), successorUnsigned.predecessorOperationsManifest(),
-                successorUnsigned.successorOperationsManifest(), successorUnsigned.candidateManifest(),
-                successorUnsigned.releaseManifest(), successorUnsigned.configurationSchema(),
-                successorUnsigned.configurationObservation(), successorUnsigned.configurationObservationSha256(),
-                successorUnsigned.runtimeObservationSha256(), successorUnsigned.stateObservationSha256(),
-                successorUnsigned.transitionEvidenceSha256(),
-                ProspectiveInstallationBaselineService.signSuccessorForOperations(
-                        successorUnsigned, SERVICE_SECRET), successorUnsigned.applicationTransitionSha256());
+        var cliSuccessor = signedSuccessor("a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), configuration, "7".repeat(64), "8".repeat(64));
+        var successor = cliSuccessor.evidence();
         var successorOutput = new ByteArrayOutputStream();
         assertEquals(0, invokeBaselineCommand(
                 new String[]{"personal-installation-baseline", "successor", INSTALLATION,
                         "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
                         ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, sha256(configuration),
-                        "7".repeat(64), "8".repeat(64), "9".repeat(64), successor.localContextMac(), "9".repeat(64)},
-                env, configuration + "\n", successorOutput, (issuer, raw) -> humanJwt));
+                        "7".repeat(64), "8".repeat(64), successor.transitionEvidenceSha256(),
+                        successor.localContextMac(), successor.applicationTransitionSha256()},
+                env, configuration + "\n" + cliSuccessor.content() + "\n", successorOutput,
+                (issuer, raw) -> humanJwt));
         assertTrue(successorOutput.toString().startsWith("Recorded baseline="));
         assertEquals("CONSUMED", db.queryForObject("""
                 SELECT state FROM exceptional_installation_recovery_authorizations WHERE authorization_id = ?
@@ -598,17 +572,17 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         var operator = human(OPERATOR, "operator-token-id-01");
         transactions.executeWithoutResult(status -> assertThrows(RuntimeException.class,
                 () -> service.plan(INSTALLATION, ISSUER, project, beneficiary, operator,
-                        protection(project, protection, BENEFICIARY, OPERATOR, null))));
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip())));
 
         UUID owned = projectWithOwner("owner");
         db.update("INSERT INTO project_memberships (id, principal_id, project_id, role) "
                 + "VALUES (?, ?, ?, 'PROJECT_READER')", UUID.randomUUID(), BENEFICIARY, owned);
         transactions.executeWithoutResult(status -> assertThrows(RuntimeException.class,
                 () -> service.plan(INSTALLATION, ISSUER, owned, beneficiary, operator,
-                        protection(owned, protection, BENEFICIARY, OPERATOR, null))));
+                        protection(owned, protection, BENEFICIARY, OPERATOR, null), baselineTip())));
         transactions.executeWithoutResult(status -> assertThrows(RuntimeException.class,
                 () -> service.plan(INSTALLATION, ISSUER, owned, beneficiary, beneficiary,
-                        protection(owned, protection, BENEFICIARY, BENEFICIARY, null))));
+                        protection(owned, protection, BENEFICIARY, BENEFICIARY, null), baselineTip())));
     }
 
     @Test
@@ -642,7 +616,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         assertThrows(RuntimeException.class, () -> transactions.execute(status -> service.plan(
                 INSTALLATION, ISSUER, project, human(BENEFICIARY, "revoked-plan-beneficiary"),
                 human(OPERATOR, "revoked-plan-operator"),
-                protection(project, protection, BENEFICIARY, OPERATOR, null))));
+                protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip())));
         assertEquals("REVOKED", db.queryForObject("""
                 SELECT state FROM personal_installation_operator_enrollments WHERE operation_id = ?
                 """, String.class, originalEnrollment));
@@ -676,6 +650,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
 
     @Test
     void expiryAndRevocationRefuseApplyWithoutGrantingMembership() {
+        establishBaseline();
         UUID project = projectWithOwner("old-owner");
         UUID protection = UUID.randomUUID();
         enrollment(UUID.randomUUID());
@@ -706,7 +681,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 secondAuthorization.authorizationId(), secondAuthorization.operationId(), revocationProject,
                 human(BENEFICIARY, "revoked-beneficiary"), human(OPERATOR, "revoked-operator"),
                 secondPlan.digest(), protection(revocationProject, protection, BENEFICIARY, OPERATOR,
-                        secondPlan.digest()), secondAuthorization.capability())));
+                        secondPlan.digest()), secondAuthorization.capability(), baselineTip())));
         assertEquals(0, db.queryForObject("""
                 SELECT count(*) FROM project_memberships
                  WHERE project_id = ? AND principal_id = ?
@@ -719,6 +694,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
 
     @Test
     void receiptAndMembershipRollbackTogetherWhenChangeEvidenceCannotBeWritten() {
+        establishBaseline();
         UUID project = projectWithOwner("old-owner");
         UUID protection = UUID.randomUUID();
         enrollment(UUID.randomUUID());
@@ -736,7 +712,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 authorization.authorizationId(), authorization.operationId(), project,
                 human(BENEFICIARY, "rollback-beneficiary"), human(OPERATOR, "rollback-operator"),
                 plan.digest(), protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
-                authorization.capability())));
+                authorization.capability(), baselineTip())));
         assertEquals("ISSUED", db.queryForObject("""
                 SELECT state FROM ownership_recovery_authorizations WHERE authorization_id = ?
                 """, String.class, authorization.authorizationId()));
@@ -754,6 +730,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
 
     @Test
     void concurrentDuplicateApplySerializesAndReturnsOneReceipt() throws Exception {
+        establishBaseline();
         UUID project = projectWithOwner("old-owner");
         UUID protection = UUID.randomUUID();
         enrollment(UUID.randomUUID());
@@ -767,7 +744,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                         authorization.operationId(), project, human(BENEFICIARY, "race-beneficiary-01"),
                         human(OPERATOR, "race-operator-01"), plan.digest(),
                         protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
-                        authorization.capability()));
+                        authorization.capability(), baselineTip()));
             });
             var second = pool.submit(() -> {
                 start.await();
@@ -775,7 +752,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                         authorization.operationId(), project, human(BENEFICIARY, "race-beneficiary-02"),
                         human(OPERATOR, "race-operator-02"), plan.digest(),
                         protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
-                        authorization.capability()));
+                        authorization.capability(), baselineTip()));
             });
             start.countDown();
             var a = first.get();
@@ -793,6 +770,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
 
     @Test
     void isolatedPreAndPostOperationDatabaseRestoresPreserveAuthorizationAndReceipt() throws Exception {
+        establishBaseline();
         UUID project = projectWithOwner("historical-owner");
         UUID protection = UUID.randomUUID();
         enrollment(UUID.randomUUID());
@@ -805,7 +783,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 human(BENEFICIARY, "restore-beneficiary-apply"),
                 human(OPERATOR, "restore-operator-apply"), plan.digest(),
                 protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
-                authorization.capability()));
+                authorization.capability(), baselineTip()));
         assertTrue(applied.applied());
         byte[] afterOperation = dumpDatabase("after-operation");
 
@@ -931,6 +909,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
 
     @Test
     void changedMembershipSnapshotInvalidatesPlanBeforeIssuingAuthority() {
+        establishBaseline();
         UUID project = projectWithOwner("old-owner");
         UUID protection = UUID.randomUUID();
         enrollment(UUID.randomUUID());
@@ -943,7 +922,7 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 protection(project, protection, BENEFICIARY, OPERATOR, plan.digest()),
                 UUID.randomUUID(), plan.digest(),
                 "AUTHORIZE PERSONAL PROJECT OWNER " + INSTALLATION + " " + project + " "
-                        + BENEFICIARY + " " + plan.digest())));
+                        + BENEFICIARY + " " + plan.digest(), baselineTip())));
     }
 
     private UUID enrollment(UUID operation) {
@@ -958,7 +937,13 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         return transactions.execute(status -> service.plan(INSTALLATION, ISSUER, project,
                 human(BENEFICIARY, "beneficiary-plan-" + suffix),
                 human(OPERATOR, "operator-plan-" + suffix),
-                protection(project, protection, BENEFICIARY, OPERATOR, null)));
+                protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip()));
+    }
+
+    /** The selected-manager tip for the establishment-only baseline (ADR-093 D9). */
+    private static ProspectiveInstallationBaselineService.SelectedManagerTip baselineTip() {
+        return tipForSuccessor("a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64), "e".repeat(64),
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA);
     }
 
     private PersonalOwnershipRecoveryService.Authorization authorize(
@@ -969,14 +954,15 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 protection(project, protection, BENEFICIARY, OPERATOR, digest),
                 UUID.randomUUID(), digest,
                 "AUTHORIZE PERSONAL PROJECT OWNER " + INSTALLATION + " " + project + " "
-                        + BENEFICIARY + " " + digest));
+                        + BENEFICIARY + " " + digest, baselineTip()));
     }
 
     private static final String CONFIG_TEXT = "{\"schemaVersion\":\"1\",\"canonicalizer\":\"devlog-config-canonical-v1\","
             + "\"observationSchema\":\"devlog-config-observation-v1\",\"members\":[]}";
 
     /** Establishes the personal baseline (ADR-093 D6) and records one successor (ADR-093 D8). */
-    private void establishBaselineAndSuccessor(String transitionSha) {
+    /** ADR-093 D6: explicit initial authority establishment; no ownership authority is granted. */
+    private void establishBaseline() {
         ProspectiveInstallationBaselineService baseline =
                 new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
         VerifiedRecoveryHuman owner = human(BENEFICIARY, "continuity-baseline-human");
@@ -1000,26 +986,68 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 baseline.issue(evidence, owner, confirmation, SERVICE_SECRET));
         transactions.execute(status -> baseline.apply(evidence, owner, authorization.authorizationId(),
                 authorization.capability(), confirmation, SERVICE_SECRET));
-        recordSuccessor(baseline, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
-                transitionSha, "9".repeat(64));
     }
 
-    private void recordSuccessor(ProspectiveInstallationBaselineService baseline, String predecessor,
-                                 String successor, String candidate, String release, String transitionSha,
-                                 String transitionEvidence) {
+    private void establishBaselineAndSuccessor(String transitionSha) {
+        establishBaseline();
+        ProspectiveInstallationBaselineService baseline =
+                new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
+        recordTransition(baseline, "a".repeat(64), "4".repeat(64), "5".repeat(64), "6".repeat(64),
+                "b".repeat(64), "c".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64));
+    }
+
+    /** ADR-093 D5: a successor whose transition hash is derived from its exact canonical content. */
+    private record SignedSuccessor(ProspectiveInstallationBaselineService.SuccessorEvidence evidence,
+                                   String content) {}
+
+    private static SignedSuccessor signedSuccessor(String predecessor, String successor, String candidate,
+            String release, String fromCandidate, String fromRelease, String configurationText,
+            String runtime, String state) {
+        String configurationSha = sha256(configurationText);
+        String content = transitionContent(predecessor, successor, candidate, release, fromCandidate, fromRelease,
+                configurationSha, runtime, state);
+        String hash = ApplicationTransitionContent.sha256(content);
+        String evidence = ApplicationTransitionContent.sha256("transition-evidence:" + successor);
         var unsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                 INSTALLATION, predecessor, successor, candidate, release,
-                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, CONFIG_TEXT, sha256(CONFIG_TEXT),
-                "7".repeat(64), "8".repeat(64), transitionEvidence, null, transitionSha);
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configurationText, configurationSha,
+                runtime, state, evidence, null, hash);
         var signed = new ProspectiveInstallationBaselineService.SuccessorEvidence(
-                unsigned.installation(), unsigned.predecessorOperationsManifest(),
-                unsigned.successorOperationsManifest(), unsigned.candidateManifest(), unsigned.releaseManifest(),
-                unsigned.configurationSchema(), unsigned.configurationObservation(),
-                unsigned.configurationObservationSha256(), unsigned.runtimeObservationSha256(),
-                unsigned.stateObservationSha256(), unsigned.transitionEvidenceSha256(),
-                ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET),
-                unsigned.applicationTransitionSha256());
-        transactions.execute(status -> baseline.recordSuccessor(signed, SERVICE_SECRET));
+                INSTALLATION, predecessor, successor, candidate, release,
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, configurationText, configurationSha,
+                runtime, state, evidence,
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET), hash);
+        return new SignedSuccessor(signed, content);
+    }
+
+    /** Canonical application-transition body, byte-identical to the protected manager's canonical form. */
+    static String transitionContent(String predecessor, String successor, String candidate, String release,
+            String fromCandidate, String fromRelease, String configurationSha, String runtime, String state) {
+        return "{\"applicationTransition\":{\"fromCandidateManifestSha256\":\"" + fromCandidate
+                + "\",\"fromReleaseManifestSha256\":\"" + fromRelease
+                + "\",\"toCandidateManifestSha256\":\"" + candidate
+                + "\",\"toReleaseManifestSha256\":\"" + release + "\"},"
+                + "\"archiveSha256\":\"" + "1".repeat(64) + "\",\"attestationBundleSha256\":null,"
+                + "\"candidateManifestSha256\":\"" + candidate + "\","
+                + "\"configurationObservationSha256\":\"" + configurationSha + "\","
+                + "\"installationId\":\"" + INSTALLATION + "\","
+                + "\"migrationFingerprint\":\"" + "2".repeat(64) + "\","
+                + "\"predecessorOperationsManifestSha256\":\"" + predecessor + "\","
+                + "\"releaseManifestSha256\":\"" + release + "\","
+                + "\"runtimeObservationSha256\":\"" + runtime + "\","
+                + "\"schemaVersion\":2,"
+                + "\"source\":{\"repository\":\"Hopeful117/devlog-ai\",\"sha\":\"" + "b".repeat(40)
+                + "\",\"workflow\":{\"path\":\"release.yml\",\"sha\":\"" + "c".repeat(40) + "\"}},"
+                + "\"stateObservationSha256\":\"" + state + "\","
+                + "\"successorOperationsManifestSha256\":\"" + successor + "\"}";
+    }
+
+    private void recordTransition(ProspectiveInstallationBaselineService baseline, String predecessor,
+                                  String successor, String candidate, String release, String fromCandidate,
+                                  String fromRelease, String configurationText, String runtime, String state) {
+        var signed = signedSuccessor(predecessor, successor, candidate, release, fromCandidate, fromRelease,
+                configurationText, runtime, state);
+        transactions.execute(status -> baseline.recordSuccessor(signed.evidence(), signed.content(), SERVICE_SECRET));
     }
 
     /** A protected tip naming the recorded successor "4" (ADR-093 D9). */
@@ -1120,6 +1148,27 @@ class PersonalOwnershipRecoveryServicePostgresTest {
     }
 
     @Test
+    void neverEstablishedOwnershipRecoveryIsRefusedUntilInitialEstablishmentCompletes() {
+        // An enrolled operator without any baseline reaches the D11 gate and must be refused.
+        enrollment(UUID.randomUUID());
+        UUID project = projectWithOwner("never-established-owner");
+        UUID protection = UUID.randomUUID();
+        // ADR-093 D11: absence of a baseline is not positive authorization.
+        assertThrowsBlocked("Ownership recovery requires completed initial authority establishment.",
+                () -> service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "never-plan-01"),
+                        human(OPERATOR, "never-operator-01"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), null));
+        assertThrowsBlocked("Selected-manager tip has no applicable prospective baseline.",
+                () -> service.plan(INSTALLATION, ISSUER, project, human(BENEFICIARY, "never-plan-02"),
+                        human(OPERATOR, "never-operator-02"),
+                        protection(project, protection, BENEFICIARY, OPERATOR, null), baselineTip()));
+        assertEquals(0, db.queryForObject("SELECT count(*) FROM ownership_recovery_authorizations", Integer.class));
+        assertEquals(0, db.queryForObject("""
+                SELECT count(*) FROM project_memberships WHERE project_id = ? AND principal_id = ?
+                """, Integer.class, project, BENEFICIARY));
+    }
+
+    @Test
     void recordedBaselineAuthorityWithoutBaselineRowRefusesOwnershipRecovery() {
         ProspectiveInstallationBaselineService baseline =
                 new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
@@ -1171,8 +1220,8 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 new ProspectiveInstallationBaselineService(db, Clock.fixed(NOW, ZoneOffset.UTC));
         establishBaselineAndSuccessor("9".repeat(64));
         // Unchanged identity may omit the transition (Operations-only successor).
-        recordSuccessor(baseline, "4".repeat(64), "e".repeat(64), "5".repeat(64), "6".repeat(64),
-                "2".repeat(64), "3".repeat(64));
+        recordTransition(baseline, "4".repeat(64), "e".repeat(64), "5".repeat(64), "6".repeat(64),
+                "5".repeat(64), "6".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64));
         // An identity change without authenticated transition evidence is refused.
         var unexplained = assertThrows(RuntimeException.class, () ->
                 recordSuccessorExpectingFailure(baseline, "e".repeat(64), "f".repeat(64), "1".repeat(64),
@@ -1180,14 +1229,14 @@ class PersonalOwnershipRecoveryServicePostgresTest {
         assertEquals("Application identity changed without authenticated transition evidence.",
                 unexplained.getMessage());
         // The same change with an authenticated transition is accepted.
-        recordSuccessor(baseline, "e".repeat(64), "f".repeat(64), "1".repeat(64), "6".repeat(64),
-                "4".repeat(64), "5".repeat(64));
+        recordTransition(baseline, "e".repeat(64), "f".repeat(64), "1".repeat(64), "6".repeat(64),
+                "5".repeat(64), "6".repeat(64), CONFIG_TEXT, "7".repeat(64), "8".repeat(64));
         assertEquals(3, db.queryForObject(
                 "SELECT count(*) FROM prospective_installation_successor_receipts", Integer.class));
         assertEquals(1, db.queryForObject("""
                 SELECT count(*) FROM prospective_installation_successor_receipts
-                 WHERE successor_operations_manifest_sha256 = ? AND application_transition_sha256 = ?
-                """, Integer.class, "f".repeat(64), "4".repeat(64)));
+                 WHERE successor_operations_manifest_sha256 = ? AND application_transition_sha256 IS NOT NULL
+                """, Integer.class, "f".repeat(64)));
     }
 
     @Test
@@ -1215,9 +1264,19 @@ class PersonalOwnershipRecoveryServicePostgresTest {
                 "SELECT count(*) FROM prospective_installation_successor_receipts", Integer.class));
     }
 
+    /** Records a successor that asserts no application transition; identity changes must then be refused. */
     private void recordSuccessorExpectingFailure(ProspectiveInstallationBaselineService baseline,
             String predecessor, String successor, String candidate, String release, String transitionSha) {
-        recordSuccessor(baseline, predecessor, successor, candidate, release, transitionSha, "5".repeat(64));
+        var unsigned = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, predecessor, successor, candidate, release,
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, CONFIG_TEXT, sha256(CONFIG_TEXT),
+                "7".repeat(64), "8".repeat(64), "5".repeat(64), null);
+        var signed = new ProspectiveInstallationBaselineService.SuccessorEvidence(
+                INSTALLATION, predecessor, successor, candidate, release,
+                ProspectiveInstallationBaselineService.CONFIGURATION_SCHEMA, CONFIG_TEXT, sha256(CONFIG_TEXT),
+                "7".repeat(64), "8".repeat(64), "5".repeat(64),
+                ProspectiveInstallationBaselineService.signSuccessorForOperations(unsigned, SERVICE_SECRET));
+        transactions.execute(status -> baseline.recordSuccessor(signed, SERVICE_SECRET));
     }
 
     private static void assertThrowsBlocked(String message, org.junit.jupiter.api.function.Executable action) {

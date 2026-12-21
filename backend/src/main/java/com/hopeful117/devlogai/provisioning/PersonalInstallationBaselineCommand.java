@@ -133,12 +133,15 @@ public final class PersonalInstallationBaselineCommand {
                 case "successor" -> {
                     requireArgs(args, 14);
                     String observation = line(input);
+                    // ADR-093 D5: the exact canonical transition content is the second private line.
+                    String transitionContent = line(input);
                     var evidence = new ProspectiveInstallationBaselineService.SuccessorEvidence(
                             installation, sha256(args[3]), sha256(args[4]), sha256(args[5]),
                             sha256(args[6]), args[7], observation, sha256(args[8]),
                             sha256(args[9]), sha256(args[10]), sha256(args[11]), sha256(args[12]),
                             sha256(args[13]));
-                    var result = tx.execute(status -> service.recordSuccessor(evidence, serviceSecret));
+                    var result = tx.execute(status ->
+                            service.recordSuccessor(evidence, transitionContent, serviceSecret));
                     out.printf("%s baseline=%s receipt=%s predecessor=%s successor=%s transition=%s%n",
                             result.created() ? "Recorded" : "Reconciled", result.baselineId(),
                             result.receiptId(), result.predecessorOperationsManifest(),
