@@ -1364,6 +1364,10 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
                 return None
 
             @staticmethod
+            def _prospective_baseline_recorded(_root, _installation, _fd):
+                return True
+
+            @staticmethod
             def _baseline_runtime_observations(_root, _installation):
                 return active
 
@@ -1388,6 +1392,7 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
                 [], 0, b"Recorded baseline=x receipt=y predecessor=z successor=w transition=q\n", b""),
         ]
         with patch.object(deploy.maintenance, "historical_operation_pending", return_value=False), \
+                patch.object(deploy.maintenance, "has_runtime_binding", return_value=True), \
                 patch.object(deploy.maintenance, "_fresh_cutover_module", return_value=Fresh), \
                 patch.object(deploy, "active_development_target", return_value=object()), \
                 patch.object(deploy.operations, "declares_application_target", return_value=True), \
@@ -1429,6 +1434,7 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
         fresh.read_journal.return_value = None
         responses = [subprocess.CompletedProcess([], 0, b"f\n", b"")]
         with patch.object(deploy.maintenance, "historical_operation_pending", return_value=False), \
+                patch.object(deploy.maintenance, "has_runtime_binding", return_value=True), \
                 patch.object(deploy.maintenance, "read_record", return_value=None), \
                 patch.object(deploy.maintenance, "_fresh_cutover_module", return_value=fresh), \
                 patch.object(deploy.subprocess, "run", side_effect=responses) as run:
@@ -1438,6 +1444,34 @@ class BaselineSuccessorHandoffTest(unittest.TestCase):
         self.assertIsNone(result)
         self.assertEqual(run.call_count, 1)
         self.assertIn("psql", run.call_args.args[0])
+
+    def succession(self, *, released, journal=None, resolved=True):
+        fresh = Mock(spec=["read_journal", "source_failure_resolved", "_prospective_baseline_recorded"])
+        fresh.read_journal.return_value = journal
+        fresh.source_failure_resolved.return_value = resolved
+        fresh._prospective_baseline_recorded.return_value = False
+        root = Path(tempfile.mkdtemp(prefix="baseline-successor-none-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        (root / ".project").write_text("devlog-0123456789abcdef\n")
+        with patch.object(deploy.maintenance, "historical_operation_pending", return_value=False), \
+                patch.object(deploy.maintenance, "read_record", return_value=None), \
+                patch.object(deploy.maintenance, "has_runtime_binding", return_value=released), \
+                patch.object(deploy.maintenance, "_fresh_cutover_module", return_value=fresh), \
+                patch.object(deploy.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0 if released else 1, b"t\n", b"")) as run:
+            result = deploy.record_baseline_successor(
+                root, 31, "3" * 64, "4" * 64, root / "archive", None, {})
+        return result, run.call_count
+
+    def test_unreleased_source_with_a_reconciled_failed_cutover_accepts_a_successor(self):
+        """Its guard refuses every Compose exec, and it cannot hold a baseline: do not query it."""
+        journal = {"outcome": "FAILED_PRE_BOUNDARY"}
+        self.assertEqual(self.succession(released=False, journal=journal), (None, 0))
+        self.assertEqual(self.succession(released=False, journal=journal, resolved=False),
+                         ({"deferred": "unresolved failed cutover outcome"}, 0))
+
+    def test_released_installation_without_a_baseline_accepts_a_successor(self):
+        self.assertEqual(self.succession(released=True), (None, 1))
 
 
 if __name__ == "__main__":

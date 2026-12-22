@@ -1907,6 +1907,10 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
     if (cutover_journal and cutover_journal.get("outcome") == "FAILED_PRE_BOUNDARY"
             and not fresh.source_failure_resolved(root, cutover_journal)):
         return {"deferred": "unresolved failed cutover outcome"}
+    if not maintenance.has_runtime_binding(root):
+        # Only a released installation can hold a baseline. A source whose failed cutover was reconciled
+        # before fencing also keeps Compose commands blocked, so do not ask its database.
+        return None
     environment = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(maintenance_fd))
     try:
         migration = subprocess.run(
@@ -1927,6 +1931,9 @@ def record_baseline_successor(root: Path, maintenance_fd: int, predecessor: str,
     if migration.stdout.strip() != b"t":
         raise DeploymentBlocked("Core returned malformed baseline migration evidence")
     installation = maintenance.installation_identity(root)
+    if not fresh._prospective_baseline_recorded(root, installation, maintenance_fd):
+        # Nothing to continue: a corrected manager must stay installable when the baseline could not be established.
+        return None
     active = fresh._baseline_runtime_observations(root, installation)
     if active["operationsDigest"] != successor:
         raise DeploymentBlocked("Core baseline consumer did not observe the selected successor manager")
