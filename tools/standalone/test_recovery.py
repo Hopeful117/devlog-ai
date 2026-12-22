@@ -611,6 +611,7 @@ os.execv(sys.executable, [sys.executable, *args])
             "secrets/keycloak-admin": b"synthetic fixture\n",
             "secrets/devlog-service-auth": b"synthetic fixture\n",
             "secrets/devlog-credential-encryption": b"synthetic fixture\n",
+            "development-candidates/candidate/candidate-manifest.json": b"{}\n",
         }
         payloads = []
         archive_bytes = io.BytesIO()
@@ -778,8 +779,15 @@ os.execv(sys.executable, [sys.executable, *args])
             mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
             contextlib.redirect_stdout(io.StringIO()),
         ):
+            # A usual umask, so that a folder left to the default mode is visible to this test.
+            self.addCleanup(os.umask, os.umask(0o022))
             recovery.restore(args)
 
+        # The next Development update refuses a candidate folder that others can read.
+        folders = {path.relative_to(destination).as_posix(): stat.S_IMODE(path.stat().st_mode)
+                   for path in destination.rglob("*") if path.is_dir()}
+        self.assertLessEqual({"secrets", "development-candidates", "development-candidates/candidate"}, set(folders))
+        self.assertEqual({name: oct(mode) for name, mode in folders.items() if mode != 0o700}, {})
         prepare.assert_not_called()
         self.assertEqual(events, [("up", "postgres"), ("reconstruct", None), ("up", "rest")])
         self.assertFalse((destination / "RECOVERY-IN-PROGRESS").exists())

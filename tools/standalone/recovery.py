@@ -1841,6 +1841,13 @@ def isolated_checks(root: Path, project: str, manifest: dict):
     }
 
 
+def make_private_parents(destination: Path, target: Path) -> None:
+    """Create each missing folder as private: a backup records files only, and mkdir(parents=True) applies its
+    mode to the last folder alone, leaving the ones above it to the umask."""
+    for parent in reversed(target.relative_to(destination).parents[:-1]):
+        (destination / parent).mkdir(mode=0o700, exist_ok=True)
+
+
 def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
     age_binary()
     # Explicit operator authorization for normalizing the recognized historical role model in the isolated
@@ -2010,7 +2017,7 @@ def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
                             target.chmod(member.mode & 0o777)
                         else:
                             relative_target = destination.joinpath(*relative.parts)
-                            relative_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                            make_private_parents(destination, relative_target)
                             fd = os.open(relative_target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                             try:
                                 while block := payload.read(CHUNK):
