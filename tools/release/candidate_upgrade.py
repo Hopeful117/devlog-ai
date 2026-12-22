@@ -317,7 +317,17 @@ def candidate_observations(root, result):
     return observed
 
 
-def install_predecessor_controls(root, predecessor_dir):
+def control_only_retention_required(raw, predecessor_dir):
+    """True unless the source release is the predecessor itself.
+
+    A predecessor that is also the source is installed in full by retain_source_release under the same
+    releases/<digest> directory. Retaining its control-only subset first would make that full install
+    refuse its own directory (install_release compares the staged inventory with the existing one).
+    """
+    return hashlib.sha256(raw).hexdigest() != predecessor_dir.name
+
+
+def install_predecessor_controls(root, predecessor_dir, *, retain_release=True):
     """Observed installation state: the root entry points an official predecessor installed."""
     manifest = release.read_json(predecessor_dir / "release-manifest.json")
     release.require(deploy.operations.release_control_set(predecessor_dir) is not None,
@@ -329,6 +339,8 @@ def install_predecessor_controls(root, predecessor_dir):
             data = archive.extractfile(archive.getmember(f"tools/standalone/{name}")).read()
             (root / name).write_bytes(data)
             (root / name).chmod(0o755 if name.endswith(".sh") else 0o600)
+    if not retain_release:
+        return
     # Production keeps the predecessor it installed as releases/<digest>/ with its manifest and
     # deployment package only; the operations classifier recognises the controls from that directory.
     retained = root / "releases" / predecessor_dir.name
@@ -374,7 +386,9 @@ def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
     (root / ".env").write_text("".join(f"{key}={value}\n" for key, value in configuration.items()))
     # The installation under test keeps the observed control state. The target's controls
     # are never pre-installed, so the upgrade must install them through the operations path.
-    install_predecessor_controls(root, predecessor_dir)
+    install_predecessor_controls(
+        root, predecessor_dir, retain_release=control_only_retention_required(raw, predecessor_dir),
+    )
     retain_source_release(root, source_dir, source, raw)
 
 
