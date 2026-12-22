@@ -11,6 +11,7 @@ never written to files or argv, and removed from diagnostics. Failure evidence i
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -256,7 +257,17 @@ def write_failure(output_directory, error):
     return path
 
 
-def real_dependencies(work, built, operations_predecessor, auth_image, establisher_directory=None, published=None):
+def require_predecessor_identity(declared, predecessor_raw, target_raw):
+    """The fixture source must be the candidate's declared predecessor and never the target itself."""
+    predecessor = "sha256:" + hashlib.sha256(predecessor_raw).hexdigest()
+    if predecessor != declared:
+        raise gate.GateRefusal("fixture source does not match the candidate's declared predecessor")
+    if predecessor == "sha256:" + hashlib.sha256(target_raw).hexdigest():
+        raise gate.GateRefusal("fixture source must differ from the target release")
+
+
+def real_dependencies(work, built, operations_predecessor, auth_image, establisher_directory=None, published=None,
+                      predecessor_release=None):
     """Compose the existing isolated fixture, PTY ceremony and same-run Operations helpers.
 
     Imported lazily: these modules need Docker and the standalone installer tree.
@@ -287,6 +298,17 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
         raw = published["releaseBytes"]
         candidate_sha = published["releaseSha"]
     source = json.loads(raw)
+    # The fixture installs the candidate's declared predecessor, never the target. Activation and the
+    # successor keep the candidate identity above.
+    fixture_built, fixture_raw = built, raw
+    if predecessor_release is not None:
+        if published is None:
+            raise gate.GateRefusal("a predecessor source requires the published candidate")
+        fixture_raw = (Path(predecessor_release) / release.MANIFEST).read_bytes()
+        candidate = json.loads((Path(published["directory"]) / "candidate-manifest.json").read_bytes())
+        require_predecessor_identity(candidate["compatibility"]["predecessorManifestSha256"], fixture_raw, raw)
+        fixture_built = Path(predecessor_release)
+    fixture_source = json.loads(fixture_raw)
     # The authenticated ops predecessor: pinned bytes plus provenance, verified by the existing
     # bootstrap predecessor check. Its manifest digest is the identity the successor must name.
     import authenticated_bootstrap_predecessors as pinned
@@ -322,10 +344,10 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
 
     @contextlib.contextmanager
     def open_fixture(expected_predecessor):
-        root, environment = cu.isolated_fixture(work, built, source, raw, predecessor_directory,
-                                                fixture_identity)
+        root, environment = cu.isolated_fixture(work, fixture_built, fixture_source, fixture_raw,
+                                                predecessor_directory, fixture_identity)
         with mock.patch.dict(os.environ, environment, clear=True):
-            cu.check_compose_isolation(root, source)
+            cu.check_compose_isolation(root, fixture_source)
             try:
                 try:
                     cu.start_fixture(root, "prospective baseline")
@@ -333,7 +355,7 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                     raise gate.GateRefusal(
                         "fixture start diagnostic: " + json.dumps(image_diagnostic(root), sort_keys=True)
                     ) from error
-                deploy.observe_runtime(root, source)
+                deploy.observe_runtime(root, fixture_source)
                 cu.seed(root)
                 staged = work / "predecessor-staged"
                 deploy.operations.extract_archive(predecessor_archive, staged)
@@ -420,6 +442,8 @@ def main(argv=None):
     parser.add_argument("--source-sha", required=True)
     parser.add_argument("--published-candidate", type=Path, default=None,
                         help="acquired, verified published Development candidate directory (D41)")
+    parser.add_argument("--predecessor-release", type=Path, default=None,
+                        help="verified declared predecessor release directory: the fixture source")
     parser.add_argument("--establisher-operations", type=Path, default=None,
                         help="pinned compatible establishing Operations manager directory (ops-24)")
     args = parser.parse_args(argv)
@@ -436,7 +460,8 @@ def main(argv=None):
             dependencies = real_dependencies(Path(directory), view,
                                              args.operations_predecessor, args.auth_image,
                                              establisher_directory=args.establisher_operations,
-                                             published=published)
+                                             published=published,
+                                             predecessor_release=args.predecessor_release)
             rehearse(
                 args.built, run_id=args.run_id, source_sha=args.source_sha,
                 candidate_sha=dependencies["candidate_sha"], migrations=migrations,

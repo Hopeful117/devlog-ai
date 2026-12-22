@@ -425,3 +425,23 @@ class FixtureEnvironmentMappingTest(unittest.TestCase):
                     mock.patch.object(cu.deploy, "run_command", return_value="age1recipient"):
                 _root, environment = cu.isolated_fixture(work, work, {}, b"{}", work, identity)
         self.assertEqual(environment["RELEASE_REGISTRY_OVERRIDE"], mapping)
+
+
+class PredecessorSourceIdentityTest(unittest.TestCase):
+    def test_the_fixture_source_matches_the_declared_predecessor_and_differs_from_the_target(self):
+        import hashlib
+        predecessor = b'{"releaseVersion": "v0.4.0-rc.20"}'
+        target = b'{"releaseVersion": "v0.0.0-dev.1"}'
+        declared = "sha256:" + hashlib.sha256(predecessor).hexdigest()
+        runners.require_predecessor_identity(declared, predecessor, target)
+        with self.assertRaises(gate.GateRefusal):
+            runners.require_predecessor_identity("sha256:" + "0" * 64, predecessor, target)
+        with self.assertRaises(gate.GateRefusal):
+            runners.require_predecessor_identity(declared, predecessor, predecessor)
+
+    def test_the_candidate_is_never_its_own_fixture_source(self):
+        import hashlib
+        candidate = b'{"releaseVersion": "v0.0.0-dev.1"}'
+        declared = "sha256:" + hashlib.sha256(b"other").hexdigest()
+        with self.assertRaises(gate.GateRefusal):
+            runners.require_predecessor_identity(declared, candidate, candidate)

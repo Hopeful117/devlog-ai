@@ -140,6 +140,33 @@ jobs:
           rm -rf "$OPS24_DIR" && mkdir -p "$OPS24_DIR"
           gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$OPS24_DIR"
           gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$OPS24_DIR"
+      - name: Acquire and verify the declared rc.20 predecessor (fixture source only)
+        env:
+          PRED_DIR: ${{ runner.temp }}/predecessor-rc20
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected=1526ce3f0713422bbb10fbb9e953a38cc5b3e493d9648460b7786fcdbfe20998
+          mkdir -p "$PRED_DIR"
+          gh release download v0.4.0-rc.20 -R "$GITHUB_REPOSITORY" -D "$PRED_DIR" \
+            -p release-manifest.json -p 'devlog-install-v0.4.0-rc.20-linux-amd64.tar.gz' \
+            -p 'devlog-deploy-v0.4.0-rc.20.tar.gz' -p 'devlog-compatibility-v0.4.0-rc.20.json'
+          test -f "$PRED_DIR/release-manifest.json" || { echo "rc.20 release manifest is missing" >&2; exit 1; }
+          printf '%s  %s\n' "$expected" release-manifest.json | (cd "$PRED_DIR" && sha256sum -c -)
+          python3 - "$PRED_DIR" <<'PY'
+          import hashlib, json, pathlib, subprocess, sys
+          root = pathlib.Path(sys.argv[1])
+          manifest = json.loads((root / "release-manifest.json").read_bytes())
+          for key in ("standalone", "deploymentManager", "compatibilityReport"):
+              asset = manifest["artifacts"][key]
+              data = (root / asset["asset"]).read_bytes()
+              if hashlib.sha256(data).hexdigest() != asset["sha256"]:
+                  raise SystemExit(f"rc.20 asset digest mismatch: {key}")
+          for name, reference in manifest["artifacts"]["images"].items():
+              subprocess.run(["docker", "pull", reference], check=True)
+              print(f"pulled rc.20 {name} by digest")
+          PY
+
       - name: Run the rehearsal (refuses on any gap; writes no publication artifact)
         working-directory: tooling
         env:
@@ -149,12 +176,14 @@ jobs:
         run: |
           set -euo pipefail
           published="$STORE/development/candidates/${CANDIDATE#sha256:}"
+          PRED_DIR=${{ runner.temp }}/predecessor-rc20
           auth_image=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1]+"/candidate-manifest.json")); print(m["artifacts"]["ai-engine"]["reference"])' "$published")
           rm -f "$published/baseline-successor-gate.json" "$published/baseline-successor-failure.json"
           set +e
           python3 tools/release/baseline_successor_runners.py "$published" ../source "$OPS23_DIR" \
             --auth-image "$auth_image" --run-id "$GITHUB_RUN_ID" --source-sha "$SOURCE_SHA" \
-            --published-candidate "$published" --establisher-operations "$OPS24_DIR"
+            --published-candidate "$published" --establisher-operations "$OPS24_DIR" \
+            --predecessor-release "$PRED_DIR"
           status=$?
           set -e
           if [ "$status" -ne 0 ]; then
