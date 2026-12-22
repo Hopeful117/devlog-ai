@@ -1,4 +1,4 @@
-"""HD-IL-13: rehearse ops-27 from rc.19 to a prospective baseline (non-publishing).
+"""HD-IL-13: rehearse ops-28 from rc.19 to a prospective baseline (non-publishing).
 
 Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with nothing replaced.
 No provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
@@ -47,12 +47,11 @@ CANDIDATE = "e5de5f7c7d49088ae59fd33632b5a3d916381da51b5c329e6ba4c2a1f1e6657e"
 CANDIDATE_RELEASE = "b1fdf0b1318e3b0d9bee51c1a9675a1ae979fe4146cb44ce1cd00a6581730daa"
 RUNS = {"ops-14": "50378403180", "ops-15": "50469820512", "ops-16": "50483173710", "ops-17": "50491505460",
         "ops-18": "50494525212", "ops-19": "50496732569", "ops-20": "50498288159", "ops-21": "50499600442",
-        "ops-22": "50503634678", "ops-23": "50505785939", "ops-25": "51119450445",
-        "ops-27": "51166681836"}
+        "ops-22": "50503634678", "ops-23": "50505785939", "ops-28": "51181108867"}
 BEFORE_V109 = ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15")
 # Each of these must be recorded as an authenticated transition; the baseline's lineage depends on every edge.
-AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-25",
-              "ops-27")
+# ops-25 is absent: once selected on this source, it refuses every later version.
+AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-28")
 # The product accepts only this scope for the first update of a released target (deploy.released_transition).
 DESIGNATION = {"schemaVersion": 1, "enabled": True, "scope": "PERMANENT_PERSONAL"}
 SECRET = re.compile(r"eyJ[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|AGE-SECRET-KEY-[A-Z0-9]+")
