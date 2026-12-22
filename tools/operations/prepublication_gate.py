@@ -446,28 +446,42 @@ def load_predecessor_manager(staged: Path, digest: str):
     return manager, manifest
 
 
-def predecessor_application_selection(manifest: dict) -> str:
-    """Return one exact application selector identity represented by a predecessor."""
+def predecessor_application_selections(manifest: dict) -> list[str]:
+    """Return every exact application selector identity the predecessor declares, in manifest order."""
     targets = manifest.get("applicationTargets")
-    if not isinstance(targets, list):
-        fail("the compatibility fixture needs one exact predecessor application identity")
-    stable_targets = [target for target in targets if isinstance(target, str)]
-    development_targets = [
-        target for target in targets
-        if isinstance(target, dict) and target.get("channel") == "DEVELOPMENT"
-    ]
-    if len(stable_targets) == 1 and not development_targets:
-        return stable_targets[0]
-    if not stable_targets and len(development_targets) == 1:
-        digest = development_targets[0].get("releaseManifestSha256")
-        if isinstance(digest, str) and operations.HEX.fullmatch(digest):
-            return digest
-    fail("the compatibility fixture needs one exact predecessor application identity")
+    if not isinstance(targets, list) or not targets:
+        fail("the compatibility fixture needs exact predecessor application identities")
+    selections = []
+    for target in targets:
+        if isinstance(target, dict) and target.get("channel") == "DEVELOPMENT":
+            target = target.get("releaseManifestSha256")
+        if not isinstance(target, str) or not operations.HEX.fullmatch(target) or target in selections:
+            fail("the compatibility fixture needs exact predecessor application identities")
+        selections.append(target)
+    return selections
 
 
 def exercise_predecessor_install(manager, predecessor_digest: str, predecessor_manifest: dict,
                                  incoming_archive: Path, incoming_manifest: dict,
                                  incoming_raw: bytes, scratch: Path) -> dict:
+    """Exercise the predecessor once for each application it could have active when it is replaced."""
+    exercised = {}
+    for index, selection in enumerate(predecessor_application_selections(predecessor_manifest)):
+        isolated = scratch / f"predecessor-application-{index}"
+        isolated.mkdir()
+        exercised[selection] = _exercise_predecessor_install(
+            manager, predecessor_digest, predecessor_manifest, incoming_archive, incoming_manifest,
+            incoming_raw, isolated, selection,
+        )
+    results = list(exercised.values())
+    if any(result != results[0] for result in results):
+        fail("the predecessor transition depends on the active application")
+    return dict(results[0], exercisedPredecessorApplicationSelections=list(exercised))
+
+
+def _exercise_predecessor_install(manager, predecessor_digest: str, predecessor_manifest: dict,
+                                  incoming_archive: Path, incoming_manifest: dict,
+                                  incoming_raw: bytes, scratch: Path, application_selection: str) -> dict:
     """Exercise exact predecessor extraction and installation code in a synthetic installation.
 
     The incoming archive has not yet been attested at this prepublication stage. Its archive bytes,
@@ -500,7 +514,6 @@ def exercise_predecessor_install(manager, predecessor_digest: str, predecessor_m
     else:
         fail("authenticated predecessor accepted a malformed application target")
 
-    application_selection = predecessor_application_selection(predecessor_manifest)
     root = scratch / "predecessor-selected-installation"
     root.mkdir()
     (root / PROJECT_MARKER).write_text("devlog-0123456789abcdef\n")
