@@ -205,6 +205,33 @@ def activate_development(run_manager, root, candidate_sha, backup, recovery_iden
     return completed
 
 
+def image_diagnostic(root):
+    """Read-only evidence for a refused fixture start: image variables and rendered image names.
+
+    Values are image references only; no credential, secret or .env value other than *_IMAGE is recorded.
+    """
+    overrides = os.environ.get("RELEASE_REGISTRY_OVERRIDE", "")
+    evidence = {"overridePresent": bool(overrides)}
+    try:
+        evidence["overrideKeys"] = len(json.loads(overrides)) if overrides else 0
+    except ValueError:
+        evidence["overrideKeys"] = "malformed"
+    try:
+        lines = (Path(root) / ".env").read_text(encoding="utf-8").splitlines()
+        evidence["envImages"] = {line.split("=", 1)[0]: line.split("=", 1)[1]
+                                 for line in lines if re.match(r"^[A-Z_]+_IMAGE=", line)}
+    except OSError as error:
+        evidence["envImages"] = f"unreadable: {type(error).__name__}"
+    try:
+        import candidate_upgrade as cu
+
+        rendered = json.loads(cu.action(Path(root), "config", "--format", "json", timeout=60))
+        evidence["renderedImages"] = {name: spec.get("image") for name, spec in rendered.get("services", {}).items()}
+    except Exception as error:  # diagnostic only; the refusal itself is still raised
+        evidence["renderedImages"] = f"unavailable: {type(error).__name__}"
+    return evidence
+
+
 def describe(error):
     """The refusal and every cause in its chain, so the bounded diagnostic names the real fault."""
     parts, seen = [], set()
@@ -291,7 +318,12 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
         with mock.patch.dict(os.environ, environment, clear=True):
             cu.check_compose_isolation(root, source)
             try:
-                cu.start_fixture(root, "prospective baseline")
+                try:
+                    cu.start_fixture(root, "prospective baseline")
+                except Exception as error:
+                    raise gate.GateRefusal(
+                        "fixture start diagnostic: " + json.dumps(image_diagnostic(root), sort_keys=True)
+                    ) from error
                 deploy.observe_runtime(root, source)
                 cu.seed(root)
                 staged = work / "predecessor-staged"
