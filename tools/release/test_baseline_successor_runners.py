@@ -485,3 +485,21 @@ class PredecessorControlsRetentionTest(unittest.TestCase):
                     mock.patch.object(cu.deploy.operations, "ENTRY_POINTS", ()):
                 cu.install_predecessor_controls(root, predecessor, retain=True)
             self.assertTrue((root / "releases" / "1526ce" / "release-manifest.json").is_file())
+
+
+class DisposablePolicyTest(unittest.TestCase):
+    def test_the_disposable_policy_is_created_once_with_the_validated_schema(self):
+        import os
+        import stat
+        import sys
+        tools = Path(__file__).resolve().parents[1]
+        for directory in ("standalone", "operations"):
+            if str(tools / directory) not in sys.path:
+                sys.path.insert(0, str(tools / directory))
+        with tempfile.TemporaryDirectory() as directory:
+            runners.write_disposable_policy(directory)
+            path = Path(directory) / ".development-policy.json"
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(path.read_text())["scope"], "DISPOSABLE")
+            with self.assertRaises(FileExistsError):
+                runners.write_disposable_policy(directory)

@@ -257,6 +257,17 @@ def write_failure(output_directory, error):
     return path
 
 
+def write_disposable_policy(root):
+    """Create the disposable installation's Development policy with the production validator's exact schema."""
+    path = Path(root) / ".development-policy.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"schemaVersion": 1, "enabled": True, "scope": "DISPOSABLE"}, sort_keys=True) + "\n")
+    import deploy
+    if deploy.development_policy(Path(root))["scope"] != "DISPOSABLE":
+        raise gate.GateRefusal("disposable Development policy did not validate")
+
+
 def require_predecessor_identity(declared, predecessor_raw, target_raw):
     """The fixture source must be the candidate's declared predecessor and never the target itself."""
     predecessor = "sha256:" + hashlib.sha256(predecessor_raw).hexdigest()
@@ -384,6 +395,9 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                     store = Path(published["directory"]).parents[2]
                     backup = work / "activation-backup.age"
                     activation_env = {**environment, "DEVLOG_DEVELOPMENT_STORE": str(store)}
+                    # D69: the explicit DISPOSABLE enablement, created only in this disposable fixture, before the
+                    # normal protected update. Its existence selects the normal path instead of the one-time transition.
+                    write_disposable_policy(root)
 
                     def run_manager(argv, stdin, _root=root, _env=activation_env):
                         completed = subprocess.run(

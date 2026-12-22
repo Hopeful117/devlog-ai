@@ -1470,3 +1470,10 @@ Status: AC34 open. Operational acceptance open.
 - The genuine V111 predecessor is rc.20. Its fixture feasibility and any execution require a separate decision.
 - Full record: ADR-093, "Correction to D75–D80".
 
+## AC34 rc.20 rehearsal runs (2026-12-22)
+
+- Run `50966392633` on `b95736de`: refused on a partial rc.20 release directory. Fixed in `d07da990`.
+- Run `50966962561` on `d07da990`: refused at protected activation, because the D69 policy was not created.
+  Fixed locally (not pushed). Full record: ADR-093, "rc.20 rehearsal".
+- Status: AC34 open. No activation, migration, baseline or successor assertion has executed. Operational acceptance open.
+
