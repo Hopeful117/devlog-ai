@@ -1520,3 +1520,5 @@ Status: AC34 open. Operational acceptance open.
   implemented. V111 activation, baseline and successor not executed. AC34 and operational acceptance remain open.
 - **Approved correction:** the runner now captures the job token before the fixture environment is cleared (regression
   test added). One further instrumented rehearsal authorized; stop on failure.
+- **Run `51071143806` (head `f588e740`):** token correction confirmed (five attestations pass in-process). Refused by the
+  selected-operations guard because the runner runs a separate copy of ops-24. Stopped; correction proposed only.
