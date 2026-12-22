@@ -1,0 +1,117 @@
+name: AC34 rehearsal
+
+# Rehearsal only (HD-IL-13 D48, D54): runs the AC34 prospective-baseline and successor rehearsal against the
+# already published V111 Development candidate and the pinned compatible Operations manager. It never publishes,
+# attests, uploads or tags an artifact, and it never writes a release, package, selector or permanent record.
+# Dispatch it only from a branch that has been reviewed. The job fails closed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_manifest_sha256:
+        description: "Exact published Development candidate manifest digest (sha256:<hex>)"
+        required: true
+        type: string
+        default: "sha256:eb71785d6c1a2d1c3eedc205d88f657c58185a88d84c0f1d1a4b89b084a7df9a"
+      source_sha:
+        description: "Exact source revision of the published candidate"
+        required: true
+        type: string
+        default: "a7a8fa94460c3ab2e3f1ebacaca2a669aed20d50"
+
+permissions: {}
+
+jobs:
+  rehearse:
+    name: AC34 rehearsal (no publication)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      CANDIDATE: ${{ inputs.candidate_manifest_sha256 }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      GITHUB_REPOSITORY: Hopeful117/devlog-ai
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Install pinned ORAS and age
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz \
+            -o oras.tar.gz
+          printf '%s  %s\n' a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6 oras.tar.gz | sha256sum -c -
+          tar -xzf oras.tar.gz oras
+          sudo install -o root -g root -m 0755 oras /usr/local/bin/oras
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz \
+            -o age.tar.gz
+          printf '%s  %s\n' 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50 age.tar.gz | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          sudo install -o root -g root -m 0755 age/age /usr/bin/age
+          sudo install -o root -g root -m 0755 age/age-keygen /usr/bin/age-keygen
+      - name: Acquire the published V111 candidate by its exact digest and verify it
+        working-directory: tooling
+        env:
+          STORE: ${{ runner.temp }}/ac34-store
+        run: |
+          set -euo pipefail
+          test "$(git -C ../source rev-parse HEAD)" = "$SOURCE_SHA"
+          mkdir -p "$STORE"
+          python3 -c 'import sys; sys.path.insert(0, "tools/release"); import development_candidate as d; print(d.acquire_candidate(sys.argv[1], __import__("pathlib").Path(sys.argv[2]), oras="oras"))' "$CANDIDATE" "$STORE"
+      - name: Download the pinned authenticated ops-23 predecessor artifacts
+        working-directory: tooling
+        env:
+          OPS23_DIR: ${{ runner.temp }}/authenticated-ops-predecessor
+        run: |
+          set -euo pipefail
+          run_id=$(python3 -c 'import sys; sys.path.insert(0, "tools/operations"); import authenticated_bootstrap_predecessors as b; print(b.resolve("c04577d64174f8e776b1313fd5ceeb82c781fd12710a529aa8b0a04a6e14d5e8")["workflowRunId"])')
+          rm -rf "$OPS23_DIR" && mkdir -p "$OPS23_DIR"
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$OPS23_DIR"
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$OPS23_DIR"
+      - name: Download the pinned ops-24 establishing manager artifacts
+        working-directory: tooling
+        env:
+          OPS24_DIR: ${{ runner.temp }}/establishing-ops-predecessor
+        run: |
+          set -euo pipefail
+          run_id=$(python3 -c 'import sys; sys.path.insert(0, "tools/operations"); import authenticated_bootstrap_predecessors as b; print(b.resolve("464c0b56675a756c6f0f29f491415c91d11061b6d18bf85ed07f19a0cb2fb966")["workflowRunId"])')
+          rm -rf "$OPS24_DIR" && mkdir -p "$OPS24_DIR"
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$OPS24_DIR"
+          gh run download "$run_id" -R "$GITHUB_REPOSITORY" -n operations-attestation -D "$OPS24_DIR"
+      - name: Run the rehearsal (refuses on any gap; writes no publication artifact)
+        working-directory: tooling
+        env:
+          STORE: ${{ runner.temp }}/ac34-store
+          OPS23_DIR: ${{ runner.temp }}/authenticated-ops-predecessor
+          OPS24_DIR: ${{ runner.temp }}/establishing-ops-predecessor
+        run: |
+          set -euo pipefail
+          published="$STORE/development/candidates/${CANDIDATE#sha256:}"
+          auth_image=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1]+"/candidate-manifest.json")); print(m["artifacts"]["ai-engine"]["reference"])' "$published")
+          rm -f "$published/baseline-successor-gate.json" "$published/baseline-successor-failure.json"
+          set +e
+          python3 tools/release/baseline_successor_runners.py "$published" ../source "$OPS23_DIR" \
+            --auth-image "$auth_image" --run-id "$GITHUB_RUN_ID" --source-sha "$SOURCE_SHA" \
+            --published-candidate "$published" --establisher-operations "$OPS24_DIR"
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "### AC34 rehearsal refused (no publication performed)" >> "$GITHUB_STEP_SUMMARY"
+            exit "$status"
+          fi
