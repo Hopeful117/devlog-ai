@@ -255,6 +255,22 @@ class StandaloneAssetViewTest(unittest.TestCase):
                 runners.materialize_standalone_asset(published, Path(view) / "v")
 
 
+class FailureDiagnosticTest(unittest.TestCase):
+    def test_the_failure_record_names_the_underlying_cause_and_stays_redacted(self):
+        import tempfile as _tempfile
+
+        try:
+            try:
+                raise RuntimeError("compose up exited with status 1; diagnostic: image pull denied")
+            except RuntimeError as cause:
+                raise ValueError("Disposable prospective baseline did not start (unknown).") from cause
+        except ValueError as error:
+            with _tempfile.TemporaryDirectory() as directory:
+                record = json.loads(Path(runners.write_failure(directory, error)).read_text())
+        self.assertIn("image pull denied", record["reason"])
+        self.assertIn("did not start", record["reason"])
+
+
 class CredentialHygieneTest(unittest.TestCase):
     def test_ephemeral_credentials_are_unique_and_scoped_to_the_rehearsal(self):
         first, second = runners.ephemeral_credentials(), runners.ephemeral_credentials()

@@ -205,11 +205,22 @@ def activate_development(run_manager, root, candidate_sha, backup, recovery_iden
     return completed
 
 
+def describe(error):
+    """The refusal and every cause in its chain, so the bounded diagnostic names the real fault."""
+    parts, seen = [], set()
+    current = error
+    while current is not None and id(current) not in seen and len(parts) < 6:
+        seen.add(id(current))
+        parts.append(f"{type(current).__name__}: {current}")
+        current = current.__cause__ or current.__context__
+    return " <- ".join(parts)
+
+
 def write_failure(output_directory, error):
     """Retain a bounded, redacted failure record; no ephemeral value is ever written."""
     path = Path(output_directory) / FAILURE_NAME
     path.write_text(json.dumps({"schemaVersion": 1, "result": "REFUSED",
-                                "reason": redact(str(error))[:2000]},
+                                "reason": redact(describe(error))[:4000]},
                                sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
     return path
 

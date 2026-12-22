@@ -114,5 +114,8 @@ jobs:
           set -e
           if [ "$status" -ne 0 ]; then
             echo "### AC34 rehearsal refused (no publication performed)" >> "$GITHUB_STEP_SUMMARY"
+            # Bounded and redacted by the runner; shows the underlying Compose or installer cause.
+            cat "$published/baseline-successor-failure.json" || true
+            cat "$published/baseline-successor-failure.json" >> "$GITHUB_STEP_SUMMARY" || true
             exit "$status"
           fi
