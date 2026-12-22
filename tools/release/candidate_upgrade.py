@@ -132,6 +132,8 @@ def pinned_reference(local_tag):
                  for reference, tag in aliases.items() if tag == local_tag), None)
 
 
+# Compose names release-namespace digests that were never pushed; each maps to a local Development tag.
+args = [mapping.get(item, item) for item in args]
 if len(args) >= 3 and args[:2] == ["image", "inspect"]:
     local_tag = source_mapping.get(args[-1], mapping.get(args[-1]))
     if local_tag is not None:
