@@ -201,7 +201,11 @@ def activate_development(run_manager, root, candidate_sha, backup, recovery_iden
     completed = run_manager(["development-update", str(root), "sha256:" + candidate_sha,
                              str(backup), str(recovery_identity)], stdin="yes\n")
     if completed.get("exitCode", 1) != 0:
-        raise gate.GateRefusal("protected Development activation did not complete")
+        # Bounded and redacted: the manager's own output names the refusal; no ephemeral value is kept.
+        tail = redact(json.dumps({"exitCode": completed.get("exitCode"),
+                                  "stdoutTail": str(completed.get("stdout", ""))[-1200:],
+                                  "stderrTail": str(completed.get("stderr", ""))[-1200:]}, sort_keys=True))
+        raise gate.GateRefusal("protected Development activation did not complete: " + tail)
     return completed
 
 
@@ -365,7 +369,8 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                             cwd=_root, env=_env, input=stdin, capture_output=True, text=True,
                             timeout=1800, check=False,
                         )
-                        return {"exitCode": completed.returncode, "stdout": completed.stdout[-2000:]}
+                        return {"exitCode": completed.returncode, "stdout": completed.stdout[-2000:],
+                                "stderr": completed.stderr[-2000:]}
 
                     activate_development(run_manager, root, published["candidateSha"], backup, fixture_identity)
                 for marker in (".development-policy.json", ".active-development-target.json"):
