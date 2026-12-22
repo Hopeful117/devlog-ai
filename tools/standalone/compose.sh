@@ -315,7 +315,8 @@ if [[ "${1:-}" == personal-project-owner ]]; then
 fi
 if [[ "${1:-}" == personal-installation-baseline ]]; then
   # Only the selected prospective-baseline workflow may reach the typed Core command.
-  if [[ $# -lt 4 || -z "${DEVLOG_MAINTENANCE_FD:-}" \
+  # Shortest valid call: reconcile OPERATION_ID. Core requires each mode's exact argument count.
+  if [[ $# -lt 3 || -z "${DEVLOG_MAINTENANCE_FD:-}" \
         || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then
     printf 'Prospective installation baseline blocked: selected protected Operations manager required.\n' >&2
     exit 1

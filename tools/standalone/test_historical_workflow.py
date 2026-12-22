@@ -1246,6 +1246,25 @@ class TargetComposeWrapperTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(b"selected protected Operations manager required", result.stderr)
 
+    def test_baseline_wrapper_gives_core_its_exact_argument_count(self):
+        installation = "devlog-0123456789abcdef"
+        # What the manager passes after the mode, and the count PersonalInstallationBaselineCommand requires.
+        for mode, supplied, required in (("reconcile", 1, 4), ("assess", 2, 5), ("revoke", 3, 6),
+                                         ("successor", 11, 14), ("authorize", 13, 16), ("apply", 14, 17)):
+            with self.subTest(mode=mode):
+                values = [f"value-{index}" for index in range(supplied)]
+                result = self.run_owner_wrapper(("personal-installation-baseline", mode, *values))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                args = result.stdout.decode().splitlines()
+                core = args[args.index("personal-installation-baseline"):]
+                self.assertEqual(core, ["personal-installation-baseline", mode, installation, *values])
+                self.assertEqual(len(core), required)
+
+    def test_baseline_wrapper_refuses_a_missing_operation(self):
+        result = self.run_owner_wrapper(("personal-installation-baseline", "reconcile"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"selected protected Operations manager required", result.stderr)
+
 
 def write_realm(directory: Path, name: str = "devlog", **fields) -> Path:
     directory.mkdir(exist_ok=True)
