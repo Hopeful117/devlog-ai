@@ -97,36 +97,62 @@ class OperationsTest(unittest.TestCase):
     def install(self):
         return operations.install(self.root, self.staged, self.manifest_bytes, self.manifest)
 
-    def test_predecessor_compatibility_fixture_preserves_exact_stable_or_development_selector(self):
-        stable = "a" * 64
-        development_release = "b" * 64
-        self.assertEqual(prepublication_gate.predecessor_application_selection({
-            "applicationTargets": [stable],
-        }), stable)
-        self.assertEqual(prepublication_gate.predecessor_application_selection({
-            "applicationTargets": [{
-                "channel": "DEVELOPMENT",
-                "candidateManifestSha256": "c" * 64,
-                "releaseManifestSha256": development_release,
-            }],
-        }), development_release)
+    @staticmethod
+    def development(candidate, release):
+        return {"channel": "DEVELOPMENT", "candidateManifestSha256": candidate * 64,
+                "releaseManifestSha256": release * 64}
 
-    def test_predecessor_compatibility_fixture_refuses_ambiguous_or_malformed_selector(self):
-        for manifest in (
-            {"applicationTargets": []},
-            {"applicationTargets": ["a" * 64, "b" * 64]},
-            {"applicationTargets": [
-                {"channel": "DEVELOPMENT", "releaseManifestSha256": "c" * 64},
-                {"channel": "DEVELOPMENT", "releaseManifestSha256": "d" * 64},
-            ]},
-            {"applicationTargets": [{
-                "channel": "DEVELOPMENT", "releaseManifestSha256": "not-a-digest",
-            }]},
+    def test_predecessor_compatibility_fixture_covers_every_declared_application(self):
+        for targets, expected in (
+            (["a" * 64], ["a" * 64]),
+            ([self.development("c", "b")], ["b" * 64]),
+            ([self.development("c", "b"), self.development("d", "e")], ["b" * 64, "e" * 64]),
+            (["a" * 64, self.development("c", "b")], ["a" * 64, "b" * 64]),
         ):
-            with self.subTest(manifest=manifest), self.assertRaisesRegex(
-                prepublication_gate.GateFailure, "one exact predecessor application identity",
+            with self.subTest(targets=targets):
+                self.assertEqual(prepublication_gate.predecessor_application_selections(
+                    {"applicationTargets": targets}), expected)
+
+    def test_predecessor_compatibility_fixture_refuses_empty_or_malformed_applications(self):
+        valid = self.development("c", "b")
+        for targets in (
+            None, [], ["not-a-digest"], [valid, "not-a-digest"], [valid, valid], [valid, 7],
+            [{"channel": "DEVELOPMENT", "releaseManifestSha256": "not-a-digest"}],
+            [valid, dict(valid, channel="OTHER")],
+        ):
+            with self.subTest(targets=targets), self.assertRaisesRegex(
+                prepublication_gate.GateFailure, "exact predecessor application identities",
             ):
-                prepublication_gate.predecessor_application_selection(manifest)
+                prepublication_gate.predecessor_application_selections({"applicationTargets": targets})
+
+    def test_two_target_predecessor_is_exercised_with_each_application_active(self):
+        def staged(name, version, predecessors, targets):
+            # Synthetic predecessors are not on the reviewed list; only that lookup is replaced.
+            with patch.object(build_operations_bundle.operations_predecessors, "resolve",
+                              side_effect=lambda value: [(value, "ops-test")]):
+                built = build_operations_bundle.build(argparse.Namespace(
+                    output=str(self.tmp / name), version=version, source_sha="a" * 40,
+                    workflow_path=".github/workflows/operations-release.yml", workflow_sha="b" * 40,
+                    legacy_release=[], operations_predecessor=predecessors,
+                    application_target=[], development_target=targets))
+            directory = self.tmp / (name + "-staged")
+            raw = operations.extract_archive(Path(built["archive"]), directory)
+            return Path(built["archive"]), directory, raw, operations.read_manifest_bytes(raw)
+
+        first, second = "c" * 64 + ":" + "b" * 64, "d" * 64 + ":" + "e" * 64
+        _, directory, raw, _ = staged("two-target", "ops-3", ["f" * 64], [first, second])
+        manager, predecessor = prepublication_gate.load_predecessor_manager(directory, sha(raw))
+        archive, _, incoming_raw, incoming = staged("successor", "ops-4", [sha(raw)], [second])
+        scratch = self.tmp / "scratch"
+        scratch.mkdir()
+        result = prepublication_gate.exercise_predecessor_install(
+            manager, sha(raw), predecessor, archive, incoming, incoming_raw, scratch)
+        self.assertEqual(result["exercisedPredecessorApplicationSelections"], ["b" * 64, "e" * 64])
+        self.assertEqual(result["selectedIncomingOperationsManifestSha256"], sha(incoming_raw))
+        self.assertEqual(
+            sorted((path / ".active-release").read_text().strip()
+                   for path in scratch.glob("*/predecessor-selected-installation")),
+            ["b" * 64, "e" * 64])
 
     def test_application_targets_keep_stable_and_development_identities_disjoint(self):
         manifest = dict(self.manifest)
