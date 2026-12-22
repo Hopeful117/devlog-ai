@@ -1580,3 +1580,14 @@ used; the last was not spent because no harness change can pass this point.
 
 Consequence for the proposed lineage: it needs a corrected Operations bundle before the cutover, which is a publication
 (P3, not approved). No product code was changed. AC34 and operational acceptance remain open.
+
+### Correction of the reconstruction report (human approval: "Fix it, with test", 2026-12-22)
+
+`reconstruct_fresh_cluster` now records `isolatedComposeProject`, the project of the restore it belongs to. The
+cutover's comparison is unchanged and is not relaxed. `ReconstructionReportContractTest` connects the real writer to the
+real `OperatorActions.reconstruct`, with only Docker, SQL and volume observations replaced: it failed with the
+observed `KeyError` before the correction, checks the evidence against the journal's `TARGET_RECONSTRUCTED` rules, and
+checks that a report from another target project is refused.
+
+Unit-level evidence only. Published Operations bundles still contain the defect, and no real cutover has passed this
+stage. Target validation, `authorize-cutover` and `release-target` remain unproven. Nothing published or merged.

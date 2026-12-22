@@ -1084,6 +1084,76 @@ class RunTest(ChainMixin, unittest.TestCase):
             cutover.run(self.root, FakeActions(), clock=lambda: NOW)
 
 
+class ReconstructionReportContractTest(unittest.TestCase):
+    """The report recovery.py writes must be the one the cutover reads: neither side is stubbed here."""
+
+    INSTALLATION = "devlog-0011223344556677"
+    PROJECT = "dlrestore-0011223344556677"
+
+    def reconstruct(self, *, returned_project=PROJECT):
+        recovery = cutover.sibling("recovery")
+        real_sibling = cutover.sibling
+        values = {
+            "devlog_installation.identity": [self.INSTALLATION],
+            "has_database_privilege": ["false"],
+            "oid<>10": ["true"],
+            "string_agg(rolname": ["devlog_bootstrap"],
+            "count(*) FROM projects": ["2"],
+        }
+
+        def sql(_runner, _database, statement, user="devlog_bootstrap"):
+            return next((rows for text, rows in values.items() if text in statement), ["same on both sides"])
+
+        def compose(_root, _project, *args, **_kwargs):
+            # The application role must be refused by the keycloak database; every other call succeeds.
+            refused = args[-1] == "SELECT 1" and "keycloak" in args
+            return subprocess.CompletedProcess(args, int(refused), stdout=b"a" * 64, stderr=b"")
+
+        def restore(args, *, cutover_source, cutover_override):
+            args.destination.mkdir()
+            recovery.reconstruct_fresh_cluster(
+                args.destination, self.PROJECT, {"backupSetId": UUID, "installationId": self.INSTALLATION})
+            return {"backupSetId": UUID, "isolatedComposeProject": returned_project}
+
+        with tempfile.TemporaryDirectory() as temporary, ExitStack() as stack:
+            base = Path(temporary)
+            actions = cutover.OperatorActions(
+                base / "source", backup_output=base / "backup.age", identity=base / "identity",
+                target_destination=base / "target")
+            actions.bound.update(operationId=UUID, backupSetId=UUID, sourceIntegritySha256="b" * 64)
+            for replacement in (
+                patch.object(cutover, "sibling", side_effect=lambda name: (
+                    recovery if name == "recovery" else real_sibling(name))),
+                patch.object(cutover, "backup_digest", return_value="b" * 64),
+                patch.object(cutover, "volume_identity", return_value="c" * 64),
+                patch.object(cutover, "assert_target_stopped"),
+                patch.object(actions, "observe_source"),
+                patch.object(recovery, "restore", side_effect=restore),
+                patch.object(recovery, "effective_release_values", return_value={"POSTGRES_IMAGE": "fixture"}),
+                patch.object(recovery.subprocess, "run",
+                             return_value=subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")),
+                patch.object(recovery, "_sql", side_effect=sql),
+                patch.object(recovery, "compose_cli", side_effect=compose),
+                patch.object(recovery, "_volume_mounts",
+                             return_value=["postgres", f"{self.PROJECT}_postgres-data"]),
+                patch.object(recovery, "_stream_database", return_value=(0, 0, [])),
+                patch.object(recovery, "_remove_owned_resources"),
+                patch.object(recovery, "verify_restored_role_model", return_value="LEAST_PRIVILEGED"),
+            ):
+                stack.enter_context(replacement)
+            return actions.reconstruct()
+
+    def test_written_report_satisfies_the_cutover_stage(self):
+        evidence = self.reconstruct()
+        self.assertEqual(evidence["targetProject"], self.PROJECT)
+        for key, accepts in cutover.stage_rules("TARGET_RECONSTRUCTED", {}).items():
+            self.assertTrue(accepts(evidence[key]), key)
+
+    def test_report_from_another_target_project_is_refused(self):
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "does not match the authorized backup"):
+            self.reconstruct(returned_project="dlrestore-ffffffffffffffff")
+
+
 class OperatorEnvironmentTest(unittest.TestCase):
     def test_preflight_dispatch_cannot_enter_the_mutating_run(self):
         with tempfile.TemporaryDirectory() as temporary:

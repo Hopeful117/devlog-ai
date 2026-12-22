@@ -1660,7 +1660,9 @@ def reconstruct_fresh_cluster(root: Path, project: str, manifest: dict) -> dict:
 
     evidence = {"method": "PG_DUMP_FC_STREAM", "databases": list(FRESH_DATABASES),
                 "persistentDumpFiles": 0, "sourceBackupModified": False,
-                "backupSetId": manifest["backupSetId"], "sourceInstallationId": manifest["installationId"]}
+                "backupSetId": manifest["backupSetId"], "sourceInstallationId": manifest["installationId"],
+                # The cutover matches the report to its own restore through this project.
+                "isolatedComposeProject": project}
     failures: list[str] = []
     try:
         # The helper has no network and nothing connects to it with this value. It is generated per run and
