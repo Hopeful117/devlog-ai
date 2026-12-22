@@ -1227,6 +1227,26 @@ class AuthenticatedBootstrapPredecessorTest(unittest.TestCase):
         self.assertEqual(evidence["checks"]["transition"]["result"], "INSTALLED")
 
 
+class Ops24BootstrapPinTest(unittest.TestCase):
+    """The committed pin set names the published ops-24 Development-only manager, unchanged ops-23 pin kept."""
+
+    def test_ops24_is_pinned_next_to_the_unchanged_ops23_pin(self):
+        pins = {item["operationsVersion"]: item for item in authenticated_bootstrap_predecessors.load()}
+        self.assertEqual(set(pins), {"ops-23", "ops-24"})
+        self.assertEqual(pins["ops-23"]["manifestSha256"], "c04577d64174f8e776b1313fd5ceeb82c781fd12710a529aa8b0a04a6e14d5e8")
+        self.assertEqual(pins["ops-24"], {
+            "operationsVersion": "ops-24",
+            "manifestSha256": "464c0b56675a756c6f0f29f491415c91d11061b6d18bf85ed07f19a0cb2fb966",
+            "archiveSha256": "53d76de2f77c528a92059985edc0f0f36646746faf4eb21d4b3fe8345f7b6e1e",
+            "attestationBundleSha256": "68350ef7910e20bcba8969f12a5d3eb3e92869ea501e0355c8e0ea160e8e5d1e",
+            "repository": "Hopeful117/devlog-ai",
+            "sourceSha": "5cef08eec5f8325421a7e67a07782aa4ef213c48",
+            "workflowPath": ".github/workflows/operations-release.yml",
+            "workflowRunId": "50941206935",
+            "workflowRunAttempt": 1,
+        })
+
+
 class BootstrapManagerArchivePathTest(unittest.TestCase):
     """The archived predecessor manager resolves its archive path against its own working directory.
 
