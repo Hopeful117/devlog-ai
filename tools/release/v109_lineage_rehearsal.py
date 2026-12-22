@@ -125,9 +125,9 @@ def update(work: Path, root: Path, releases: Path, predecessor: tuple, identity:
     report(f"update {version}", "PASS", activeRelease=digest)
 
 
-def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), timeout=2400) -> str:
+def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), command=None, timeout=2400) -> str:
     """Run a selected-manager command on a PTY, typing back exactly the confirmation it prints."""
-    command = [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
+    command = command or [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
     child, master = pty.fork()
     if child == 0:
         try:
@@ -283,9 +283,11 @@ def fresh_cutover_run(work: Path, root: Path, identity: Path, user: dict) -> tup
     def login(found):
         browser_login(found.group(1), user["username"], user["password"])
 
-    terminal(root, ["fresh-cutover", "run", "--root", str(root), "--backup-output", str(backup),
-                    "--recovery-identity", str(identity), "--target-destination", str(destination),
-                    "--operation-id", operation, "--confirm-production-run"],
+    observed = [sys.executable, "-I", "-B", "-c", OBSERVED_CUTOVER,
+                str(selected_manager(root).with_name("fresh_cutover.py"))]
+    arguments = ["run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity", str(identity), "--target-destination", str(destination),
+                    "--operation-id", operation, "--confirm-production-run"]
+    terminal(root, [], command=[*observed, *arguments],
              responders=(
                  (re.compile(r"Confirmed Keycloak user subject \(UUID\): "), reply(user["subject"])),
                  (re.compile(r"project slug this user can read: "), reply("update-fixture")),
@@ -317,36 +319,27 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
            releaseManifestSha256=receipt["releaseManifestSha256"], services=sorted(filter(None, services)))
 
 
-# The product withholds a reconstruction error's detail. This repeats the same steps from the verified backup into a
-# second disposable destination, with the selected manager's own code, and prints only source locations and the key.
-DIAGNOSE_RECONSTRUCTION = """
-import argparse, importlib.util, json, sys, traceback
+# The product withholds a failing step's detail. This launcher does what `deploy.py fresh-cutover` does (load the
+# selected manager's fresh_cutover.py and call main) and only adds source locations, plus the key of a KeyError.
+OBSERVED_CUTOVER = """
+import importlib.util, sys, traceback
 from pathlib import Path
-manager, backup, identity, destination = map(Path, sys.argv[1:5])
-def load(name):
-    spec = importlib.util.spec_from_file_location("devlog_diagnose_" + name, manager / (name + ".py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-recovery, cutover = load("recovery"), load("fresh_cutover")
+spec = importlib.util.spec_from_file_location("devlog_fresh_cutover", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+original = module.failure_diagnostic
+def observe(check, error):
+    frames = [f"{Path(f.filename).name}:{f.lineno}:{f.name}" for f in traceback.extract_tb(error.__traceback__)]
+    key = repr(error.args[0])[:120] if isinstance(error, KeyError) and error.args else ""
+    print("OBSERVED", check, type(error).__name__, key, " > ".join(frames), flush=True)
+    return original(check, error)
+module.failure_diagnostic = observe
 try:
-    restored = recovery.restore(argparse.Namespace(backup=backup, identity=identity, destination=destination,
-                                fresh_cluster=True, normalize_historical_roles=False),
-                                cutover_source=lambda root, project: None, cutover_override=cutover.VALIDATION_OVERRIDE)
-    report = json.loads((destination / "recovery-reports" / "fresh-cluster-reconstruction.json").read_text())
-    print("restore returned", sorted(restored), "report keys", sorted(report),
-          "functional checks", sorted(report.get("functionalChecks", {})))
-except BaseException as error:
-    for frame in traceback.extract_tb(error.__traceback__):
-        print(f"{Path(frame.filename).name}:{frame.lineno} {frame.name}")
-    print(type(error).__name__, repr(error.args[0])[:200] if isinstance(error, KeyError) else str(error)[:400])
+    status = module.main(sys.argv[2:])
+except Exception as error:
+    sys.exit(f"Deployment blocked: {error}")
+sys.exit(status)
 """
-
-
-def diagnose_reconstruction(work: Path, root: Path, identity: Path) -> None:
-    output = sh([sys.executable, "-I", "-B", "-c", DIAGNOSE_RECONSTRUCTION, selected_manager(root).parent,
-                 work / "cutover.age", identity, work / "diagnostic-target"], cwd=root)
-    report("reconstruction diagnostic", "PASS", trace=clean(output, 2500))
 
 
 def main() -> int:
@@ -413,11 +406,6 @@ def main() -> int:
         return 0
     except Exception as error:  # fail closed; the first refusal is the answer
         report(stage, "FAIL", error=clean(f"{type(error).__name__}: {error}"))
-        if stage == "V109 fresh cutover run" and "TARGET_RECONSTRUCTED" in str(error):
-            try:
-                diagnose_reconstruction(work, root, identity)
-            except Exception as failure:
-                report("reconstruction diagnostic", "FAIL", error=clean(failure))
         return 1
 
 
