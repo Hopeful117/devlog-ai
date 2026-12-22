@@ -1525,3 +1525,5 @@ Status: AC34 open. Operational acceptance open.
 - **Remaining-path check:** runner runs the installed ops-24 manager and uses the existing fixture identity. Baseline
   establishment needs a released fresh-cutover runtime the fixture does not create; successor continuity needs an
   attestation bundle an unpublished successor does not have. Both await a human decision.
+- **Run `51072401638` (head `04ec456e`):** V111 activation succeeded (migrations 109–111, five healthy services, backup).
+  Refused at synthetic-human provisioning; cause not established. Baseline and successor not executed.
