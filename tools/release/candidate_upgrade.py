@@ -592,6 +592,10 @@ def isolated_fixture(work, directory, manifest, raw, predecessor_dir, identity_f
     }
     if "CANDIDATE_LOCAL_IMAGE_MAP" in os.environ:
         environment["CANDIDATE_LOCAL_IMAGE_MAP"] = os.environ["CANDIDATE_LOCAL_IMAGE_MAP"]
+    # The isolation check compares rendered names with registry_image(), which reads this variable
+    # inside the same cleared environment, so the rehearsal mapping must be carried over too.
+    if "RELEASE_REGISTRY_OVERRIDE" in os.environ:
+        environment["RELEASE_REGISTRY_OVERRIDE"] = os.environ["RELEASE_REGISTRY_OVERRIDE"]
     return root, environment
 
 

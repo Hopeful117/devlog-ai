@@ -402,3 +402,23 @@ class ReleaseComposeRegistryMappingTest(unittest.TestCase):
         os.environ.pop("RELEASE_REGISTRY_OVERRIDE", None)
         cu.map_release_compose_images(stub)
         self.assertIs(stub.make_release_compose, writer)
+
+
+class FixtureEnvironmentMappingTest(unittest.TestCase):
+    def test_the_fixture_environment_keeps_the_rehearsal_registry_mapping(self):
+        import os
+        from unittest import mock
+        import candidate_upgrade as cu
+
+        mapping = json.dumps({"ghcr.io/x@sha256:" + "a" * 64: "localhost:5000/x@sha256:" + "a" * 64})
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            identity = work / "identity.age"
+            identity.write_text("x")
+            with mock.patch.dict(os.environ, {"RELEASE_REGISTRY_OVERRIDE": mapping}), \
+                    mock.patch.object(cu, "prepare_fixture"), \
+                    mock.patch.object(cu, "assert_isolation"), \
+                    mock.patch.object(cu.shutil, "which", return_value="/usr/bin/docker"), \
+                    mock.patch.object(cu.deploy, "run_command", return_value="age1recipient"):
+                _root, environment = cu.isolated_fixture(work, work, {}, b"{}", work, identity)
+        self.assertEqual(environment["RELEASE_REGISTRY_OVERRIDE"], mapping)
