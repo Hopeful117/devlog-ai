@@ -135,6 +135,32 @@ def load_published_candidate(directory, *, verifier=None):
             "sourceSha": manifest["source"]["revision"]}
 
 
+def materialize_standalone_asset(published, view):
+    """Expose the verified standalone bytes under the name the release manifest declares.
+
+    The store keeps the standalone artifact as `standalone.artifact`; the installer's verified_bundle
+    looks for the release manifest's asset name inside the candidate directory. The bytes are copied into a
+    separate view directory only after their digest is checked against the release manifest. The store is
+    never modified.
+    """
+    import hashlib
+    import json as _json
+    import shutil
+
+    published = Path(published)
+    release = _json.loads((published / "releaseManifest.artifact").read_bytes())
+    standalone = release["artifacts"]["standalone"]
+    data = (published / "standalone.artifact").read_bytes()
+    if hashlib.sha256(data).hexdigest() != standalone["sha256"]:
+        raise gate.GateRefusal("published standalone artifact differs from the release manifest digest")
+    view = Path(view)
+    view.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.copyfile(published / "standalone.artifact", view / standalone["asset"])
+    for name in ("releaseManifest.artifact",):
+        shutil.copyfile(published / name, view / name)
+    return view
+
+
 def build_successor_bundle(work, establishing_sha, candidate_sha, release_sha, source_sha, workflow_sha):
     """Build a same-run Development successor that names the establishing manager as its predecessor.
 
@@ -340,7 +366,12 @@ def main(argv=None):
         with tempfile.TemporaryDirectory(prefix="ac34-") as directory:
             published = (load_published_candidate(args.published_candidate)
                           if args.published_candidate is not None else None)
-            dependencies = real_dependencies(Path(directory), args.built,
+            view = args.built
+            if published is not None:
+                published["directory"] = str(args.published_candidate)
+                view = materialize_standalone_asset(args.published_candidate,
+                                                    Path(directory) / "candidate-view")
+            dependencies = real_dependencies(Path(directory), view,
                                              args.operations_predecessor, args.auth_image,
                                              establisher_directory=args.establisher_operations,
                                              published=published)

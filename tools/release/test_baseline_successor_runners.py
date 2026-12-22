@@ -216,6 +216,38 @@ class PublishedCandidateWiringTest(unittest.TestCase):
         self.assertEqual(identities["sourceSha"], "a" * 40)
 
 
+class StandaloneAssetViewTest(unittest.TestCase):
+    def _published(self, directory, payload, declared_sha):
+        import hashlib
+        import json as _json
+
+        Path(directory, "standalone.artifact").write_bytes(payload)
+        release = {"artifacts": {"standalone": {"asset": "devlog-install-test.tar.gz",
+                                                 "sha256": declared_sha}}}
+        Path(directory, "releaseManifest.artifact").write_text(_json.dumps(release))
+        return Path(directory)
+
+    def test_the_verified_bytes_are_exposed_under_the_declared_name_and_the_store_is_untouched(self):
+        import hashlib
+        import tempfile as _tempfile
+
+        payload = b"standalone bytes"
+        with _tempfile.TemporaryDirectory() as store, _tempfile.TemporaryDirectory() as view:
+            published = self._published(store, payload, hashlib.sha256(payload).hexdigest())
+            before = sorted(p.name for p in published.iterdir())
+            result = runners.materialize_standalone_asset(published, Path(view) / "v")
+            self.assertEqual((result / "devlog-install-test.tar.gz").read_bytes(), payload)
+            self.assertEqual(sorted(p.name for p in published.iterdir()), before)
+
+    def test_a_standalone_artifact_that_differs_from_the_release_digest_is_refused(self):
+        import tempfile as _tempfile
+
+        with _tempfile.TemporaryDirectory() as store, _tempfile.TemporaryDirectory() as view:
+            published = self._published(store, b"tampered", "0" * 64)
+            with self.assertRaises(gate.GateRefusal):
+                runners.materialize_standalone_asset(published, Path(view) / "v")
+
+
 class CredentialHygieneTest(unittest.TestCase):
     def test_ephemeral_credentials_are_unique_and_scoped_to_the_rehearsal(self):
         first, second = runners.ephemeral_credentials(), runners.ephemeral_credentials()
