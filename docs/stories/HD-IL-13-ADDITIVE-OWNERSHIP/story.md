@@ -1489,3 +1489,17 @@ Status: AC34 open. Operational acceptance open.
   masked stderr. Needs separate approval. No dispatch.
 - AC34 and operational acceptance remain open.
 
+
+### D95–D102: ratification, reconciliation and one diagnostic execution
+
+- **Ratified (D95):** rc.20 (`1526ce3f…`) is the legitimate predecessor of the existing V111 candidate `eb71785d…`,
+  for that exact candidate only. Earlier NOT ESTABLISHED status is superseded for this candidate only.
+- **Reconciled (D96):** D81–D87 were based on an erroneous V109→V111 predecessor attribution. No corrective
+  distribution PR was implemented, and none is required.
+- **Preserved (D97):** V111 candidate and ops-24 manager are retained. No replacement publication.
+- **Diagnostic (D98–D101):** one diagnostic-only mode of `ac34-rehearsal.yml` (`mode=attestation-diagnostic`). It reuses
+  the bundled ops-24 `development_candidate.py` `verify_attestation` for the five production subjects, in two
+  environment contexts, with sanitized stderr ≤ 220 characters. Read-only. One dispatch authorized.
+- **Not performed:** full rehearsal, `development-update`, activation, migration, baseline, successor, publication,
+  merge, and any corrective implementation.
+- **AC34 remains suspended (D102).** Operational acceptance remains open.

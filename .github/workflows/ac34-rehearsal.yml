@@ -18,12 +18,19 @@ on:
         required: true
         type: string
         default: "a7a8fa94460c3ab2e3f1ebacaca2a669aed20d50"
+      mode:
+        description: "rehearsal (default) or attestation-diagnostic (read-only; no installation, activation or publication)"
+        required: false
+        type: choice
+        options: [rehearsal, attestation-diagnostic]
+        default: rehearsal
 
 permissions: {}
 
 jobs:
   rehearse:
     name: AC34 rehearsal (no publication)
+    if: inputs.mode != 'attestation-diagnostic'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -193,3 +200,54 @@ jobs:
             cat "$published/baseline-successor-failure.json" >> "$GITHUB_STEP_SUMMARY" || true
             exit "$status"
           fi
+
+  # D98-D101: diagnostic-only. Reproduces the candidate attestation verification of the authenticated ops-24
+  # manager with the job token. It never installs, activates, migrates, publishes, uploads or tags anything,
+  # and it pulls no images: it fetches the candidate manifest by its pinned digest and checks attestations only.
+  attestation-diagnostic:
+    name: Attestation verification diagnostic (read-only)
+    if: inputs.mode == 'attestation-diagnostic'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GITHUB_REPOSITORY: Hopeful117/devlog-ai
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+      - name: Install pinned ORAS
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz \
+            -o oras.tar.gz
+          printf '%s  %s\n' a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6 oras.tar.gz | sha256sum -c -
+          tar -xzf oras.tar.gz oras
+          sudo install -o root -g root -m 0755 oras /usr/local/bin/oras
+      - name: Download the pinned authenticated ops-24 manager bundle (read-only)
+        working-directory: tooling
+        env:
+          DIAG_BUNDLE: ${{ runner.temp }}/ops24-bundle
+        run: |
+          set -euo pipefail
+          rm -rf "$DIAG_BUNDLE" && mkdir -p "$DIAG_BUNDLE"
+          gh run download 50941206935 -R "$GITHUB_REPOSITORY" -n operations-bundle -D "$DIAG_BUNDLE"
+          ls -l "$DIAG_BUNDLE"
+      - name: Verify the candidate attestations with the bundled verifier (no installation)
+        working-directory: tooling
+        env:
+          DIAG_BUNDLE: ${{ runner.temp }}/ops24-bundle
+          DIAG_WORK: ${{ runner.temp }}/attestation-diagnostic
+        run: |
+          set -euo pipefail
+          rm -rf "$DIAG_WORK"
+          python3 -I -B tools/release/attestation_diagnostic.py "$DIAG_BUNDLE" "$DIAG_WORK" oras
