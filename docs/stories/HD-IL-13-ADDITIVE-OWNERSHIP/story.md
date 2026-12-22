@@ -1416,3 +1416,15 @@ Authority: ADR-093 D29–D35. Bootstrap publication only; AC34 and operational a
 - **Ordering loop.** Continuity recording in `install_operations` depends on the Development target that the declaring Operations establishes (`establishes_active_target`, deploy.py ~2045–2058). Activation depends on the declaring Operations being selected. Whether the baseline and successor can be ordered without that loop was not established within this budget.
 
 **Status:** activation not executed. No installation was created, modified or activated. AC34 remains open. Operational acceptance remains open.
+
+
+## AC34 activation ordering dependency — targeted findings (ADR-093 D36–D40, 2026-12-22)
+
+Outcome: **ARCHITECTURAL DECISION REQUIRED.** Details, source locations and the three options are recorded in ADR-093 section "D36–D40". Summary:
+
+- An incoming Operations manager that does not declare the active Development target installs and selects without successor recording (`install_operations`, deploy.py ~2045–2090; `record_baseline_successor` only when `continuity_record` is set, ~2101).
+- Development activation requires the selected manager to declare the exact candidate (`require_selected_operations`, `materialize_development_target`).
+- Consequently the manager selected at activation and at baseline establishment is the declaring manager, not ops-23. The AC34 predecessor introduction requirement names ops-23. The gate's predecessor check would refuse, so the revised scenario is not AC34-compliant without a requirement decision.
+- A declaring Operations publication would itself require another bootstrap exception.
+
+Status: AC34 open. Operational acceptance open. No publication, activation, fixture or production change.
