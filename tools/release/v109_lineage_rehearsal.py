@@ -317,6 +317,38 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
            releaseManifestSha256=receipt["releaseManifestSha256"], services=sorted(filter(None, services)))
 
 
+# The product withholds a reconstruction error's detail. This repeats the same steps from the verified backup into a
+# second disposable destination, with the selected manager's own code, and prints only source locations and the key.
+DIAGNOSE_RECONSTRUCTION = """
+import argparse, importlib.util, json, sys, traceback
+from pathlib import Path
+manager, backup, identity, destination = map(Path, sys.argv[1:5])
+def load(name):
+    spec = importlib.util.spec_from_file_location("devlog_diagnose_" + name, manager / (name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+recovery, cutover = load("recovery"), load("fresh_cutover")
+try:
+    restored = recovery.restore(argparse.Namespace(backup=backup, identity=identity, destination=destination,
+                                fresh_cluster=True, normalize_historical_roles=False),
+                                cutover_source=lambda root, project: None, cutover_override=cutover.VALIDATION_OVERRIDE)
+    report = json.loads((destination / "recovery-reports" / "fresh-cluster-reconstruction.json").read_text())
+    print("restore returned", sorted(restored), "report keys", sorted(report),
+          "functional checks", sorted(report.get("functionalChecks", {})))
+except BaseException as error:
+    for frame in traceback.extract_tb(error.__traceback__):
+        print(f"{Path(frame.filename).name}:{frame.lineno} {frame.name}")
+    print(type(error).__name__, repr(error.args[0])[:200] if isinstance(error, KeyError) else str(error)[:400])
+"""
+
+
+def diagnose_reconstruction(work: Path, root: Path, identity: Path) -> None:
+    output = sh([sys.executable, "-I", "-B", "-c", DIAGNOSE_RECONSTRUCTION, selected_manager(root).parent,
+                 work / "cutover.age", identity, work / "diagnostic-target"], cwd=root)
+    report("reconstruction diagnostic", "PASS", trace=clean(output, 2500))
+
+
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="v109-"))
     stage = "rc.19 install"
@@ -381,6 +413,11 @@ def main() -> int:
         return 0
     except Exception as error:  # fail closed; the first refusal is the answer
         report(stage, "FAIL", error=clean(f"{type(error).__name__}: {error}"))
+        if stage == "V109 fresh cutover run" and "TARGET_RECONSTRUCTED" in str(error):
+            try:
+                diagnose_reconstruction(work, root, identity)
+            except Exception as failure:
+                report("reconstruction diagnostic", "FAIL", error=clean(failure))
         return 1
 
 
