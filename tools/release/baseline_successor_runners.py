@@ -148,16 +148,21 @@ def materialize_standalone_asset(published, view):
     import shutil
 
     published = Path(published)
-    release = _json.loads((published / "releaseManifest.artifact").read_bytes())
-    standalone = release["artifacts"]["standalone"]
-    data = (published / "standalone.artifact").read_bytes()
-    if hashlib.sha256(data).hexdigest() != standalone["sha256"]:
-        raise gate.GateRefusal("published standalone artifact differs from the release manifest digest")
+    release_bytes = (published / "releaseManifest.artifact").read_bytes()
+    release = _json.loads(release_bytes)
     view = Path(view)
     view.mkdir(mode=0o700, parents=True, exist_ok=True)
-    shutil.copyfile(published / "standalone.artifact", view / standalone["asset"])
-    for name in ("releaseManifest.artifact",):
-        shutil.copyfile(published / name, view / name)
+    # The release manifest is the file the installer names as release-manifest.json.
+    (view / "release-manifest.json").write_bytes(release_bytes)
+    # Each release asset is exposed under the name the release manifest declares, after its digest check.
+    for key, artifact in (("standalone", "standalone.artifact"),
+                          ("deploymentManager", "deploymentManager.artifact"),
+                          ("compatibilityReport", "compatibilityReport.artifact")):
+        declared = release["artifacts"][key]
+        data = (published / artifact).read_bytes()
+        if hashlib.sha256(data).hexdigest() != declared["sha256"]:
+            raise gate.GateRefusal(f"published {key} artifact differs from the release manifest digest")
+        (view / declared["asset"]).write_bytes(data)
     return view
 
 
