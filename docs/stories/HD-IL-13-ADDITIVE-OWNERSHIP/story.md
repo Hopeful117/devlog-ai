@@ -1461,3 +1461,12 @@ Status: AC34 open. Operational acceptance open.
 - Outcome: ARCHITECTURAL DECISION REQUIRED (which predecessor the V111 candidate supports). Full record:
   ADR-093, "D75–D80 execution outcome". Operational acceptance and AC34 acceptance remain open.
 
+## Correction to the D75–D80 contract-conflict record (2026-12-22)
+
+- The contract conflict recorded in the previous section is withdrawn. It was a misreading: the rc.23
+  predecessor belongs to the V109 candidate (`67b83597…`), not to V111 (`eb71785d…`).
+- The V111 candidate declares predecessor `sha256:1526ce3f…` (Stable `v0.4.0-rc.20`), which matches its
+  release pair and compatibility report. No publication defect exists; no corrective PR is needed.
+- The genuine V111 predecessor is rc.20. Its fixture feasibility and any execution require a separate decision.
+- Full record: ADR-093, "Correction to D75–D80".
+
