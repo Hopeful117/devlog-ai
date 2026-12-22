@@ -1,12 +1,15 @@
 """HD-IL-13 feasibility: reach a released V109 runtime using only published artifacts (non-publishing).
 
-Disposable CI runner only. Every step runs the real CLI of a genuine published manager; no provenance,
-journal, selector or record is substituted or written by this script. The failed cutover is produced by
+Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager; no
+provenance, journal, selector or record is substituted or written by this script. The fixture's user, projects,
+membership and commit are synthetic rows in its own disposable databases, and its login is scripted. The failed cutover is produced by
 occupying the backup path while the operator prompt is open, which the fence guard must refuse.
 Stops at the first refusal and prints one record per stage.
 """
 from __future__ import annotations
 
+import html
+import http.client
 import json
 import os
 import pty
@@ -19,12 +22,14 @@ import tempfile
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode, urlsplit
 
 HERE = Path(__file__).resolve().parent
 for directory in (HERE, HERE.parent / "standalone", HERE.parent / "operations"):
     sys.path.insert(0, str(directory))
 import candidate_upgrade as cu  # noqa: E402
 import deploy  # noqa: E402
+import fresh_cutover  # noqa: E402
 import release  # noqa: E402
 
 REPOSITORY = "Hopeful117/devlog-ai"
@@ -120,7 +125,7 @@ def update(work: Path, root: Path, releases: Path, predecessor: tuple, identity:
     report(f"update {version}", "PASS", activeRelease=digest)
 
 
-def terminal(root: Path, arguments: list[str], *, on_prompt=None, timeout=2400) -> str:
+def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), timeout=2400) -> str:
     """Run a selected-manager command on a PTY, typing back exactly the confirmation it prints."""
     command = [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
     child, master = pty.fork()
@@ -130,7 +135,7 @@ def terminal(root: Path, arguments: list[str], *, on_prompt=None, timeout=2400) 
             os.execv(command[0], command)
         finally:
             os._exit(127)
-    output, answered, started, status = bytearray(), 0, time.monotonic(), None
+    output, answered, started, status, pending = bytearray(), 0, time.monotonic(), None, list(responders)
     prompt = re.compile(r"(?:Type exactly:\n(?P<a>[^\n]+)\n> )|"
                         r"(?:\n(?P<b>[^\n]+)\nType the exact confirmation: )|"
                         r"(?:Type exactly: (?P<c>[^\n]+)\n> )")
@@ -151,6 +156,12 @@ def terminal(root: Path, arguments: list[str], *, on_prompt=None, timeout=2400) 
                     on_prompt(expected)
                 os.write(master, expected.encode() + b"\n")
                 answered += 1
+                continue
+            found = pending[0][0].search(text) if pending else None
+            if found:
+                reply = pending.pop(0)[1](found)
+                if reply is not None:
+                    os.write(master, reply.encode() + b"\n")
                 continue
             waited, child_status = os.waitpid(child, os.WNOHANG)
             if waited:
@@ -194,6 +205,118 @@ def failed_cutover(work: Path, root: Path, identity: Path) -> tuple[str, Path, P
     raise StageFailed("the cutover did not refuse the occupied backup path")
 
 
+def browser_login(authorization_url: str, username: str, password: str) -> None:
+    """The synthetic user's login: the same pages a browser would load, over the two loopback listeners."""
+    cookies: dict[str, str] = {}
+
+    def request(method: str, url: str, body: str | None = None):
+        parts = urlsplit(url)
+        connection = http.client.HTTPConnection("127.0.0.1", parts.port, timeout=30)
+        headers = {"Host": parts.netloc}
+        if cookies:
+            headers["Cookie"] = "; ".join(f"{name}={value}" for name, value in cookies.items())
+        if body is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        try:
+            connection.request(method, parts.path + (f"?{parts.query}" if parts.query else ""), body, headers)
+            response = connection.getresponse()
+            for name, value in response.getheaders():
+                if name.lower() == "set-cookie":
+                    key, _, rest = value.partition("=")
+                    cookies[key] = rest.split(";", 1)[0]
+            return response.status, response.getheader("Location"), response.read().decode("utf-8", "replace")
+        finally:
+            connection.close()
+
+    status, _, page = request("GET", authorization_url)
+    form = re.search(r'action="([^"]*login-actions/authenticate[^"]*)"', page)
+    if status != 200 or not form:
+        raise StageFailed(f"login page unavailable (HTTP {status})")
+    status, location, _ = request("POST", html.unescape(form.group(1)),
+                                  urlencode({"username": username, "password": password, "credentialId": ""}))
+    if status != 302 or not location or urlsplit(location).path != fresh_cutover.CALLBACK:
+        raise StageFailed(f"login was not redirected to the validation callback (HTTP {status})")
+    status, _, _ = request("GET", location)
+    if status != 200:
+        raise StageFailed(f"validation callback refused the login (HTTP {status})")
+
+
+def seed_access(root: Path) -> dict:
+    """A user who can read the seeded project and not a second one, plus one commit of history."""
+    admin = (root / "secrets" / "keycloak-admin").read_text(encoding="ascii").strip()
+    user = {"username": "lineage-user", "password": os.urandom(24).hex()}
+
+    def kcadm(*arguments) -> str:
+        return sh([root / "compose.sh", "exec", "-T", "keycloak", "/opt/keycloak/bin/kcadm.sh", *arguments,
+                   "--config", "/tmp/kcadm.config"], cwd=root)
+
+    kcadm("config", "credentials", "--server", "http://localhost:8080", "--realm", "master",
+          "--user", "devlog-technical-admin", "--password", admin)
+    user["subject"] = kcadm("create", "users", "-r", "devlog", "-i", "-s", f"username={user['username']}",
+                            "-s", "enabled=true", "-s", "emailVerified=true", "-s", "firstName=Lineage",
+                            "-s", "lastName=Fixture", "-s", "email=lineage-user@example.test").strip()
+    kcadm("set-password", "-r", "devlog", "--userid", user["subject"], "--new-password", user["password"])
+    source, denied = str(uuid.uuid4()), str(uuid.uuid4())
+    for statement in (
+        "INSERT INTO projects (id,name,slug,description,status,created_at,updated_at) VALUES "
+        f"('{denied}','Denied Fixture','denied-fixture','disposable fixture','ACTIVE',now(),now())",
+        "INSERT INTO project_memberships (id,principal_id,project_id,role) VALUES "
+        f"('{uuid.uuid4()}','{user['subject']}','{cu.CORE_ROW}','PROJECT_READER')",
+        "INSERT INTO sources (id,project_id,type,name,repository_url,active,created_at,updated_at) VALUES "
+        f"('{source}','{cu.CORE_ROW}','GIT','fixture','https://example.test/fixture.git',false,now(),now())",
+        "INSERT INTO project_commits (id,project_id,source_id,commit_hash,committed_at,subject,full_message,"
+        "root_commit,merge_commit,files_changed,insertions,deletions,binary_files,imported_at) VALUES "
+        f"('{uuid.uuid4()}','{cu.CORE_ROW}','{source}','{'a' * 40}',now(),'fixture','fixture',"
+        "true,false,0,0,0,0,now())",
+    ):
+        cu.sql(root, "devlog_ai", statement)
+    return user
+
+
+def fresh_cutover_run(work: Path, root: Path, identity: Path, user: dict) -> tuple[str, Path, Path]:
+    operation = str(uuid.uuid4())
+    backup, destination = work / "cutover.age", work / "cutover-target"
+
+    def reply(value):
+        return lambda _found: value
+
+    def login(found):
+        browser_login(found.group(1), user["username"], user["password"])
+
+    terminal(root, ["fresh-cutover", "run", "--root", str(root), "--backup-output", str(backup),
+                    "--recovery-identity", str(identity), "--target-destination", str(destination),
+                    "--operation-id", operation, "--confirm-production-run"],
+             responders=(
+                 (re.compile(r"Confirmed Keycloak user subject \(UUID\): "), reply(user["subject"])),
+                 (re.compile(r"project slug this user can read: "), reply("update-fixture")),
+                 (re.compile(r"project slug this user cannot read: "), reply("denied-fixture")),
+                 (re.compile(r"(http://devlog\.localhost:18084/\S+/auth\?\S+)\n"), login),
+             ))
+    return operation, backup, destination
+
+
+def handoff(work: Path, root: Path, operation: str, backup: Path, destination: Path) -> None:
+    journal = json.loads((root / ".fresh-cutover.json").read_bytes())
+    binding = journal["binding"]
+    validated = next(row["evidence"] for row in journal["stages"] if row["stage"] == "TARGET_VALIDATED")
+    scope = (f"operation={operation} target={binding['targetProject']} backup={binding['backupSetId']} "
+             f"handoff={fresh_cutover.digest([binding, validated])}")
+    for phase, prefix, expected in (("authorize-cutover", "CUTOVER-HISTORICAL", "IN_PROGRESS"),
+                                    ("release-target", "RELEASE-HISTORICAL-TARGET", "SUCCEEDED")):
+        manager(root, phase, "--target", str(destination), "--operation-id", operation,
+                "--fresh-backup", str(backup), "--confirm", f"{prefix} {scope}",
+                script=selected_manager(root).with_name("historical_migration.py"))
+        outcome = json.loads((root / ".fresh-cutover.json").read_bytes())["outcome"]
+        if outcome != expected:
+            raise StageFailed(f"{phase} left the cutover {outcome}")
+        report(phase, "PASS", outcome=outcome)
+    receipt = json.loads((destination / ".fresh-cutover-target.json").read_bytes())
+    services = sh(["docker", "ps", "--filter", f"label=com.docker.compose.project={receipt['project']}", "--format",
+                   '{{.Label "com.docker.compose.service"}}={{.Status}}']).split("\n")
+    report("released runtime", "PASS", project=receipt["project"],
+           releaseManifestSha256=receipt["releaseManifestSha256"], services=sorted(filter(None, services)))
+
+
 def main() -> int:
     work = Path(tempfile.mkdtemp(prefix="v109-"))
     stage = "rc.19 install"
@@ -207,6 +330,9 @@ def main() -> int:
         root = work / f"devlog-{os.urandom(8).hex()}"
         cu.assert_isolation(root.name)
         cu.prepare_fixture(root, recipient, source, json.loads(raw), raw, source)
+        # The shipped realm only accepts login redirects on the default install port.
+        environment = (root / ".env").read_text()
+        (root / ".env").write_text(environment.replace("FRONTEND_PORT=19083\n", "FRONTEND_PORT=18083\n"))
         pull_images(source)
         cu.start_fixture(root, "rc.19 source")
         cu.seed(root)  # same disposable state the update rehearsal seeds; the fingerprint reads it
@@ -217,6 +343,14 @@ def main() -> int:
         for predecessor in (RC22, RC23):
             stage = f"update {predecessor[0]}"
             update(work, root, releases, predecessor, identity)
+        for command in ("identity-converge", "harden-roles"):
+            stage = command
+            output = manager(root, command, str(root), str(work / f"backup-{command}.age"), str(identity),
+                             stdin="y\n")
+            report(stage, "PASS", output=clean(output.strip(), 300))
+        stage = "synthetic user and projects"
+        user = seed_access(root)
+        report(stage, "PASS")
         for version in ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15"):
             stage = f"operations {version}"
             install_operations(work, root, version)
@@ -238,6 +372,12 @@ def main() -> int:
         if active_release(root) == RC23[1]:
             raise StageFailed("transition completed without selecting the V109 release")
         report(stage, "PASS", activeRelease=active_release(root))
+
+        stage = "V109 fresh cutover run"
+        operation, backup, destination = fresh_cutover_run(work, root, identity, user)
+        report(stage, "PASS")
+        stage = "cutover authorization and release"
+        handoff(work, root, operation, backup, destination)
         return 0
     except Exception as error:  # fail closed; the first refusal is the answer
         report(stage, "FAIL", error=clean(f"{type(error).__name__}: {error}"))
