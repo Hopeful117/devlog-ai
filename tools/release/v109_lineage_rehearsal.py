@@ -1,4 +1,4 @@
-"""HD-IL-13: rehearse ops-28 from rc.19 to a prospective baseline (non-publishing).
+"""HD-IL-13: rehearse ops-28 and ops-29 from rc.19 to a baseline and its successor (non-publishing).
 
 Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with nothing replaced.
 No provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
@@ -47,11 +47,13 @@ CANDIDATE = "e5de5f7c7d49088ae59fd33632b5a3d916381da51b5c329e6ba4c2a1f1e6657e"
 CANDIDATE_RELEASE = "b1fdf0b1318e3b0d9bee51c1a9675a1ae979fe4146cb44ce1cd00a6581730daa"
 RUNS = {"ops-14": "50378403180", "ops-15": "50469820512", "ops-16": "50483173710", "ops-17": "50491505460",
         "ops-18": "50494525212", "ops-19": "50496732569", "ops-20": "50498288159", "ops-21": "50499600442",
-        "ops-22": "50503634678", "ops-23": "50505785939", "ops-28": "51181108867"}
+        "ops-22": "50503634678", "ops-23": "50505785939", "ops-28": "51181108867", "ops-29": "51194419454"}
 BEFORE_V109 = ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15")
 # Each of these must be recorded as an authenticated transition; the baseline's lineage depends on every edge.
 # ops-25 is absent: once selected on this source, it refuses every later version.
 AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-28")
+# ops-28 establishes the baseline; this distinct version consumes it, and is the first that can read it back.
+SUCCESSOR = "ops-29"
 # The product accepts only this scope for the first update of a released target (deploy.released_transition).
 DESIGNATION = {"schemaVersion": 1, "enabled": True, "scope": "PERMANENT_PERSONAL"}
 SECRET = re.compile(r"eyJ[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|AGE-SECRET-KEY-[A-Z0-9]+")
@@ -117,7 +119,7 @@ def manager(root: Path, *arguments, stdin="", script: Path | None = None) -> str
               cwd=root, stdin=stdin, timeout=2400)
 
 
-def install_operations(work: Path, root: Path, version: str) -> None:
+def install_operations(work: Path, root: Path, version: str) -> str:
     archive, bundle = fetch_operations(work, version)
     before = deploy.operations.classify(root)
     script = None
@@ -127,13 +129,15 @@ def install_operations(work: Path, root: Path, version: str) -> None:
         staged = work / f"staged-{version}"
         deploy.operations.extract_archive(archive, staged)
         script = staged / "deploy.py"
-    manager(root, "install-operations", str(root), str(archive), "--bundle", str(bundle), script=script)
+    output = manager(root, "install-operations", str(root), str(archive), "--bundle", str(bundle), script=script)
     selected = deploy.operations.classify(root).digest
     if selected != operations_pin(version)["manifestSha256"]:
         raise StageFailed(f"{version} is not the selected manager after its installation")
-    if version in AFTER_V109:
+    recorded = version in (*AFTER_V109, SUCCESSOR)
+    if recorded:
         require_recorded_transition(root, before.digest, selected)
-    report(f"operations {version}", "PASS", selected=selected, transitionRecorded=version in AFTER_V109)
+    report(f"operations {version}", "PASS", selected=selected, transitionRecorded=recorded)
+    return output
 
 
 def require_recorded_transition(root: Path, predecessor: str, successor: str) -> None:
@@ -438,10 +442,10 @@ print(len(deploy.verify_operations_successor_continuity(root, deploy.historical_
 """
 
 
-def require_continuity(target: Path) -> None:
+def require_continuity(target: Path, expected: int) -> None:
     edges = int(sh([sys.executable, "-I", "-B", "-c", CONTINUITY, selected_manager(target).parent, target], cwd=target))
-    if edges != len(AFTER_V109):
-        raise StageFailed(f"continuity covers {edges} transitions, expected {len(AFTER_V109)}")
+    if edges != expected:
+        raise StageFailed(f"continuity covers {edges} transitions, expected {expected}")
     report("operations continuity", "PASS", transitions=edges)
 
 
@@ -451,15 +455,18 @@ def baseline_diagnostic(target: Path, operation: str) -> dict:
     evidence = target / ".identity-convergence"
     detail["recordedSteps"] = [path.name.split("PERSONAL_OWNER_")[-1].split(f"_{operation}")[0]
                                for path in sorted(evidence.glob(f"*_{operation}_*.json"))]
-    try:
-        detail["coreState"] = clean(manager(target, "fresh-cutover", "prospective-baseline", "reconcile", "--root",
-                                            str(target), "--operation-id", operation), 400)
+    try:  # ops-28 refuses its own reconcile command, so read what Core stored
+        detail["coreState"] = clean(database_rows(target, "SELECT concat_ws('|', operation_id, state) "
+                                                  "FROM exceptional_installation_recovery_authorizations"), 400)
     except Exception as error:  # a diagnostic never replaces the failure it describes
         detail["coreState"] = clean(error, 400)
     return detail
 
 
-def establish_baseline(target: Path, identity: Path, user: dict, image: str) -> None:
+ESTABLISHED = re.compile(r"Established prospective baseline ([0-9a-f-]{36}); operation ([0-9a-f-]{36});")
+
+
+def establish_baseline(target: Path, identity: Path, user: dict, image: str) -> dict:
     operation = str(uuid.uuid4())
     try:
         outcome = ceremony.run_baseline(target, operation, user["subject"], image=image, username=user["username"],
@@ -467,17 +474,81 @@ def establish_baseline(target: Path, identity: Path, user: dict, image: str) -> 
         if outcome["exitCode"]:
             raise StageFailed(f"exit {outcome['exitCode']} after {outcome['tokensObtained']} logins and "
                               f"{outcome['confirmationsSupplied']} confirmations: " + clean(outcome["output"]))
+        established = ESTABLISHED.search(outcome["output"])
+        if not established or established[2] != operation:
+            raise StageFailed("the command succeeded without Core's establishment receipt: " + clean(outcome["output"]))
     except Exception:
         report("prospective baseline diagnostic", "INFO", **baseline_diagnostic(target, operation))
         raise
-    # Core's own receipt, read back through the manager rather than taken from the ceremony's output.
-    receipt = manager(target, "fresh-cutover", "prospective-baseline", "reconcile", "--root", str(target),
-                      "--operation-id", operation)
-    if "Baseline state: ESTABLISHED" not in receipt or f"subject={user['subject']}" not in receipt:
-        raise StageFailed("Core does not report the baseline as established: " + clean(receipt, 400))
+    baseline = {"baseline": established[1], "operation": operation, "subject": user["subject"],
+                "operations": deploy.operations.classify(target).digest}
     report("prospective baseline", "PASS", logins=outcome["tokensObtained"],
-           confirmations=outcome["confirmationsSupplied"], operations=deploy.operations.classify(target).digest,
-           release=active_release(target))
+           confirmations=outcome["confirmationsSupplied"], release=active_release(target), **baseline)
+    return baseline
+
+
+def database_rows(target: Path, statement: str) -> list[str]:
+    return cu.sql(target, "devlog_ai", statement).split()
+
+
+# What Core stored, read from the fixture's own database. Digests and identifiers only.
+BASELINE_ROWS = """SELECT concat_ws('|', b.baseline_id, b.operation_id, b.establishing_human_subject,
+    b.operations_manifest_sha256, b.candidate_manifest_sha256, b.release_manifest_sha256, a.state)
+  FROM prospective_installation_baselines b
+  JOIN exceptional_installation_recovery_authorizations a ON a.authorization_id = b.authorization_id"""
+SUCCESSION_ROWS = """SELECT concat_ws('|', baseline_id, predecessor_operations_manifest_sha256,
+    successor_operations_manifest_sha256, candidate_manifest_sha256, release_manifest_sha256,
+    (application_transition_content IS NOT NULL)::text)
+  FROM prospective_installation_successor_receipts"""
+
+
+def succession_diagnostic(target: Path) -> dict:
+    """The manager hides Core's reason, so show the state that Core compares. Read-only."""
+    detail = runtime_diagnostic(target)
+    for name, read in (("selected", lambda: deploy.operations.classify(target).digest),
+                       ("baselines", lambda: database_rows(target, BASELINE_ROWS)),
+                       ("successions", lambda: database_rows(target, SUCCESSION_ROWS))):
+        try:
+            detail[name] = read()
+        except Exception as error:  # a diagnostic never replaces the failure it describes
+            detail[name] = clean(error, 400)
+    return detail
+
+
+def consume_baseline(work: Path, target: Path, baseline: dict) -> None:
+    """The establishing manager installs the successor, which must be recorded against that exact baseline."""
+    try:
+        result = json.loads(install_operations(work, target, SUCCESSOR).strip().splitlines()[-1])  # printed last
+        recorded = (result.get("prospectiveBaselineSuccessor") or {}).get("coreReconciliation", "")
+        successor = operations_pin(SUCCESSOR)["manifestSha256"]
+        if (not recorded.startswith(f"Recorded baseline={baseline['baseline']} ")
+                or f" predecessor={baseline['operations']} successor={successor} " not in recorded):
+            raise StageFailed("Core did not record the succession on the established baseline: " + clean(recorded, 400))
+    except Exception:
+        report("baseline succession diagnostic", "INFO", **succession_diagnostic(target))
+        raise
+    report("baseline succession", "PASS", coreReceipt=clean(recorded, 600))
+
+
+def read_back(target: Path, baseline: dict) -> None:
+    """Core's own receipt through the successor's manager, then the stored rows."""
+    receipt = manager(target, "fresh-cutover", "prospective-baseline", "reconcile", "--root", str(target),
+                      "--operation-id", baseline["operation"]).splitlines()
+    expected = ["Baseline state: ESTABLISHED", *(f"{name}={baseline[name]}" for name in
+                                                 ("operation", "baseline", "subject"))]
+    missing = [line for line in expected if line not in receipt]
+    if missing:
+        raise StageFailed("Core's receipt differs from the established baseline: " + clean("; ".join(receipt), 600))
+    application = f"{CANDIDATE}|{CANDIDATE_RELEASE}"
+    stored = database_rows(target, BASELINE_ROWS)
+    if stored != [f"{baseline['baseline']}|{baseline['operation']}|{baseline['subject']}|{baseline['operations']}|"
+                  f"{application}|CONSUMED"]:
+        raise StageFailed("the stored baseline differs: " + clean(stored, 800))
+    successor = operations_pin(SUCCESSOR)["manifestSha256"]
+    successions = database_rows(target, SUCCESSION_ROWS)
+    if successions != [f"{baseline['baseline']}|{baseline['operations']}|{successor}|{application}|true"]:
+        raise StageFailed("the stored succession differs: " + clean(successions, 800))
+    report("baseline and succession read-back", "PASS", baselines=1, successions=1)
 
 
 def main() -> int:
@@ -553,9 +624,15 @@ def main() -> int:
         candidate = acquire(work, CANDIDATE)
         update_to_candidate(work, destination, identity)
         stage = "operations continuity"
-        require_continuity(destination)
+        require_continuity(destination, len(AFTER_V109))
         stage = "prospective baseline"
-        establish_baseline(destination, identity, user, candidate["artifacts"]["ai-engine"]["reference"])
+        baseline = establish_baseline(destination, identity, user, candidate["artifacts"]["ai-engine"]["reference"])
+        stage = "baseline succession"
+        consume_baseline(work, destination, baseline)
+        stage = "baseline and succession read-back"
+        read_back(destination, baseline)
+        stage = "operations continuity after succession"
+        require_continuity(destination, len(AFTER_V109) + 1)
         return 0
     except Exception as error:  # fail closed; the first refusal is the answer
         report(stage, "FAIL", error=clean(f"{type(error).__name__}: {error}"))

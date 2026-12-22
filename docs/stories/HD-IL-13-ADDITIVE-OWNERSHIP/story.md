@@ -1877,3 +1877,46 @@ ops-23 with V109 active, and ops-23 installed this build in the simulated failed
 
 No installation has used ops-28. The baseline's logins, backup and Core steps remain unproven on this route. AC34 and
 operational acceptance remain open.
+
+### ops-28 rehearsal: baseline command completed, read-back refused (2026-12-22)
+
+**Approval:** "Approve, run once". Run `51183562436` at `36b2eb46`: **failure**, at the last check. The single dispatch is used.
+Nothing was published.
+
+**Passed for the first time with published versions only, nothing replaced:** ops-23 installed ops-28 after the reconciled failed
+cutover; the fresh cutover, its authorization and release; the candidate update (migrations 109, 110, 111); operations
+continuity over nine recorded transitions.
+
+**Baseline.** ops-28's `prospective-baseline establish` exited 0. In that code this follows only Core's successful `apply`, or a
+reconciliation, which is impossible here (see below). The rehearsal's independent read-back, `prospective-baseline reconcile`,
+was then refused, so the baseline is **inferred from the exit code, not confirmed by Core's receipt**. It is not claimed as proven.
+
+**Cause of the refusal.** `compose.sh` requires at least four arguments for `personal-installation-baseline`, but the manager's
+`reconcile` call has three, because the wrapper adds the installation identity itself. Every `reconcile` is refused before Core,
+since the command was introduced. It is also the recovery path after a lost Core response, so establishment on ops-28 fails
+closed there. No state is changed by the refusal. Succession does not use this call.
+
+**Fix, merged to `main` as `9e587406` with the ops-28 pin (pull request 430), published in ops-29:** accept three arguments. Core still requires each mode's exact count, and the manager-only
+guard is unchanged. A new test runs all six modes through the wrapper against Core's counts; only `reconcile` failed before.
+
+**Consequence:** ops-28 can still establish the baseline and record a successor. ops-29 can carry the fix, read the baseline back
+and consume it. AC34 and operational acceptance remain open.
+
+### ops-29 published (2026-12-23)
+
+**Approval:** "Approve, publish once". ops-29 is the distinct compatible successor of ops-28: ops-28 establishes the baseline and
+ops-29 consumes it.
+
+**Published once, development only:** run `51194419454` from `main` at `9e587406`, **success**. No GitHub Release and no tag.
+
+- Manifest `0607632700a4a22712aa6e112e5ac4cf9f37bd2197284caa46bb11f4cb974a47`
+- Archive `f1baf9c337b95453b6a2179307ad04e4b0206ca4be3f2c3ce1f92ce3a65d0879`
+- Attestation bundle `4c50bd731e5a7eb91abfe403d56617cad9dd579970dc4098d8336b48b5e35db9`
+- Operations predecessor ops-28; application targets V109 and the candidate from run `51113858798`
+
+The downloaded archive passed the product's provenance check, is byte-identical to the build checked locally beforehand, and a
+tampered copy was refused. Apart from the manifest, only `compose.sh` differs from ops-28. The prepublication gate passed from
+ops-28 with each target active. Files expire 2027-01-05 23:11 UTC.
+
+No installation has used ops-29. Recording a succession on an established baseline, and reading either back, remain unproven on
+this route. AC34 and operational acceptance remain open.

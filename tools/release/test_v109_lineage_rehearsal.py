@@ -19,7 +19,7 @@ class LineageRehearsalTest(unittest.TestCase):
         self.addCleanup(silent.stop)
 
     def test_every_version_is_pinned_and_the_run_matches_the_bootstrap_pin(self):
-        for version in ("ops-8", *rehearsal.BEFORE_V109, *rehearsal.AFTER_V109):
+        for version in ("ops-8", *rehearsal.BEFORE_V109, *rehearsal.AFTER_V109, rehearsal.SUCCESSOR):
             pin = rehearsal.operations_pin(version)
             self.assertEqual(pin["operationsVersion"], version)
             if "workflowRunId" in pin:
@@ -90,33 +90,77 @@ class LineageRehearsalTest(unittest.TestCase):
 
     def test_continuity_must_cover_every_recorded_transition(self):
         with patch.object(rehearsal, "selected_manager", return_value=self.root / "deploy.py"):
-            with patch.object(rehearsal, "sh", return_value=f"{len(rehearsal.AFTER_V109)}\n"):
-                rehearsal.require_continuity(self.root)
+            with patch.object(rehearsal, "sh", return_value="9\n"):
+                rehearsal.require_continuity(self.root, 9)
             with patch.object(rehearsal, "sh", return_value="1\n"), \
                     self.assertRaisesRegex(rehearsal.StageFailed, "covers 1 transitions"):
-                rehearsal.require_continuity(self.root)
+                rehearsal.require_continuity(self.root, 9)
 
-    def baseline(self, exit_code, receipt):
+    BASELINE = {"baseline": "11111111-1111-4111-8111-111111111111", "subject": "subject-1", "operations": "a" * 64,
+                "operation": "22222222-2222-4222-8222-222222222222"}
+
+    def baseline(self, exit_code, output):
         user = {"subject": "subject-1", "username": "u", "password": "p"}
-        outcome = {"exitCode": exit_code, "tokensObtained": 3, "confirmationsSupplied": 2,
-                   "output": "refused eyJhbGciOiJIUzI1NiJ9.payload.signature"}
+        outcome = {"exitCode": exit_code, "tokensObtained": 3, "confirmationsSupplied": 2, "output": output}
         with patch.object(rehearsal.ceremony, "run_baseline", return_value=outcome), \
-                patch.object(rehearsal, "manager", return_value=receipt), \
-                patch.object(rehearsal, "runtime_diagnostic", return_value={"services": []}), \
+                patch.object(rehearsal.uuid, "uuid4", return_value=self.BASELINE["operation"]), \
+                patch.object(rehearsal, "baseline_diagnostic", return_value={}), \
                 patch.object(rehearsal, "active_release", return_value="r"), \
-                patch.object(rehearsal.deploy.operations, "classify"):
-            rehearsal.establish_baseline(self.root, self.root, user, "image")
+                patch.object(rehearsal.deploy.operations, "classify") as classify:
+            classify.return_value.digest = "a" * 64
+            return rehearsal.establish_baseline(self.root, self.root, user, "image")
 
-    def test_baseline_needs_the_ceremony_and_cores_own_receipt(self):
-        self.baseline(0, "Baseline state: ESTABLISHED\nsubject=subject-1\n")
-        for receipt in ("Baseline state: ISSUED\nsubject=subject-1\n",
-                        "Baseline state: ESTABLISHED\nsubject=someone-else\n"):
-            with self.subTest(receipt=receipt), self.assertRaisesRegex(rehearsal.StageFailed, "does not report"):
-                self.baseline(0, receipt)
+    def test_baseline_needs_the_ceremony_and_cores_receipt_for_this_operation(self):
+        line = "x\r\nEstablished prospective baseline {baseline}; operation {operation}; authorization z; plan p.\r\n"
+        self.assertEqual(self.baseline(0, line.format(**self.BASELINE)), self.BASELINE)
+        for output in ("", line.format(**{**self.BASELINE, "operation": self.BASELINE["baseline"]})):
+            with self.subTest(output=output), self.assertRaisesRegex(rehearsal.StageFailed, "without Core's"):
+                self.baseline(0, output)
         with self.assertRaisesRegex(rehearsal.StageFailed, "after 3 logins") as refused:
-            self.baseline(1, "")
+            self.baseline(1, "refused eyJhbGciOiJIUzI1NiJ9.payload.signature")
         self.assertNotIn("eyJ", str(refused.exception))
         self.assertEqual(self.report.call_args.args, ("prospective baseline diagnostic", "INFO"))
+
+    def test_succession_must_name_the_established_baseline_and_both_managers(self):
+        successor = rehearsal.operations_pin(rehearsal.SUCCESSOR)["manifestSha256"]
+        good = (f"Recorded baseline={self.BASELINE['baseline']} receipt=r predecessor={'a' * 64} "
+                f"successor={successor} transition=t")
+        for recorded, accepted in ((good, True), (good.replace("Recorded", "Reconciled"), False),
+                                   (good.replace("a" * 64, "b" * 64), False), (good.replace(successor, "c" * 64), False),
+                                   (good.replace("1111", "3333"), False), (None, False)):
+            result = {"result": "INSTALLED"}
+            if recorded:
+                result["prospectiveBaselineSuccessor"] = {"coreReconciliation": recorded}
+            with self.subTest(recorded=recorded), \
+                    patch.object(rehearsal, "install_operations", return_value="note\n" + json.dumps(result)), \
+                    patch.object(rehearsal, "succession_diagnostic", return_value={}):
+                if accepted:
+                    rehearsal.consume_baseline(self.root, self.root, self.BASELINE)
+                else:
+                    with self.assertRaisesRegex(rehearsal.StageFailed, "did not record"):
+                        rehearsal.consume_baseline(self.root, self.root, self.BASELINE)
+
+    def test_read_back_requires_cores_receipt_and_exactly_the_expected_rows(self):
+        base, successor = self.BASELINE, rehearsal.operations_pin(rehearsal.SUCCESSOR)["manifestSha256"]
+        receipt = ("Baseline state: ESTABLISHED\noperation={operation}\ninstallation=i\nbaseline={baseline}\n"
+                   "subject={subject}\nestablished=now\n").format(**base)
+        application = f"{rehearsal.CANDIDATE}|{rehearsal.CANDIDATE_RELEASE}"
+        stored = f"{base['baseline']}|{base['operation']}|subject-1|{'a' * 64}|{application}|CONSUMED\n"
+        succession = f"{base['baseline']}|{'a' * 64}|{successor}|{application}|true\n"
+
+        def check(receipt=receipt, stored=stored, succession=succession):
+            with patch.object(rehearsal, "manager", return_value=receipt), \
+                    patch.object(rehearsal.cu, "sql", side_effect=[stored, succession]):
+                rehearsal.read_back(self.root, base)
+        check()
+        for change, message in (({"receipt": receipt.replace("ESTABLISHED", "ISSUED")}, "receipt differs"),
+                                ({"receipt": receipt.replace("subject-1", "other")}, "receipt differs"),
+                                ({"stored": stored.replace("CONSUMED", "ISSUED")}, "stored baseline"),
+                                ({"stored": stored * 2}, "stored baseline"),
+                                ({"succession": ""}, "stored succession"),
+                                ({"succession": succession.replace("true", "false")}, "stored succession")):
+            with self.subTest(change=change), self.assertRaisesRegex(rehearsal.StageFailed, message):
+                check(**change)
 
     def test_cutover_and_handoff_run_the_selected_managers_own_files(self):
         selected = self.root / "operations" / "deploy.py"
@@ -142,7 +186,7 @@ class LineageRehearsalTest(unittest.TestCase):
                      "20261222T000002Z-PERSONAL_OWNER_BASELINE_INTENT_op-2_ef.json"):
             (evidence / name).write_text("{}")
         with patch.object(rehearsal, "runtime_diagnostic", return_value={}), \
-                patch.object(rehearsal, "manager", side_effect=rehearsal.StageFailed(
+                patch.object(rehearsal.cu, "sql", side_effect=rehearsal.StageFailed(
                     "eyJhbGciOiJIUzI1NiJ9.payload.signature")):
             detail = rehearsal.baseline_diagnostic(self.root, "op-1")
         self.assertEqual(detail["recordedSteps"], ["BASELINE_PREPARATION_INTENT", "BASELINE_INTENT"])
