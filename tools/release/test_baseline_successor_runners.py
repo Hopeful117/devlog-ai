@@ -374,12 +374,14 @@ class ReleaseComposeRegistryMappingTest(unittest.TestCase):
         def writer(template, output, release_dir, manifest):
             Path(output).write_text(f"image: {ghcr}\nimage: ${{POSTGRES_IMAGE}}\n", encoding="utf-8")
 
-        stub = types.SimpleNamespace(make_release_compose=writer)
+        stub = types.SimpleNamespace(make_release_compose=writer,
+                                     release_images=lambda manifest: {"core": ghcr, "postgres": "pg"})
         import os
         os.environ["RELEASE_REGISTRY_OVERRIDE"] = json.dumps({ghcr: local})
         try:
             cu.map_release_compose_images(stub)
             cu.map_release_compose_images(stub)  # idempotent: wrapping twice must not double-map
+            self.assertEqual(stub.release_images(None), {"core": local, "postgres": "pg"})
             with tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "compose.yaml"
                 stub.make_release_compose(None, output, None, None)
@@ -398,10 +400,11 @@ class ReleaseComposeRegistryMappingTest(unittest.TestCase):
         def writer(*args):
             return None
 
-        stub = types.SimpleNamespace(make_release_compose=writer)
+        stub = types.SimpleNamespace(make_release_compose=writer, release_images=lambda manifest: {})
         os.environ.pop("RELEASE_REGISTRY_OVERRIDE", None)
         cu.map_release_compose_images(stub)
         self.assertIs(stub.make_release_compose, writer)
+        self.assertFalse(hasattr(stub.release_images, "rehearsal_registry_mapping"))
 
 
 class FixtureEnvironmentMappingTest(unittest.TestCase):

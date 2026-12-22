@@ -387,8 +387,17 @@ def map_release_compose_images(deploy_module):
             text = text.replace(reference, local)
         Path(output).write_text(text, encoding="utf-8")
 
+    # The runtime observation compares running images with release_images(); the containers run the
+    # mapped names, so the expectation must name them as well.
+    original_images = deploy_module.release_images
+
+    def mapped_images(manifest):
+        return {name: mapping.get(reference, reference) for name, reference in original_images(manifest).items()}
+
     mapped.rehearsal_registry_mapping = True
+    mapped_images.rehearsal_registry_mapping = True
     deploy_module.make_release_compose = mapped
+    deploy_module.release_images = mapped_images
 
 
 def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
