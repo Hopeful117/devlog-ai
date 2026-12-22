@@ -2,7 +2,7 @@
 
 Disposable CI runner only. Every step runs the real CLI of a genuine published manager; no provenance,
 journal, selector or record is substituted or written by this script. The failed cutover is produced by
-restarting a source container while the operator prompt is open, which the fence guard must refuse.
+occupying the backup path while the operator prompt is open, which the fence guard must refuse.
 Stops at the first refusal and prints one record per stage.
 """
 from __future__ import annotations
@@ -170,17 +170,6 @@ def terminal(root: Path, arguments: list[str], *, on_prompt=None, timeout=2400) 
     return text
 
 
-def wait_healthy(root: Path, timeout=300) -> None:
-    started = time.monotonic()
-    while time.monotonic() - started < timeout:
-        rows = deploy.compose_status(root)
-        if len(rows) == 5 and all(row.get("State") == "running" and row.get("Health") == "healthy"
-                                  for row in rows.values()):
-            return
-        time.sleep(5)
-    raise StageFailed("services did not return to healthy")
-
-
 def failed_cutover(work: Path, root: Path, identity: Path) -> tuple[str, Path, Path]:
     operation = str(uuid.uuid4())
     backup, destination = work / "cutover-failed.age", work / "cutover-failed-target"
@@ -188,13 +177,13 @@ def failed_cutover(work: Path, root: Path, identity: Path) -> tuple[str, Path, P
                  "--recovery-identity", str(identity), "--target-destination", str(destination),
                  "--operation-id", operation, "--confirm-production-run"]
 
-    def restart_a_source_service(_expected):
-        sh([root / "compose.sh", "restart", "frontend"], cwd=root)
-        wait_healthy(root)
+    def occupy_the_backup_path(_expected):
+        backup.touch(exist_ok=False)
 
     try:
-        terminal(root, arguments, on_prompt=restart_a_source_service)
+        terminal(root, arguments, on_prompt=occupy_the_backup_path)
     except StageFailed as error:
+        backup.unlink()  # our own empty file; the source services were never touched
         journal = json.loads((root / ".fresh-cutover.json").read_bytes())
         stages = [row["stage"] for row in journal["stages"]]
         if journal["outcome"] != "FAILED_PRE_BOUNDARY" or stages[-1] != "MAINTENANCE_LOCKED":
@@ -202,7 +191,7 @@ def failed_cutover(work: Path, root: Path, identity: Path) -> tuple[str, Path, P
         report("failed cutover (expected refusal)", "PASS", outcome=journal["outcome"], lastStage=stages[-1],
                reason=clean(error, 300))
         return operation, backup, destination
-    raise StageFailed("the cutover did not refuse the changed source")
+    raise StageFailed("the cutover did not refuse the occupied backup path")
 
 
 def main() -> int:
