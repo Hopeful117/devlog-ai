@@ -146,7 +146,7 @@ class ActivationContractTest(unittest.TestCase):
             return {"exitCode": 0}
 
         runners.activate_development(run_manager, "/root", self.CANDIDATE, "/backup", "/identity")
-        self.assertEqual(calls, [(["development-update", "/root", self.CANDIDATE, "/backup", "/identity"], "yes\n")])
+        self.assertEqual(calls, [(["development-update", "/root", "sha256:" + self.CANDIDATE, "/backup", "/identity"], "yes\n")])
 
     def test_activation_refuses_a_non_digest_candidate_before_running_anything(self):
         with self.assertRaises(gate.GateRefusal):

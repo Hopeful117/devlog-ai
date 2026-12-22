@@ -15,6 +15,7 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -130,7 +131,7 @@ def load_published_candidate(directory, *, verifier=None):
     declared = _hex_digest(manifest["artifacts"]["releaseManifest"]["digest"])
     if release_sha != declared:
         raise gate.GateRefusal("published release manifest differs from the candidate's declared digest")
-    return {"candidateSha": candidate_sha, "releaseSha": release_sha, "releaseBytes": release_bytes,
+    return {"directory": str(Path(directory)), "candidateSha": candidate_sha, "releaseSha": release_sha, "releaseBytes": release_bytes,
             "sourceSha": manifest["source"]["revision"]}
 
 
@@ -163,9 +164,10 @@ def activate_development(run_manager, root, candidate_sha, backup, recovery_iden
     It asks for explicit confirmation on stdin; the rehearsal supplies that confirmation for
     this single fixture only and never writes the Development selector or markers itself.
     """
+    candidate_sha = _hex_digest(candidate_sha)
     if not re.fullmatch(r"[0-9a-f]{64}", candidate_sha):
         raise gate.GateRefusal("activation requires the exact candidate manifest digest")
-    completed = run_manager(["development-update", str(root), candidate_sha,
+    completed = run_manager(["development-update", str(root), "sha256:" + candidate_sha,
                              str(backup), str(recovery_identity)], stdin="yes\n")
     if completed.get("exitCode", 1) != 0:
         raise gate.GateRefusal("protected Development activation did not complete")
@@ -255,8 +257,29 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                     # D41/D42: install and select the compatible establishing manager through the
                     # selected predecessor's own install path, then require it to be the selection.
                     cu.install_staged_operations(root, staged / "deploy.py", establisher[1], work)
+                    staged_establishing = work / "establisher-staged"
+                    deploy.operations.extract_archive(establisher[1], staged_establishing)
                     if deploy.operations.classify(root).digest != establisher[0]:
                         raise gate.GateRefusal("establishing Operations manager is not the selection")
+                # D42/D45: the protected activation of the published V111 candidate, executed by the
+                # selected establishing manager through its own development-update CLI. The update creates
+                # and verifies its own backup; it needs the fixture age identity that the backup recipient
+                # was configured with, and a DEVLOG_DEVELOPMENT_STORE whose development/candidates holds
+                # the acquired candidate. Markers are written only by that production path.
+                if published is not None and establisher is not None:
+                    store = Path(published["directory"]).parents[2]
+                    backup = work / "activation-backup.age"
+                    activation_env = {**environment, "DEVLOG_DEVELOPMENT_STORE": str(store)}
+
+                    def run_manager(argv, stdin, _root=root, _env=activation_env):
+                        completed = subprocess.run(
+                            [sys.executable, "-I", "-B", str(staged_establishing / "deploy.py"), *argv],
+                            cwd=_root, env=_env, input=stdin, capture_output=True, text=True,
+                            timeout=1800, check=False,
+                        )
+                        return {"exitCode": completed.returncode, "stdout": completed.stdout[-2000:]}
+
+                    activate_development(run_manager, root, published["candidateSha"], backup, fixture_identity)
                 for marker in (".development-policy.json", ".active-development-target.json"):
                     # Created only by the production Development activation path; never fabricated here.
                     if not os.path.lexists(root / marker):
