@@ -1506,3 +1506,12 @@ Status: AC34 open. Operational acceptance open.
 - **D101 result (run `50992149334`, head `632aaddb`):** all five production attestation subjects verified in both contexts
   with the bundled ops-24 verifier. Classification: DIAGNOSTIC PASSED — ORIGINAL FAILURE UNRESOLVED. The protected in-process
   call and the stderr of the failed `gh` invocation remain unobserved. AC34 remains suspended.
+
+### D103–D110: instrumented rehearsal
+
+- D101 accepted as evidence for the tested contexts only (D103).
+- A transparent `gh` observer (`tools/release/gh_observer.py`) is limited to the protected-update process; the
+  authenticated ops-24 bytes and production verification are unchanged (D104–D107).
+- One instrumented dispatch (D108); continue on genuine success (D109); stop on failure (D110).
+- Source-level finding before dispatch: `GH_TOKEN` is read inside the cleared fixture environment, so `294a7adb` never
+  forwarded it. Earlier "token absence ruled out" statements were wrong. Not corrected in this campaign.

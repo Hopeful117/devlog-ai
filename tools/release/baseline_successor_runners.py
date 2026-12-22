@@ -277,8 +277,20 @@ def require_predecessor_identity(declared, predecessor_raw, target_raw):
         raise gate.GateRefusal("fixture source must differ from the target release")
 
 
+def tree_digests(directory):
+    return {str(path.relative_to(directory)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(Path(directory).rglob("*")) if path.is_file()}
+
+
+def required_attestation_subjects(candidate_directory, candidate_sha):
+    """The subject digests the production verifier attests: manifest, payload and the three images."""
+    manifest = json.loads((Path(candidate_directory) / "candidate-manifest.json").read_bytes())
+    return ["sha256:" + _hex_digest(candidate_sha), manifest["payload"]["digest"],
+            *(manifest["artifacts"][name]["digest"] for name in ("core", "ai-engine", "frontend"))]
+
+
 def real_dependencies(work, built, operations_predecessor, auth_image, establisher_directory=None, published=None,
-                      predecessor_release=None):
+                      predecessor_release=None, attestation_log=None):
     """Compose the existing isolated fixture, PTY ceremony and same-run Operations helpers.
 
     Imported lazily: these modules need Docker and the standalone installer tree.
@@ -403,6 +415,16 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                     # normal protected update. Its existence selects the normal path instead of the one-time transition.
                     write_disposable_policy(root)
 
+                    # D104: observe the genuine gh calls of the protected-update process only. The shim
+                    # hands the genuine executable the same environment, so it changes no outcome.
+                    if attestation_log is not None:
+                        import gh_observer
+
+                        observer = work / "gh-observer"
+                        gh_observer.install(observer, attestation_log, activation_env["PATH"])
+                        activation_env["PATH"] = f"{observer}:{activation_env['PATH']}"
+                    manager_before = tree_digests(staged_establishing)
+
                     def run_manager(argv, stdin, _root=root, _env=activation_env):
                         completed = subprocess.run(
                             [sys.executable, "-I", "-B", str(staged_establishing / "deploy.py"), *argv],
@@ -412,7 +434,21 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                         return {"exitCode": completed.returncode, "stdout": completed.stdout[-2000:],
                                 "stderr": completed.stderr[-2000:]}
 
-                    activate_development(run_manager, root, published["candidateSha"], backup, fixture_identity)
+                    try:
+                        activate_development(run_manager, root, published["candidateSha"], backup, fixture_identity)
+                    finally:
+                        unchanged = tree_digests(staged_establishing) == manager_before
+                        print(json.dumps({"managerUnchanged": unchanged, "bundledVerifierSha256":
+                                          manager_before.get("development_candidate.py")}), flush=True)
+                    if not unchanged:
+                        raise gate.GateRefusal("authenticated Operations manager changed during activation")
+                    if attestation_log is not None:
+                        missing = gh_observer.missing_verifications(
+                            gh_observer.records(attestation_log),
+                            required_attestation_subjects(published["directory"], published["candidateSha"]))
+                        if missing:
+                            raise gate.GateRefusal("required attestation verification was not observed: "
+                                                   + ", ".join(missing))
                 for marker in (".development-policy.json", ".active-development-target.json"):
                     # Created only by the production Development activation path; never fabricated here.
                     if not os.path.lexists(root / marker):
@@ -464,6 +500,8 @@ def main(argv=None):
                         help="verified declared predecessor release directory: the fixture source")
     parser.add_argument("--establisher-operations", type=Path, default=None,
                         help="pinned compatible establishing Operations manager directory (ops-24)")
+    parser.add_argument("--attestation-log", type=Path, default=None,
+                        help="record the protected update's genuine gh calls here (outside the candidate)")
     args = parser.parse_args(argv)
     try:
         migrations = gate.candidate_migrations(args.source_root)
@@ -479,7 +517,8 @@ def main(argv=None):
                                              args.operations_predecessor, args.auth_image,
                                              establisher_directory=args.establisher_operations,
                                              published=published,
-                                             predecessor_release=args.predecessor_release)
+                                             predecessor_release=args.predecessor_release,
+                                             attestation_log=args.attestation_log)
             rehearse(
                 args.built, run_id=args.run_id, source_sha=args.source_sha,
                 candidate_sha=dependencies["candidate_sha"], migrations=migrations,
