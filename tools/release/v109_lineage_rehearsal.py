@@ -1,7 +1,10 @@
-"""HD-IL-13: rehearse ops-25 from rc.19 to a prospective baseline using only published artifacts (non-publishing).
+"""HD-IL-13: rehearse ops-25 from rc.19 to a prospective baseline (non-publishing).
 
-Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager; no code,
-provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
+Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with one exception:
+cutover authorization and release run ops-25's historical_migration.py with the merged, UNPUBLISHED handoff fix applied
+in memory. The installed files stay as published. A pass is therefore a feasibility result for the later stages, never
+evidence about a published bundle.
+No provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
 fixture's settings and, on the released target only, the Development designation, for which no command exists. The
 fixture's user, projects, membership and commit are synthetic rows in its own disposable databases, and its login is
 scripted. The failed cutover is produced by occupying the backup path while the operator prompt is open, which the
@@ -10,6 +13,7 @@ Stops at the first refusal and prints one record per stage.
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import http.client
 import json
@@ -350,6 +354,46 @@ def wait_for_ports(*ports: int, timeout=120) -> None:
             time.sleep(2)
 
 
+# The whole difference between ops-25's historical_migration.py and the one merged on main at a3ab3cde.
+HANDOFF_FIX = (
+    ("""        verify_recovery_network(
+            project, network, expected_subnet=_prepared_network_subnet(root, project),
+        )
+""", """        # A fresh target is restored, not bootstrapped: it has no .target-preparation.json and so no selected
+        # subnet. Its network is pinned by the exact identity recorded when the target was validated.
+        verify_recovery_network(project, network)
+"""),
+    ("""            topology = verify_operational_topology(
+                project, network, port, _prepared_network_subnet(root, project),
+            )
+""", """            topology = verify_operational_topology(project, network, port)
+"""),
+)
+PUBLISHED_HANDOFF = "60021502ff448bdccda2d3bd6f04325853da4100b494d038724f1a4065fdc75d"
+MERGED_HANDOFF = "c6abbd9bd94158c34e91c1d9d7b24510347d653e52372893286b6223b9931327"
+# Runs the source on stdin as if it were the installed script, whose path stays on the command line: the product
+# recognizes its own managers by that path.
+IN_MEMORY = """
+import sys
+sys.argv = sys.argv[1:]
+__file__ = sys.argv[0]
+exec(compile(sys.stdin.buffer.read(), __file__, "exec"))
+"""
+
+
+def corrected_handoff(installed: Path) -> str:
+    """ops-25's own file plus exactly the merged fix; both sides are checked by digest."""
+    source = installed.read_bytes()
+    if hashlib.sha256(source).hexdigest() != PUBLISHED_HANDOFF:
+        raise StageFailed("the installed handoff code is not the one published in ops-25")
+    text = source.decode("utf-8")
+    for published, merged in HANDOFF_FIX:
+        text = text.replace(published, merged)
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != MERGED_HANDOFF:
+        raise StageFailed("the corrected handoff code is not the one merged on main")
+    return text
+
+
 def handoff(work: Path, root: Path, operation: str, backup: Path, destination: Path) -> None:
     journal = json.loads((root / ".fresh-cutover.json").read_bytes())
     binding = journal["binding"]
@@ -360,13 +404,14 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
                                     ("release-target", "RELEASE-HISTORICAL-TARGET", "SUCCEEDED")):
         if phase == "release-target":
             wait_for_ports(18083, fresh_cutover.ISSUER_PORT)
-        manager(root, phase, "--target", str(destination), "--operation-id", operation,
-                "--fresh-backup", str(backup), "--confirm", f"{prefix} {scope}",
-                script=selected_manager(root).with_name("historical_migration.py"))
+        script = selected_manager(root).with_name("historical_migration.py")
+        sh([sys.executable, "-I", "-B", "-c", IN_MEMORY, script, phase, "--target", destination,
+            "--operation-id", operation, "--fresh-backup", backup, "--confirm", f"{prefix} {scope}"],
+           cwd=root, stdin=corrected_handoff(script), timeout=2400)
         outcome = json.loads((root / ".fresh-cutover.json").read_bytes())["outcome"]
         if outcome != expected:
             raise StageFailed(f"{phase} left the cutover {outcome}")
-        report(phase, "PASS", outcome=outcome)
+        report(phase, "PASS", outcome=outcome, code="ops-25 plus the merged, unpublished handoff fix")
     receipt = runtime_identity.released_binding(destination, binding["installationId"], verify_volumes=True)
     services = sh(["docker", "ps", "--filter", f"label=com.docker.compose.project={receipt['project']}", "--format",
                    '{{.Label "com.docker.compose.service"}}={{.Status}}']).split("\n")

@@ -275,8 +275,8 @@ jobs:
           rm -rf "$DIAG_WORK"
           python3 -I -B tools/release/attestation_diagnostic.py "$DIAG_BUNDLE" "$DIAG_WORK" oras
 
-  # HD-IL-13 lineage: ops-25 from rc.19 to a prospective baseline. Published artifacts only, disposable runner,
-  # nothing is published.
+  # HD-IL-13 lineage: ops-25 from rc.19 to a prospective baseline. Published artifacts, except that the merged
+  # handoff fix is applied in memory. Disposable runner; nothing is published.
   v109-lineage:
     name: ops-25 lineage rehearsal (no publication)
     if: inputs.mode == 'v109-lineage'

@@ -1,6 +1,8 @@
 """The rehearsal's own rules, without Docker: chain and pins, transition records, designation and refusals."""
 import json
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -41,6 +43,33 @@ class LineageRehearsalTest(unittest.TestCase):
             self.record(**values)
             with self.subTest(values=values), self.assertRaises(rehearsal.StageFailed):
                 rehearsal.require_recorded_transition(self.root, "a" * 64, "b" * 64)
+
+    def test_handoff_code_is_only_ops_25_plus_the_merged_fix(self):
+        installed = Path(rehearsal.deploy.__file__).with_name("historical_migration.py")
+        corrected = rehearsal.corrected_handoff(installed)
+        self.assertNotIn("project, network, expected_subnet=", corrected)
+        other = self.root / "historical_migration.py"
+        other.write_bytes(installed.read_bytes() + b"\n")
+        with self.assertRaisesRegex(rehearsal.StageFailed, "published in ops-25"):
+            rehearsal.corrected_handoff(other)
+        with patch.object(rehearsal, "HANDOFF_FIX", rehearsal.HANDOFF_FIX[:1]), \
+                self.assertRaisesRegex(rehearsal.StageFailed, "merged on main"):
+            rehearsal.corrected_handoff(installed)
+
+    def test_in_memory_code_runs_as_the_installed_script(self):
+        installed = Path(rehearsal.deploy.__file__).with_name("historical_migration.py")
+        arguments = ["authorize-cutover", "--target", str(self.root), "--operation-id",
+                     "00000000-0000-4000-8000-000000000000", "--fresh-backup", str(self.root / "b"), "--confirm", "x"]
+        direct = subprocess.run([sys.executable, "-I", "-B", installed, *arguments], capture_output=True, text=True)
+        launched = subprocess.run([sys.executable, "-I", "-B", "-c", rehearsal.IN_MEMORY, installed, *arguments],
+                                  input=rehearsal.corrected_handoff(installed), capture_output=True, text=True)
+        self.assertIn("destination has no fresh-cluster handoff", direct.stderr)
+        self.assertEqual((launched.returncode, launched.stderr), (direct.returncode, direct.stderr))
+        probe = subprocess.run([sys.executable, "-I", "-B", "-c", rehearsal.IN_MEMORY, installed, *arguments],
+                               input=f"import sys, os\nsys.path.insert(0, {str(installed.parent)!r})\n"
+                                     "import maintenance\nprint(maintenance.is_fresh_release_manager(os.getpid()))",
+                               capture_output=True, text=True)
+        self.assertEqual(probe.stdout.strip(), "True", probe.stderr)
 
     def test_designation_is_written_once_and_only_on_a_released_target(self):
         with self.assertRaisesRegex(rehearsal.StageFailed, "released target"):
