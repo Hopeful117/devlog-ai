@@ -1530,3 +1530,31 @@ Status: AC34 open. Operational acceptance open.
 - **Read-only study:** the V111 candidate (predecessor rc.20, V106) has no supported path to the released runtime the
   baseline requires; the successor needs an attested bundle; the Keycloak failure is a runner credential defect.
   Human decision needed on a new candidate lineage and successor attestation. AC34 remains open.
+
+### V109 lineage feasibility (human approval: "Approve both", recorded 2026-12-22)
+
+**Approved:** V109 as the predecessor of the new lineage (P1) and a non-publishing feasibility rehearsal in a disposable
+fixture. **Not approved:** a successor attestation ruling (P2), any publication (P3), the publication-gate question (P4).
+
+**Step 1, reach a genuine V109 runtime from published artifacts only: YES.** Run `51079814964` (head `3ab37742`,
+mode `v109-lineage`): rc.19 install, ops-8, update to rc.22 and rc.23, ops-9/10/11/13/14/15, a `fresh-cutover run`
+refused before the source fence (`FAILED_PRE_BOUNDARY` at `MAINTENANCE_LOCKED`), `reconcile-pre-fence`, then the one-time
+`development-update` to V109 (active release `b0a580e6…`). The failure was induced by creating a file at the backup path
+while the authorization prompt was open; no journal, selector or record was written by the harness. The run shows the
+command succeeding and the active release; service health and migration rows were not probed separately.
+
+Earlier dispatches failed on harness errors, each a refusal by an unchanged product guard: `51075765909` (fixture not
+seeded before update), `51076497528` (restarting a source service broke the continuous-runtime proof), `51078185495`
+(ops-14 has no one-time transition; ops-15 is the first that does). Four of four dispatches used.
+
+**Step 2, complete a fresh cutover and keep a released runtime: NOT RUN.** Source reading: it needs `fresh-cutover run`,
+`authorize-cutover` and `release-target`; target validation requires two projects with different access, project history,
+a usable stored AI credential and a browser login by that user.
+
+**Step 3, activate an unpublished candidate from the released runtime: NO (source reading).** `development-update`
+verifies the candidate's GitHub attestation; D25 forbids a substitute.
+
+**Step 4, establish the baseline at V109: NOT RUNNABLE (source reading).** V109's Core has no baseline command; it needs
+V110 or later.
+
+AC34 and operational acceptance remain open. No publication, no merge.
