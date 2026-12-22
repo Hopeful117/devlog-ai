@@ -134,6 +134,28 @@ class DistinctSuccessorTest(unittest.TestCase):
         self.assertFalse(any(call[0] in {"open", "establish", "consume"} for call in fakes.calls))
 
 
+class ActivationContractTest(unittest.TestCase):
+    CANDIDATE = "eb71785d6c1a2d1c3eedc205d88f657c58185a88d84c0f1d1a4b89b084a7df9a"
+
+    def test_activation_calls_the_production_development_update_with_explicit_confirmation(self):
+        calls = []
+
+        def run_manager(argv, stdin):
+            calls.append((argv, stdin))
+            return {"exitCode": 0}
+
+        runners.activate_development(run_manager, "/root", self.CANDIDATE, "/backup", "/identity")
+        self.assertEqual(calls, [(["development-update", "/root", self.CANDIDATE, "/backup", "/identity"], "yes\n")])
+
+    def test_activation_refuses_a_non_digest_candidate_before_running_anything(self):
+        with self.assertRaises(gate.GateRefusal):
+            runners.activate_development(lambda *a, **k: self.fail("must not run"), "/r", "latest", "/b", "/i")
+
+    def test_a_failed_activation_is_refused(self):
+        with self.assertRaises(gate.GateRefusal):
+            runners.activate_development(lambda *a, **k: {"exitCode": 1}, "/r", self.CANDIDATE, "/b", "/i")
+
+
 class CredentialHygieneTest(unittest.TestCase):
     def test_ephemeral_credentials_are_unique_and_scoped_to_the_rehearsal(self):
         first, second = runners.ephemeral_credentials(), runners.ephemeral_credentials()

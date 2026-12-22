@@ -103,6 +103,22 @@ def rehearse(output_directory, *, run_id, source_sha, candidate_sha, migrations,
         )
 
 
+def activate_development(run_manager, root, candidate_sha, backup, recovery_identity):
+    """Run the production Development activation through the selected manager's own CLI.
+
+    The protected path is `development-update <root> <candidate> <backup> <recovery identity>`.
+    It asks for explicit confirmation on stdin; the rehearsal supplies that confirmation for
+    this single fixture only and never writes the Development selector or markers itself.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", candidate_sha):
+        raise gate.GateRefusal("activation requires the exact candidate manifest digest")
+    completed = run_manager(["development-update", str(root), candidate_sha,
+                             str(backup), str(recovery_identity)], stdin="yes\n")
+    if completed.get("exitCode", 1) != 0:
+        raise gate.GateRefusal("protected Development activation did not complete")
+    return completed
+
+
 def write_failure(output_directory, error):
     """Retain a bounded, redacted failure record; no ephemeral value is ever written."""
     path = Path(output_directory) / FAILURE_NAME
