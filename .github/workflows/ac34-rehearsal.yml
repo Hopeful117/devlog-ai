@@ -75,6 +75,24 @@ jobs:
           # store_candidate creates the store with mode 0700; a pre-created 0755 directory is refused.
           rm -rf "$STORE"
           python3 -c 'import sys; sys.path.insert(0, "tools/release"); import development_candidate as d; print(d.acquire_candidate(sys.argv[1], __import__("pathlib").Path(sys.argv[2]), oras="oras"))' "$CANDIDATE" "$STORE"
+      - name: Pull the candidate's runtime images by their exact digests (fixture starts with --pull never)
+        working-directory: tooling
+        env:
+          STORE: ${{ runner.temp }}/ac34-store
+        run: |
+          set -euo pipefail
+          published="$STORE/development/candidates/${CANDIDATE#sha256:}"
+          python3 - "$published" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "tools/standalone")
+          import deploy
+          release = json.loads((Path(sys.argv[1]) / "releaseManifest.artifact").read_bytes())
+          images = deploy.release_images(release)
+          for service, reference in sorted(images.items()):
+              print(f"pulling {service}: {reference}", flush=True)
+              subprocess.run(["docker", "pull", reference], check=True)
+          PY
       - name: Download the pinned authenticated ops-23 predecessor artifacts
         working-directory: tooling
         env:
