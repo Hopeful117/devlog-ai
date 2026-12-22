@@ -3604,8 +3604,9 @@ def _personal_owner_human(root: Path, subject: str) -> None:
     if not _is_uuid(subject):
         raise CutoverBlocked("a confirmed human subject UUID is required")
     identity = sibling("installation_identity")
-    installation = sibling("maintenance").installation_identity(root)
-    containers = identity.verify_container_identity(installation, ISSUER)
+    maintenance = sibling("maintenance")
+    containers = identity.verify_container_identity(
+        maintenance.installation_identity(root), ISSUER, compose_project=maintenance.runtime_project(root))
     agent = sibling("recovery").env_values(root / ".env").get("KEYCLOAK_MCP_AGENT_PRINCIPAL_ID", "")
     if not _is_uuid(agent) or agent.lower() == subject.lower():
         raise CutoverBlocked("the configured agent identity is missing or cannot be a human beneficiary")
@@ -3634,14 +3635,25 @@ def _personal_owner_evidence(root: Path, action: str, operation_id: str, details
 
 
 def _personal_owner_released_source(root: Path) -> tuple[dict, str]:
-    """Bind bootstrap enrollment to a released installation and its active application."""
+    """Bind a released installation to its active application.
+
+    The runtime binding names the release of the cutover and never changes. After an update, only the completed
+    deployment record proves the active release; the binding does so while no update has been recorded.
+    """
     maintenance = sibling("maintenance")
     binding = maintenance.released_runtime(root, verify_volumes=True)
     if binding is None:
         raise CutoverBlocked("personal bootstrap enrollment requires a verified released runtime")
     release = (root / ".active-release").read_text(encoding="ascii").strip()
-    if not _is_sha256(release) or release != binding.get("releaseManifestSha256"):
-        raise CutoverBlocked("released application selection differs from its runtime binding")
+    record = maintenance.read_record(root)
+    if record is None:
+        expected = binding.get("releaseManifestSha256")
+    elif record["outcome"] == "SUCCEEDED":
+        expected = record["target"]["manifestSha256"]
+    else:
+        raise CutoverBlocked("the latest application update is not a verified success")
+    if not _is_sha256(release) or release != expected:
+        raise CutoverBlocked("released application selection differs from its verified deployment")
     return binding, release
 
 
@@ -3780,9 +3792,10 @@ def recover_personal_owner(args):
             if manifest.get("installationId") != installation or backup_digest(backup) == "":
                 raise CutoverBlocked("enrollment backup failed independent installation verification")
             historical = sibling("historical_migration")
+            project = maintenance.runtime_project(root)
             deadline = time.monotonic() + 300
             while time.monotonic() < deadline:
-                rows = historical._target_service_rows(installation)
+                rows = historical._target_service_rows(project)
                 if len(rows) == 5 and all(r["State"].get("Health", {}).get("Status") == "healthy" for r in rows):
                     break
                 time.sleep(2)

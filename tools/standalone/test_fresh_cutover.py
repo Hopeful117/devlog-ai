@@ -194,12 +194,77 @@ class ProtectedOwnerTest(ChainMixin, unittest.TestCase):
         (self.root / ".active-release").write_text(SHA, encoding="ascii")
         maintenance = Mock()
         maintenance.released_runtime.return_value = binding
+        maintenance.read_record.return_value = None
         with patch.object(cutover, "sibling", return_value=maintenance):
             self.assertEqual(cutover._personal_owner_released_source(self.root), (binding, SHA))
             maintenance.released_runtime.assert_called_once_with(self.root, verify_volumes=True)
             (self.root / ".active-release").write_text(SHA_B, encoding="ascii")
             with self.assertRaisesRegex(cutover.CutoverBlocked, "selection differs"):
                 cutover._personal_owner_released_source(self.root)
+
+    def test_completed_update_proves_the_active_release_of_a_released_runtime(self):
+        """The binding keeps naming the release of the cutover, so after an update only the record can match."""
+        binding = {"releaseManifestSha256": SHA, "project": PROJECT, "volumeIdentities": VOLUME_IDENTITIES}
+        maintenance = Mock()
+        maintenance.released_runtime.return_value = binding
+
+        def source(active, target, outcome="SUCCEEDED"):
+            (self.root / ".active-release").write_text(active, encoding="ascii")
+            maintenance.read_record.return_value = {"outcome": outcome, "target": {"manifestSha256": target}}
+            return cutover._personal_owner_released_source(self.root)
+
+        with patch.object(cutover, "sibling", return_value=maintenance):
+            self.assertEqual(source(SHA_B, SHA_B), (binding, SHA_B))
+            # A record that names another release refuses, even when the selector still matches the binding.
+            for active, target in ((SHA_B, SHA), (SHA, SHA_B)):
+                with self.subTest(active=active), self.assertRaisesRegex(cutover.CutoverBlocked, "selection differs"):
+                    source(active, target)
+            for outcome in ("IN_PROGRESS", "INTERRUPTED", "UNKNOWN", "FAILED_PRE_MIGRATION"):
+                for active in (SHA, SHA_B):
+                    with self.subTest(outcome=outcome, active=active), \
+                            self.assertRaisesRegex(cutover.CutoverBlocked, "not a verified success"):
+                        source(active, SHA_B, outcome)
+            maintenance.released_runtime.return_value = None
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "verified released runtime"):
+                source(SHA_B, SHA_B)
+
+    def test_enrollment_observes_the_released_compose_project(self):
+        agent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        args = cutover.Namespace(mode="enroll", root=str(self.root), subject=UUID, operation_id=UUID,
+                                 enrollment_mode="FRESH_BOOTSTRAP", backup_output=self.root / "backup",
+                                 recovery_identity=self.root / "identity")
+        module = Mock()
+        module.canonical_root.return_value = self.root
+        module.assert_available = Mock()
+        module.assert_restore_inventory = Mock()
+        module.owner_manager_mode.return_value = "additive-enroll"
+        module.acquire.side_effect = lambda _: os.open(self.root, os.O_RDONLY)
+        module.installation_identity.return_value = INSTALLATION
+        module.runtime_project.return_value = PROJECT
+        module.env_values.return_value = {"KEYCLOAK_MCP_AGENT_PRINCIPAL_ID": agent}
+        module.verify_file.return_value = {"installationId": INSTALLATION}
+        healthy = [{"State": {"Status": "running", "Health": {"Status": "healthy"}}}] * 5
+        module._target_service_rows.side_effect = lambda project: healthy if project == PROJECT else []
+        # As in the product: containers are found only under the project that runs them.
+        module.verify_container_identity.side_effect = lambda installation, _issuer, compose_project=None: (
+            {"postgres": "db", "core": "core"} if (installation, compose_project) == (INSTALLATION, PROJECT)
+            else self.fail("containers were looked up under the wrong project"))
+        with patch.object(cutover, "sibling", return_value=module), \
+                patch.object(cutover, "verify_installed_guard"), \
+                patch.object(cutover, "read_journal", return_value=None), \
+                patch.object(cutover, "_personal_owner_released_source", return_value=({}, SHA)), \
+                patch.object(cutover, "docker", return_value=b"1"), \
+                patch.object(cutover, "backup_digest", return_value=SHA), \
+                patch.object(cutover, "_challenge"), \
+                patch.object(cutover, "_personal_owner_proof", return_value="a.b.c"), \
+                patch.object(cutover, "_personal_owner_evidence"), \
+                patch.object(cutover, "_personal_owner_core", return_value=b"enrolled\n") as core, \
+                patch.object(cutover.time, "monotonic", side_effect=[0, 0, 999]), \
+                patch.object(cutover.time, "sleep"), \
+                patch.object(subprocess, "run"), \
+                patch.object(cutover.sys, "stdout"):
+            self.assertEqual(cutover.recover_personal_owner(args), 0)
+        self.assertEqual(core.call_args.args[2][:3], ["enroll", INSTALLATION, UUID])
 
     def test_apply_requires_matching_plan_cold_capture_and_independent_verification(self):
         args = cutover.Namespace(mode="apply", root=str(self.root), subject=UUID, membership=UUID,
