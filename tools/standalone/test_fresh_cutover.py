@@ -1629,6 +1629,27 @@ class ProspectiveBaselineConfigurationTest(unittest.TestCase):
         changed_runtime = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
         self.assertNotEqual(changed_file, changed_runtime)
 
+    def test_observation_accepts_and_binds_what_the_pinned_images_set_themselves(self):
+        """Docker reports the image's own variables too; these are the names in the released images."""
+        self.environments["keycloak"] += ["PATH=/usr/bin", "LANG=en_US.UTF-8", "KC_RUN_IN_CONTAINER=true"]
+        self.environments["postgres"] += ["GOSU_VERSION=1", "PG_MAJOR=17", "PG_VERSION=17", "PGDATA=/data"]
+        first = cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+        member = next(item for item in json.loads(first)["members"]
+                      if item["memberId"] == "container-env:keycloak:KC_RUN_IN_CONTAINER")
+        self.assertEqual((member["source"], member["present"]),
+                         ("image:keycloak.environment.KC_RUN_IN_CONTAINER", True))
+        self.environments["keycloak"][-1] = "KC_RUN_IN_CONTAINER=false"
+        self.assertNotEqual(first, cutover._baseline_configuration_observation(self.root, self.rows, self.secret))
+
+    def test_observation_still_refuses_unknown_configuration(self):
+        for service, entry in (("keycloak", "KC_FEATURES=preview"), ("core", "KC_RUN_IN_CONTAINER=true"),
+                               ("postgres", "POSTGRES_INITDB_ARGS=x"), ("frontend", "DEVLOG_UNKNOWN=x")):
+            self.environments[service].append(entry)
+            with self.subTest(service=service, entry=entry), \
+                    self.assertRaisesRegex(cutover.CutoverBlocked, "unsupported application configuration"):
+                cutover._baseline_configuration_observation(self.root, self.rows, self.secret)
+            self.environments[service].pop()
+
     def test_observation_refuses_unsafe_secret_permissions(self):
         (self.root / "secrets" / "devlog-db").chmod(0o644)
         with self.assertRaises(cutover.CutoverBlocked):
