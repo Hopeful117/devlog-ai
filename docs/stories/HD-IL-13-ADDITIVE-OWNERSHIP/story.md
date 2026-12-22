@@ -1450,3 +1450,14 @@ Status: AC34 open. Operational acceptance open.
 - The guard was not weakened and no V109 journal was fabricated.
 - Full record: ADR-093 "AC34 blocker B1".
 - Status: AC34 open and blocked. Operational acceptance open. No publication, activation or production change.
+
+## AC34 D75–D80 execution outcome — contract conflict (2026-12-22)
+
+- The authenticated V111 candidate names predecessor `2c935a…` (Stable rc.23). Its embedded release
+  manifest's only `upgradeCompatibility` pair names `1526ce…` (rc.20).
+- `deploy.py` requires both to equal the active release, so the V111 update is unreachable from any single
+  installation. The one-time transition admits only V109.
+- No runner change, policy, or dispatch was made. Stages A–E are not executed.
+- Outcome: ARCHITECTURAL DECISION REQUIRED (which predecessor the V111 candidate supports). Full record:
+  ADR-093, "D75–D80 execution outcome". Operational acceptance and AC34 acceptance remain open.
+
