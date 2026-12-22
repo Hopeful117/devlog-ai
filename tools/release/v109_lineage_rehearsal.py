@@ -16,6 +16,7 @@ import pty
 import re
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -314,6 +315,22 @@ def fresh_cutover_run(work: Path, root: Path, identity: Path, user: dict) -> tup
     return operation, backup, destination
 
 
+def wait_for_ports(*ports: int, timeout=120) -> None:
+    """The login's closed connections hold the validation ports for about a minute (TIME_WAIT), and release-target
+    requires them free. An operator types slower than this script; wait rather than report a false refusal."""
+    deadline = time.monotonic() + timeout
+    for port in ports:
+        while True:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                try:
+                    probe.bind(("127.0.0.1", port))
+                    break
+                except OSError:
+                    if time.monotonic() > deadline:
+                        raise StageFailed(f"port {port} is still in use after {timeout}s") from None
+            time.sleep(2)
+
+
 def handoff(work: Path, root: Path, operation: str, backup: Path, destination: Path) -> None:
     journal = json.loads((root / ".fresh-cutover.json").read_bytes())
     binding = journal["binding"]
@@ -322,6 +339,8 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
              f"handoff={fresh_cutover.digest([binding, validated])}")
     for phase, prefix, expected in (("authorize-cutover", "CUTOVER-HISTORICAL", "IN_PROGRESS"),
                                     ("release-target", "RELEASE-HISTORICAL-TARGET", "SUCCEEDED")):
+        if phase == "release-target":
+            wait_for_ports(18083, fresh_cutover.ISSUER_PORT)
         manager(root, phase, "--target", str(destination), "--operation-id", operation,
                 "--fresh-backup", str(backup), "--confirm", f"{prefix} {scope}",
                 script=selected_manager(root).with_name("historical_migration.py"))
