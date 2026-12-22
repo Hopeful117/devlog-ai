@@ -82,6 +82,9 @@ def rehearse(output_directory, *, run_id, source_sha, candidate_sha, migrations,
     fixture starts; the gate then refuses anything that is not bound to these identities."""
     gate.require_capability(migrations)
     successor_archive, successor_sha = build_successor()
+    # D44: a manager cannot be its own successor. Refuse before any fixture or ceremony starts.
+    if successor_sha == predecessor_sha:
+        raise gate.GateRefusal("the successor must be distinct from the establishing Operations manager")
     with open_fixture(predecessor_sha) as fixture:
         expected = {
             "installationId": fixture["installationId"],

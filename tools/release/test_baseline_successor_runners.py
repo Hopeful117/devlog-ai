@@ -124,6 +124,16 @@ class RehearsalOrderingTest(unittest.TestCase):
             run(fakes, directory)
 
 
+class DistinctSuccessorTest(unittest.TestCase):
+    def test_a_successor_identical_to_the_establishing_manager_is_refused_before_the_fixture(self):
+        fakes = Fakes()
+        fakes.build_successor = lambda: ("archive", PREDECESSOR)  # the manager would be its own successor
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(gate.GateRefusal):
+                run(fakes, directory)
+        self.assertFalse(any(call[0] in {"open", "establish", "consume"} for call in fakes.calls))
+
+
 class CredentialHygieneTest(unittest.TestCase):
     def test_ephemeral_credentials_are_unique_and_scoped_to_the_rehearsal(self):
         first, second = runners.ephemeral_credentials(), runners.ephemeral_credentials()
