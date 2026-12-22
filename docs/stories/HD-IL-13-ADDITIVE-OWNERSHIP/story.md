@@ -1441,3 +1441,12 @@ Status: AC34 open. Operational acceptance open. No publication, activation, fixt
 - **D47:** AC34 remains open until every mandatory revised assertion is executed and evidenced. Operational acceptance remains open.
 
 Status: AC34 open. Operational acceptance open.
+
+## AC34 blocker B1 — stop (2026-12-22)
+
+- AC34 is stopped at protected Development activation of the published V111 candidate.
+- Rehearsal run 50958834150 refused with `one-time transition requires a reconciled Stable source`.
+  `transition_source` admits that transition only for V109 from a reconciled pre-fence failure.
+- The guard was not weakened and no V109 journal was fabricated.
+- Full record: ADR-093 "AC34 blocker B1".
+- Status: AC34 open and blocked. Operational acceptance open. No publication, activation or production change.
