@@ -395,6 +395,10 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                     store = Path(published["directory"]).parents[2]
                     backup = work / "activation-backup.age"
                     activation_env = {**environment, "DEVLOG_DEVELOPMENT_STORE": str(store)}
+                    # The protected update verifies the candidate's GitHub attestation with `gh`, which needs the
+                    # job's read-only token. Only the protected-update process receives it; the fixture keeps none.
+                    if os.environ.get("GH_TOKEN"):
+                        activation_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
                     # D69: the explicit DISPOSABLE enablement, created only in this disposable fixture, before the
                     # normal protected update. Its existence selects the normal path instead of the one-time transition.
                     write_disposable_policy(root)
