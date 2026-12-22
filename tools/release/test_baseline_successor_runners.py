@@ -445,3 +445,43 @@ class PredecessorSourceIdentityTest(unittest.TestCase):
         declared = "sha256:" + hashlib.sha256(b"other").hexdigest()
         with self.assertRaises(gate.GateRefusal):
             runners.require_predecessor_identity(declared, candidate, candidate)
+
+
+class PredecessorControlsRetentionTest(unittest.TestCase):
+    def _predecessor(self, directory):
+        import io
+        import tarfile
+        import candidate_upgrade as cu
+        manifest = {"artifacts": {"deploymentManager": {"asset": "pkg.tar.gz"}}}
+        (directory / "release-manifest.json").write_text(json.dumps(manifest))
+        with tarfile.open(directory / "pkg.tar.gz", "w:gz") as archive:
+            info = tarfile.TarInfo("placeholder")
+            info.size = 0
+            archive.addfile(info, io.BytesIO(b""))
+        return cu
+
+    def test_the_source_predecessor_is_not_partially_retained(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            predecessor = Path(directory) / "1526ce"
+            predecessor.mkdir()
+            cu = self._predecessor(predecessor)
+            root = Path(directory) / "root"
+            root.mkdir()
+            with mock.patch.object(cu.deploy.operations, "release_control_set", return_value=True), \
+                    mock.patch.object(cu.deploy.operations, "ENTRY_POINTS", ()):
+                cu.install_predecessor_controls(root, predecessor, retain=False)
+            self.assertFalse((root / "releases").exists())
+
+    def test_a_distinct_predecessor_keeps_its_retained_controls(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as directory:
+            predecessor = Path(directory) / "1526ce"
+            predecessor.mkdir()
+            cu = self._predecessor(predecessor)
+            root = Path(directory) / "root"
+            root.mkdir()
+            with mock.patch.object(cu.deploy.operations, "release_control_set", return_value=True), \
+                    mock.patch.object(cu.deploy.operations, "ENTRY_POINTS", ()):
+                cu.install_predecessor_controls(root, predecessor, retain=True)
+            self.assertTrue((root / "releases" / "1526ce" / "release-manifest.json").is_file())

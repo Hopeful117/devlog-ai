@@ -319,7 +319,7 @@ def candidate_observations(root, result):
     return observed
 
 
-def install_predecessor_controls(root, predecessor_dir):
+def install_predecessor_controls(root, predecessor_dir, *, retain=True):
     """Observed installation state: the root entry points an official predecessor installed."""
     manifest = release.read_json(predecessor_dir / "release-manifest.json")
     release.require(deploy.operations.release_control_set(predecessor_dir) is not None,
@@ -333,6 +333,9 @@ def install_predecessor_controls(root, predecessor_dir):
             (root / name).chmod(0o755 if name.endswith(".sh") else 0o600)
     # Production keeps the predecessor it installed as releases/<digest>/ with its manifest and
     # deployment package only; the operations classifier recognises the controls from that directory.
+    if not retain:
+        # The source is this predecessor: the production installer retains the full release itself.
+        return
     retained = root / "releases" / predecessor_dir.name
     retained.mkdir(mode=0o700, parents=True, exist_ok=True)
     for name in (release.MANIFEST, package_name):
@@ -426,7 +429,10 @@ def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
     (root / ".env").write_text("".join(f"{key}={value}\n" for key, value in configuration.items()))
     # The installation under test keeps the observed control state. The target's controls
     # are never pre-installed, so the upgrade must install them through the operations path.
-    install_predecessor_controls(root, predecessor_dir)
+    # When the source is the predecessor itself, the full release install retains releases/<digest>;
+    # a partial controls copy there would make the installer's inventory check refuse.
+    same_release = predecessor_dir.name == hashlib.sha256(raw).hexdigest()
+    install_predecessor_controls(root, predecessor_dir, retain=not same_release)
     retain_source_release(root, source_dir, source, raw)
 
 
