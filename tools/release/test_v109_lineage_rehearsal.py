@@ -44,17 +44,50 @@ class LineageRehearsalTest(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(rehearsal.StageFailed):
                 rehearsal.require_recorded_transition(self.root, "a" * 64, "b" * 64)
 
-    def test_handoff_code_is_only_ops_25_plus_the_merged_fix(self):
-        installed = Path(rehearsal.deploy.__file__).with_name("historical_migration.py")
-        corrected = rehearsal.corrected_handoff(installed)
-        self.assertNotIn("project, network, expected_subnet=", corrected)
-        other = self.root / "historical_migration.py"
-        other.write_bytes(installed.read_bytes() + b"\n")
-        with self.assertRaisesRegex(rehearsal.StageFailed, "published in ops-25"):
-            rehearsal.corrected_handoff(other)
-        with patch.object(rehearsal, "HANDOFF_FIX", rehearsal.HANDOFF_FIX[:1]), \
-                self.assertRaisesRegex(rehearsal.StageFailed, "merged on main"):
-            rehearsal.corrected_handoff(installed)
+    def test_corrected_code_is_only_ops_25_plus_each_merged_fix(self):
+        standalone = Path(rehearsal.deploy.__file__).parent
+        for name, fix, correct in (("historical_migration.py", "HANDOFF_FIX", rehearsal.corrected_handoff),
+                                   ("recovery.py", "RESTORE_FIX", rehearsal.corrected_restore)):
+            with self.subTest(name=name):
+                installed = standalone / name
+                self.assertNotEqual(correct(installed), installed.read_text(encoding="utf-8"))
+                other = self.root / name
+                other.write_bytes(installed.read_bytes() + b"\n")
+                with self.assertRaisesRegex(rehearsal.StageFailed, "published in ops-25"):
+                    correct(other)
+                with patch.object(rehearsal, fix, getattr(rehearsal, fix)[:1]), \
+                        self.assertRaisesRegex(rehearsal.StageFailed, "merged on main"):
+                    correct(installed)
+
+    def test_cutover_launcher_uses_the_corrected_restore_and_keeps_refusals(self):
+        cutover = Path(rehearsal.deploy.__file__).with_name("fresh_cutover.py")
+        corrected = self.root / "corrected-recovery.py"
+        corrected.write_text(rehearsal.corrected_restore(cutover.with_name("recovery.py")), encoding="utf-8")
+        arguments = ["preflight", "--root", str(self.root), "--backup-output", str(self.root / "b"),
+                     "--recovery-identity", str(corrected), "--target-destination", str(self.root / "t")]
+        command = [sys.executable, "-I", "-B", "-c"]
+        launched = subprocess.run([*command, rehearsal.CORRECTED_CUTOVER, cutover, corrected, *arguments],
+                                  capture_output=True, text=True)
+        direct = subprocess.run([sys.executable, "-I", "-B", cutover.with_name("deploy.py"), "fresh-cutover",
+                                 *arguments], capture_output=True, text=True)
+        self.assertEqual((launched.returncode, launched.stdout), (1, ""), launched.stderr)
+        self.assertIn(launched.stderr.strip().removeprefix("Deployment blocked: "), direct.stderr)
+        probe = rehearsal.CORRECTED_CUTOVER.replace(
+            "module.main(sys.argv[3:])", "print(hasattr(module.sibling('recovery'), 'make_private_parents'), "
+            "module.sibling('recovery').__file__)")
+        self.assertNotEqual(probe, rehearsal.CORRECTED_CUTOVER)
+        seen = subprocess.run([*command, probe, cutover, corrected], capture_output=True, text=True)
+        self.assertEqual(seen.stdout.split(), ["True", str(cutover.with_name("recovery.py"))], seen.stderr)
+
+    def test_update_failure_reports_the_recorded_stage_and_keeps_the_refusal(self):
+        (self.root / ".standalone-operation.json").write_text(
+            json.dumps({"lastProvenStage": "STAGING_TARGET", "outcome": "FAILED_PRE_MIGRATION", "other": "x"}))
+        with patch.object(rehearsal, "manager", side_effect=rehearsal.StageFailed("refused")), \
+                self.assertRaisesRegex(rehearsal.StageFailed, "^refused$"):
+            rehearsal.update_to_candidate(self.root, self.root, self.root)
+        detail = self.report.call_args.kwargs
+        self.assertEqual(detail["lastProvenStage"], "STAGING_TARGET")
+        self.assertNotIn("other", detail)
 
     def test_in_memory_code_runs_as_the_installed_script(self):
         installed = Path(rehearsal.deploy.__file__).with_name("historical_migration.py")

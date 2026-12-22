@@ -1,9 +1,9 @@
 """HD-IL-13: rehearse ops-25 from rc.19 to a prospective baseline (non-publishing).
 
-Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with one exception:
-cutover authorization and release run ops-25's historical_migration.py with the merged, UNPUBLISHED handoff fix applied
-in memory. The installed files stay as published. A pass is therefore a feasibility result for the later stages, never
-evidence about a published bundle.
+Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with two exceptions
+that apply merged, UNPUBLISHED fixes to ops-25's code in memory: the cutover uses the restore fix (recovery.py), and its
+authorization and release use the handoff fix (historical_migration.py). The installed files stay as published. A pass
+is therefore a feasibility result for the later stages, never evidence about a published bundle.
 No provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
 fixture's settings and, on the released target only, the Development designation, for which no command exists. The
 fixture's user, projects, membership and commit are synthetic rows in its own disposable databases, and its login is
@@ -167,9 +167,101 @@ def update(work: Path, root: Path, releases: Path, predecessor: tuple, identity:
     report(f"update {version}", "PASS", activeRelease=digest)
 
 
-def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), timeout=2400) -> str:
+# The whole difference between ops-25's historical_migration.py and the one merged on main at a3ab3cde.
+HANDOFF_FIX = (
+    ("""        verify_recovery_network(
+            project, network, expected_subnet=_prepared_network_subnet(root, project),
+        )
+""", """        # A fresh target is restored, not bootstrapped: it has no .target-preparation.json and so no selected
+        # subnet. Its network is pinned by the exact identity recorded when the target was validated.
+        verify_recovery_network(project, network)
+"""),
+    ("""            topology = verify_operational_topology(
+                project, network, port, _prepared_network_subnet(root, project),
+            )
+""", """            topology = verify_operational_topology(project, network, port)
+"""),
+)
+PUBLISHED_HANDOFF = "60021502ff448bdccda2d3bd6f04325853da4100b494d038724f1a4065fdc75d"
+MERGED_HANDOFF = "c6abbd9bd94158c34e91c1d9d7b24510347d653e52372893286b6223b9931327"
+# Runs the source on stdin as if it were the installed script, whose path stays on the command line: the product
+# recognizes its own managers by that path.
+IN_MEMORY = """
+import sys
+sys.argv = sys.argv[1:]
+__file__ = sys.argv[0]
+exec(compile(sys.stdin.buffer.read(), __file__, "exec"))
+"""
+
+
+# The same for recovery.py, merged on main at e646acfd.
+RESTORE_FIX = (
+    ("""def restore(args, *, cutover_source=None,""",
+     """def make_private_parents(destination: Path, target: Path) -> None:
+    \"\"\"Create each missing folder as private: a backup records files only, and mkdir(parents=True) applies its
+    mode to the last folder alone, leaving the ones above it to the umask.\"\"\"
+    for parent in reversed(target.relative_to(destination).parents[:-1]):
+        (destination / parent).mkdir(mode=0o700, exist_ok=True)
+
+
+def restore(args, *, cutover_source=None,"""),
+    ("relative_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)",
+     "make_private_parents(destination, relative_target)"),
+)
+PUBLISHED_RESTORE = "114f4fc3ff2a953f2194ef138c79c6acd842186e747debaf895fc2fbb9cf39da"
+MERGED_RESTORE = "aa758e9a9b52b41420324644bd246aacb6cc44c19c826897a4387279d0650b9e"
+# Does what `deploy.py fresh-cutover` does (load the selected fresh_cutover.py and call main), except that its
+# recovery module is the corrected source given as the second argument.
+CORRECTED_CUTOVER = """
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("devlog_fresh_cutover", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+installed, corrected = Path(sys.argv[1]).with_name("recovery.py"), Path(sys.argv[2]).read_bytes()
+genuine_sibling = module.sibling
+def sibling(name):
+    if name != "recovery":
+        return genuine_sibling(name)
+    spec = importlib.util.spec_from_file_location("devlog_fresh_recovery", installed)
+    recovery = importlib.util.module_from_spec(spec)
+    exec(compile(corrected, str(installed), "exec"), recovery.__dict__)
+    return recovery
+module.sibling = sibling
+try:
+    status = module.main(sys.argv[3:])
+except (Exception, KeyboardInterrupt) as error:
+    detail = str(error) if isinstance(error, module.CutoverBlocked) else module.failure_diagnostic(
+        "PREFLIGHT_PASSED", error)["detail"]
+    sys.exit(f"Deployment blocked: {detail}")
+sys.exit(status)
+"""
+
+
+def corrected(installed: Path, fix: tuple, published_digest: str, merged_digest: str) -> str:
+    """ops-25's own file plus exactly a merged fix; both sides are checked by digest."""
+    source = installed.read_bytes()
+    if hashlib.sha256(source).hexdigest() != published_digest:
+        raise StageFailed(f"the installed {installed.name} is not the one published in ops-25")
+    text = source.decode("utf-8")
+    for published, merged in fix:
+        text = text.replace(published, merged)
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != merged_digest:
+        raise StageFailed(f"the corrected {installed.name} is not the one merged on main")
+    return text
+
+
+def corrected_handoff(installed: Path) -> str:
+    return corrected(installed, HANDOFF_FIX, PUBLISHED_HANDOFF, MERGED_HANDOFF)
+
+
+def corrected_restore(installed: Path) -> str:
+    return corrected(installed, RESTORE_FIX, PUBLISHED_RESTORE, MERGED_RESTORE)
+
+
+def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), command=None, timeout=2400) -> str:
     """Run a selected-manager command on a PTY, typing back exactly the confirmation it prints."""
-    command = [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
+    command = command or [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
     child, master = pty.fork()
     if child == 0:
         try:
@@ -325,10 +417,13 @@ def fresh_cutover_run(work: Path, root: Path, identity: Path, user: dict) -> tup
     def login(found):
         browser_login(found.group(1), user["username"], user["password"])
 
-    arguments = ["fresh-cutover", "run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity",
-                 str(identity), "--target-destination", str(destination), "--operation-id", operation,
-                 "--confirm-production-run"]
-    terminal(root, arguments,
+    recovery = work / "corrected-recovery.py"
+    recovery.write_text(corrected_restore(selected_manager(root).with_name("recovery.py")), encoding="utf-8")
+    command = [sys.executable, "-I", "-B", "-c", CORRECTED_CUTOVER,
+               str(selected_manager(root).with_name("fresh_cutover.py")), str(recovery),
+               "run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity", str(identity),
+               "--target-destination", str(destination), "--operation-id", operation, "--confirm-production-run"]
+    terminal(root, [], command=command,
              responders=(
                  (re.compile(r"Confirmed Keycloak user subject \(UUID\): "), reply(user["subject"])),
                  (re.compile(r"project slug this user can read: "), reply("update-fixture")),
@@ -352,46 +447,6 @@ def wait_for_ports(*ports: int, timeout=120) -> None:
                     if time.monotonic() > deadline:
                         raise StageFailed(f"port {port} is still in use after {timeout}s") from None
             time.sleep(2)
-
-
-# The whole difference between ops-25's historical_migration.py and the one merged on main at a3ab3cde.
-HANDOFF_FIX = (
-    ("""        verify_recovery_network(
-            project, network, expected_subnet=_prepared_network_subnet(root, project),
-        )
-""", """        # A fresh target is restored, not bootstrapped: it has no .target-preparation.json and so no selected
-        # subnet. Its network is pinned by the exact identity recorded when the target was validated.
-        verify_recovery_network(project, network)
-"""),
-    ("""            topology = verify_operational_topology(
-                project, network, port, _prepared_network_subnet(root, project),
-            )
-""", """            topology = verify_operational_topology(project, network, port)
-"""),
-)
-PUBLISHED_HANDOFF = "60021502ff448bdccda2d3bd6f04325853da4100b494d038724f1a4065fdc75d"
-MERGED_HANDOFF = "c6abbd9bd94158c34e91c1d9d7b24510347d653e52372893286b6223b9931327"
-# Runs the source on stdin as if it were the installed script, whose path stays on the command line: the product
-# recognizes its own managers by that path.
-IN_MEMORY = """
-import sys
-sys.argv = sys.argv[1:]
-__file__ = sys.argv[0]
-exec(compile(sys.stdin.buffer.read(), __file__, "exec"))
-"""
-
-
-def corrected_handoff(installed: Path) -> str:
-    """ops-25's own file plus exactly the merged fix; both sides are checked by digest."""
-    source = installed.read_bytes()
-    if hashlib.sha256(source).hexdigest() != PUBLISHED_HANDOFF:
-        raise StageFailed("the installed handoff code is not the one published in ops-25")
-    text = source.decode("utf-8")
-    for published, merged in HANDOFF_FIX:
-        text = text.replace(published, merged)
-    if hashlib.sha256(text.encode("utf-8")).hexdigest() != MERGED_HANDOFF:
-        raise StageFailed("the corrected handoff code is not the one merged on main")
-    return text
 
 
 def handoff(work: Path, root: Path, operation: str, backup: Path, destination: Path) -> None:
@@ -436,9 +491,33 @@ def acquire(work: Path, candidate: str) -> dict:
     return json.loads((store / "development" / "candidates" / candidate / "candidate-manifest.json").read_bytes())
 
 
+def update_diagnostic(target: Path) -> dict:
+    """What the product recorded and Docker shows; its own message hides the cause once activation has begun."""
+    detail = {}
+    try:
+        record = json.loads((target / ".standalone-operation.json").read_bytes())
+        detail = {key: record.get(key) for key in ("lastProvenStage", "outcome", "migration")}
+        project = runtime_identity.read_binding(target)["project"]
+        label = f"label=com.docker.compose.project={project}"
+        rows = sh(["docker", "ps", "-a", "--filter", label, "--format",
+                   '{{.Label "com.docker.compose.service"}}={{.Status}}'], timeout=30)
+        detail["services"] = sorted(rows.split("\n"))
+        core = sh(["docker", "ps", "-aq", "--filter", label, "--filter", "label=com.docker.compose.service=core"],
+                  timeout=30).split()
+        if core:
+            detail["coreLog"] = clean(sh(["docker", "logs", "--tail", "40", core[0]], timeout=30), 3000)
+    except Exception as error:  # a diagnostic never replaces the failure it describes
+        detail["diagnosticError"] = clean(type(error).__name__, 100)
+    return detail
+
+
 def update_to_candidate(work: Path, target: Path, identity: Path) -> None:
-    manager(target, "development-update", str(target), "sha256:" + CANDIDATE,
-            str(work / "backup-candidate.age"), str(identity), stdin="yes\n")
+    try:
+        manager(target, "development-update", str(target), "sha256:" + CANDIDATE,
+                str(work / "backup-candidate.age"), str(identity), stdin="yes\n")
+    except StageFailed:
+        report("candidate update diagnostic", "INFO", **update_diagnostic(target))
+        raise
     if active_release(target) != CANDIDATE_RELEASE:
         raise StageFailed("update completed without selecting the candidate release")
     applied = cu.sql(target, "devlog_ai", "SELECT string_agg(version, ',' ORDER BY version) FROM "
@@ -546,7 +625,7 @@ def main() -> int:
 
         stage = "fresh cutover run"
         operation, backup, destination = fresh_cutover_run(work, root, identity, user)
-        report(stage, "PASS", manager="ops-25, as published")
+        report(stage, "PASS", code="ops-25 plus the merged, unpublished restore fix")
         stage = "cutover authorization and release"
         handoff(work, root, operation, backup, destination)
 
