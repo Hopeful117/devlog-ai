@@ -350,6 +350,19 @@ def retain_source_release(root, source_dir, source, raw):
     deploy.activate_release(root, digest)
 
 
+def registry_image(reference):
+    """Rehearsal-only: name a release image by its digest in the local rehearsal registry.
+
+    RELEASE_REGISTRY_OVERRIDE maps a release reference (ghcr, by digest) to a local registry reference with
+    the same digest. Only the fixture's image names change; the digests and the compose config checks stay.
+    """
+    raw = os.environ.get("RELEASE_REGISTRY_OVERRIDE", "")
+    if not raw:
+        return reference
+    mapping = json.loads(raw)
+    return mapping.get(reference, reference)
+
+
 def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
     deploy.verified_bundle(source_dir, source, root)
     (root / ".project").write_text(root.name + "\n")
@@ -370,7 +383,7 @@ def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
         "RETRIEVAL_ADR_INDEXING_ENABLED": "false",
         **{f"{name.upper().replace('-', '_')}_IMAGE": image
            # Keep the immutable configuration template separate from runtime image selection.
-           for name, image in deploy.release_images(json.loads(raw)).items()},
+           for name, image in ((n, registry_image(i)) for n, i in deploy.release_images(json.loads(raw)).items())},
     }
     (root / ".env").touch(mode=0o600, exist_ok=False)
     (root / ".env").write_text("".join(f"{key}={value}\n" for key, value in configuration.items()))
@@ -475,7 +488,7 @@ def check_compose_isolation(root, manifest):
                     and networks["default"].get("name") == f"{root.name}_default"
                     and not networks["default"].get("external"),
                     "Candidate network is not project-local and internal.")
-    for service, image in deploy.release_images(manifest).items():
+    for service, image in ((n, registry_image(i)) for n, i in deploy.release_images(manifest).items()):
         spec = config["services"][service]
         release.require(spec["image"] == image and set(spec.get("networks", ())) == {"default"}
                         and not any(spec.get(key) for key in ("ports", "network_mode", "privileged",
