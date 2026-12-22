@@ -288,6 +288,8 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
     import authenticated_bootstrap_predecessors as pinned
     pin, predecessor_archive, _bundle = pinned.verify_directory(operations_predecessor, OPERATIONS_PREDECESSOR_SHA)
     predecessor_sha = pin["manifestSha256"]
+    # The bootstrap predecessor (ops-23) must be the selection before the establishing manager is installed.
+    bootstrap_sha = pin["manifestSha256"]
     # The compatible establishing manager is verified by its pin; the candidate-declaring manager is
     # the only manager that may establish the baseline (D41/D42).
     establisher = None
@@ -333,11 +335,11 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                 deploy.operations.extract_archive(predecessor_archive, staged)
                 cu.install_staged_operations(root, staged / "deploy.py", predecessor_archive, work)
                 selected = deploy.operations.classify(root)
-                if selected.state != "SELECTED" or selected.digest != expected_predecessor:
+                if selected.state != "SELECTED" or selected.digest != bootstrap_sha:
                     raise gate.GateRefusal(
-                        "isolated fixture does not select the expected predecessor: "
+                        "isolated fixture does not select the bootstrap predecessor: "
                         + json.dumps({"state": str(selected.state), "digest": str(selected.digest),
-                                      "expected": expected_predecessor}, sort_keys=True)
+                                      "expected": bootstrap_sha}, sort_keys=True)
                     )
                 if establisher is not None:
                     # D41/D42: install and select the compatible establishing manager through the
