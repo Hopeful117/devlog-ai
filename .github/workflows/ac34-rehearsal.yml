@@ -22,7 +22,7 @@ on:
         description: "rehearsal (default) or attestation-diagnostic (read-only; no installation, activation or publication)"
         required: false
         type: choice
-        options: [rehearsal, attestation-diagnostic]
+        options: [rehearsal, attestation-diagnostic, v109-lineage]
         default: rehearsal
 
 permissions: {}
@@ -30,7 +30,7 @@ permissions: {}
 jobs:
   rehearse:
     name: AC34 rehearsal (no publication)
-    if: inputs.mode != 'attestation-diagnostic'
+    if: inputs.mode == 'rehearsal'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -274,3 +274,49 @@ jobs:
           set -euo pipefail
           rm -rf "$DIAG_WORK"
           python3 -I -B tools/release/attestation_diagnostic.py "$DIAG_BUNDLE" "$DIAG_WORK" oras
+
+  # HD-IL-13 lineage feasibility: published artifacts only, disposable runner, nothing is published.
+  v109-lineage:
+    name: V109 released-runtime feasibility (no publication)
+    if: inputs.mode == 'v109-lineage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      GITHUB_REPOSITORY: Hopeful117/devlog-ai
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: tooling
+          persist-credentials: false
+      - name: Install pinned ORAS and age
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz \
+            -o oras.tar.gz
+          printf '%s  %s\n' a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6 oras.tar.gz | sha256sum -c -
+          tar -xzf oras.tar.gz oras
+          sudo install -o root -g root -m 0755 oras /usr/local/bin/oras
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz \
+            -o age.tar.gz
+          printf '%s  %s\n' 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50 age.tar.gz | sha256sum -c -
+          tar -xzf age.tar.gz age/age age/age-keygen
+          sudo install -o root -g root -m 0755 age/age /usr/bin/age
+          sudo install -o root -g root -m 0755 age/age-keygen /usr/bin/age-keygen
+      - name: Walk the published lineage to a released V109 runtime
+        working-directory: tooling
+        run: |
+          set -o pipefail
+          status=0
+          python3 tools/release/v109_lineage_rehearsal.py | tee "$RUNNER_TEMP/lineage.jsonl" || status=$?
+          { echo '```json'; grep '^{"' "$RUNNER_TEMP/lineage.jsonl" || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
