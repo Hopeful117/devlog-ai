@@ -1515,3 +1515,6 @@ Status: AC34 open. Operational acceptance open.
 - One instrumented dispatch (D108); continue on genuine success (D109); stop on failure (D110).
 - Source-level finding before dispatch: `GH_TOKEN` is read inside the cleared fixture environment, so `294a7adb` never
   forwarded it. Earlier "token absence ruled out" statements were wrong. Not corrected in this campaign.
+- **D108 result (run `51070192245`, head `90ef4186`):** ROOT CAUSE ESTABLISHED. The protected update's `gh` exited 4 with
+  no `GH_TOKEN`: the rehearsal runner reads the token inside the cleared fixture environment. Correction proposed, not
+  implemented. V111 activation, baseline and successor not executed. AC34 and operational acceptance remain open.
