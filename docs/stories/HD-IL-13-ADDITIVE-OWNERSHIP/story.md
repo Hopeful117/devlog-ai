@@ -1527,3 +1527,6 @@ Status: AC34 open. Operational acceptance open.
   attestation bundle an unpublished successor does not have. Both await a human decision.
 - **Run `51072401638` (head `04ec456e`):** V111 activation succeeded (migrations 109–111, five healthy services, backup).
   Refused at synthetic-human provisioning; cause not established. Baseline and successor not executed.
+- **Read-only study:** the V111 candidate (predecessor rc.20, V106) has no supported path to the released runtime the
+  baseline requires; the successor needs an attested bundle; the Keycloak failure is a runner credential defect.
+  Human decision needed on a new candidate lineage and successor attestation. AC34 remains open.
