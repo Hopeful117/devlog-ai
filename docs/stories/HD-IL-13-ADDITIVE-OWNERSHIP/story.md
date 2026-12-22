@@ -1428,3 +1428,16 @@ Outcome: **ARCHITECTURAL DECISION REQUIRED.** Details, source locations and the 
 - A declaring Operations publication would itself require another bootstrap exception.
 
 Status: AC34 open. Operational acceptance open. No publication, activation, fixture or production change.
+
+
+## AC34 compatible bootstrap amendment — D41–D47 (ADR-093, 2026-12-22)
+
+- **D41:** the historical requirement that ops-23 itself establishes the prospective baseline is superseded by option A. It conflicted with the supported activation ordering (`require_selected_operations` requires the selected manager to declare the exact V111 candidate; ops-23 does not). Recorded in ADR-093 "D41–D47".
+- **D42:** baseline establishment is authorized under the selected compatible authenticated Operations manager.
+- **D43:** ops-23 lineage remains mandatory. Operations artifact lineage and baseline successor continuity are reported separately.
+- **D44:** a distinct compatible Operations successor must consume the baseline through actual Core successor recording. A manager cannot be its own successor.
+- **D45:** production guards, D21 and trust roots are unchanged.
+- **D46:** one exceptional Operations publication is authorized solely to establish the compatible bootstrap manager, subject to the conditions listed in ADR-093.
+- **D47:** AC34 remains open until every mandatory revised assertion is executed and evidenced. Operational acceptance remains open.
+
+Status: AC34 open. Operational acceptance open.
