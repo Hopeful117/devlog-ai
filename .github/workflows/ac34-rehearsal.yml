@@ -72,7 +72,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C ../source rev-parse HEAD)" = "$SOURCE_SHA"
-          mkdir -p "$STORE"
+          # store_candidate creates the store with mode 0700; a pre-created 0755 directory is refused.
+          rm -rf "$STORE"
           python3 -c 'import sys; sys.path.insert(0, "tools/release"); import development_candidate as d; print(d.acquire_candidate(sys.argv[1], __import__("pathlib").Path(sys.argv[2]), oras="oras"))' "$CANDIDATE" "$STORE"
       - name: Download the pinned authenticated ops-23 predecessor artifacts
         working-directory: tooling
