@@ -6,6 +6,7 @@ These exercise ordering, binding and redaction only. They are not operational re
 import contextlib
 import json
 import tempfile
+import sys as _sys
 import unittest
 from pathlib import Path
 from pathlib import Path
@@ -154,6 +155,65 @@ class ActivationContractTest(unittest.TestCase):
     def test_a_failed_activation_is_refused(self):
         with self.assertRaises(gate.GateRefusal):
             runners.activate_development(lambda *a, **k: {"exitCode": 1}, "/r", self.CANDIDATE, "/b", "/i")
+
+
+class PublishedCandidateWiringTest(unittest.TestCase):
+    CANDIDATE = "eb71785d6c1a2d1c3eedc205d88f657c58185a88d84c0f1d1a4b89b084a7df9a"
+    ESTABLISHER = runners.ESTABLISHING_OPERATIONS_SHA
+
+    def test_successor_builder_names_only_the_establisher_and_targets_development(self):
+        import sys as _sys
+        import types
+        from unittest import mock
+
+        captured = {}
+        fake = types.SimpleNamespace(build=lambda args: captured.update(vars(args)) or {
+            "archive": "/w/successor.tar.gz", "operationsManifestSha256": "f" * 64})
+        with mock.patch.dict(_sys.modules, {"build_operations_bundle": fake}):
+            archive, sha = runners.build_successor_bundle(
+                Path("/w"), self.ESTABLISHER, self.CANDIDATE, "3" * 64, "a" * 40, "b" * 40)
+        self.assertEqual(captured["bootstrap_operations_predecessor"], self.ESTABLISHER)
+        self.assertEqual(captured["development_target"], [f"{self.CANDIDATE}:{'3' * 64}"])
+        self.assertEqual(captured["application_target"], [])
+        self.assertEqual(captured["operations_predecessor"], [])
+        self.assertEqual(captured["legacy_release"], [])
+        self.assertEqual((str(archive), sha), ("/w/successor.tar.gz", "f" * 64))
+
+    def test_successor_builder_refuses_a_non_digest_establisher(self):
+        with self.assertRaises(gate.GateRefusal):
+            runners.build_successor_bundle(Path("/w"), "latest", self.CANDIDATE, "3" * 64, "a" * 40, "b" * 40)
+
+    def test_published_candidate_release_must_match_the_declared_digest(self):
+        import tempfile as _tempfile
+        from unittest import mock
+        import types
+
+        with _tempfile.TemporaryDirectory() as directory:
+            Path(directory, "releaseManifest.artifact").write_bytes(b"not the declared bytes")
+            manifest = {"artifacts": {"releaseManifest": {"digest": "sha256:" + "0" * 64}},
+                        "source": {"revision": "a" * 40}}
+            fake = types.SimpleNamespace(verify_candidate=lambda path, **kw: (manifest, "sha256:" + self.CANDIDATE))
+            with mock.patch.dict(_sys.modules, {"development_candidate": fake}):
+                with self.assertRaises(gate.GateRefusal):
+                    runners.load_published_candidate(directory)
+
+    def test_published_candidate_yields_its_exact_identities_when_digests_agree(self):
+        import hashlib
+        import tempfile as _tempfile
+        from unittest import mock
+        import types
+
+        body = b'{"manifestSchemaVersion": 3}\n'
+        with _tempfile.TemporaryDirectory() as directory:
+            Path(directory, "releaseManifest.artifact").write_bytes(body)
+            manifest = {"artifacts": {"releaseManifest": {"digest": "sha256:" + hashlib.sha256(body).hexdigest()}},
+                        "source": {"revision": "a" * 40}}
+            fake = types.SimpleNamespace(verify_candidate=lambda path, **kw: (manifest, "sha256:" + self.CANDIDATE))
+            with mock.patch.dict(_sys.modules, {"development_candidate": fake}):
+                identities = runners.load_published_candidate(directory)
+        self.assertEqual(identities["candidateSha"], self.CANDIDATE)
+        self.assertEqual(identities["releaseSha"], hashlib.sha256(body).hexdigest())
+        self.assertEqual(identities["sourceSha"], "a" * 40)
 
 
 class CredentialHygieneTest(unittest.TestCase):

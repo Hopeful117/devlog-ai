@@ -103,6 +103,59 @@ def rehearse(output_directory, *, run_id, source_sha, candidate_sha, migrations,
         )
 
 
+# Compatible establishing manager for the published V111 candidate (D41, pinned by ops-24 run 50941206935).
+ESTABLISHING_OPERATIONS_SHA = "464c0b56675a756c6f0f29f491415c91d11061b6d18bf85ed07f19a0cb2fb966"
+SUCCESSOR_OPERATIONS_VERSION = "ops-25"
+
+
+def _hex_digest(value):
+    return str(value).removeprefix("sha256:")
+
+
+def load_published_candidate(directory, *, verifier=None):
+    """Verify an acquired, published Development candidate and return its exact identities.
+
+    The candidate is checked by the production candidate verifier. The release manifest is read
+    from the candidate's own release artifact and must hash to the digest the candidate declares.
+    """
+    import hashlib
+
+    import development_candidate
+
+    kwargs = {} if verifier is None else {"verifier": verifier}
+    manifest, identity = development_candidate.verify_candidate(Path(directory), **kwargs)
+    candidate_sha = _hex_digest(identity)
+    release_bytes = (Path(directory) / "releaseManifest.artifact").read_bytes()
+    release_sha = hashlib.sha256(release_bytes).hexdigest()
+    declared = _hex_digest(manifest["artifacts"]["releaseManifest"]["digest"])
+    if release_sha != declared:
+        raise gate.GateRefusal("published release manifest differs from the candidate's declared digest")
+    return {"candidateSha": candidate_sha, "releaseSha": release_sha, "releaseBytes": release_bytes,
+            "sourceSha": manifest["source"]["revision"]}
+
+
+def build_successor_bundle(work, establishing_sha, candidate_sha, release_sha, source_sha, workflow_sha):
+    """Build a same-run Development successor that names the establishing manager as its predecessor.
+
+    The builder accepts an authenticated bootstrap predecessor only for Development targets, so this
+    successor is distinct from the establishing manager and cannot name any other predecessor.
+    """
+    import argparse
+
+    if not re.fullmatch(r"[0-9a-f]{64}", establishing_sha):
+        raise gate.GateRefusal("successor requires the exact establishing manifest digest")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "operations"))
+    import build_operations_bundle
+    result = build_operations_bundle.build(argparse.Namespace(
+        output=str(Path(work) / "successor-operations"), version=SUCCESSOR_OPERATIONS_VERSION,
+        source_sha=source_sha, workflow_path=".github/workflows/operations-release.yml",
+        workflow_sha=workflow_sha, legacy_release=[], operations_predecessor=[],
+        application_target=[], development_target=[f"{candidate_sha}:{release_sha}"],
+        bootstrap_operations_predecessor=establishing_sha, retain_source_release="",
+    ))
+    return Path(result["archive"]), result["operationsManifestSha256"]
+
+
 def activate_development(run_manager, root, candidate_sha, backup, recovery_identity):
     """Run the production Development activation through the selected manager's own CLI.
 
@@ -128,7 +181,7 @@ def write_failure(output_directory, error):
     return path
 
 
-def real_dependencies(work, built, operations_predecessor, auth_image):
+def real_dependencies(work, built, operations_predecessor, auth_image, establisher_directory=None, published=None):
     """Compose the existing isolated fixture, PTY ceremony and same-run Operations helpers.
 
     Imported lazily: these modules need Docker and the standalone installer tree.
@@ -143,14 +196,26 @@ def real_dependencies(work, built, operations_predecessor, auth_image):
     import release
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "operations"))
-    raw = (built / release.MANIFEST).read_bytes()
+    if published is None:
+        raw = (built / release.MANIFEST).read_bytes()
+        candidate_sha = hashlib.sha256(raw).hexdigest()
+    else:
+        # The published V111 candidate: its verified release bytes, never a rebuilt candidate.
+        raw = published["releaseBytes"]
+        candidate_sha = published["releaseSha"]
     source = json.loads(raw)
-    candidate_sha = hashlib.sha256(raw).hexdigest()
     # The authenticated ops predecessor: pinned bytes plus provenance, verified by the existing
     # bootstrap predecessor check. Its manifest digest is the identity the successor must name.
     import authenticated_bootstrap_predecessors as pinned
     pin, predecessor_archive, _bundle = pinned.verify_directory(operations_predecessor, OPERATIONS_PREDECESSOR_SHA)
     predecessor_sha = pin["manifestSha256"]
+    # The compatible establishing manager is verified by its pin; the candidate-declaring manager is
+    # the only manager that may establish the baseline (D41/D42).
+    establisher = None
+    if establisher_directory is not None:
+        establisher_pin, establisher_archive, _establisher_bundle = pinned.verify_directory(
+            establisher_directory, ESTABLISHING_OPERATIONS_SHA)
+        establisher = (establisher_pin["manifestSha256"], establisher_archive)
     # The release predecessor is the fixed transition predecessor the candidate rehearsal already uses.
     predecessor_directory = cu.verify_predecessor(work / "predecessors", *cu.FULL_TRANSITION_PREDECESSOR)
 
@@ -158,9 +223,13 @@ def real_dependencies(work, built, operations_predecessor, auth_image):
         return fresh_cutover._baseline_runtime_observations(root, deploy.maintenance.installation_identity(root))
 
     def build_successor():
-        archive, built_bundle = cu.build_operations(
-            work, predecessor_directory, raw, source["source"]["sha"], source["workflow"]["sha"])
-        return archive, built_bundle["operationsManifestSha256"]
+        if establisher is None or published is None:
+            archive, built_bundle = cu.build_operations(
+                work, predecessor_directory, raw, source["source"]["sha"], source["workflow"]["sha"])
+            return archive, built_bundle["operationsManifestSha256"]
+        return build_successor_bundle(work, establisher[0], published["candidateSha"],
+                                      published["releaseSha"], source["source"]["sha"],
+                                      source["workflow"]["sha"])
 
     fixture_identity = work / "fixture-identity.age"
     deploy.run_command(["age-keygen", "-o", str(fixture_identity)], cwd=work)
@@ -182,6 +251,12 @@ def real_dependencies(work, built, operations_predecessor, auth_image):
                 selected = deploy.operations.classify(root)
                 if selected.state != "SELECTED" or selected.digest != expected_predecessor:
                     raise gate.GateRefusal("isolated fixture does not select the expected predecessor")
+                if establisher is not None:
+                    # D41/D42: install and select the compatible establishing manager through the
+                    # selected predecessor's own install path, then require it to be the selection.
+                    cu.install_staged_operations(root, staged / "deploy.py", establisher[1], work)
+                    if deploy.operations.classify(root).digest != establisher[0]:
+                        raise gate.GateRefusal("establishing Operations manager is not the selection")
                 for marker in (".development-policy.json", ".active-development-target.json"):
                     # Created only by the production Development activation path; never fabricated here.
                     if not os.path.lexists(root / marker):
@@ -211,6 +286,8 @@ def real_dependencies(work, built, operations_predecessor, auth_image):
         return consume(install_operations=install_operations, observe=observe,
                        root=fixture["root"], successor_archive=successor_archive)
 
+    if establisher is not None:
+        predecessor_sha = establisher[0]
     return {"candidate_sha": candidate_sha, "predecessor_sha": predecessor_sha,
             "build_successor": build_successor, "open_fixture": open_fixture,
             "establish_step": establish_step, "consume_step": consume_step,
@@ -225,12 +302,20 @@ def main(argv=None):
     parser.add_argument("--auth-image", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--source-sha", required=True)
+    parser.add_argument("--published-candidate", type=Path, default=None,
+                        help="acquired, verified published Development candidate directory (D41)")
+    parser.add_argument("--establisher-operations", type=Path, default=None,
+                        help="pinned compatible establishing Operations manager directory (ops-24)")
     args = parser.parse_args(argv)
     try:
         migrations = gate.candidate_migrations(args.source_root)
         with tempfile.TemporaryDirectory(prefix="ac34-") as directory:
+            published = (load_published_candidate(args.published_candidate)
+                          if args.published_candidate is not None else None)
             dependencies = real_dependencies(Path(directory), args.built,
-                                             args.operations_predecessor, args.auth_image)
+                                             args.operations_predecessor, args.auth_image,
+                                             establisher_directory=args.establisher_operations,
+                                             published=published)
             rehearse(
                 args.built, run_id=args.run_id, source_sha=args.source_sha,
                 candidate_sha=dependencies["candidate_sha"], migrations=migrations,
