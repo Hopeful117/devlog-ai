@@ -53,7 +53,9 @@ def _oidc(root, image, mode, user, password, admin_username="", admin_password="
         timeout=45, check=False,
     )
     if completed.returncode:
-        raise RuntimeError("isolated Keycloak synthetic-human flow failed")
+        # The helper's last line names the failed step; it never holds a token or a password.
+        reason = completed.stderr.decode("utf-8", "replace").strip().splitlines()[-1:]
+        raise RuntimeError("isolated Keycloak synthetic-human flow failed: " + "".join(reason)[:300])
     return completed.stdout.decode("ascii")
 
 

@@ -1,8 +1,6 @@
 """The rehearsal's own rules, without Docker: chain and pins, transition records, designation and refusals."""
 import json
 import stat
-import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,41 +42,6 @@ class LineageRehearsalTest(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(rehearsal.StageFailed):
                 rehearsal.require_recorded_transition(self.root, "a" * 64, "b" * 64)
 
-    def test_corrected_code_is_only_ops_25_plus_each_merged_fix(self):
-        standalone = Path(rehearsal.deploy.__file__).parent
-        for name, fix, correct in (("historical_migration.py", "HANDOFF_FIX", rehearsal.corrected_handoff),
-                                   ("recovery.py", "RESTORE_FIX", rehearsal.corrected_restore)):
-            with self.subTest(name=name):
-                installed = standalone / name
-                self.assertNotEqual(correct(installed), installed.read_text(encoding="utf-8"))
-                other = self.root / name
-                other.write_bytes(installed.read_bytes() + b"\n")
-                with self.assertRaisesRegex(rehearsal.StageFailed, "published in ops-25"):
-                    correct(other)
-                with patch.object(rehearsal, fix, getattr(rehearsal, fix)[:1]), \
-                        self.assertRaisesRegex(rehearsal.StageFailed, "merged on main"):
-                    correct(installed)
-
-    def test_cutover_launcher_uses_the_corrected_restore_and_keeps_refusals(self):
-        cutover = Path(rehearsal.deploy.__file__).with_name("fresh_cutover.py")
-        corrected = self.root / "corrected-recovery.py"
-        corrected.write_text(rehearsal.corrected_restore(cutover.with_name("recovery.py")), encoding="utf-8")
-        arguments = ["preflight", "--root", str(self.root), "--backup-output", str(self.root / "b"),
-                     "--recovery-identity", str(corrected), "--target-destination", str(self.root / "t")]
-        command = [sys.executable, "-I", "-B", "-c"]
-        launched = subprocess.run([*command, rehearsal.CORRECTED_CUTOVER, cutover, corrected, *arguments],
-                                  capture_output=True, text=True)
-        direct = subprocess.run([sys.executable, "-I", "-B", cutover.with_name("deploy.py"), "fresh-cutover",
-                                 *arguments], capture_output=True, text=True)
-        self.assertEqual((launched.returncode, launched.stdout), (1, ""), launched.stderr)
-        self.assertIn(launched.stderr.strip().removeprefix("Deployment blocked: "), direct.stderr)
-        probe = rehearsal.CORRECTED_CUTOVER.replace(
-            "module.main(sys.argv[3:])", "print(hasattr(module.sibling('recovery'), 'make_private_parents'), "
-            "module.sibling('recovery').__file__)")
-        self.assertNotEqual(probe, rehearsal.CORRECTED_CUTOVER)
-        seen = subprocess.run([*command, probe, cutover, corrected], capture_output=True, text=True)
-        self.assertEqual(seen.stdout.split(), ["True", str(cutover.with_name("recovery.py"))], seen.stderr)
-
     def test_update_failure_reports_the_recorded_stage_and_keeps_the_refusal(self):
         (self.root / ".standalone-operation.json").write_text(
             json.dumps({"lastProvenStage": "STAGING_TARGET", "outcome": "FAILED_PRE_MIGRATION", "other": "x"}))
@@ -88,21 +51,6 @@ class LineageRehearsalTest(unittest.TestCase):
         detail = self.report.call_args.kwargs
         self.assertEqual(detail["lastProvenStage"], "STAGING_TARGET")
         self.assertNotIn("other", detail)
-
-    def test_in_memory_code_runs_as_the_installed_script(self):
-        installed = Path(rehearsal.deploy.__file__).with_name("historical_migration.py")
-        arguments = ["authorize-cutover", "--target", str(self.root), "--operation-id",
-                     "00000000-0000-4000-8000-000000000000", "--fresh-backup", str(self.root / "b"), "--confirm", "x"]
-        direct = subprocess.run([sys.executable, "-I", "-B", installed, *arguments], capture_output=True, text=True)
-        launched = subprocess.run([sys.executable, "-I", "-B", "-c", rehearsal.IN_MEMORY, installed, *arguments],
-                                  input=rehearsal.corrected_handoff(installed), capture_output=True, text=True)
-        self.assertIn("destination has no fresh-cluster handoff", direct.stderr)
-        self.assertEqual((launched.returncode, launched.stderr), (direct.returncode, direct.stderr))
-        probe = subprocess.run([sys.executable, "-I", "-B", "-c", rehearsal.IN_MEMORY, installed, *arguments],
-                               input=f"import sys, os\nsys.path.insert(0, {str(installed.parent)!r})\n"
-                                     "import maintenance\nprint(maintenance.is_fresh_release_manager(os.getpid()))",
-                               capture_output=True, text=True)
-        self.assertEqual(probe.stdout.strip(), "True", probe.stderr)
 
     def test_designation_is_written_once_and_only_on_a_released_target(self):
         with self.assertRaisesRegex(rehearsal.StageFailed, "released target"):
@@ -154,6 +102,7 @@ class LineageRehearsalTest(unittest.TestCase):
                    "output": "refused eyJhbGciOiJIUzI1NiJ9.payload.signature"}
         with patch.object(rehearsal.ceremony, "run_baseline", return_value=outcome), \
                 patch.object(rehearsal, "manager", return_value=receipt), \
+                patch.object(rehearsal, "runtime_diagnostic", return_value={"services": []}), \
                 patch.object(rehearsal, "active_release", return_value="r"), \
                 patch.object(rehearsal.deploy.operations, "classify"):
             rehearsal.establish_baseline(self.root, self.root, user, "image")
@@ -167,6 +116,37 @@ class LineageRehearsalTest(unittest.TestCase):
         with self.assertRaisesRegex(rehearsal.StageFailed, "after 3 logins") as refused:
             self.baseline(1, "")
         self.assertNotIn("eyJ", str(refused.exception))
+        self.assertEqual(self.report.call_args.args, ("prospective baseline diagnostic", "INFO"))
+
+    def test_cutover_and_handoff_run_the_selected_managers_own_files(self):
+        selected = self.root / "operations" / "deploy.py"
+        user = {"subject": "s", "username": "u", "password": "p"}
+        with patch.object(rehearsal, "terminal") as terminal:
+            rehearsal.fresh_cutover_run(self.root, self.root, self.root / "key", user)
+        self.assertEqual(terminal.call_args.args[1][:2], ["fresh-cutover", "run"])
+        (self.root / ".fresh-cutover.json").write_text(json.dumps({
+            "binding": {"targetProject": "t", "backupSetId": "b"}, "outcome": "SUCCEEDED",
+            "stages": [{"stage": "TARGET_VALIDATED", "evidence": {}}]}))
+        with patch.object(rehearsal, "selected_manager", return_value=selected), \
+                patch.object(rehearsal, "sh") as command, \
+                self.assertRaisesRegex(rehearsal.StageFailed, "authorize-cutover left the cutover SUCCEEDED"):
+            rehearsal.handoff(self.root, self.root, "op", self.root / "b", self.root)
+        self.assertEqual(command.call_args.args[0][1:5],
+                         ["-I", "-B", selected.with_name("historical_migration.py"), "authorize-cutover"])
+
+    def test_baseline_diagnostic_names_recorded_steps_and_keeps_secrets_out(self):
+        evidence = self.root / ".identity-convergence"
+        evidence.mkdir()
+        for name in ("20261222T000001Z-PERSONAL_OWNER_BASELINE_INTENT_op-1_ab.json",
+                     "20261222T000000Z-PERSONAL_OWNER_BASELINE_PREPARATION_INTENT_op-1_cd.json",
+                     "20261222T000002Z-PERSONAL_OWNER_BASELINE_INTENT_op-2_ef.json"):
+            (evidence / name).write_text("{}")
+        with patch.object(rehearsal, "runtime_diagnostic", return_value={}), \
+                patch.object(rehearsal, "manager", side_effect=rehearsal.StageFailed(
+                    "eyJhbGciOiJIUzI1NiJ9.payload.signature")):
+            detail = rehearsal.baseline_diagnostic(self.root, "op-1")
+        self.assertEqual(detail["recordedSteps"], ["BASELINE_PREPARATION_INTENT", "BASELINE_INTENT"])
+        self.assertEqual(detail["coreState"], "[REDACTED]")
 
 
 if __name__ == "__main__":

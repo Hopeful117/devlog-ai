@@ -1,9 +1,6 @@
-"""HD-IL-13: rehearse ops-25 from rc.19 to a prospective baseline (non-publishing).
+"""HD-IL-13: rehearse ops-27 from rc.19 to a prospective baseline (non-publishing).
 
-Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with two exceptions
-that apply merged, UNPUBLISHED fixes to ops-25's code in memory: the cutover uses the restore fix (recovery.py), and its
-authorization and release use the handoff fix (historical_migration.py). The installed files stay as published. A pass
-is therefore a feasibility result for the later stages, never evidence about a published bundle.
+Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with nothing replaced.
 No provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
 fixture's settings and, on the released target only, the Development designation, for which no command exists. The
 fixture's user, projects, membership and commit are synthetic rows in its own disposable databases, and its login is
@@ -13,7 +10,6 @@ Stops at the first refusal and prints one record per stage.
 """
 from __future__ import annotations
 
-import hashlib
 import html
 import http.client
 import json
@@ -51,10 +47,12 @@ CANDIDATE = "e5de5f7c7d49088ae59fd33632b5a3d916381da51b5c329e6ba4c2a1f1e6657e"
 CANDIDATE_RELEASE = "b1fdf0b1318e3b0d9bee51c1a9675a1ae979fe4146cb44ce1cd00a6581730daa"
 RUNS = {"ops-14": "50378403180", "ops-15": "50469820512", "ops-16": "50483173710", "ops-17": "50491505460",
         "ops-18": "50494525212", "ops-19": "50496732569", "ops-20": "50498288159", "ops-21": "50499600442",
-        "ops-22": "50503634678", "ops-23": "50505785939", "ops-25": "51119450445"}
+        "ops-22": "50503634678", "ops-23": "50505785939", "ops-25": "51119450445",
+        "ops-27": "51166681836"}
 BEFORE_V109 = ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15")
 # Each of these must be recorded as an authenticated transition; the baseline's lineage depends on every edge.
-AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-25")
+AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-25",
+              "ops-27")
 # The product accepts only this scope for the first update of a released target (deploy.released_transition).
 DESIGNATION = {"schemaVersion": 1, "enabled": True, "scope": "PERMANENT_PERSONAL"}
 SECRET = re.compile(r"eyJ[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|AGE-SECRET-KEY-[A-Z0-9]+")
@@ -167,101 +165,9 @@ def update(work: Path, root: Path, releases: Path, predecessor: tuple, identity:
     report(f"update {version}", "PASS", activeRelease=digest)
 
 
-# The whole difference between ops-25's historical_migration.py and the one merged on main at a3ab3cde.
-HANDOFF_FIX = (
-    ("""        verify_recovery_network(
-            project, network, expected_subnet=_prepared_network_subnet(root, project),
-        )
-""", """        # A fresh target is restored, not bootstrapped: it has no .target-preparation.json and so no selected
-        # subnet. Its network is pinned by the exact identity recorded when the target was validated.
-        verify_recovery_network(project, network)
-"""),
-    ("""            topology = verify_operational_topology(
-                project, network, port, _prepared_network_subnet(root, project),
-            )
-""", """            topology = verify_operational_topology(project, network, port)
-"""),
-)
-PUBLISHED_HANDOFF = "60021502ff448bdccda2d3bd6f04325853da4100b494d038724f1a4065fdc75d"
-MERGED_HANDOFF = "c6abbd9bd94158c34e91c1d9d7b24510347d653e52372893286b6223b9931327"
-# Runs the source on stdin as if it were the installed script, whose path stays on the command line: the product
-# recognizes its own managers by that path.
-IN_MEMORY = """
-import sys
-sys.argv = sys.argv[1:]
-__file__ = sys.argv[0]
-exec(compile(sys.stdin.buffer.read(), __file__, "exec"))
-"""
-
-
-# The same for recovery.py, merged on main at e646acfd.
-RESTORE_FIX = (
-    ("""def restore(args, *, cutover_source=None,""",
-     """def make_private_parents(destination: Path, target: Path) -> None:
-    \"\"\"Create each missing folder as private: a backup records files only, and mkdir(parents=True) applies its
-    mode to the last folder alone, leaving the ones above it to the umask.\"\"\"
-    for parent in reversed(target.relative_to(destination).parents[:-1]):
-        (destination / parent).mkdir(mode=0o700, exist_ok=True)
-
-
-def restore(args, *, cutover_source=None,"""),
-    ("relative_target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)",
-     "make_private_parents(destination, relative_target)"),
-)
-PUBLISHED_RESTORE = "114f4fc3ff2a953f2194ef138c79c6acd842186e747debaf895fc2fbb9cf39da"
-MERGED_RESTORE = "aa758e9a9b52b41420324644bd246aacb6cc44c19c826897a4387279d0650b9e"
-# Does what `deploy.py fresh-cutover` does (load the selected fresh_cutover.py and call main), except that its
-# recovery module is the corrected source given as the second argument.
-CORRECTED_CUTOVER = """
-import importlib.util, sys
-from pathlib import Path
-spec = importlib.util.spec_from_file_location("devlog_fresh_cutover", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-installed, corrected = Path(sys.argv[1]).with_name("recovery.py"), Path(sys.argv[2]).read_bytes()
-genuine_sibling = module.sibling
-def sibling(name):
-    if name != "recovery":
-        return genuine_sibling(name)
-    spec = importlib.util.spec_from_file_location("devlog_fresh_recovery", installed)
-    recovery = importlib.util.module_from_spec(spec)
-    exec(compile(corrected, str(installed), "exec"), recovery.__dict__)
-    return recovery
-module.sibling = sibling
-try:
-    status = module.main(sys.argv[3:])
-except (Exception, KeyboardInterrupt) as error:
-    detail = str(error) if isinstance(error, module.CutoverBlocked) else module.failure_diagnostic(
-        "PREFLIGHT_PASSED", error)["detail"]
-    sys.exit(f"Deployment blocked: {detail}")
-sys.exit(status)
-"""
-
-
-def corrected(installed: Path, fix: tuple, published_digest: str, merged_digest: str) -> str:
-    """ops-25's own file plus exactly a merged fix; both sides are checked by digest."""
-    source = installed.read_bytes()
-    if hashlib.sha256(source).hexdigest() != published_digest:
-        raise StageFailed(f"the installed {installed.name} is not the one published in ops-25")
-    text = source.decode("utf-8")
-    for published, merged in fix:
-        text = text.replace(published, merged)
-    if hashlib.sha256(text.encode("utf-8")).hexdigest() != merged_digest:
-        raise StageFailed(f"the corrected {installed.name} is not the one merged on main")
-    return text
-
-
-def corrected_handoff(installed: Path) -> str:
-    return corrected(installed, HANDOFF_FIX, PUBLISHED_HANDOFF, MERGED_HANDOFF)
-
-
-def corrected_restore(installed: Path) -> str:
-    return corrected(installed, RESTORE_FIX, PUBLISHED_RESTORE, MERGED_RESTORE)
-
-
-def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), command=None, timeout=2400) -> str:
+def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), timeout=2400) -> str:
     """Run a selected-manager command on a PTY, typing back exactly the confirmation it prints."""
-    command = command or [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
+    command = [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
     child, master = pty.fork()
     if child == 0:
         try:
@@ -417,13 +323,9 @@ def fresh_cutover_run(work: Path, root: Path, identity: Path, user: dict) -> tup
     def login(found):
         browser_login(found.group(1), user["username"], user["password"])
 
-    recovery = work / "corrected-recovery.py"
-    recovery.write_text(corrected_restore(selected_manager(root).with_name("recovery.py")), encoding="utf-8")
-    command = [sys.executable, "-I", "-B", "-c", CORRECTED_CUTOVER,
-               str(selected_manager(root).with_name("fresh_cutover.py")), str(recovery),
-               "run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity", str(identity),
-               "--target-destination", str(destination), "--operation-id", operation, "--confirm-production-run"]
-    terminal(root, [], command=command,
+    terminal(root, ["fresh-cutover", "run", "--root", str(root), "--backup-output", str(backup),
+                    "--recovery-identity", str(identity), "--target-destination", str(destination),
+                    "--operation-id", operation, "--confirm-production-run"],
              responders=(
                  (re.compile(r"Confirmed Keycloak user subject \(UUID\): "), reply(user["subject"])),
                  (re.compile(r"project slug this user can read: "), reply("update-fixture")),
@@ -459,14 +361,12 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
                                     ("release-target", "RELEASE-HISTORICAL-TARGET", "SUCCEEDED")):
         if phase == "release-target":
             wait_for_ports(18083, fresh_cutover.ISSUER_PORT)
-        script = selected_manager(root).with_name("historical_migration.py")
-        sh([sys.executable, "-I", "-B", "-c", IN_MEMORY, script, phase, "--target", destination,
-            "--operation-id", operation, "--fresh-backup", backup, "--confirm", f"{prefix} {scope}"],
-           cwd=root, stdin=corrected_handoff(script), timeout=2400)
+        manager(root, phase, "--target", destination, "--operation-id", operation, "--fresh-backup", backup,
+                "--confirm", f"{prefix} {scope}", script=selected_manager(root).with_name("historical_migration.py"))
         outcome = json.loads((root / ".fresh-cutover.json").read_bytes())["outcome"]
         if outcome != expected:
             raise StageFailed(f"{phase} left the cutover {outcome}")
-        report(phase, "PASS", outcome=outcome, code="ops-25 plus the merged, unpublished handoff fix")
+        report(phase, "PASS", outcome=outcome)
     receipt = runtime_identity.released_binding(destination, binding["installationId"], verify_volumes=True)
     services = sh(["docker", "ps", "--filter", f"label=com.docker.compose.project={receipt['project']}", "--format",
                    '{{.Label "com.docker.compose.service"}}={{.Status}}']).split("\n")
@@ -491,8 +391,8 @@ def acquire(work: Path, candidate: str) -> dict:
     return json.loads((store / "development" / "candidates" / candidate / "candidate-manifest.json").read_bytes())
 
 
-def update_diagnostic(target: Path) -> dict:
-    """What the product recorded and Docker shows; its own message hides the cause once activation has begun."""
+def runtime_diagnostic(target: Path) -> dict:
+    """What the product recorded and Docker shows; its own message can hide the cause."""
     detail = {}
     try:
         record = json.loads((target / ".standalone-operation.json").read_bytes())
@@ -516,7 +416,7 @@ def update_to_candidate(work: Path, target: Path, identity: Path) -> None:
         manager(target, "development-update", str(target), "sha256:" + CANDIDATE,
                 str(work / "backup-candidate.age"), str(identity), stdin="yes\n")
     except StageFailed:
-        report("candidate update diagnostic", "INFO", **update_diagnostic(target))
+        report("candidate update diagnostic", "INFO", **runtime_diagnostic(target))
         raise
     if active_release(target) != CANDIDATE_RELEASE:
         raise StageFailed("update completed without selecting the candidate release")
@@ -546,13 +446,31 @@ def require_continuity(target: Path) -> None:
     report("operations continuity", "PASS", transitions=edges)
 
 
+def baseline_diagnostic(target: Path, operation: str) -> dict:
+    """The steps the manager recorded and Core's own read-only state; the manager hides Core's reason."""
+    detail = runtime_diagnostic(target)
+    evidence = target / ".identity-convergence"
+    detail["recordedSteps"] = [path.name.split("PERSONAL_OWNER_")[-1].split(f"_{operation}")[0]
+                               for path in sorted(evidence.glob(f"*_{operation}_*.json"))]
+    try:
+        detail["coreState"] = clean(manager(target, "fresh-cutover", "prospective-baseline", "reconcile", "--root",
+                                            str(target), "--operation-id", operation), 400)
+    except Exception as error:  # a diagnostic never replaces the failure it describes
+        detail["coreState"] = clean(error, 400)
+    return detail
+
+
 def establish_baseline(target: Path, identity: Path, user: dict, image: str) -> None:
     operation = str(uuid.uuid4())
-    outcome = ceremony.run_baseline(target, operation, user["subject"], image=image, username=user["username"],
-                                    password=user["password"], identity=identity)
-    if outcome["exitCode"]:
-        raise StageFailed(f"exit {outcome['exitCode']} after {outcome['tokensObtained']} logins and "
-                          f"{outcome['confirmationsSupplied']} confirmations: " + clean(outcome["output"]))
+    try:
+        outcome = ceremony.run_baseline(target, operation, user["subject"], image=image, username=user["username"],
+                                        password=user["password"], identity=identity)
+        if outcome["exitCode"]:
+            raise StageFailed(f"exit {outcome['exitCode']} after {outcome['tokensObtained']} logins and "
+                              f"{outcome['confirmationsSupplied']} confirmations: " + clean(outcome["output"]))
+    except Exception:
+        report("prospective baseline diagnostic", "INFO", **baseline_diagnostic(target, operation))
+        raise
     # Core's own receipt, read back through the manager rather than taken from the ceremony's output.
     receipt = manager(target, "fresh-cutover", "prospective-baseline", "reconcile", "--root", str(target),
                       "--operation-id", operation)
@@ -625,7 +543,7 @@ def main() -> int:
 
         stage = "fresh cutover run"
         operation, backup, destination = fresh_cutover_run(work, root, identity, user)
-        report(stage, "PASS", code="ops-25 plus the merged, unpublished restore fix")
+        report(stage, "PASS")
         stage = "cutover authorization and release"
         handoff(work, root, operation, backup, destination)
 
