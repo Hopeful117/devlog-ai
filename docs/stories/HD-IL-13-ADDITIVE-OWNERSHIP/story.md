@@ -1503,3 +1503,6 @@ Status: AC34 open. Operational acceptance open.
 - **Not performed:** full rehearsal, `development-update`, activation, migration, baseline, successor, publication,
   merge, and any corrective implementation.
 - **AC34 remains suspended (D102).** Operational acceptance remains open.
+- **D101 result (run `50992149334`, head `632aaddb`):** all five production attestation subjects verified in both contexts
+  with the bundled ops-24 verifier. Classification: DIAGNOSTIC PASSED — ORIGINAL FAILURE UNRESOLVED. The protected in-process
+  call and the stderr of the failed `gh` invocation remain unobserved. AC34 remains suspended.
