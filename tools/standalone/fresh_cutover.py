@@ -2837,6 +2837,8 @@ BASELINE_RUNTIME_ENVIRONMENT = {
     ),
     "frontend": (),
 }
+# Set by the pinned image itself, never by Compose. Observed and bound like every other value.
+BASELINE_IMAGE_ENVIRONMENT = {"keycloak": ("KC_RUN_IN_CONTAINER",)}
 BASELINE_CONFIG_PREFIXES = (
     "DEVLOG_", "KEYCLOAK_", "KC_", "LLM_", "EMBEDDING_", "CHATGPT_", "RETRIEVAL_",
     "REPOSITORY_", "AI_ENGINE_", "DATABASE_", "DB_", "POSTGRES_", "OPENAI_",
@@ -3004,11 +3006,12 @@ def _baseline_configuration_observation(root: Path, rows: dict[str, dict], secre
                 parsed[name] = value
         except (OSError, subprocess.TimeoutExpired, ValueError, UnicodeDecodeError) as error:
             raise CutoverBlocked("effective service configuration could not be observed safely") from error
+        image_names = BASELINE_IMAGE_ENVIRONMENT.get(service, ())
         for name, value in sorted(parsed.items()):
             if (name.startswith(BASELINE_CONFIG_PREFIXES)
-                    and name not in BASELINE_RUNTIME_ENVIRONMENT[service]):
+                    and name not in (*BASELINE_RUNTIME_ENVIRONMENT[service], *image_names)):
                 raise CutoverBlocked("an unsupported application configuration member was observed")
-        for name in BASELINE_RUNTIME_ENVIRONMENT[service]:
+        for name in (*BASELINE_RUNTIME_ENVIRONMENT[service], *image_names):
             present = name in parsed
             value = parsed.get(name, "")
             raw = value.encode("utf-8")
@@ -3017,7 +3020,8 @@ def _baseline_configuration_observation(root: Path, rows: dict[str, dict], secre
                 f"{service}.{name}\0".encode() + raw) if present else None)
             members.append({
                 "memberId": f"container-env:{service}:{name}",
-                "source": f"compose.yaml:services.{service}.environment.{name}",
+                "source": (f"image:{service}.environment.{name}" if name in image_names
+                           else f"compose.yaml:services.{service}.environment.{name}"),
                 "precedence": "effective-container-value-after-Compose-resolution",
                 "present": present,
                 "commitment": digest,
