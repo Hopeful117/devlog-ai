@@ -191,13 +191,18 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
     import hashlib
     from unittest import mock
 
+    # The script directory is tools/release; the ceremony lives in tools/operations and the standalone
+    # installer in tools/standalone. Make both importable before importing them.
+    tools = Path(__file__).resolve().parents[1]
+    for directory in ("operations", "standalone"):
+        if str(tools / directory) not in sys.path:
+            sys.path.insert(0, str(tools / directory))
     import baseline_interactive_rehearsal as ceremony
     import candidate_upgrade as cu
     import deploy
     import fresh_cutover
     import release
 
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "operations"))
     if published is None:
         raw = (built / release.MANIFEST).read_bytes()
         candidate_sha = hashlib.sha256(raw).hexdigest()
