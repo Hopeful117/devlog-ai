@@ -1227,6 +1227,68 @@ class AuthenticatedBootstrapPredecessorTest(unittest.TestCase):
         self.assertEqual(evidence["checks"]["transition"]["result"], "INSTALLED")
 
 
+class BootstrapManagerArchivePathTest(unittest.TestCase):
+    """The archived predecessor manager resolves its archive path against its own working directory.
+
+    The gate runs that manager with cwd=<installation root>. A relative archive path given to the gate
+    must therefore be made absolute before the subprocess starts, or the manager refuses it as missing.
+    """
+
+    STUB = (
+        "import pathlib\n"
+        "class DeploymentBlocked(Exception):\n"
+        "    pass\n"
+        "def install_operations(root_value, archive_value, *, verify_provenance=None):\n"
+        "    archive = pathlib.Path(archive_value).absolute()\n"
+        "    if archive.is_symlink() or not archive.is_file():\n"
+        "        raise DeploymentBlocked('operations archive is missing or unsafe')\n"
+        "    return {'result': 'INSTALLED', 'previousState': 'SELECTED'}\n"
+    )
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ops-archive-path-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.predecessor = self.tmp / "predecessor"
+        self.predecessor.mkdir()
+        (self.predecessor / "deploy.py").write_text(self.STUB)
+        self.work = self.tmp / "work"
+        (self.work / "dist").mkdir(parents=True)
+        self.archive = self.work / "dist" / "devlog-operations-ops-99.tar.gz"
+        self.archive.write_bytes(b"archive bytes")
+        self.root = self.tmp / "installation" / "root"
+        self.root.mkdir(parents=True)
+        self.original_cwd = os.getcwd()
+        self.addCleanup(os.chdir, self.original_cwd)
+        os.chdir(self.work)
+
+    def test_relative_archive_path_is_resolved_against_the_gate_not_the_installation(self):
+        result = prepublication_gate.predecessor_manager_install(
+            self.predecessor, self.root, Path("dist/devlog-operations-ops-99.tar.gz"),
+        )
+        self.assertEqual(result, {"result": "INSTALLED", "previousState": "SELECTED"})
+
+    def test_absolute_archive_path_still_succeeds(self):
+        result = prepublication_gate.predecessor_manager_install(
+            self.predecessor, self.root, self.archive,
+        )
+        self.assertEqual(result["result"], "INSTALLED")
+
+    def test_a_symlinked_archive_is_still_refused(self):
+        link = self.work / "dist" / "link.tar.gz"
+        link.symlink_to(self.archive)
+        with self.assertRaises(prepublication_gate.GateFailure) as refused:
+            prepublication_gate.predecessor_manager_install(
+                self.predecessor, self.root, Path("dist/link.tar.gz"),
+            )
+        self.assertIn("operations archive is missing or unsafe", str(refused.exception))
+
+    def test_a_missing_archive_is_still_refused(self):
+        with self.assertRaises(prepublication_gate.GateFailure):
+            prepublication_gate.predecessor_manager_install(
+                self.predecessor, self.root, Path("dist/absent.tar.gz"),
+            )
+
+
 class BaselineSuccessorHandoffTest(unittest.TestCase):
     def test_selected_successor_handoff_binds_live_observations_and_core_receipt(self):
         root = Path(tempfile.mkdtemp(prefix="baseline-successor-handoff-"))

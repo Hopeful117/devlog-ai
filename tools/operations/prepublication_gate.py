@@ -95,6 +95,10 @@ def predecessor_install(predecessor_staged: Path, root: Path, staged: Path,
 
 def predecessor_manager_install(predecessor_staged: Path, root: Path, archive: Path) -> dict:
     """Exercise the archived manager's install-operations path with candidate-only attestation bypass."""
+    # The archived manager resolves its archive argument against its own working directory, which is the
+    # installation root. Make the path absolute here, without following symlinks, so the manager's own
+    # symlink and file checks still see the gate's archive.
+    archive = Path(os.path.abspath(archive))
     runner_dir = root.parent / "authenticated-bootstrap-manager"
     runner_dir.mkdir()
     runner = runner_dir / "deploy.py"
