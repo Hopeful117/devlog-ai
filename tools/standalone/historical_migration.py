@@ -6365,9 +6365,9 @@ def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statem
         if (fresh.assert_target_stopped(sys.modules[__name__], project) != validated["targetFenceSha256"]
                 or fresh.volume_identity(f"{project}_postgres-data") != binding["targetVolumeIdentity"]):
             raise MigrationBlocked("fresh handoff stopped destination changed")
-        verify_recovery_network(
-            project, network, expected_subnet=_prepared_network_subnet(root, project),
-        )
+        # A fresh target is restored, not bootstrapped: it has no .target-preparation.json and so no selected
+        # subnet. Its network is pinned by the exact identity recorded when the target was validated.
+        verify_recovery_network(project, network)
         _verify_target_volume_ownership(project)
         _verify_target_membership(project, _inspect_network(f"{project}_default"), stopped_allowed=True)
         if not release:
@@ -6394,9 +6394,7 @@ def fresh_cutover_transition(root: Path, operation_id: str, backup: Path, statem
             health = wait_for_target_health(project, operational=True)
             if set(health["services"]) != OPERATIONAL_SERVICES or set(health["services"].values()) != {"healthy"}:
                 raise MigrationBlocked("fresh operational target does not have five observed healthy services")
-            topology = verify_operational_topology(
-                project, network, port, _prepared_network_subnet(root, project),
-            )
+            topology = verify_operational_topology(project, network, port)
             if runtime.volume_inventory(project) != volumes:
                 raise MigrationBlocked("fresh Compose volume identities changed during operational startup")
             if fresh.observe_fence(sys.modules[__name__], binding) != binding["sourceFenceSha256"]:

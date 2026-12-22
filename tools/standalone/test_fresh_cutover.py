@@ -1213,17 +1213,6 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
         (self.target / ".compose-project").write_text(PROJECT + "\n")
         (self.target / ".compose-project").chmod(0o600)
         (self.target / ".project").write_text(INSTALLATION + "\n")
-        (self.target / ".target-preparation.json").write_text(json.dumps({
-            "installationId": PROJECT,
-            "state": "EMPTY_STORAGE_PREPARED",
-            "network": {
-                "name": f"{PROJECT}_default",
-                "id": "network-id",
-                "internal": True,
-                "subnet": "10.253.240.0/28",
-            },
-            "volumes": {},
-        }))
         self.record = self.drive("TARGET_VALIDATED", {
             "AUTHORIZED": {"targetDestinationSha256": cutover.destination_digest(self.target)},
         })
@@ -1236,6 +1225,7 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
         mocks.enter_context(patch.object(cutover, "assert_target_stopped", return_value=SHA_B))
         mocks.enter_context(patch.object(cutover, "volume_identity", return_value=SHA_B))
         mocks.enter_context(patch.object(cutover, "legacy_configuration_digest", return_value=SHA))
+        self.verify_recovery_network = migration.verify_recovery_network
         mocks.enter_context(patch.object(migration, "verify_recovery_network"))
         mocks.enter_context(patch.object(migration, "_verify_target_volume_ownership"))
         mocks.enter_context(patch.object(migration, "_verify_target_membership"))
@@ -1299,6 +1289,30 @@ class FreshHandoffTest(ChainMixin, unittest.TestCase):
                 self.transition()
         self.start_operational.assert_not_called()
         self.assertFalse(cutover.reconcile(self.root)["boundaryCrossed"])
+
+    def test_restored_target_is_authorized_only_on_its_exact_recovery_network(self):
+        # A restore leaves no bootstrap preparation record; the observed network identity is the whole proof.
+        self.assertFalse((self.target / ".target-preparation.json").exists())
+        observed = {"Id": SHA_B, "Internal": True, "Driver": "bridge",
+                    "IPAM": {"Config": [{"Subnet": "172.18.0.0/16"}]},
+                    "Labels": {"com.docker.compose.project": PROJECT, "com.docker.compose.network": "default"}}
+        run = subprocess.run
+
+        def inspect(row):
+            def answer(command, *args, **kwargs):
+                if command[:3] == ["docker", "network", "inspect"]:
+                    return subprocess.CompletedProcess(command, 0, json.dumps(row).encode(), b"")
+                return run(command, *args, **kwargs)
+            return patch.object(migration.subprocess, "run", side_effect=answer)
+
+        with patch.object(migration, "verify_recovery_network", side_effect=self.verify_recovery_network):
+            for changed in ({"Id": SHA}, {"Internal": False}, {"Labels": {}}):
+                with self.subTest(changed=changed), inspect({**observed, **changed}):
+                    with self.assertRaisesRegex(migration.MigrationBlocked, "internal recovery topology"):
+                        self.transition()
+            self.assertFalse(cutover.reconcile(self.root)["boundaryCrossed"])
+            with inspect(observed):
+                self.assertEqual(self.transition()["result"], "CUTOVER_AUTHORIZED")
 
     def test_separate_release_records_boundary_before_existing_network_transition(self):
         self.assertFalse(self.transition()["frontendStarted"])
