@@ -1522,3 +1522,6 @@ Status: AC34 open. Operational acceptance open.
   test added). One further instrumented rehearsal authorized; stop on failure.
 - **Run `51071143806` (head `f588e740`):** token correction confirmed (five attestations pass in-process). Refused by the
   selected-operations guard because the runner runs a separate copy of ops-24. Stopped; correction proposed only.
+- **Remaining-path check:** runner runs the installed ops-24 manager and uses the existing fixture identity. Baseline
+  establishment needs a released fresh-cutover runtime the fixture does not create; successor continuity needs an
+  attestation bundle an unpublished successor does not have. Both await a human decision.

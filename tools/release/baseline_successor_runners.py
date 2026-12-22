@@ -289,6 +289,26 @@ def required_attestation_subjects(candidate_directory, candidate_sha):
             *(manifest["artifacts"][name]["digest"] for name in ("core", "ai-engine", "frontend"))]
 
 
+def activation_evidence(cu, root, completed):
+    """Read-only observations after a successful protected update; a failed read is reported, not hidden."""
+    def read(source):
+        try:
+            return redact(str(source()).strip())[-1500:]
+        except Exception as error:
+            return f"unavailable: {type(error).__name__}"
+
+    return {
+        "managerOutput": read(lambda: completed.get("stdout", "")),
+        "activeRelease": read(lambda: (root / ".active-release").read_text(encoding="ascii")),
+        "activeTarget": read(lambda: (root / ".active-development-target.json").read_text(encoding="utf-8")),
+        "activeOperations": read(lambda: (root / ".active-operations").read_text(encoding="ascii")),
+        "migrations": read(lambda: cu.action(
+            root, "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap", "-d", "devlog_ai", "-Atc",
+            "SELECT version || ':' || success FROM flyway_schema_history WHERE version IN ('109','110','111')")),
+        "services": read(lambda: cu.action(root, "ps", "--format", "{{.Service}} {{.State}} {{.Health}}")),
+    }
+
+
 def real_dependencies(work, built, operations_predecessor, auth_image, establisher_directory=None, published=None,
                       predecessor_release=None, attestation_log=None):
     """Compose the existing isolated fixture, PTY ceremony and same-run Operations helpers.
@@ -368,7 +388,6 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
 
     fixture_identity = work / "fixture-identity.age"
     deploy.run_command(["age-keygen", "-o", str(fixture_identity)], cwd=work)
-    recovery_identity = work / "recovery-identity.age"
 
     @contextlib.contextmanager
     def open_fixture(expected_predecessor):
@@ -428,11 +447,13 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                         observer = work / "gh-observer"
                         gh_observer.install(observer, attestation_log, activation_env["PATH"])
                         activation_env["PATH"] = f"{observer}:{activation_env['PATH']}"
-                    manager_before = tree_digests(staged_establishing)
+                    # The manager refuses any copy of itself: run the installed, selected version.
+                    selected_manager = root / deploy.operations.VERSIONS_DIR / establisher[0]
+                    manager_before = tree_digests(selected_manager)
 
                     def run_manager(argv, stdin, _root=root, _env=activation_env):
                         completed = subprocess.run(
-                            [sys.executable, "-I", "-B", str(staged_establishing / "deploy.py"), *argv],
+                            [sys.executable, "-I", "-B", str(selected_manager / "deploy.py"), *argv],
                             cwd=_root, env=_env, input=stdin, capture_output=True, text=True,
                             timeout=1800, check=False,
                         )
@@ -440,9 +461,13 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                                 "stderr": completed.stderr[-2000:]}
 
                     try:
-                        activate_development(run_manager, root, published["candidateSha"], backup, fixture_identity)
+                        completed = activate_development(
+                            run_manager, root, published["candidateSha"], backup, fixture_identity)
+                        print(json.dumps({"activationEvidence": {
+                            **activation_evidence(cu, root, completed),
+                            "backupCreated": backup.is_file()}}, sort_keys=True), flush=True)
                     finally:
-                        unchanged = tree_digests(staged_establishing) == manager_before
+                        unchanged = tree_digests(selected_manager) == manager_before
                         print(json.dumps({"managerUnchanged": unchanged, "bundledVerifierSha256":
                                           manager_before.get("development_candidate.py")}), flush=True)
                     if not unchanged:
@@ -459,7 +484,7 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                     if not os.path.lexists(root / marker):
                         raise gate.GateRefusal("isolated fixture lacks an active Development application policy")
                 yield {"root": root, "installationId": deploy.maintenance.installation_identity(root),
-                       "auth_image": auth_image, "identity": recovery_identity}
+                       "auth_image": auth_image, "identity": fixture_identity}
             finally:
                 cu.cleanup_fixture(root)
 

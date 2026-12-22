@@ -514,10 +514,14 @@ class ProtectedUpdateTokenTest(unittest.TestCase):
             mock.Mock(state="SELECTED", digest=runners.OPERATIONS_PREDECESSOR_SHA),
             mock.Mock(state="SELECTED", digest=runners.ESTABLISHING_OPERATIONS_SHA)]
         deploy.development_policy.return_value = {"scope": "DISPOSABLE"}
+        deploy.operations.VERSIONS_DIR = "operations"
+        cu.action.return_value = ""
         captured = {}
+        self.fixture_root = root
 
         def protected_update(command, **kwargs):
             captured.update(kwargs["env"])
+            self.manager_command = command
             (root / ".active-development-target.json").write_text("{}")
             return subprocess.CompletedProcess(command, 0, "", "")
 
@@ -530,13 +534,22 @@ class ProtectedUpdateTokenTest(unittest.TestCase):
                 work, work, work, "image", establisher_directory=work,
                 published={"releaseBytes": b'{"source": {}}', "releaseSha": "a" * 64,
                            "candidateSha": "c" * 64, "directory": str(published)})
-            with dependencies["open_fixture"](None):
-                pass
+            with dependencies["open_fixture"](None) as fixture:
+                self.fixture = fixture
         return captured
 
     def test_job_token_reaches_the_protected_update(self):
         self.assertEqual(self.activation_environment("synthetic-job-token")["GH_TOKEN"],
                          "synthetic-job-token")
+
+    def test_protected_update_runs_the_selected_installed_manager(self):
+        self.activation_environment(None)
+        self.assertEqual(self.manager_command[3], str(
+            self.fixture_root / "operations" / runners.ESTABLISHING_OPERATIONS_SHA / "deploy.py"))
+
+    def test_baseline_receives_the_identity_that_matches_the_backup_recipient(self):
+        self.activation_environment(None)
+        self.assertEqual(self.fixture["identity"].name, "fixture-identity.age")
 
     def test_no_token_is_invented_without_one(self):
         self.assertNotIn("GH_TOKEN", self.activation_environment(None))
