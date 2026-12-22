@@ -31,6 +31,7 @@ import candidate_upgrade as cu  # noqa: E402
 import deploy  # noqa: E402
 import fresh_cutover  # noqa: E402
 import release  # noqa: E402
+import runtime_identity  # noqa: E402
 
 REPOSITORY = "Hopeful117/devlog-ai"
 RC19 = ("v0.4.0-rc.19", "61ebfb51547370718e75cf1415a6be70cfd6360dc9a89774c2691f9ba19bc881")
@@ -205,6 +206,21 @@ def failed_cutover(work: Path, root: Path, identity: Path) -> tuple[str, Path, P
     raise StageFailed("the cutover did not refuse the occupied backup path")
 
 
+CORRECTION = """,
+                # The cutover matches the report to its own restore through this project.
+                "isolatedComposeProject": project}
+"""
+
+
+def corrected_recovery(installed: Path) -> Path:
+    """The branch's recovery.py, accepted only if it is the installed one plus the single corrected field."""
+    corrected = cu.STANDALONE / "recovery.py"
+    source = corrected.read_text(encoding="utf-8")
+    if source.count(CORRECTION) != 1 or source.replace(CORRECTION, "}\n") != installed.read_text(encoding="utf-8"):
+        raise StageFailed("the corrected recovery.py differs from the installed one by more than the report field")
+    return corrected
+
+
 def browser_login(authorization_url: str, username: str, password: str) -> None:
     """The synthetic user's login: the same pages a browser would load, over the two loopback listeners."""
     cookies: dict[str, str] = {}
@@ -284,9 +300,10 @@ def fresh_cutover_run(work: Path, root: Path, identity: Path, user: dict) -> tup
         browser_login(found.group(1), user["username"], user["password"])
 
     observed = [sys.executable, "-I", "-B", "-c", OBSERVED_CUTOVER,
-                str(selected_manager(root).with_name("fresh_cutover.py"))]
-    arguments = ["run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity", str(identity), "--target-destination", str(destination),
-                    "--operation-id", operation, "--confirm-production-run"]
+                str(selected_manager(root).with_name("fresh_cutover.py")),
+                str(corrected_recovery(selected_manager(root).with_name("recovery.py")))]
+    arguments = ["run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity", str(identity),
+                 "--target-destination", str(destination), "--operation-id", operation, "--confirm-production-run"]
     terminal(root, [], command=[*observed, *arguments],
              responders=(
                  (re.compile(r"Confirmed Keycloak user subject \(UUID\): "), reply(user["subject"])),
@@ -312,7 +329,7 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
         if outcome != expected:
             raise StageFailed(f"{phase} left the cutover {outcome}")
         report(phase, "PASS", outcome=outcome)
-    receipt = json.loads((destination / ".fresh-cutover-target.json").read_bytes())
+    receipt = runtime_identity.released_binding(destination, binding["installationId"], verify_volumes=True)
     services = sh(["docker", "ps", "--filter", f"label=com.docker.compose.project={receipt['project']}", "--format",
                    '{{.Label "com.docker.compose.service"}}={{.Status}}']).split("\n")
     report("released runtime", "PASS", project=receipt["project"],
@@ -320,13 +337,26 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
 
 
 # The product withholds a failing step's detail. This launcher does what `deploy.py fresh-cutover` does (load the
-# selected manager's fresh_cutover.py and call main) and only adds source locations, plus the key of a KeyError.
+# selected manager's fresh_cutover.py and call main), adds source locations and the key of a KeyError, and runs the
+# corrected, UNPUBLISHED recovery.py in memory. The installed manager's files stay as published. A pass is therefore a
+# feasibility result for the later stages, never evidence about a published bundle.
 OBSERVED_CUTOVER = """
 import importlib.util, sys, traceback
 from pathlib import Path
 spec = importlib.util.spec_from_file_location("devlog_fresh_cutover", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+manager, corrected = Path(sys.argv[1]).parent, Path(sys.argv[2]).read_bytes()
+genuine_sibling = module.sibling
+def sibling(name):
+    if name != "recovery":
+        return genuine_sibling(name)
+    path = manager / "recovery.py"
+    spec = importlib.util.spec_from_file_location("devlog_fresh_recovery", path)
+    recovery = importlib.util.module_from_spec(spec)
+    exec(compile(corrected, str(path), "exec"), recovery.__dict__)
+    return recovery
+module.sibling = sibling
 original = module.failure_diagnostic
 def observe(check, error):
     frames = [f"{Path(f.filename).name}:{f.lineno}:{f.name}" for f in traceback.extract_tb(error.__traceback__)]
@@ -335,7 +365,7 @@ def observe(check, error):
     return original(check, error)
 module.failure_diagnostic = observe
 try:
-    status = module.main(sys.argv[2:])
+    status = module.main(sys.argv[3:])
 except Exception as error:
     sys.exit(f"Deployment blocked: {error}")
 sys.exit(status)
@@ -400,7 +430,7 @@ def main() -> int:
 
         stage = "V109 fresh cutover run"
         operation, backup, destination = fresh_cutover_run(work, root, identity, user)
-        report(stage, "PASS")
+        report(stage, "PASS", recovery="corrected, unpublished; every other module as published in ops-15")
         stage = "cutover authorization and release"
         handoff(work, root, operation, backup, destination)
         return 0
