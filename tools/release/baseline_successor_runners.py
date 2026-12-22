@@ -334,7 +334,11 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                 cu.install_staged_operations(root, staged / "deploy.py", predecessor_archive, work)
                 selected = deploy.operations.classify(root)
                 if selected.state != "SELECTED" or selected.digest != expected_predecessor:
-                    raise gate.GateRefusal("isolated fixture does not select the expected predecessor")
+                    raise gate.GateRefusal(
+                        "isolated fixture does not select the expected predecessor: "
+                        + json.dumps({"state": str(selected.state), "digest": str(selected.digest),
+                                      "expected": expected_predecessor}, sort_keys=True)
+                    )
                 if establisher is not None:
                     # D41/D42: install and select the compatible establishing manager through the
                     # selected predecessor's own install path, then require it to be the selection.
