@@ -275,12 +275,13 @@ jobs:
           rm -rf "$DIAG_WORK"
           python3 -I -B tools/release/attestation_diagnostic.py "$DIAG_BUNDLE" "$DIAG_WORK" oras
 
-  # HD-IL-13 lineage feasibility: published artifacts only, disposable runner, nothing is published.
+  # HD-IL-13 lineage: ops-25 from rc.19 to a prospective baseline. Published artifacts only, disposable runner,
+  # nothing is published.
   v109-lineage:
-    name: V109 released-runtime feasibility (no publication)
+    name: ops-25 lineage rehearsal (no publication)
     if: inputs.mode == 'v109-lineage'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
       actions: read
@@ -312,7 +313,7 @@ jobs:
           tar -xzf age.tar.gz age/age age/age-keygen
           sudo install -o root -g root -m 0755 age/age /usr/bin/age
           sudo install -o root -g root -m 0755 age/age-keygen /usr/bin/age-keygen
-      - name: Walk the published lineage to a released V109 runtime
+      - name: Walk the published lineage to a prospective baseline
         working-directory: tooling
         run: |
           set -o pipefail

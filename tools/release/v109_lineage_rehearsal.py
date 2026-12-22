@@ -1,9 +1,11 @@
-"""HD-IL-13 feasibility: reach a released V109 runtime using only published artifacts (non-publishing).
+"""HD-IL-13: rehearse ops-25 from rc.19 to a prospective baseline using only published artifacts (non-publishing).
 
-Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager; no
-provenance, journal, selector or record is substituted or written by this script. The fixture's user, projects,
-membership and commit are synthetic rows in its own disposable databases, and its login is scripted. The failed cutover is produced by
-occupying the backup path while the operator prompt is open, which the fence guard must refuse.
+Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager; no code,
+provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
+fixture's settings and, on the released target only, the Development designation, for which no command exists. The
+fixture's user, projects, membership and commit are synthetic rows in its own disposable databases, and its login is
+scripted. The failed cutover is produced by occupying the backup path while the operator prompt is open, which the
+fence guard must refuse.
 Stops at the first refusal and prints one record per stage.
 """
 from __future__ import annotations
@@ -15,7 +17,6 @@ import os
 import pty
 import re
 import select
-import shutil
 import socket
 import subprocess
 import sys
@@ -28,8 +29,10 @@ from urllib.parse import urlencode, urlsplit
 HERE = Path(__file__).resolve().parent
 for directory in (HERE, HERE.parent / "standalone", HERE.parent / "operations"):
     sys.path.insert(0, str(directory))
+import baseline_interactive_rehearsal as ceremony  # noqa: E402
 import candidate_upgrade as cu  # noqa: E402
 import deploy  # noqa: E402
+import development_candidate  # noqa: E402
 import fresh_cutover  # noqa: E402
 import release  # noqa: E402
 import runtime_identity  # noqa: E402
@@ -39,8 +42,17 @@ RC19 = ("v0.4.0-rc.19", "61ebfb51547370718e75cf1415a6be70cfd6360dc9a89774c2691f9
 RC22 = ("v0.4.0-rc.22", "334d4724cbd533d6bc27c1b2c480a67d4cf320b7b218d7c6ad1b7529b6c4f4eb")
 RC23 = ("v0.4.0-rc.23", "2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d")
 V109_CANDIDATE = "67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6"
-PUBLIC = ("ops-8", "ops-9", "ops-10", "ops-11", "ops-13")
-RUNS = {"ops-14": "50378403180", "ops-15": "50469820512"}
+V109_RELEASE = "b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e"
+CANDIDATE = "e5de5f7c7d49088ae59fd33632b5a3d916381da51b5c329e6ba4c2a1f1e6657e"
+CANDIDATE_RELEASE = "b1fdf0b1318e3b0d9bee51c1a9675a1ae979fe4146cb44ce1cd00a6581730daa"
+RUNS = {"ops-14": "50378403180", "ops-15": "50469820512", "ops-16": "50483173710", "ops-17": "50491505460",
+        "ops-18": "50494525212", "ops-19": "50496732569", "ops-20": "50498288159", "ops-21": "50499600442",
+        "ops-22": "50503634678", "ops-23": "50505785939", "ops-25": "51119450445"}
+BEFORE_V109 = ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15")
+# Each of these must be recorded as an authenticated transition; the baseline's lineage depends on every edge.
+AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-25")
+# The product accepts only this scope for the first update of a released target (deploy.released_transition).
+DESIGNATION = {"schemaVersion": 1, "enabled": True, "scope": "PERMANENT_PERSONAL"}
 SECRET = re.compile(r"eyJ[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|AGE-SECRET-KEY-[A-Z0-9]+")
 
 
@@ -65,6 +77,15 @@ def sh(command, *, cwd=None, stdin="", timeout=1800, env=None) -> str:
     return completed.stdout
 
 
+def operations_pin(version: str) -> dict:
+    """The reviewed digests of a published version, from whichever pin list names it."""
+    for name in ("supported-operations-predecessors.json", "authenticated-bootstrap-predecessors.json"):
+        for row in json.loads((HERE.parent / "operations" / name).read_text())["predecessors"]:
+            if row["operationsVersion"] == version:
+                return row
+    raise StageFailed(f"{version} is not pinned")
+
+
 def fetch_operations(work: Path, version: str) -> tuple[Path, Path]:
     directory = work / "operations-artifacts" / version
     directory.mkdir(parents=True)
@@ -75,12 +96,12 @@ def fetch_operations(work: Path, version: str) -> tuple[Path, Path]:
         sh(["gh", "release", "download", version, "-R", REPOSITORY, "-D", directory,
             "-p", "*.tar.gz", "-p", "*.sigstore.jsonl"])
     archive = next(directory.glob("*.tar.gz"))
-    pins = json.loads((HERE.parent / "operations" / "supported-operations-predecessors.json").read_text())
-    rows = pins if isinstance(pins, list) else next(v for v in pins.values() if isinstance(v, list))
-    pin = next(row for row in rows if row["operationsVersion"] == version)
-    if release.file_sha256(archive) != pin["archiveSha256"]:
-        raise StageFailed(f"{version} archive differs from its pinned digest")
-    return archive, next(directory.glob("*.sigstore.jsonl"))
+    bundle = next(directory.glob("*.sigstore.jsonl"))
+    pin = operations_pin(version)
+    if (release.file_sha256(archive) != pin["archiveSha256"]
+            or release.file_sha256(bundle) != pin.get("attestationBundleSha256", release.file_sha256(bundle))):
+        raise StageFailed(f"{version} files differ from their pinned digests")
+    return archive, bundle
 
 
 def selected_manager(root: Path) -> Path:
@@ -97,13 +118,28 @@ def manager(root: Path, *arguments, stdin="", script: Path | None = None) -> str
 
 def install_operations(work: Path, root: Path, version: str) -> None:
     archive, bundle = fetch_operations(work, version)
+    before = deploy.operations.classify(root)
     script = None
-    if deploy.operations.classify(root).state != "SELECTED":
+    # The incoming bundle installs itself when nothing is selected yet, and for ops-16: ops-15 cannot record a
+    # transition, and the retrospective repair is bound to one other installation.
+    if before.state != "SELECTED" or version == "ops-16":
         staged = work / f"staged-{version}"
         deploy.operations.extract_archive(archive, staged)
         script = staged / "deploy.py"
     manager(root, "install-operations", str(root), str(archive), "--bundle", str(bundle), script=script)
-    report(f"operations {version}", "PASS", selected=deploy.operations.classify(root).digest)
+    selected = deploy.operations.classify(root).digest
+    if selected != operations_pin(version)["manifestSha256"]:
+        raise StageFailed(f"{version} is not the selected manager after its installation")
+    if version in AFTER_V109:
+        require_recorded_transition(root, before.digest, selected)
+    report(f"operations {version}", "PASS", selected=selected, transitionRecorded=version in AFTER_V109)
+
+
+def require_recorded_transition(root: Path, predecessor: str, successor: str) -> None:
+    path = root / deploy.OPERATIONS_TRANSITION_HISTORY / successor / "transition.json"
+    record = json.loads(path.read_bytes()) if path.is_file() else {}
+    if (record.get("state"), record.get("predecessorManifestSha256")) != ("SUCCEEDED", predecessor):
+        raise StageFailed(f"no completed transition record from {predecessor[:12]} to {successor[:12]}")
 
 
 def pull_images(directory: Path) -> None:
@@ -127,9 +163,9 @@ def update(work: Path, root: Path, releases: Path, predecessor: tuple, identity:
     report(f"update {version}", "PASS", activeRelease=digest)
 
 
-def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), command=None, timeout=2400) -> str:
+def terminal(root: Path, arguments: list[str], *, on_prompt=None, responders=(), timeout=2400) -> str:
     """Run a selected-manager command on a PTY, typing back exactly the confirmation it prints."""
-    command = command or [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
+    command = [sys.executable, "-I", "-B", str(selected_manager(root)), *arguments]
     child, master = pty.fork()
     if child == 0:
         try:
@@ -205,21 +241,6 @@ def failed_cutover(work: Path, root: Path, identity: Path) -> tuple[str, Path, P
                reason=clean(error, 300))
         return operation, backup, destination
     raise StageFailed("the cutover did not refuse the occupied backup path")
-
-
-CORRECTION = """,
-                # The cutover matches the report to its own restore through this project.
-                "isolatedComposeProject": project}
-"""
-
-
-def corrected_recovery(installed: Path) -> Path:
-    """The branch's recovery.py, accepted only if it is the installed one plus the single corrected field."""
-    corrected = cu.STANDALONE / "recovery.py"
-    source = corrected.read_text(encoding="utf-8")
-    if source.count(CORRECTION) != 1 or source.replace(CORRECTION, "}\n") != installed.read_text(encoding="utf-8"):
-        raise StageFailed("the corrected recovery.py differs from the installed one by more than the report field")
-    return corrected
 
 
 def browser_login(authorization_url: str, username: str, password: str) -> None:
@@ -300,12 +321,10 @@ def fresh_cutover_run(work: Path, root: Path, identity: Path, user: dict) -> tup
     def login(found):
         browser_login(found.group(1), user["username"], user["password"])
 
-    observed = [sys.executable, "-I", "-B", "-c", OBSERVED_CUTOVER,
-                str(selected_manager(root).with_name("fresh_cutover.py")),
-                str(corrected_recovery(selected_manager(root).with_name("recovery.py")))]
-    arguments = ["run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity", str(identity),
-                 "--target-destination", str(destination), "--operation-id", operation, "--confirm-production-run"]
-    terminal(root, [], command=[*observed, *arguments],
+    arguments = ["fresh-cutover", "run", "--root", str(root), "--backup-output", str(backup), "--recovery-identity",
+                 str(identity), "--target-destination", str(destination), "--operation-id", operation,
+                 "--confirm-production-run"]
+    terminal(root, arguments,
              responders=(
                  (re.compile(r"Confirmed Keycloak user subject \(UUID\): "), reply(user["subject"])),
                  (re.compile(r"project slug this user can read: "), reply("update-fixture")),
@@ -355,40 +374,69 @@ def handoff(work: Path, root: Path, operation: str, backup: Path, destination: P
            releaseManifestSha256=receipt["releaseManifestSha256"], services=sorted(filter(None, services)))
 
 
-# The product withholds a failing step's detail. This launcher does what `deploy.py fresh-cutover` does (load the
-# selected manager's fresh_cutover.py and call main), adds source locations and the key of a KeyError, and runs the
-# corrected, UNPUBLISHED recovery.py in memory. The installed manager's files stay as published. A pass is therefore a
-# feasibility result for the later stages, never evidence about a published bundle.
-OBSERVED_CUTOVER = """
-import importlib.util, sys, traceback
+def designate(target: Path) -> None:
+    """The documented operator step: no product command creates the designation."""
+    if not runtime_identity.has_binding(target):
+        raise StageFailed("only a released target may be designated here")
+    descriptor = os.open(target / deploy.DEVELOPMENT_POLICY, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(DESIGNATION, sort_keys=True) + "\n")
+
+
+def acquire(work: Path, candidate: str) -> dict:
+    """Fetch and verify a published candidate into the store the managers read."""
+    store = work / "store"
+    os.environ["DEVLOG_DEVELOPMENT_STORE"] = str(store)
+    development_candidate.acquire_candidate("sha256:" + candidate, store)
+    return json.loads((store / "development" / "candidates" / candidate / "candidate-manifest.json").read_bytes())
+
+
+def update_to_candidate(work: Path, target: Path, identity: Path) -> None:
+    manager(target, "development-update", str(target), "sha256:" + CANDIDATE,
+            str(work / "backup-candidate.age"), str(identity), stdin="yes\n")
+    if active_release(target) != CANDIDATE_RELEASE:
+        raise StageFailed("update completed without selecting the candidate release")
+    applied = cu.sql(target, "devlog_ai", "SELECT string_agg(version, ',' ORDER BY version) FROM "
+                     "flyway_schema_history WHERE success AND version IN ('109','110','111')").strip()
+    if applied != "109,110,111":
+        raise StageFailed(f"unexpected migrations after the update: {applied}")
+    report("candidate update", "PASS", activeRelease=CANDIDATE_RELEASE, migrations=applied)
+
+
+# Runs the selected manager's own check, the one the MCP connector uses, against its own installation.
+CONTINUITY = """
+import sys
 from pathlib import Path
-spec = importlib.util.spec_from_file_location("devlog_fresh_cutover", sys.argv[1])
-module = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(module)
-manager, corrected = Path(sys.argv[1]).parent, Path(sys.argv[2]).read_bytes()
-genuine_sibling = module.sibling
-def sibling(name):
-    if name != "recovery":
-        return genuine_sibling(name)
-    path = manager / "recovery.py"
-    spec = importlib.util.spec_from_file_location("devlog_fresh_recovery", path)
-    recovery = importlib.util.module_from_spec(spec)
-    exec(compile(corrected, str(path), "exec"), recovery.__dict__)
-    return recovery
-module.sibling = sibling
-original = module.failure_diagnostic
-def observe(check, error):
-    frames = [f"{Path(f.filename).name}:{f.lineno}:{f.name}" for f in traceback.extract_tb(error.__traceback__)]
-    key = repr(error.args[0])[:120] if isinstance(error, KeyError) and error.args else ""
-    print("OBSERVED", check, type(error).__name__, key, " > ".join(frames), flush=True)
-    return original(check, error)
-module.failure_diagnostic = observe
-try:
-    status = module.main(sys.argv[3:])
-except Exception as error:
-    sys.exit(f"Deployment blocked: {error}")
-sys.exit(status)
+sys.path.insert(0, sys.argv[1])
+import deploy
+root = Path(sys.argv[2])
+selected = deploy.require_selected_operations(root)
+print(len(deploy.verify_operations_successor_continuity(root, deploy.historical_v109_activation(root), selected)))
 """
+
+
+def require_continuity(target: Path) -> None:
+    edges = int(sh([sys.executable, "-I", "-B", "-c", CONTINUITY, selected_manager(target).parent, target], cwd=target))
+    if edges != len(AFTER_V109):
+        raise StageFailed(f"continuity covers {edges} transitions, expected {len(AFTER_V109)}")
+    report("operations continuity", "PASS", transitions=edges)
+
+
+def establish_baseline(target: Path, identity: Path, user: dict, image: str) -> None:
+    operation = str(uuid.uuid4())
+    outcome = ceremony.run_baseline(target, operation, user["subject"], image=image, username=user["username"],
+                                    password=user["password"], identity=identity)
+    if outcome["exitCode"]:
+        raise StageFailed(f"exit {outcome['exitCode']} after {outcome['tokensObtained']} logins and "
+                          f"{outcome['confirmationsSupplied']} confirmations: " + clean(outcome["output"]))
+    # Core's own receipt, read back through the manager rather than taken from the ceremony's output.
+    receipt = manager(target, "fresh-cutover", "prospective-baseline", "reconcile", "--root", str(target),
+                      "--operation-id", operation)
+    if "Baseline state: ESTABLISHED" not in receipt or f"subject={user['subject']}" not in receipt:
+        raise StageFailed("Core does not report the baseline as established: " + clean(receipt, 400))
+    report("prospective baseline", "PASS", logins=outcome["tokensObtained"],
+           confirmations=outcome["confirmationsSupplied"], operations=deploy.operations.classify(target).digest,
+           release=active_release(target))
 
 
 def main() -> int:
@@ -406,7 +454,9 @@ def main() -> int:
         cu.prepare_fixture(root, recipient, source, json.loads(raw), raw, source)
         # The shipped realm only accepts login redirects on the default install port.
         environment = (root / ".env").read_text()
-        (root / ".env").write_text(environment.replace("FRONTEND_PORT=19083\n", "FRONTEND_PORT=18083\n"))
+        # The baseline needs a configured service agent, and it must not be the human. This one is synthetic.
+        (root / ".env").write_text(environment.replace("FRONTEND_PORT=19083\n", "FRONTEND_PORT=18083\n")
+                                   + f"KEYCLOAK_MCP_AGENT_PRINCIPAL_ID={uuid.uuid4()}\n")
         pull_images(source)
         cu.start_fixture(root, "rc.19 source")
         cu.seed(root)  # same disposable state the update rehearsal seeds; the fingerprint reads it
@@ -425,7 +475,7 @@ def main() -> int:
         stage = "synthetic user and projects"
         user = seed_access(root)
         report(stage, "PASS")
-        for version in ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15"):
+        for version in BEFORE_V109:
             stage = f"operations {version}"
             install_operations(work, root, version)
 
@@ -438,20 +488,33 @@ def main() -> int:
         report(stage, "PASS")
 
         stage = "V109 one-time transition"
-        os.environ["DEVLOG_DEVELOPMENT_STORE"] = str(work / "store")
-        import development_candidate
-        development_candidate.acquire_candidate("sha256:" + V109_CANDIDATE, work / "store")
+        acquire(work, V109_CANDIDATE)
         terminal(root, ["development-update", str(root), "sha256:" + V109_CANDIDATE,
                         str(work / "backup-v109.age"), str(identity)])
-        if active_release(root) == RC23[1]:
+        if active_release(root) != V109_RELEASE:
             raise StageFailed("transition completed without selecting the V109 release")
         report(stage, "PASS", activeRelease=active_release(root))
 
-        stage = "V109 fresh cutover run"
+        for version in AFTER_V109:
+            stage = f"operations {version}"
+            install_operations(work, root, version)
+
+        stage = "fresh cutover run"
         operation, backup, destination = fresh_cutover_run(work, root, identity, user)
-        report(stage, "PASS", recovery="corrected, unpublished; every other module as published in ops-15")
+        report(stage, "PASS", manager="ops-25, as published")
         stage = "cutover authorization and release"
         handoff(work, root, operation, backup, destination)
+
+        stage = "Development designation"
+        designate(destination)
+        report(stage, "PASS", scope=DESIGNATION["scope"])
+        stage = "candidate update"
+        candidate = acquire(work, CANDIDATE)
+        update_to_candidate(work, destination, identity)
+        stage = "operations continuity"
+        require_continuity(destination)
+        stage = "prospective baseline"
+        establish_baseline(destination, identity, user, candidate["artifacts"]["ai-engine"]["reference"])
         return 0
     except Exception as error:  # fail closed; the first refusal is the answer
         report(stage, "FAIL", error=clean(f"{type(error).__name__}: {error}"))
