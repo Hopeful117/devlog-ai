@@ -1477,3 +1477,15 @@ Status: AC34 open. Operational acceptance open.
   Fixed locally (not pushed). Full record: ADR-093, "rc.20 rehearsal".
 - Status: AC34 open. No activation, migration, baseline or successor assertion has executed. Operational acceptance open.
 
+## AC34 suspension and attestation diagnosis — D88–D94 (2026-12-22)
+
+- **Suspended:** all AC34 rehearsal dispatches (D88). The epic is not suspended.
+- **Reconciled:** the D81 inconsistency was not confirmed; no corrective PR exists; no replacement artifact was published.
+  The change of predecessor from rc.23 to rc.20 is NOT ESTABLISHED as a formal decision (D82 was not formally replaced).
+- **Attestation (read-only):** the manifest and all five OCI subjects verify with the exact flags (exit 0).
+  Five file artifacts return HTTP 404 but are not checked by the verifier. The protected-process failure is unexplained
+  because `gh`'s stderr is discarded. Full record: ADR-093, "D88–D94".
+- **Next (proposed):** one diagnostic-only step that reproduces the verifier's `gh` command inside the job with bounded,
+  masked stderr. Needs separate approval. No dispatch.
+- AC34 and operational acceptance remain open.
+
