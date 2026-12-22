@@ -272,6 +272,9 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
     import fresh_cutover
     import release
 
+    # Rehearsal-only: release Compose files must name the local registry references.
+    cu.map_release_compose_images(deploy)
+
     if published is None:
         raw = (built / release.MANIFEST).read_bytes()
         candidate_sha = hashlib.sha256(raw).hexdigest()

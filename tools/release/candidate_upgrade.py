@@ -363,6 +363,34 @@ def registry_image(reference):
     return mapping.get(reference, reference)
 
 
+def map_release_compose_images(deploy_module):
+    """Rehearsal-only: make each installed release Compose file use the mapped image names.
+
+    The production installer writes the release's ghcr digest references literally into
+    releases/<digest>/compose.yaml, and compose.sh reads that file once a release is active,
+    so the .env image variables alone never reach the running services. This wraps that single
+    writer so the rehearsal's local registry references replace the ghcr ones, digest for digest.
+    Production code is unchanged; the wrapper exists only when RELEASE_REGISTRY_OVERRIDE is set.
+    """
+    raw = os.environ.get("RELEASE_REGISTRY_OVERRIDE", "")
+    if not raw:
+        return
+    mapping = json.loads(raw)
+    original = deploy_module.make_release_compose
+    if getattr(original, "rehearsal_registry_mapping", False):
+        return
+
+    def mapped(template, output, release_dir, manifest):
+        original(template, output, release_dir, manifest)
+        text = Path(output).read_text(encoding="utf-8")
+        for reference, local in mapping.items():
+            text = text.replace(reference, local)
+        Path(output).write_text(text, encoding="utf-8")
+
+    mapped.rehearsal_registry_mapping = True
+    deploy_module.make_release_compose = mapped
+
+
 def prepare_fixture(root, recipient, source_dir, source, raw, predecessor_dir):
     deploy.verified_bundle(source_dir, source, root)
     (root / ".project").write_text(root.name + "\n")

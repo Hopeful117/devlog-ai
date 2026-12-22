@@ -361,3 +361,44 @@ class WorkflowGateOrderingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReleaseComposeRegistryMappingTest(unittest.TestCase):
+    def test_installed_release_compose_names_the_mapped_local_references(self):
+        import types
+        import candidate_upgrade as cu
+
+        ghcr = "ghcr.io/hopeful117/devlog-ai-release-core@sha256:" + "a" * 64
+        local = "localhost:5000/devlog-ai-release-core@sha256:" + "a" * 64
+
+        def writer(template, output, release_dir, manifest):
+            Path(output).write_text(f"image: {ghcr}\nimage: ${{POSTGRES_IMAGE}}\n", encoding="utf-8")
+
+        stub = types.SimpleNamespace(make_release_compose=writer)
+        import os
+        os.environ["RELEASE_REGISTRY_OVERRIDE"] = json.dumps({ghcr: local})
+        try:
+            cu.map_release_compose_images(stub)
+            cu.map_release_compose_images(stub)  # idempotent: wrapping twice must not double-map
+            with tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "compose.yaml"
+                stub.make_release_compose(None, output, None, None)
+                text = output.read_text(encoding="utf-8")
+        finally:
+            os.environ.pop("RELEASE_REGISTRY_OVERRIDE", None)
+        self.assertIn(f"image: {local}", text)
+        self.assertNotIn("ghcr.io", text)
+        self.assertIn("${POSTGRES_IMAGE}", text)
+
+    def test_no_override_leaves_the_installer_writer_untouched(self):
+        import types
+        import os
+        import candidate_upgrade as cu
+
+        def writer(*args):
+            return None
+
+        stub = types.SimpleNamespace(make_release_compose=writer)
+        os.environ.pop("RELEASE_REGISTRY_OVERRIDE", None)
+        cu.map_release_compose_images(stub)
+        self.assertIs(stub.make_release_compose, writer)
