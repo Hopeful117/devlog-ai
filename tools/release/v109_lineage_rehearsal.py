@@ -33,7 +33,7 @@ RC22 = ("v0.4.0-rc.22", "334d4724cbd533d6bc27c1b2c480a67d4cf320b7b218d7c6ad1b752
 RC23 = ("v0.4.0-rc.23", "2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d")
 V109_CANDIDATE = "67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6"
 PUBLIC = ("ops-8", "ops-9", "ops-10", "ops-11", "ops-13")
-RUNS = {"ops-14": "50378403180"}
+RUNS = {"ops-14": "50378403180", "ops-15": "50469820512"}
 SECRET = re.compile(r"eyJ[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|AGE-SECRET-KEY-[A-Z0-9]+")
 
 
@@ -217,7 +217,7 @@ def main() -> int:
         for predecessor in (RC22, RC23):
             stage = f"update {predecessor[0]}"
             update(work, root, releases, predecessor, identity)
-        for version in ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14"):
+        for version in ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15"):
             stage = f"operations {version}"
             install_operations(work, root, version)
 
