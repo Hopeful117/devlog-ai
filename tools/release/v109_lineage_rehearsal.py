@@ -220,6 +220,7 @@ def main() -> int:
         cu.prepare_fixture(root, recipient, source, json.loads(raw), raw, source)
         pull_images(source)
         cu.start_fixture(root, "rc.19 source")
+        cu.seed(root)  # same disposable state the update rehearsal seeds; the fingerprint reads it
         report(stage, "PASS", installation=root.name, activeRelease=active_release(root))
 
         stage = "ops-8"
