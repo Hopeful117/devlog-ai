@@ -310,6 +310,11 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
     import fresh_cutover
     import release
 
+    # Read now: open_fixture clears the environment, so reading it there finds nothing (run 51070192245).
+    job_token = os.environ.get("GH_TOKEN")
+    if job_token:
+        _EPHEMERAL.append(job_token)  # redacted from any activation output
+
     # Rehearsal-only: release Compose files must name the local registry references.
     cu.map_release_compose_images(deploy)
 
@@ -409,8 +414,8 @@ def real_dependencies(work, built, operations_predecessor, auth_image, establish
                     activation_env = {**environment, "DEVLOG_DEVELOPMENT_STORE": str(store)}
                     # The protected update verifies the candidate's GitHub attestation with `gh`, which needs the
                     # job's read-only token. Only the protected-update process receives it; the fixture keeps none.
-                    if os.environ.get("GH_TOKEN"):
-                        activation_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
+                    if job_token:
+                        activation_env["GH_TOKEN"] = job_token
                     # D69: the explicit DISPOSABLE enablement, created only in this disposable fixture, before the
                     # normal protected update. Its existence selects the normal path instead of the one-time transition.
                     write_disposable_policy(root)

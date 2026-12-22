@@ -487,6 +487,61 @@ class PredecessorControlsRetentionTest(unittest.TestCase):
             self.assertTrue((root / "releases" / "1526ce" / "release-manifest.json").is_file())
 
 
+class ProtectedUpdateTokenTest(unittest.TestCase):
+    """The job token is read before the fixture clears the environment (run 51070192245)."""
+
+    def activation_environment(self, job_token):
+        import os
+        import subprocess
+        from unittest import mock
+
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        work = Path(temporary.name)
+        root = work / "devlog-fixture"
+        published = work / "store" / "development" / "candidates" / ("c" * 64)
+        for directory in (root, published):
+            directory.mkdir(parents=True)
+        names = ("baseline_interactive_rehearsal", "candidate_upgrade", "deploy", "fresh_cutover",
+                 "release", "authenticated_bootstrap_predecessors")
+        fakes = {name: mock.MagicMock() for name in names}
+        cu, deploy = fakes["candidate_upgrade"], fakes["deploy"]
+        fakes["release"].MANIFEST = "release-manifest.json"
+        fakes["authenticated_bootstrap_predecessors"].verify_directory.side_effect = (
+            lambda directory, sha: ({"manifestSha256": sha}, work / "archive", None))
+        cu.isolated_fixture.return_value = (root, {"PATH": "/usr/bin", "HOME": str(work)})
+        deploy.operations.classify.side_effect = [
+            mock.Mock(state="SELECTED", digest=runners.OPERATIONS_PREDECESSOR_SHA),
+            mock.Mock(state="SELECTED", digest=runners.ESTABLISHING_OPERATIONS_SHA)]
+        deploy.development_policy.return_value = {"scope": "DISPOSABLE"}
+        captured = {}
+
+        def protected_update(command, **kwargs):
+            captured.update(kwargs["env"])
+            (root / ".active-development-target.json").write_text("{}")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        environment = {"PATH": os.environ["PATH"]}
+        if job_token:
+            environment["GH_TOKEN"] = job_token
+        with mock.patch.dict(_sys.modules, fakes), mock.patch.dict(os.environ, environment, clear=True), \
+                mock.patch.object(runners.subprocess, "run", protected_update):
+            dependencies = runners.real_dependencies(
+                work, work, work, "image", establisher_directory=work,
+                published={"releaseBytes": b'{"source": {}}', "releaseSha": "a" * 64,
+                           "candidateSha": "c" * 64, "directory": str(published)})
+            with dependencies["open_fixture"](None):
+                pass
+        return captured
+
+    def test_job_token_reaches_the_protected_update(self):
+        self.assertEqual(self.activation_environment("synthetic-job-token")["GH_TOKEN"],
+                         "synthetic-job-token")
+
+    def test_no_token_is_invented_without_one(self):
+        self.assertNotIn("GH_TOKEN", self.activation_environment(None))
+
+
 class DisposablePolicyTest(unittest.TestCase):
     def test_the_disposable_policy_is_created_once_with_the_validated_schema(self):
         import os
