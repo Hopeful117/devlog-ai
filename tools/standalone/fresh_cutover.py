@@ -2870,21 +2870,25 @@ def _prospective_baseline_recorded(root: Path, installation: str, fd: int) -> bo
     """Ask the installation's own database whether a prospective baseline row exists (ADR-093 D6)."""
     if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation):
         raise CutoverBlocked("the installation identity is malformed")
-    query = ("SELECT CASE WHEN to_regclass('prospective_installation_baselines') IS NULL THEN 'f' "
-             "ELSE (SELECT EXISTS (SELECT 1 FROM prospective_installation_baselines "
-             "WHERE installation_id = '" + installation + "'))::text END")
-    try:
-        completed = subprocess.run(
-            [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
-             "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", query],
-            cwd=root, env=dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd)), stdin=subprocess.DEVNULL,
-            capture_output=True, pass_fds=(fd,), timeout=30, check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise CutoverBlocked("the prospective baseline state could not be read") from error
-    if completed.returncode or completed.stdout.strip() not in (b"t", b"f"):
-        raise CutoverBlocked("the prospective baseline state is malformed")
-    return completed.stdout.strip() == b"t"
+    # Two statements: PostgreSQL resolves every table a statement names, even in a branch it would not take.
+    for query in (
+            "SELECT to_regclass('prospective_installation_baselines') IS NOT NULL",
+            "SELECT EXISTS (SELECT 1 FROM prospective_installation_baselines "
+            "WHERE installation_id = '" + installation + "')"):
+        try:
+            completed = subprocess.run(
+                [str(root / "compose.sh"), "exec", "-T", "postgres", "psql", "-X", "-U", "devlog_bootstrap",
+                 "-d", "devlog_ai", "-v", "ON_ERROR_STOP=1", "-Atc", query],
+                cwd=root, env=dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd)), stdin=subprocess.DEVNULL,
+                capture_output=True, pass_fds=(fd,), timeout=30, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise CutoverBlocked("the prospective baseline state could not be read") from error
+        if completed.returncode or completed.stdout.strip() not in (b"t", b"f"):
+            raise CutoverBlocked("the prospective baseline state is malformed")
+        if completed.stdout.strip() == b"f":
+            return False
+    return True
 
 
 def _personal_owner_selected_manager_tip(root: Path, installation: str, fd: int) -> str:

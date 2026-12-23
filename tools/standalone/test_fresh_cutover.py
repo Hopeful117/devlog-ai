@@ -7,12 +7,14 @@ from contextlib import ExitStack
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
 import threading
 import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -1727,6 +1729,9 @@ class OwnerStdinContractTest(unittest.TestCase):
             self.assertTrue(cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9))
         with patch.object(cutover.subprocess, "run", return_value=run(b"f\n")):
             self.assertFalse(cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9))
+        # The table exists, but no baseline is recorded.
+        with patch.object(cutover.subprocess, "run", side_effect=[run(b"t\n"), run(b"f\n")]):
+            self.assertFalse(cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9))
         with patch.object(cutover.subprocess, "run", return_value=run(b"yes\n")), \
                 self.assertRaisesRegex(cutover.CutoverBlocked, "malformed"):
             cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9)
@@ -1735,6 +1740,41 @@ class OwnerStdinContractTest(unittest.TestCase):
             cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123456789abcdef", 9)
         with self.assertRaisesRegex(cutover.CutoverBlocked, "identity is malformed"):
             cutover._prospective_baseline_recorded(Path("/unused"), "devlog-0123'; DROP", 9)
+
+    @unittest.skipUnless(shutil.which("docker") and not subprocess.run(
+        ["docker", "image", "inspect", "postgres:17"], capture_output=True).returncode,
+        "postgres:17 is not available locally")
+    def test_baseline_state_query_against_postgresql(self):
+        name = f"devlog-baseline-query-{uuid.uuid4().hex[:12]}"
+        subprocess.run(["docker", "run", "-d", "--rm", "--name", name, "--network", "none",
+                        "--tmpfs", "/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust",
+                        "-e", "POSTGRES_USER=devlog_bootstrap", "-e", "POSTGRES_DB=devlog_ai", "postgres:17"],
+                       check=True, capture_output=True, timeout=60)
+        self.addCleanup(subprocess.run, ["docker", "rm", "-f", name], capture_output=True)
+
+        def sql(statement):
+            return subprocess.run(["docker", "exec", name, "psql", "-X", "-h", "127.0.0.1", "-U", "devlog_bootstrap",
+                                   "-d", "devlog_ai", "-c", statement], capture_output=True).returncode == 0
+
+        deadline = time.monotonic() + 60
+        while not sql("SELECT 1"):
+            self.assertLess(time.monotonic(), deadline, "PostgreSQL did not start")
+            time.sleep(0.25)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "compose.sh").write_text(f'#!/bin/sh\nshift 3\nexec docker exec {name} "$@"\n')
+            (root / "compose.sh").chmod(0o700)
+            with open(os.devnull, "rb") as descriptor:
+                def recorded():
+                    return cutover._prospective_baseline_recorded(
+                        root, "devlog-0123456789abcdef", descriptor.fileno())
+                self.assertIs(recorded(), False)  # before V110 there is no such table
+                self.assertTrue(sql("CREATE TABLE prospective_installation_baselines (installation_id text)"))
+                self.assertIs(recorded(), False)
+                self.assertTrue(sql("INSERT INTO prospective_installation_baselines VALUES ('devlog-fedcba9876543210')"))
+                self.assertIs(recorded(), False)
+                self.assertTrue(sql("INSERT INTO prospective_installation_baselines VALUES ('devlog-0123456789abcdef')"))
+                self.assertIs(recorded(), True)
 
 
 class MigrationDigestVectorTest(unittest.TestCase):
