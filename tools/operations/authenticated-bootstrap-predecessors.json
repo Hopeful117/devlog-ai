@@ -66,6 +66,28 @@
       "workflowPath": ".github/workflows/operations-release.yml",
       "workflowRunId": "51194419454",
       "workflowRunAttempt": 1
+    },
+    {
+      "operationsVersion": "ops-30",
+      "manifestSha256": "1fa2bece11a0b9b2909727d879bc43853ba381c7deb1c055ed0be48c17229ebd",
+      "archiveSha256": "0d3a7c4d2da7841077fa42b12db67996a6cbfb6a696af1a180ee6b0cb254afa2",
+      "attestationBundleSha256": "5088a3bc85850edf3f3677865db9c313c85e170a44836b5a6c33ebcb9d13c1fe",
+      "repository": "Hopeful117/devlog-ai",
+      "sourceSha": "0a7ba94273a3bd3b9bc9a43339abace3ac25d74a",
+      "workflowPath": ".github/workflows/operations-release.yml",
+      "workflowRunId": "51209334262",
+      "workflowRunAttempt": 1
+    },
+    {
+      "operationsVersion": "ops-31",
+      "manifestSha256": "fc08be48435d201fe85fe37f492aee7c0fed7b6c10200ef555876b49faa0ecd1",
+      "archiveSha256": "546e74a71a85f3a30bd9d8a636a17adca924345f04d9f26fa3fd832a63474dcd",
+      "attestationBundleSha256": "37a24c7b0f6bc72634e8bd086d4567ad8748f26dae831e4d229770dc5d5eb0d7",
+      "repository": "Hopeful117/devlog-ai",
+      "sourceSha": "30ab9e55772fed4d028a6450ebc5d6592cc0c222",
+      "workflowPath": ".github/workflows/operations-release.yml",
+      "workflowRunId": "51216376708",
+      "workflowRunAttempt": 1
     }
   ]
 }
