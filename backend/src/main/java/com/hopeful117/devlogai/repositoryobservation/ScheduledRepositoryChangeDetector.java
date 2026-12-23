@@ -9,6 +9,7 @@ import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -32,9 +33,13 @@ import java.util.UUID;
  * deterministic repository state from the previous ingested revision to the
  * newly observed revision. The job is persisted; execution is handled by the
  * sync pipeline outside this observer.</p>
+ *
+ * <p>The switch applies to this component, not only to scheduling: Core enables
+ * scheduling for other work as well.</p>
  */
 @Slf4j
 @Component
+@ConditionalOnProperty(prefix = "devlog.repository-observation", name = "enabled", havingValue = "true")
 @RequiredArgsConstructor
 public class ScheduledRepositoryChangeDetector {
 

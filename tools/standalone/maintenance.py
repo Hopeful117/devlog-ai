@@ -693,7 +693,8 @@ def assert_available(root: Path, inherited_fd: int | None = None) -> None:
                 or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
             raise MaintenanceError("maintenance lock is not a private regular file")
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            # Shared: a check must not exclude other checks or observers. Maintenance holds it exclusively.
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise MaintenanceError("maintenance is busy; retry after the current operation") from error
     finally:
