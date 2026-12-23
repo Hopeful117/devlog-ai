@@ -6,7 +6,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -2076,7 +2078,10 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
                 self.root, self.activation, self.case["successor"]["manifestSha256"],
             )
         self.assertEqual(accepted["state"], "RECONCILED")
-        direct.assert_not_called()
+        # Only the recovery manager's own descent from ops-16 goes through ordinary continuity.
+        direct.assert_called_once_with(
+            self.root, self.activation, {"state": "SELECTED", "operationsManifestSha256": "e" * 64},
+            through_digest=self.case["successor"]["manifestSha256"])
 
     def test_exact_v109_target_comparison_normalizes_candidate_digest_prefix(self):
         case = {
@@ -2218,7 +2223,8 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
                 {"state": "SELECTED", "operationsManifestSha256": successor},
             )
         self.assertEqual(result, [retrospective])
-        verifier.assert_called_once_with(self.root, self.activation, successor)
+        verifier.assert_called_once_with(
+            self.root, self.activation, successor, authenticated=frozenset())
 
     def test_retrospective_record_resumes_an_interrupted_write_and_replays_exactly(self):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
@@ -2248,6 +2254,7 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
             "activeOperationsManifestSha256": "e" * 64,
             "backupSetId": "backup-set",
             "sourceVolumeIdentity": "volume-identity",
+            "currentConfigurationSha256": "8" * 64,
             "currentObservedAt": "2026-12-19T12:31:00Z",
             "unavailableHistoricalFacts": self.record["unavailableHistoricalFacts"],
             "operatorAuthorization": {
@@ -2325,6 +2332,339 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
                 root, {"installationId": self.project}, conflicting,
             )
         self.assertFalse((root / deploy.OPERATIONS_RETROSPECTIVE_HISTORY).exists())
+
+
+class FirstOperationsEdgeReconciliationTest(Fixture):
+    """The whole one-installation command, on an installation whose first edge has no journal.
+
+    Archives, inventories, records, journals and configuration are real files. Only Docker, the operator's
+    terminal and the signature service are replaced.
+    """
+
+    VERSIONS = ("ops-15", "ops-16", "ops-17", "ops-18")
+    RECOVERY_MANAGER = "ops-18"
+
+    def published(self, version, predecessor):
+        """Return the archive and attestation bundle of one Operations version."""
+        contents = {name: b"# " + version.encode() + b"\n" for name in deploy.operations.FILES}
+        files = {name: hashlib.sha256(raw).hexdigest() for name, raw in contents.items()}
+        manifest = {
+            "schemaVersion": deploy.operations.SCHEMA_VERSION, "operationsVersion": version,
+            "source": {"repository": deploy.REPOSITORY, "sha": "a" * 40,
+                       "workflow": {"path": deploy.OPERATIONS_WORKFLOW, "sha": "a" * 40}},
+            "files": files,
+            "controlSetSha256": deploy.operations.control_set_digest(
+                {name: files[name] for name in deploy.operations.ENTRY_POINTS}),
+            "predecessors": [{"kind": "operations", "operationsManifestSha256": predecessor}],
+            "applicationTargets": [self.target],
+        }
+        members = {**contents, deploy.operations.MANIFEST_NAME: json.dumps(manifest, sort_keys=True).encode()}
+        stream = io.BytesIO()
+        with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+            for name, raw in members.items():
+                member = tarfile.TarInfo(name)
+                member.size = len(raw)
+                archive.addfile(member, io.BytesIO(raw))
+        return stream.getvalue(), b"bundle of " + version.encode()
+
+    def private(self, relative, raw):
+        path = self.root / relative
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        path.chmod(0o600)
+        return path
+
+    def setUp(self):
+        super().setUp()
+        # Hundreds of small synthetic files are written per test; their durability is not under test.
+        self.enterContext(patch.object(os, "fsync"))
+        self.fresh = deploy.maintenance._fresh_cutover_module()
+        self.services = dict(zip(deploy.maintenance.SERVICES, (c * 64 for c in "12345")))
+        self.volumes = {name: c * 64 for name, c in zip(runtime_identity.VOLUMES, "6789")}
+        release_raw = self.application()
+        self.runtime_manifest = json.loads(release_raw)
+        self.release = hashlib.sha256(release_raw).hexdigest()
+        self.target = {"channel": "DEVELOPMENT", "candidateManifestSha256": self.candidate,
+                       "releaseManifestSha256": self.release}
+        self.install_files(release_raw)
+        self.publish_chain()
+        self.activate_v109()
+        self.record_pre_fence_operation()
+        self.snapshot = {"releaseManifestSha256": self.release, "candidateManifestSha256": self.candidate,
+                         "containers": self.services, "volumeIdentities": self.volumes}
+        for version in self.VERSIONS[2:]:
+            self.journal(version)
+        self.addCleanup(setattr, deploy, "__file__", deploy.__file__)
+        self.select(self.RECOVERY_MANAGER)
+        self.case = {
+            **deploy.FIRST_OPERATIONS_TRANSITION, "installationId": self.project,
+            "activationEvidenceSha256": hashlib.sha256(self.activation_raw).hexdigest(),
+            "sourceStableManifestSha256": "d" * 64, "applicationReleaseManifestSha256": self.release,
+            "applicationCandidateManifestSha256": self.candidate,
+            "applicationCoreArtifactSha256": self.core, "migrationFingerprint": "c" * 64,
+            "predecessor": self.pinned("ops-15"), "successor": self.pinned("ops-16"),
+            "historicalInstallResult": {
+                "installationId": self.project, "operationsVersion": "ops-16", "previousState": "SELECTED",
+                "operationsManifestSha256": self.digests["ops-16"], "result": "INSTALLED"},
+        }
+        self.replace_external_systems()
+
+    def application(self):
+        """Choose the active V109 candidate and return its release manifest."""
+        self.core, self.candidate = "e" * 64, "b" * 64
+        return json.dumps({
+            "releaseVersion": "v0.0.0-dev.50353398255",
+            "artifacts": {"images": {name: f"ghcr.io/example/{name}@sha256:{digest}" for name, digest in (
+                ("core", self.core), ("ai-engine", "f" * 64), ("frontend", "1" * 64))}},
+            "infrastructure": {"images": {}},
+        }, sort_keys=True).encode()
+
+    def install_files(self, release_raw):
+        self.private(f"releases/{self.release}/release-manifest.json", release_raw)
+        for name in ("compose.yaml", "compose-maintenance.yaml"):
+            self.private(f"releases/{self.release}/{name}", b"services: {}\n")
+        for name in ("postgres-init.sh", "keycloak-secrets.sh", "keycloak/devlog-realm.json", "secrets/example"):
+            self.private(name, b"input\n")
+        self.private(".active-release", (self.release + "\n").encode())
+
+    def publish_chain(self):
+        self.artifacts, self.digests, self.manifests = {}, {}, {}
+        predecessor = "13fec7671abe6b9e218b460968bd5dd23625a24a12450d17b56bc920f612288f"
+        for version in self.VERSIONS:
+            archive, bundle = self.published(version, predecessor)
+            path = self.root.parent / f"{version}.tar.gz"
+            path.write_bytes(archive)
+            self.root.parent.joinpath(f"{version}.jsonl").write_bytes(bundle)
+            staged = self.root.parent / version
+            raw = deploy.operations.extract_archive(path, staged)
+            predecessor = hashlib.sha256(raw).hexdigest()
+            shutil.copytree(staged, self.root / deploy.operations.VERSIONS_DIR / predecessor)
+            self.artifacts[version] = archive, bundle
+            self.digests[version] = predecessor
+            self.manifests[version] = json.loads(raw)
+
+    def pinned(self, version):
+        archive, bundle = self.artifacts[version]
+        return {"version": version, "manifestSha256": self.digests[version],
+                "archiveSha256": hashlib.sha256(archive).hexdigest(),
+                "attestationBundleSha256": hashlib.sha256(bundle).hexdigest(),
+                "sourceSha": self.manifests[version]["source"]["sha"], "workflowRunId": "1"}
+
+    def activate_v109(self):
+        components = {name: "2" * 64 for name in (
+            "ai-engine", "frontend", "mcpSha256", "standaloneSha256", "postgresImageSha256",
+            "keycloakImageSha256")}
+        permit = {
+            "schemaVersion": 1, "permitId": "3" * 32, "installationId": self.project,
+            "sourceManifestSha256": "d" * 64, "candidateManifestSha256": self.candidate,
+            "targetManifestSha256": self.release, "operationsManifestSha256": self.digests["ops-15"],
+            "predecessorManifestSha256": "d" * 64,
+            "backupSetId": deploy.FIRST_OPERATIONS_TRANSITION["backupSetId"],
+            "compatibilityEvidenceSha256": "4" * 64, "confirmationSha256": "5" * 64, "state": "CONSUMED",
+        }
+        permit["permitSha256"] = deploy.source_update_permit_digest(permit)
+        record = {
+            "recordVersion": deploy.maintenance.RECORD_VERSION, "installationId": self.project,
+            "operationId": deploy.FIRST_OPERATIONS_TRANSITION["activationOperationId"],
+            "source": {"manifestSha256": "d" * 64, "releaseVersion": "v0.4.0-rc.23",
+                       "components": {**components, "core": "7" * 64}},
+            "target": {"manifestSha256": self.release, "releaseVersion": "v0.0.0-dev.50353398255",
+                       "components": {**components, "core": self.core},
+                       "distribution": {
+                           "channel": "DEVELOPMENT", "candidateManifestSha256": self.candidate,
+                           "payloadDigest": "sha256:" + "8" * 64, "compatibilityEvidenceSha256": "4" * 64,
+                           "sourceRevision": "9" * 40, "verificationEvidenceSha256": "a" * 64,
+                           "operationsManifestSha256": self.digests["ops-15"],
+                           "installationScope": "ONE_TIME_SOURCE_UPDATE", "predecessorManifestSha256": "d" * 64,
+                           "sourceUpdatePermitSha256": permit["permitSha256"]}},
+            "lastProvenStage": "VERIFIED", "backupSetId": permit["backupSetId"], "migration": "SUCCEEDED",
+            "outcome": "SUCCEEDED", "verifiedContainers": self.services, "sourceUpdatePermit": permit,
+        }
+        self.activation = record
+        self.activation_raw = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        self.private(".source-update-receipt.json", self.activation_raw)
+        self.private(deploy.maintenance.RECORD_NAME, self.activation_raw)
+
+    def record_pre_fence_operation(self):
+        """It ran on rc.23 with ops-11: its containers and configuration can never be observed again."""
+        self.cutover = {
+            "operationId": "84942b15-df32-4bdb-aa2e-69298cabab4c", "outcome": "FAILED_PRE_BOUNDARY",
+            "stages": [{"stage": "MAINTENANCE_LOCKED"}],
+            "binding": {"installationId": self.project, "sourceVolumeIdentity": self.volumes["postgres-data"],
+                        "sourceContainersSha256": "0" * 64, "sourceConfigurationSha256": "0" * 64},
+        }
+        journal = self.private(self.fresh.JOURNAL_NAME, json.dumps(self.cutover).encode())
+        receipt = self.fresh.pre_fence_receipt_path(self.root, self.cutover)
+        self.pre_fence = {
+            "version": 1, "operationId": self.cutover["operationId"], "result": "SOURCE_NEVER_FENCED",
+            "failedJournalSha256": hashlib.sha256(journal.read_bytes()).hexdigest(),
+            "configurationSha256": "0" * 64,
+            "sourceObservation": {"runningIdentitySha256": "0" * 64, "backupPathSha256": "0" * 64,
+                                  "volumeIdentities": self.volumes, "observedAt": 1},
+        }
+        self.receipt = self.private(receipt.relative_to(self.root), json.dumps(self.pre_fence).encode())
+
+    def journal(self, version, root=None):
+        root = root or self.root
+        predecessor = self.VERSIONS[self.VERSIONS.index(version) - 1]
+        path = deploy._begin_operations_transition(
+            root, self.digests[predecessor], self.digests[version],
+            self.root.parent / f"{version}.tar.gz", self.root.parent / f"{version}.jsonl",
+            self.manifests[version], self.snapshot)
+        deploy._complete_operations_transition(root, path, self.snapshot, "INSTALLED")
+
+    def select(self, version):
+        for name in deploy.operations.ENTRY_POINTS:
+            deploy.operations._write_atomic(self.root / name, deploy.operations.shim_bytes(name), 0o755)
+        deploy.operations.activate(self.root, self.digests[version])
+        manager = self.root / deploy.operations.VERSIONS_DIR / self.digests[version] / "deploy.py"
+        deploy.__file__ = str(manager)
+
+    def replace_external_systems(self):
+        historical = SimpleNamespace(_target_service_rows=lambda project: [])
+        identity = SimpleNamespace(volume_inventory=lambda project: self.volumes, VOLUMES=runtime_identity.VOLUMES)
+        siblings = {"historical_migration": historical, "runtime_identity": identity}
+        real_sibling = self.fresh.sibling
+        self.enterContext(patch.object(
+            self.fresh, "sibling", side_effect=lambda name: siblings.get(name) or real_sibling(name)))
+        self.enterContext(patch.object(self.fresh, "read_journal", side_effect=lambda root: self.cutover))
+        self.enterContext(patch.object(self.fresh, "verify_no_storage_users"))
+        self.enterContext(patch.object(deploy.maintenance, "_fresh_cutover_module", return_value=self.fresh))
+        self.enterContext(patch.object(deploy.maintenance, "assert_available"))
+        self.enterContext(patch.object(deploy.maintenance, "acquire", side_effect=lambda *a, **k: os.dup(0)))
+        self.enter("FIRST_OPERATIONS_TRANSITION", self.case)
+        self.enter("_verify_original_v109_runtime_identity")
+        self.enter("active_development_target", return_value=deploy.VerifiedTarget(
+            "DEVELOPMENT", self.runtime_manifest, b"", self.release, "sha256:" + self.candidate, None, None, None))
+        self.enter("database_fingerprint", return_value="c" * 64)
+        self.enter("target_from_operation_record", return_value=(self.runtime_manifest, None))
+        self.enter("observe_target", side_effect=lambda *a, **k: {
+            name: {"ID": value} for name, value in self.services.items()})
+        self.enter("_operations_runtime_snapshot", side_effect=lambda root: self.snapshot)
+        self.provenance = self.replace_signature_service()
+
+    def replace_signature_service(self):
+        return self.enter("verify_operations_provenance")
+
+    def reconcile(self, answer=None):
+        paths = []
+        for version in ("ops-15", "ops-16"):
+            paths += [self.root.parent / f"{version}.tar.gz", self.root.parent / f"{version}.jsonl"]
+        phrase = f"RECONCILE FIRST OPERATIONS EDGE {self.project} {self.digests['ops-16']}"
+        with patch("builtins.input", return_value=answer or phrase), patch("builtins.print"):
+            return deploy.reconcile_first_operations_transition(str(self.root), *map(str, paths))
+
+    def continuity(self):
+        chain = deploy.verify_operations_successor_continuity(self.root, self.activation)
+        return [item["successorManifestSha256"] for item in chain]
+
+    def expected_chain(self):
+        return [self.digests[version] for version in reversed(self.VERSIONS[1:])]
+
+    def assert_nothing_written(self):
+        self.assertFalse((self.root / deploy.OPERATIONS_RETROSPECTIVE_HISTORY).exists())
+
+    def test_a_later_manager_reconciles_the_edge_and_continuity_accepts_it(self):
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "."):
+            self.continuity()
+        result = self.reconcile()
+        self.assertEqual(result["result"], "RECONCILED")
+        record = result["record"]
+        self.assertEqual(record["recoveryManagerManifestSha256"], self.digests[self.RECOVERY_MANAGER])
+        self.assertEqual(
+            record["recoveryObservation"]["configurationSha256"],
+            self.fresh.configuration_digest(self.root, self.fresh.sibling("recovery")))
+        self.assertEqual(self.continuity(), self.expected_chain())
+        self.assertEqual(self.reconcile()["result"], "ALREADY_RECONCILED")
+
+    def test_continuity_survives_the_cutover_and_a_later_update(self):
+        self.reconcile()
+        record = self.root / deploy.maintenance.RECORD_NAME
+        # The capture made for the cutover does not carry this record; the update that follows writes its own.
+        captured = {name for name, _ in recovery_entries(self.root)}
+        self.assertNotIn(f"installation/{record.name}", captured)
+        self.assertIn("installation/.source-update-receipt.json", captured)
+        self.assertIn(f"installation/{deploy.OPERATIONS_RETROSPECTIVE_HISTORY}/{self.digests['ops-16']}"
+                      "/reconciliation.json", captured)
+        record.unlink()
+        self.assertEqual(self.continuity(), self.expected_chain())
+        self.private(record.name, b'{"operationId":"another update"}\n')
+        self.assertEqual(self.continuity(), self.expected_chain())
+
+    def test_continuity_authenticates_each_transition_once(self):
+        self.reconcile()
+        self.provenance.reset_mock()
+        self.continuity()
+        self.assertEqual(self.provenance.call_count, len(self.VERSIONS))
+
+    def test_a_changed_receipt_is_refused_after_reconciliation(self):
+        self.reconcile()
+        changed = {**self.activation, "backupSetId": "0" * 36}
+        self.private(".source-update-receipt.json", json.dumps(changed).encode())
+        with self.assertRaises(deploy.DeploymentBlocked):
+            self.continuity()
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "not bound to the exact activation"):
+            deploy._verify_retrospective_first_operations_edge(
+                self.root, self.activation, self.digests["ops-16"])
+
+    def test_the_assessment_requires_the_operation_record_to_equal_the_receipt(self):
+        changed = {**self.activation, "verifiedContainers": dict(
+            zip(self.services, reversed(self.services.values())))}
+        self.private(deploy.maintenance.RECORD_NAME, json.dumps(changed).encode())
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "not byte-identical"):
+            self.reconcile()
+        self.assert_nothing_written()
+
+    def test_changed_containers_are_refused(self):
+        self.services = {**self.services, "core": "0" * 64}
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "containers differ from the original V109"):
+            self.reconcile()
+        self.assert_nothing_written()
+
+    def test_any_changed_volume_is_refused(self):
+        observed = self.volumes
+        for name in observed:
+            with self.subTest(volume=name):
+                self.volumes = {**observed, name: "0" * 64}
+                with self.assertRaisesRegex(deploy.DeploymentBlocked, "source volumes differ"):
+                    self.reconcile()
+        self.assert_nothing_written()
+
+    def test_a_missing_intermediate_transition_is_refused(self):
+        shutil.rmtree(self.root / deploy.OPERATIONS_TRANSITION_HISTORY / self.digests["ops-17"])
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "transition evidence is missing"):
+            self.reconcile()
+        self.assert_nothing_written()
+
+    def test_the_edge_successor_cannot_reconcile_its_own_installation(self):
+        self.select("ops-16")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "new authenticated selected successor"):
+            self.reconcile()
+        self.assert_nothing_written()
+
+    def test_a_recovery_manager_outside_the_verified_chain_is_refused(self):
+        self.reconcile()
+        path = (self.root / deploy.OPERATIONS_RETROSPECTIVE_HISTORY / self.digests["ops-16"]
+                / "reconciliation.json")
+        record = json.loads(path.read_text())
+        for version in ("ops-15", "ops-16"):
+            with self.subTest(manager=version):
+                record["recoveryManagerManifestSha256"] = self.digests[version]
+                record["recoveryObservation"]["activeOperationsManifestSha256"] = self.digests[version]
+                self.private(path.relative_to(self.root), json.dumps(record).encode())
+                with self.assertRaises(deploy.DeploymentBlocked):
+                    self.continuity()
+
+    def test_a_wrong_confirmation_writes_nothing(self):
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "did not match"):
+            self.reconcile("yes")
+        self.assert_nothing_written()
+
+
+def recovery_entries(root):
+    """The installation files the real capture selects, without requiring a complete installation."""
+    with patch.object(recovery, "fail"):
+        return recovery.installation_files(root, root.parent / "backup.age")
 
 
 if __name__ == "__main__":

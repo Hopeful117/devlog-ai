@@ -1085,9 +1085,12 @@ def _read_retrospective_record(root: Path, successor: str) -> tuple[dict, dict[s
     return record, evidence
 
 
-def _verify_retrospective_first_operations_edge(root: Path, activation_record: dict,
-                                                successor: str) -> dict | None:
-    """Accept only the one approved ops-15→ops-16 edge, with explicit retrospective provenance."""
+def _verify_retrospective_first_operations_edge(root: Path, activation_record: dict, successor: str, *,
+                                                authenticated: frozenset[str] = frozenset()) -> dict | None:
+    """Accept only the one approved ops-15→ops-16 edge, with explicit retrospective provenance.
+
+    `authenticated` names the managers whose transitions down to this edge the caller has already verified.
+    """
     case = FIRST_OPERATIONS_TRANSITION
     original_digest = activation_record.get("target", {}).get(
         "distribution", {},
@@ -1100,11 +1103,9 @@ def _verify_retrospective_first_operations_edge(root: Path, activation_record: d
     next_manager = case["successor"]
     try:
         source_receipt = _source_receipt_bytes(root)
+        # The retained receipt is the immutable activation evidence. The operation record it was compared
+        # with at reconciliation is absent after a cutover and replaced by every later update.
         receipt_hash = hashlib.sha256(source_receipt).hexdigest()
-        activation_bytes = maintenance._fresh_cutover_module().read_private_evidence(
-            root / maintenance.RECORD_NAME,
-        )
-        activation_hash = hashlib.sha256(activation_bytes).hexdigest()
     except Exception as error:
         raise DeploymentBlocked("original V109 activation evidence is unavailable") from error
     if (record.get("schemaVersion") != 1
@@ -1112,8 +1113,7 @@ def _verify_retrospective_first_operations_edge(root: Path, activation_record: d
             or record.get("state") != "RECONCILED"
             or record.get("installationId") != case["installationId"]
             or record.get("historicalActivationOperationId") != case["activationOperationId"]
-            or record.get("historicalActivationEvidenceSha256") != activation_hash
-            or activation_hash != case["activationEvidenceSha256"]
+            or record.get("historicalActivationEvidenceSha256") != receipt_hash
             or receipt_hash != case["activationEvidenceSha256"]
             or record.get("sourceUpdateReceiptSha256") != receipt_hash
             or record.get("predecessorManifestSha256") != predecessor["manifestSha256"]
@@ -1275,11 +1275,13 @@ def _verify_retrospective_first_operations_edge(root: Path, activation_record: d
     if (not operations.declares_application_target(
             recovery_manager, channel="DEVELOPMENT",
             manifest_sha256=case["applicationReleaseManifestSha256"],
-            candidate_sha256=case["applicationCandidateManifestSha256"])
-            or not any(item == {"kind": "operations", "operationsManifestSha256":
-                                next_manager["manifestSha256"]}
-                       for item in recovery_manager["predecessors"])):
+            candidate_sha256=case["applicationCandidateManifestSha256"])):
         raise DeploymentBlocked("retrospective recovery manager does not preserve exact ops-16 authority")
+    if recovery_manager_digest not in authenticated and not verify_operations_successor_continuity(
+            root, activation_record,
+            {"state": "SELECTED", "operationsManifestSha256": recovery_manager_digest},
+            through_digest=next_manager["manifestSha256"]):
+        raise DeploymentBlocked("retrospective recovery manager does not descend from exact ops-16")
     return record
 
 
@@ -1384,13 +1386,15 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
         raise DeploymentBlocked("retrospective reconciliation requires the exact reconciled pre-fence operation")
     historical = fresh.sibling("historical_migration")
     live_rows = historical._target_service_rows(installation)
-    if (fresh.container_identity(live_rows) != cutover["binding"]["sourceContainersSha256"]
-            or fresh.sibling("runtime_identity").volume_inventory(installation)["postgres-data"]
-            != cutover["binding"]["sourceVolumeIdentity"]):
-        raise DeploymentBlocked("source writer or PostgreSQL volume differs from the reconciled pre-fence observation")
-    recovery = fresh.sibling("recovery")
-    if fresh.configuration_digest(root, recovery) != cutover["binding"]["sourceConfigurationSha256"]:
-        raise DeploymentBlocked("source configuration differs from the reconciled pre-fence observation")
+    # The pre-fence operation observed the previous application: the V109 activation then recreated the
+    # containers and changed the configuration identity. Only the four volumes are common to both, and the
+    # activation record above already identifies the current containers.
+    pre_fence = json.loads(fresh.read_private_evidence(fresh.pre_fence_receipt_path(root, cutover)))
+    volumes = fresh.sibling("runtime_identity").volume_inventory(installation)
+    if (volumes != pre_fence["sourceObservation"]["volumeIdentities"]
+            or volumes["postgres-data"] != cutover["binding"]["sourceVolumeIdentity"]):
+        raise DeploymentBlocked("source volumes differ from the reconciled pre-fence observation")
+    configuration = fresh.configuration_digest(root, fresh.sibling("recovery"))
     fresh.verify_no_storage_users(historical, live_rows, original_services_allowed=True)
     target_images = release_images(target_manifest)
     return {
@@ -1416,6 +1420,7 @@ def _first_operations_edge_assessment(root: Path, ops15_archive: bytes, ops15_bu
         "activeOperationsManifestSha256": selected_digest,
         "backupSetId": case["backupSetId"],
         "sourceVolumeIdentity": cutover["binding"]["sourceVolumeIdentity"],
+        "currentConfigurationSha256": configuration,
         "currentObservedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(
             timespec="seconds",
         ).replace("+00:00", "Z"),
@@ -1591,6 +1596,7 @@ def _persist_first_operations_edge_reconciliation(root: Path, assessment: dict,
             "migrationFingerprint": assessment["migrationFingerprint"],
             "activeOperationsManifestSha256": assessment["activeOperationsManifestSha256"],
             "sourceVolumeIdentity": assessment["sourceVolumeIdentity"],
+            "configurationSha256": assessment["currentConfigurationSha256"],
         },
         "purpose": "HD-IL-13 exact original V109 ops-15→ops-16 first successor edge only",
         "historicalCurrentObservedAt": assessment["currentObservedAt"],
@@ -1598,6 +1604,7 @@ def _persist_first_operations_edge_reconciliation(root: Path, assessment: dict,
             "This retrospective reconciliation is not a contemporaneous ops-15 transition journal.",
             "It grants no application activation, migration, ownership, enrollment, writer-transfer, or Operations-install authority.",
             "It cannot reconcile a different or later missing Operations transition.",
+            "The observed configuration is current; its equality with the pre-activation configuration is not claimed.",
         ],
     }
     temporary = record_path.with_name(f".reconciliation.{uuid.uuid4().hex}.tmp")
@@ -1673,7 +1680,10 @@ def reconcile_first_operations_transition(root_value: str, ops15_archive_value: 
             ).replace("+00:00", "Z"),
             "confirmationPhraseSha256": hashlib.sha256(expected.encode("utf-8")).hexdigest(),
         }
-        return _persist_first_operations_edge_reconciliation(root, repeated, artifacts)
+        result = _persist_first_operations_edge_reconciliation(root, repeated, artifacts)
+        # Report success only for evidence that the ordinary continuity check accepts.
+        verify_operations_successor_continuity(root, maintenance.read_record(root))
+        return result
     finally:
         os.close(fd)
 
@@ -1730,7 +1740,7 @@ def verify_operations_successor_continuity(root: Path, activation_record: dict,
             if os.path.lexists(directory):
                 raise DeploymentBlocked("partial Operations transition directory cannot use retrospective recovery")
             retrospective = _verify_retrospective_first_operations_edge(
-                root, activation_record, cursor,
+                root, activation_record, cursor, authenticated=frozenset(seen - {cursor}),
             )
             if retrospective is None:
                 raise DeploymentBlocked("authenticated Operations successor transition evidence is missing")

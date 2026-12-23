@@ -2896,6 +2896,10 @@ def _personal_owner_selected_manager_tip(root: Path, installation: str, fd: int)
 
     Core decides applicability. A wrong choice here can only cause a refusal, never a bypass.
     """
+    if not sibling("maintenance").has_runtime_binding(root):
+        # Only a released installation can hold a baseline. The retained pre-fence source also keeps
+        # Compose commands blocked, so do not ask its database.
+        return ""
     if not _prospective_baseline_recorded(root, installation, fd):
         return ""
     active = _baseline_runtime_observations(root, installation)
@@ -3629,6 +3633,52 @@ def _personal_owner_human(root: Path, subject: str) -> None:
         raise CutoverBlocked("the beneficiary must be an enabled, verified direct human account")
 
 
+def _personal_operator_enrollments(root: Path, installation: str, subject: str) -> dict[str, str]:
+    """Read the recorded state of every enrollment of one human, by enrollment operation.
+
+    Core replays a known operation without telling whether it is still in effect, so its reply alone cannot
+    prove that an operator is active or revoked.
+    """
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}", installation) or not _is_uuid(subject):
+        raise CutoverBlocked("the operator enrollment identity is malformed")
+    containers = sibling("installation_identity").verify_container_identity(
+        installation, ISSUER, compose_project=sibling("maintenance").runtime_project(root))
+    output = docker(
+        "exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000",
+        containers["postgres"], "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "devlog_bootstrap",
+        "-d", "devlog_ai", "-c",
+        f"""SELECT operation_id || ' ' || state FROM personal_installation_operator_enrollments
+             WHERE installation_id='{installation}' AND issuer='{ISSUER}' AND operator_subject='{subject}'""",
+    )
+    states = {}
+    for line in output.decode("ascii", "replace").splitlines():
+        operation, _, state = line.partition(" ")
+        if not _is_uuid(operation) or state not in {"ACTIVE", "REVOKED"}:
+            raise CutoverBlocked("the recorded operator enrollment state is malformed")
+        states[operation] = state
+    return states
+
+
+def _personal_owner_operation(args, on_source: bool) -> str:
+    """The identifier that Core records for this operation.
+
+    On the retained source, --operation-id names the reconciled pre-fence operation that proves the source.
+    Core accepts an identifier once, so each enrollment, grant and revocation there needs its own.
+    """
+    requested = args.recovery_operation_id
+    if not on_source:
+        if requested is not None:
+            raise CutoverBlocked("--recovery-operation-id applies only to the retained source")
+        return str(uuid.UUID(args.operation_id))
+    changes = args.mode in {"enroll", "apply", "revoke-operator"}
+    if (requested is None and changes) or (requested is not None and not _is_uuid(requested)):
+        raise CutoverBlocked("a new UUID is required as --recovery-operation-id; keep it to reconcile the outcome")
+    operation = str(uuid.UUID(requested or args.operation_id))
+    if changes and operation == str(uuid.UUID(args.operation_id)):
+        raise CutoverBlocked("--recovery-operation-id must differ from the retained pre-fence operation")
+    return operation
+
+
 def _personal_owner_evidence(root: Path, action: str, operation_id: str, details: dict) -> None:
     installation = sibling("maintenance").installation_identity(root)
     identity = sibling("installation_identity")
@@ -3734,7 +3784,8 @@ def recover_personal_owner(args):
         env = dict(os.environ, DEVLOG_MAINTENANCE_FD=str(fd))
         installation = (maintenance.installation_identity(root) if released_source is not None
                         else record["binding"]["installationId"])
-        operation = str(uuid.UUID(args.operation_id))
+        operation = _personal_owner_operation(args, released_source is None)
+        source = {} if released_source is not None else {"sourceOperationId": record["operationId"]}
 
         if args.mode == "reconcile":
             result = _personal_owner_core(root, fd, ["reconcile", installation, operation])
@@ -3753,8 +3804,10 @@ def recover_personal_owner(args):
             result = _personal_owner_core(root, fd, [
                 "revoke-operator", installation, args.operator, operation,
             ], (confirmation + "\n" + proof_one + "\n" + proof_two + "\n").encode("ascii"))
+            if "ACTIVE" in _personal_operator_enrollments(root, installation, args.operator).values():
+                raise CutoverBlocked("the operator is still active; this operation identifier was already used")
             _personal_owner_evidence(root, "OPERATOR_REVOKED", operation, {
-                "subject": args.operator, "coreResult": result.decode("utf-8").strip(),
+                **source, "subject": args.operator, "coreResult": result.decode("utf-8").strip(),
             })
             sys.stdout.buffer.write(result)
             return 0
@@ -3772,7 +3825,7 @@ def recover_personal_owner(args):
                 "revoke-authorization", installation, args.authorization_id, args.operator,
             ], (confirmation + "\n" + proof + "\n").encode("ascii"))
             _personal_owner_evidence(root, "AUTHORIZATION_REVOKED", operation, {
-                "authorizationId": args.authorization_id, "subject": args.operator,
+                **source, "authorizationId": args.authorization_id, "subject": args.operator,
                 "coreResult": result.decode("utf-8").strip(),
             })
             sys.stdout.buffer.write(result)
@@ -3788,6 +3841,8 @@ def recover_personal_owner(args):
             if (backup.is_symlink() or identity_path.is_symlink() or os.path.lexists(backup)
                     or backup.resolve() != backup or identity_path.resolve() != identity_path):
                 raise CutoverBlocked("enrollment requires new canonical protection paths")
+            if _personal_operator_enrollments(root, installation, args.subject).get(operation) == "REVOKED":
+                raise CutoverBlocked("this enrollment was revoked; use a new operation identifier")
             challenge = f"PROTECT-PERSONAL-OPERATOR {installation} {operation} {args.subject}"
             _challenge("A fresh encrypted cold backup is required before operator enrollment.\n" + challenge,
                        challenge)
@@ -3824,8 +3879,10 @@ def recover_personal_owner(args):
             output = _personal_owner_core(root, fd, [
                 "enroll", installation, args.subject, args.enrollment_mode, operation,
             ], payload)
+            if _personal_operator_enrollments(root, installation, args.subject).get(operation) != "ACTIVE":
+                raise CutoverBlocked("the operator enrollment is not active; preserve evidence and reconcile")
             _personal_owner_evidence(root, "ENROLLED", operation, {
-                "subject": args.subject, "enrollmentMode": args.enrollment_mode,
+                **source, "subject": args.subject, "enrollmentMode": args.enrollment_mode,
                 "backupSetId": manifest.get("backupSetId", ""), "coreResult": output.decode("utf-8").strip(),
             })
             sys.stdout.buffer.write(output)
@@ -3872,6 +3929,14 @@ def recover_personal_owner(args):
                 or backup.resolve() != backup or identity_path.resolve() != identity_path):
             raise CutoverBlocked("apply requires new canonical backup and private identity paths")
 
+        # Core accepts one authorization for each operation. Refuse a used identifier before stopping the services.
+        known = re.findall(rb"^Recovery state: ([A-Z_]+)$",
+                           _personal_owner_core(root, fd, ["reconcile", installation, operation]), re.MULTILINE)
+        if known != [b"NOT_FOUND"]:
+            state = known[0].decode("ascii") if len(known) == 1 else "UNKNOWN"
+            raise CutoverBlocked(f"this recovery operation is already {state}; reconcile it, "
+                                 "or use a new --recovery-operation-id for another attempt")
+
         # A first protected capture supplies the immutable protection reference that is bound into
         # the Core plan. The mutation has not yet been authorized at this point.
         protection_challenge = f"PROTECT-ADDITIVE-OWNER {installation} {operation} {args.project}"
@@ -3917,7 +3982,7 @@ def recover_personal_owner(args):
         sys.stdout.buffer.write(plan)
 
         _personal_owner_evidence(root, "INTENT", operation, {
-            "projectId": args.project, "beneficiary": args.subject, "operator": args.operator,
+            **source, "projectId": args.project, "beneficiary": args.subject, "operator": args.operator,
             "planSha256": digest, "protectionReference": protection_reference,
             "backupSetId": manifest.get("backupSetId", ""),
         })
@@ -3943,7 +4008,7 @@ def recover_personal_owner(args):
         if authorization["operation"] != operation or authorization["digest"] != digest:
             raise CutoverBlocked("Core authorization does not match the durable manager intent")
         _personal_owner_evidence(root, "AUTHORIZED", operation, {
-            "projectId": args.project, "beneficiary": args.subject, "operator": args.operator,
+            **source, "projectId": args.project, "beneficiary": args.subject, "operator": args.operator,
             "authorizationId": authorization["authorization"], "planSha256": digest,
             "protectionReference": protection_reference, "expiresAt": authorization["expires"],
         })
@@ -3980,18 +4045,18 @@ def recover_personal_owner(args):
                     "revoke-authorization", installation, authorization["authorization"], args.operator,
                 ], (revoke_confirmation + "\n" + revoke_token + "\n").encode("ascii"))
                 _personal_owner_evidence(root, "REVOKED", operation, {
-                    "authorizationId": authorization["authorization"], "planSha256": digest,
+                    **source, "authorizationId": authorization["authorization"], "planSha256": digest,
                     "reconciliation": "ISSUED; grant transaction did not commit",
                 })
                 raise CutoverBlocked("unused authority was revoked after reconciliation; review and restart approval")
             else:
                 _personal_owner_evidence(root, "UNKNOWN", operation, {
-                    "authorizationId": authorization["authorization"], "planSha256": digest,
+                    **source, "authorizationId": authorization["authorization"], "planSha256": digest,
                     "reconciliation": result.decode("utf-8", "replace").strip(),
                 })
                 raise CutoverBlocked("Core outcome is not proven; preserve evidence and reconcile")
         _personal_owner_evidence(root, "APPLIED", operation, {
-            "authorizationId": authorization["authorization"], "projectId": args.project,
+            **source, "authorizationId": authorization["authorization"], "projectId": args.project,
             "beneficiary": args.subject, "planSha256": digest,
             "protectionReference": protection_reference, "coreResult": result.decode("utf-8").strip(),
         })
@@ -4023,6 +4088,10 @@ def main(argv=None) -> int:
     )
     additive_owner.add_argument("--root", required=True, type=Path)
     additive_owner.add_argument("--operation-id", required=True)
+    additive_owner.add_argument(
+        "--recovery-operation-id",
+        help="retained source only: new UUID for this enrollment, grant or revocation; keep it to reconcile",
+    )
     additive_owner.add_argument("--subject")
     additive_owner.add_argument("--operator")
     additive_owner.add_argument("--project")

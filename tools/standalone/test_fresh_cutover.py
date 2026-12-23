@@ -233,6 +233,7 @@ class ProtectedOwnerTest(ChainMixin, unittest.TestCase):
     def test_enrollment_observes_the_released_compose_project(self):
         agent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         args = cutover.Namespace(mode="enroll", root=str(self.root), subject=UUID, operation_id=UUID,
+                                 recovery_operation_id=None,
                                  enrollment_mode="FRESH_BOOTSTRAP", backup_output=self.root / "backup",
                                  recovery_identity=self.root / "identity")
         module = Mock()
@@ -256,6 +257,8 @@ class ProtectedOwnerTest(ChainMixin, unittest.TestCase):
                 patch.object(cutover, "read_journal", return_value=None), \
                 patch.object(cutover, "_personal_owner_released_source", return_value=({}, SHA)), \
                 patch.object(cutover, "docker", return_value=b"1"), \
+                patch.object(cutover, "_personal_operator_enrollments",
+                             side_effect=[{}, {UUID: "ACTIVE"}]), \
                 patch.object(cutover, "backup_digest", return_value=SHA), \
                 patch.object(cutover, "_challenge"), \
                 patch.object(cutover, "_personal_owner_proof", return_value="a.b.c"), \
@@ -1687,7 +1690,8 @@ class SuccessorTransitionAndSelectedManagerTipTest(unittest.TestCase):
                   "runtimeSha256": "7" * 64, "stateSha256": "8" * 64, "rows": {}}
 
         def tip():
-            with patch.object(cutover, "_prospective_baseline_recorded", return_value=True), \
+            with patch.object(cutover, "sibling", return_value=Mock(has_runtime_binding=Mock(return_value=True))), \
+                    patch.object(cutover, "_prospective_baseline_recorded", return_value=True), \
                     patch.object(cutover, "_baseline_runtime_observations", return_value=active), \
                     patch.object(cutover, "_baseline_secret", return_value="1" * 64), \
                     patch.object(cutover, "_baseline_configuration_observation", return_value=observation):
@@ -1705,6 +1709,169 @@ class SuccessorTransitionAndSelectedManagerTipTest(unittest.TestCase):
 
 
 
+class OwnerRecoveryOperationTest(unittest.TestCase):
+    """Each owner operation on the retained source has its own identifier, checked against Core's state."""
+
+    FENCE = "aaaaaaaa-1111-4111-8111-111111111111"
+    OPERATION = "22222222-2222-4222-8222-222222222222"
+    HUMAN = "33333333-3333-4333-8333-333333333333"
+    PROJECT_ID = "44444444-4444-4444-8444-444444444444"
+    AUTHORIZATION = "55555555-5555-4555-8555-555555555555"
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        (self.root / ".active-release").write_text(SHA + "\n")
+
+    def run_mode(self, mode, core, *, recovery=OPERATION, enrollments=({},), source=True):
+        """Drive the whole command; `core` answers each Core call and records its arguments."""
+        args = cutover.Namespace(
+            mode=mode, root=str(self.root), operation_id=self.FENCE, recovery_operation_id=recovery,
+            subject=self.HUMAN, operator=self.HUMAN, project=self.PROJECT_ID, authorization_id=self.AUTHORIZATION,
+            enrollment_mode="LEGACY_EXCEPTIONAL", backup_output=self.root / "backup",
+            recovery_identity=self.root / "identity")
+        module = Mock()
+        module.canonical_root.return_value = self.root
+        module.owner_manager_mode.return_value = "additive-" + mode
+        module.assert_available = Mock()
+        module.assert_restore_inventory = Mock()
+        module.acquire.side_effect = lambda _: os.open(self.root, os.O_RDONLY)
+        module.installation_identity.return_value = INSTALLATION
+        module.has_runtime_binding.return_value = False
+        module._target_service_rows.return_value = [
+            {"State": {"Status": "running", "Health": {"Status": "healthy"}}}] * 5
+        module.verify_file.return_value = {"installationId": INSTALLATION, "backupSetId": self.PROJECT_ID}
+        record = {"operationId": self.FENCE, "outcome": "FAILED_PRE_BOUNDARY" if source else "SUCCEEDED",
+                  "binding": {"installationId": INSTALLATION}}
+        self.calls, self.evidence, self.backups, self.said = [], [], 0, []
+
+        def answer(_root, _fd, arguments, _input=b""):
+            self.calls.append(arguments)
+            return core(arguments)
+
+        def backup(command, **_):
+            self.backups += 1
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch.object(cutover, "sibling", return_value=module), \
+                patch.object(cutover, "verify_installed_guard"), \
+                patch.object(cutover, "read_journal", return_value=record), \
+                patch.object(cutover, "owner_source", return_value=SHA), \
+                patch.object(cutover, "_personal_owner_released_source", return_value=({}, SHA)), \
+                patch.object(cutover, "_personal_owner_human"), \
+                patch.object(cutover, "_personal_operator_enrollments", side_effect=list(enrollments)), \
+                patch.object(cutover, "_personal_owner_verified_backup",
+                             return_value=(module.verify_file.return_value, SHA)), \
+                patch.object(cutover, "_personal_owner_protection_mac", return_value=SHA), \
+                patch.object(cutover, "backup_digest", return_value=SHA), \
+                patch.object(cutover, "_challenge", side_effect=lambda text, _: self.said.append(text)), \
+                patch.object(cutover, "_personal_owner_proof", return_value="a.b.c"), \
+                patch.object(cutover, "_personal_owner_evidence",
+                             side_effect=lambda _r, action, operation, details:
+                             self.evidence.append((action, operation, details))), \
+                patch.object(cutover, "_personal_owner_core", side_effect=answer), \
+                patch.object(subprocess, "run", side_effect=backup), \
+                patch.object(cutover.sys, "stdout"):
+            return cutover.recover_personal_owner(args)
+
+    def core(self, *, state="NOT_FOUND", apply_lost=False):
+        """A Core that knows the operation in `state` and may lose the grant before it commits."""
+        current = {"state": state}
+
+        def answer(arguments):
+            if arguments[0] == "reconcile":
+                return f"Recovery state: {current['state']}\n".encode()
+            if arguments[0] == "plan":
+                return f"Plan digest: {SHA}\n".encode()
+            if arguments[0] == "authorize":
+                current["state"] = "ISSUED"
+                return (f"authorization={self.AUTHORIZATION}\noperation={arguments[8]}\n"
+                        f"expires={NOW}\ndigest={SHA}\ncapability={'c' * 43}\n").encode()
+            if arguments[0] == "apply" and apply_lost:
+                raise cutover.CutoverBlocked("Core refused the protected personal ownership operation")
+            return b"done\n"
+        return answer
+
+    def test_a_changing_operation_needs_its_own_identifier(self):
+        for mode in ("enroll", "apply", "revoke-operator"):
+            for recovery in (None, "not-a-uuid", self.FENCE, self.FENCE.upper()):
+                with self.subTest(mode=mode, recovery=recovery), \
+                        self.assertRaisesRegex(cutover.CutoverBlocked, "--recovery-operation-id"):
+                    self.run_mode(mode, self.core(), recovery=recovery)
+                self.assertEqual((self.calls, self.backups), ([], 0))
+
+    def test_core_and_evidence_receive_the_new_identifier_and_the_source_operation(self):
+        self.run_mode("apply", self.core())
+        authorize, apply = (next(c for c in self.calls if c[0] == name) for name in ("authorize", "apply"))
+        self.assertEqual((authorize[8], apply[3]), (self.OPERATION, self.OPERATION))
+        self.assertEqual([action for action, _, _ in self.evidence], ["INTENT", "AUTHORIZED", "APPLIED"])
+        for _, operation, details in self.evidence:
+            self.assertEqual((operation, details["sourceOperationId"]), (self.OPERATION, self.FENCE))
+
+    def test_a_used_grant_identifier_is_refused_before_the_services_stop(self):
+        for state in ("ISSUED", "REVOKED", "CONSUMED", "APPLIED"):
+            with self.subTest(state=state), self.assertRaisesRegex(cutover.CutoverBlocked, f"already {state}"):
+                self.run_mode("apply", self.core(state=state))
+            self.assertEqual((self.backups, [c[0] for c in self.calls]), (0, ["reconcile"]))
+
+    def test_an_uncommitted_grant_is_revoked_and_nothing_is_reported_as_applied(self):
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "unused authority was revoked"):
+            self.run_mode("apply", self.core(apply_lost=True))
+        self.assertEqual(self.calls[-1][:3], ["revoke-authorization", INSTALLATION, self.AUTHORIZATION])
+        self.assertEqual([action for action, _, _ in self.evidence], ["INTENT", "AUTHORIZED", "REVOKED"])
+
+    def test_enrollment_succeeds_only_when_its_own_enrollment_is_active(self):
+        core = self.core()
+        self.assertEqual(self.run_mode("enroll", core, enrollments=({}, {self.OPERATION: "ACTIVE"})), 0)
+        self.assertEqual(self.calls[0][-1], self.OPERATION)
+        # Core replays a known identifier without saying that the enrollment was revoked.
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "was revoked"):
+            self.run_mode("enroll", core, enrollments=({self.OPERATION: "REVOKED"},))
+        self.assertEqual((self.backups, self.calls), (0, []))
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "not active"):
+            self.run_mode("enroll", core, enrollments=({}, {self.OPERATION: "REVOKED"}))
+        self.assertEqual(self.evidence, [])
+
+    def test_operator_revocation_succeeds_only_when_no_enrollment_stays_active(self):
+        revoked = {self.FENCE: "REVOKED"}
+        self.assertEqual(self.run_mode("revoke-operator", self.core(), enrollments=(revoked,)), 0)
+        self.assertEqual(self.calls[0][-1], self.OPERATION)
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "still active"):
+            self.run_mode("revoke-operator", self.core(), enrollments=({**revoked, self.OPERATION: "ACTIVE"},))
+        self.assertEqual(self.evidence, [])
+
+    def test_reconcile_reads_the_named_operation_or_the_original_one(self):
+        for recovery, expected in ((self.OPERATION, self.OPERATION), (None, self.FENCE)):
+            self.assertEqual(self.run_mode("reconcile", self.core(), recovery=recovery), 0)
+            self.assertEqual(self.calls, [["reconcile", INSTALLATION, expected]])
+
+    def test_a_released_installation_keeps_its_single_identifier(self):
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "retained source"):
+            self.run_mode("revoke-operator", self.core(), source=False)
+        self.assertEqual(self.run_mode("revoke-operator", self.core(), recovery=None, source=False), 0)
+        self.assertEqual(self.calls[0][-1], self.FENCE)
+        self.assertNotIn("sourceOperationId", self.evidence[0][2])
+
+    def test_enrollment_states_are_read_strictly_and_read_only(self):
+        module = Mock()
+        module.verify_container_identity.return_value = {"postgres": "db"}
+        def read(output, subject=self.HUMAN):
+            with patch.object(cutover, "sibling", return_value=module), \
+                    patch.object(cutover, "docker", return_value=output) as docker:
+                states = cutover._personal_operator_enrollments(self.root, INSTALLATION, subject)
+            self.assertIn("default_transaction_read_only=on", " ".join(docker.call_args.args))
+            return states
+        self.assertEqual(read(b""), {})
+        self.assertEqual(read(f"{self.FENCE} REVOKED\n{self.OPERATION} ACTIVE\n".encode()),
+                         {self.FENCE: "REVOKED", self.OPERATION: "ACTIVE"})
+        for malformed in (b"1\n", f"{self.FENCE} OTHER\n".encode()):
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "malformed"):
+                read(malformed)
+        with self.assertRaises(cutover.CutoverBlocked):
+            read(b"", subject="x' OR '1'='1")
+
+
 class OwnerStdinContractTest(unittest.TestCase):
     """ADR-093 D1/D2: protected owner stdin order and the empty-tip rule that Core reads."""
 
@@ -1715,11 +1882,18 @@ class OwnerStdinContractTest(unittest.TestCase):
                          b"beneficiary\noperator\nmac\n\n")
 
     def test_tip_is_empty_without_recorded_baseline_and_never_reads_runtime_state(self):
-        with patch.object(cutover, "_prospective_baseline_recorded", return_value=False), \
+        with patch.object(cutover, "sibling", return_value=Mock(has_runtime_binding=Mock(return_value=True))), \
+                patch.object(cutover, "_prospective_baseline_recorded", return_value=False), \
                 patch.object(cutover, "_baseline_runtime_observations") as observations:
             tip = cutover._personal_owner_selected_manager_tip(Path("/unused"), "devlog-0123456789abcdef", 9)
         self.assertEqual(tip, "")
         observations.assert_not_called()
+
+    def test_a_source_without_a_released_runtime_never_asks_its_guarded_database(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(cutover.subprocess, "run") as run:
+            tip = cutover._personal_owner_selected_manager_tip(Path(directory), "devlog-0123456789abcdef", 9)
+        self.assertEqual(tip, "")
+        run.assert_not_called()
 
     def test_baseline_state_query_is_strict_about_its_output(self):
         def run(stdout, returncode=0):
