@@ -1435,3 +1435,38 @@ Limits known at acceptance:
 - The grant cannot be undone by this tooling.
 
 This acceptance authorizes neither the cutover nor any later step. AC36 remains open.
+
+## Return to the source before the write boundary (2026-12-23)
+
+While the cutover was being prepared for AC36, a rehearsal on a throwaway installation showed that ops-33 cannot
+return to the source once the backup exists. **The cutover must not be run on the retained installation with ops-33.**
+ADR-093 records the approved rule. A second defect was found in the same path: after a successful return, the V109
+migration check refused the source, so no new attempt could start. Both are corrected.
+
+Local evidence, not operational acceptance. The installed commands of an unpublished trial version ran on a throwaway
+V109 installation, one after the other on the same source:
+
+| Stop | Result |
+|---|---|
+| Ctrl-C while the source services stop | Returned in 34 s |
+| Process killed during the backup | Returned in 48 s |
+| Process killed during reconstruction, new containers still running | Stopped them, returned in 49 s |
+| Validation refused | Returned in 61 s |
+| Human refusal after a complete validation | Returned in 50 s; `authorize-cutover` then refused |
+| Change of mind after `authorize-cutover` | Returned in 51 s; `release-target` and an ordinary start then refused |
+| Complete cutover after these returns | Succeeded; return and source start then refused |
+
+Each return ended with the five original containers healthy, their restart policy restored, projects and memberships
+unchanged, and the backup and destination kept when they existed.
+
+Limits:
+
+- The trial version's signature was simulated. The fixture is small, so these durations do not predict the retained
+  installation's.
+- A backup that fails without its process being killed was covered by unit tests, not rehearsed.
+- For about one minute after the validation login, `release-target` may refuse because port 18084 is still reserved.
+  It changes nothing and can be retried.
+- After a failure, installing another Operations version changes the source configuration identity and still prevents
+  the return.
+
+No Operations version containing this correction is published. AC36 remains open.

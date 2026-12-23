@@ -2163,12 +2163,12 @@ def database_fingerprint(root: Path, *, maintenance_fd=None) -> str:
             fd = maintenance.acquire_observation_lock(root)
         else:
             maintenance.validate_inherited(root, maintenance_fd)
-        if (not fresh.is_pre_fence_failure(failed) or fresh.read_journal(root) != failed
+        if (fresh.read_journal(root) != failed
                 or failed["binding"]["installationId"] != maintenance.installation_identity(root)
                 or maintenance.has_runtime_binding(root) or maintenance.historical_operation_pending(root)
                 or not fresh.source_failure_resolved(root, failed)):
             raise DeploymentBlocked("migration observation requires a reconciled original source")
-        proof = json.loads(fresh.read_private_evidence(fresh.pre_fence_receipt_path(root, failed)))
+        observed = fresh.resolved_source_observation(root, failed)
         record = maintenance.read_record(root)
         if not record or record["lastProvenStage"] not in {"VERIFIED", "TARGET_STARTED", "DEPLOYMENT_VERIFIED"}:
             raise DeploymentBlocked("migration observation lacks an active deployment identity")
@@ -2186,10 +2186,10 @@ def database_fingerprint(root: Path, *, maintenance_fd=None) -> str:
                                   candidate_manifest_sha256=candidate, distribution=distribution)
             containers = historical._target_service_rows(installation)
             fresh.verify_no_storage_users(historical, containers, original_services_allowed=True)
-            observed = proof["sourceObservation"]
             if (fresh.sibling("runtime_identity").volume_inventory(installation) != observed["volumeIdentities"]
-                    or (not candidate and (fresh.container_identity(containers) != failed["binding"]["sourceContainersSha256"]
-                                           or fresh.running_identity(containers) != observed["runningIdentitySha256"]))):
+                    or (not candidate and (fresh.container_identity(containers) != observed["sourceContainersSha256"]
+                                           or "runningIdentitySha256" in observed
+                                           and fresh.running_identity(containers) != observed["runningIdentitySha256"]))):
                 raise DeploymentBlocked("migration observation source or storage changed")
             ids = {row["Config"]["Labels"]["com.docker.compose.service"]: row["Id"] for row in containers}
             if (len(containers) != len(rows) or ids.keys() != rows.keys()
