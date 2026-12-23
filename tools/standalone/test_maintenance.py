@@ -434,6 +434,14 @@ class MaintenanceTest(unittest.TestCase):
             guard("personal-project-owner:plan")
             guard("personal-project-owner:apply")
             guard("personal-project-owner:reconcile")
+            # An interrupted apply must be able to withdraw the authority that it has just issued.
+            guard("personal-project-owner:revoke-authorization")
+            for unrelated in ("enroll", "revoke-operator"):
+                with self.assertRaises(maintenance.MaintenanceError):
+                    guard(f"personal-project-owner:{unrelated}")
+            manager_mode["value"] = "additive-plan"
+            with self.assertRaises(maintenance.MaintenanceError):
+                guard("personal-project-owner:revoke-authorization")
             manager_mode["value"] = "additive-revoke-operator"
             guard("personal-project-owner:revoke-operator")
             guard("personal-project-owner:reconcile")

@@ -331,7 +331,8 @@ def owner_guard(root, record, fd, command):
                 "additive-revoke-operator", "additive-revoke-authorization",
             },
             "revoke-operator": {"additive-revoke-operator"},
-            "revoke-authorization": {"additive-revoke-authorization"},
+            # An interrupted apply revokes the reconciled ISSUED authorization that it can no longer use.
+            "revoke-authorization": {"additive-revoke-authorization", "additive-apply"},
         }.get(personal_mode, set())
         if mode not in allowed_manager_modes:
             return False

@@ -1343,3 +1343,21 @@ Local evidence, not operational acceptance:
 
 No real installation was read or changed. The correction takes effect only through a later Operations version, whose
 publication and installation need separate approval. AC35 and AC36 remain open.
+
+## Additive owner recovery correction (2026-12-23)
+
+A local rehearsal of AC35 on five real V109 containers, with the published ops-31 and synthetic data, found four
+defects. As released, no owner can be added on a source of the retained kind. ADR-093 records the approved rules.
+
+- Every grant stopped before Core's plan, because the tooling asked a database that its own guard keeps blocked.
+- Every operation reused the pre-fence identifier. A second enrollment after a revocation reported a false success,
+  and a revoked grant authorization blocked every later attempt.
+- The guard refused the revocation that an interrupted grant proposes.
+
+**On the retained source, `enroll`, `apply` and `revoke-operator` now require a new `--recovery-operation-id`.** Keep
+it: `reconcile` needs it to read the outcome.
+
+Local evidence, not operational acceptance: the whole rehearsal then passed with the corrected sources executed in
+place of the ops-31 files, without bypassing any check. It covered enrollment, one grant, access 200 and refusal 404,
+a wrong confirmation, an interrupted grant and its retry, a lost reply, a killed tool, revocation and a new
+enrollment. The corrected code has not been packaged, signed or installed as an Operations version. AC35 remains open.
