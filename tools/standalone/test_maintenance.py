@@ -212,6 +212,54 @@ class MaintenanceTest(unittest.TestCase):
             child.kill()
             child.wait()
 
+    def test_selected_successor_may_finish_only_its_own_interrupted_transition(self):
+        predecessor, successor = "b" * 64, "c" * 64
+        manager = self.root / "operations" / successor / "deploy.py"
+        manager.parent.mkdir(parents=True)
+        (self.root / ".active-operations").write_text(successor)
+        path = self.root / ".operations-transition-history" / successor / "transition.json"
+        path.parent.mkdir(parents=True)
+        intent = {"state": "INSTALLING", "predecessorManifestSha256": predecessor,
+                  "successorManifestSha256": successor,
+                  "installationId": maintenance.installation_identity(self.root)}
+        declared = self.enterContext(mock.patch.object(
+            maintenance, "operations_successor_declares",
+            side_effect=lambda root, selected, prior: (selected, prior) == (successor, predecessor)))
+        argv = ["python3", "-I", "-B", str(manager), "install-operations", str(self.root), "archive"]
+
+        def mode(record=intent, arguments=argv, permissions=0o600):
+            path.unlink(missing_ok=True)
+            if record is not None:
+                path.write_text(record if isinstance(record, str) else json.dumps(record))
+                path.chmod(permissions)
+            with mock.patch.object(Path, "read_bytes", return_value="\0".join(arguments).encode()):
+                return maintenance.owner_manager_mode(self.root, 123)
+
+        self.assertEqual(mode(), "operations-successor")
+        for name, value in (("state", "SUCCEEDED"), ("predecessorManifestSha256", "d" * 64),
+                            ("predecessorManifestSha256", successor), ("predecessorManifestSha256", None),
+                            ("successorManifestSha256", predecessor), ("installationId", "devlog-other")):
+            with self.subTest(name=name, value=value):
+                self.assertIsNone(mode({**intent, name: value}))
+        for record in (None, "{", "[]", "{}", '{"state":"SUCCEEDED",' + json.dumps(intent)[1:]):
+            with self.subTest(record=record):
+                self.assertIsNone(mode(record))
+        self.assertIsNone(mode(permissions=0o644))
+        for index, value in ((3, "/tmp/deploy.py"), (4, "development-update"), (5, "/other")):
+            with self.subTest(argument=index):
+                self.assertIsNone(mode(arguments=[*argv[:index], value, *argv[index + 1:]]))
+        path.unlink()
+        target = self.root / "elsewhere.json"
+        target.write_text(json.dumps(intent))
+        target.chmod(0o600)
+        path.symlink_to(target)
+        with mock.patch.object(Path, "read_bytes", return_value="\0".join(argv).encode()):
+            self.assertIsNone(maintenance.owner_manager_mode(self.root, 123))
+        path.unlink()
+        declared.side_effect = None
+        declared.return_value = False
+        self.assertIsNone(mode())
+
     def test_transition_requires_selected_exact_argv_and_consumed_permit_before_pull(self):
         fresh = maintenance._fresh_cutover_module()
         operations = fresh.sibling("operations")

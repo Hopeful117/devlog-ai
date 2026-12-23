@@ -254,9 +254,33 @@ def owner_manager_mode(root: Path, pid: int) -> str | None:
                     and re.fullmatch(r"[0-9a-f]{64}", predecessor_digest)
                     and operations_successor_declares(root, selected, predecessor_digest)):
                 return "operations-successor"
+            # After an interruption the successor is already selected and may finish its own transition.
+            if (predecessor_manager == manager and args[5:6] == [os.fsencode(str(root))]
+                    and unfinished_operations_transition(root, selected)):
+                return "operations-successor"
     except (OSError, UnicodeError):
         pass
     return None
+
+
+def unfinished_operations_transition(root: Path, selected: str) -> bool:
+    """The selected version has a private, still open transition from a predecessor it exactly declares."""
+    try:
+        fd = os.open(root / ".operations-transition-history" / selected / "transition.json",
+                     os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1
+                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 1024 * 1024):
+                return False
+            record = json.loads(stream.read(), object_pairs_hook=_closed_json_object)
+        predecessor = record["predecessorManifestSha256"]
+        return (record["state"] == "INSTALLING" and record["successorManifestSha256"] == selected
+                and record["installationId"] == installation_identity(root)
+                and bool(re.fullmatch(r"[0-9a-f]{64}", predecessor)) and predecessor != selected
+                and operations_successor_declares(root, selected, predecessor))
+    except (OSError, ValueError, KeyError, TypeError, MaintenanceError):
+        return False
 
 
 def operations_successor_declares(root: Path, selected: str, predecessor: str) -> bool:
