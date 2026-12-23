@@ -488,7 +488,9 @@ class CoreNetwork:
 
     def stop(self) -> None:
         docker("rm", "-f", self.disco, check=False)
-        docker("network", "rm", self.network, check=False)
+        # PostgreSQL outlives this network, and Docker refuses to remove a network with a connected container.
+        docker("network", "disconnect", "-f", self.network, self.container, check=False)
+        docker("network", "rm", "-f", self.network)  # -f only tolerates a network that was never created
 
 
 def core_image_available() -> bool:
