@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Terminal assistant for the personal operator enrollment and the additive owner grant (ADR-093).
+"""Terminal assistant for the operator enrollment, the owner grant and the cutover (ADR-093).
 
 It runs the unchanged command of the selected Operations version and answers its prompts from plain
 questions to the human. It never decides: every confirmation needs an explicit "oui", and every identity
@@ -10,6 +10,12 @@ One person holds both roles; use the Operations command directly for two differe
 
   owner_assistant.py enroll --root ROOT --recovery-identity KEY --backups DIRECTORY
   owner_assistant.py grant  --root ROOT --recovery-identity KEY --backups DIRECTORY
+
+The cutover takes two separate runs. Before the opening, "return" always leads back to the original installation.
+
+  owner_assistant.py prepare  --root ROOT --recovery-identity KEY --backups DIRECTORY --destination NEW
+  owner_assistant.py activate --root ROOT --backups DIRECTORY
+  owner_assistant.py return   --root ROOT --backups DIRECTORY
 """
 
 import argparse
@@ -28,6 +34,7 @@ import re
 import secrets
 import select
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -62,6 +69,17 @@ SECOND_PROOFS = {
     "Fresh DevLog ID token for enrolled operator apply: ",
 }
 SINGLE_PROOFS = {"Fresh DevLog ID token for enrolled operator revocation: "}
+CHALLENGE = "\n> "
+VALIDATION = "/fresh-cluster-validation"
+BINDING = ".fresh-cutover-target.json"  # In the new installation: its pending source, then the final receipt.
+VALIDATION_LINK = re.compile(r"^http://devlog\.localhost:18084/\S+\n", re.M)
+SHA = r"[0-9a-f]{64}"
+PROGRESS = {
+    "SOURCE_FENCED": "Services arrêtés. Sauvegarde chiffrée en cours…",
+    "SOURCE_BACKUP_VERIFIED": "Sauvegarde vérifiée. Reconstruction de la nouvelle installation…",
+    "TARGET_RECONSTRUCTED": "Nouvelle installation reconstruite. Vérifications…",
+    "TARGET_VALIDATED": "Nouvelle installation vérifiée, puis refermée.",
+}
 PROOF = re.compile("(?:" + "|".join(map(re.escape, FIRST_PROOFS | SECOND_PROOFS | SINGLE_PROOFS)) + r")\Z")
 
 
@@ -131,6 +149,11 @@ def private_file(path):
         return stream.read(65536)
 
 
+def claims_of(token):
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_args, **_kwargs):
         return None
@@ -141,11 +164,13 @@ class Keycloak:
 
     def __init__(self, callback_port, address=KEYCLOAK_ADDRESS):
         self.address = address
-        self.redirect = f"http://devlog.localhost:{callback_port}/"
+        self.callback = f"devlog.localhost:{callback_port}"
+        self.callback_address = f"http://127.0.0.1:{callback_port}"
+        self.redirect = f"http://{self.callback}/"
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
-    def request(self, path, data=None, *, method=None, headers=None):
-        request = urllib.request.Request(self.address + path, data=data, method=method,
+    def request(self, path, data=None, *, method=None, headers=None, address=None):
+        request = urllib.request.Request((address or self.address) + path, data=data, method=method,
                                          headers={"Host": KEYCLOAK_HOST, **(headers or {})})
         try:
             response = self.opener.open(request, timeout=20)
@@ -204,15 +229,10 @@ class Keycloak:
                 self.request(MASTER + "/logout", urllib.parse.urlencode({
                     "client_id": "admin-cli", "refresh_token": session.get("refresh_token", "")}).encode())
 
-    def login(self, username, password, subject):
-        """One complete, new login. Returns its ID token and access token."""
-        endpoint = "/realms/devlog/protocol/openid-connect"
-        verifier, state, nonce = (secrets.token_urlsafe(48) for _ in range(3))
-        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-        status, headers, page = self.request(endpoint + "/auth?" + urllib.parse.urlencode({
-            "client_id": CLIENT, "redirect_uri": self.redirect, "response_type": "code", "scope": "openid",
-            "state": state, "nonce": nonce, "code_challenge": challenge, "code_challenge_method": "S256",
-            "prompt": "login"}))
+    def authorization_code(self, query, username, password):
+        """Submit the login form of one authorization request. Returns the callback's query string."""
+        status, headers, page = self.request("/realms/devlog/protocol/openid-connect/auth?"
+                                             + urllib.parse.urlencode(query))
         form = re.search(r'action="([^"]*/login-actions/authenticate\?[^"]*)"', page.decode("utf-8", "replace"))
         if status != 200 or not form:
             raise Stopped("La page de connexion de Keycloak n'a pas la forme attendue.")
@@ -229,27 +249,54 @@ class Keycloak:
         parameters = urllib.parse.parse_qs(urllib.parse.urlsplit(location).query)
         if status == 200 and b'name="password"' in page:
             raise WrongPassword("Mot de passe refusé par Keycloak.")
-        if (status not in {302, 303} or location.split("?", 1)[0] != self.redirect
-                or parameters.get("state") != [state] or len(parameters.get("code", [])) != 1):
+        if (status not in {302, 303} or location.split("?", 1)[0] != query["redirect_uri"]
+                or parameters.get("state") != [query["state"]] or len(parameters.get("code", [])) != 1):
             raise Stopped("Keycloak demande une étape de plus pour ce compte (mot de passe à changer, profil à "
                           "compléter ou second facteur). Connectez-vous une fois à DevLog, puis recommencez.")
-        status, _, body = self.request(endpoint + "/token", urllib.parse.urlencode({
+        return urllib.parse.urlsplit(location).query
+
+    def login(self, username, password, subject=None):
+        """One complete, new login. Returns its ID token and access token."""
+        verifier, state, nonce = (secrets.token_urlsafe(48) for _ in range(3))
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+        answer = self.authorization_code({
+            "client_id": CLIENT, "redirect_uri": self.redirect, "response_type": "code", "scope": "openid",
+            "state": state, "nonce": nonce, "code_challenge": challenge, "code_challenge_method": "S256",
+            "prompt": "login"}, username, password)
+        status, _, body = self.request("/realms/devlog/protocol/openid-connect/token", urllib.parse.urlencode({
             "grant_type": "authorization_code", "client_id": CLIENT, "redirect_uri": self.redirect,
-            "code": parameters["code"][0], "code_verifier": verifier}).encode())
+            "code": urllib.parse.parse_qs(answer)["code"][0], "code_verifier": verifier}).encode())
         if status != 200:
             raise Stopped("Keycloak n'a pas délivré de jeton.")
         tokens = json.loads(body)
         token = tokens["id_token"]
-        payload = token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        claims = claims_of(token)
         # Core verifies the signature and every rule. This only gives a clear reason before it is asked.
-        if (claims.get("iss"), claims.get("sub"), claims.get("nonce")) != (ISSUER, subject, nonce):
+        if ((claims.get("iss"), claims.get("nonce")) != (ISSUER, nonce)
+                or not re.fullmatch(UUID, claims.get("sub", "")) or subject not in {None, claims["sub"]}):
             raise Stopped("La connexion ne correspond pas au compte choisi.")
         if claims.get("email_verified") is not True:
             raise Stopped("L'e-mail de ce compte n'est pas vérifié.")
         if len(token) > 4000:
             raise Stopped("Le jeton est trop long pour la saisie de l'outil.")
         return token, tokens["access_token"]
+
+    def answer_link(self, link, username, password):
+        """Sign in through the exact link that the cutover command prints, instead of a browser."""
+        parts = urllib.parse.urlsplit(link)
+        values = urllib.parse.parse_qs(parts.query)
+        query = {name: value[0] for name, value in values.items()}
+        expected = {"client_id": CLIENT, "response_type": "code", "scope": "openid", "prompt": "login",
+                    "redirect_uri": f"http://{self.callback}{VALIDATION}", "code_challenge_method": "S256"}
+        if (f"{parts.scheme}://{parts.netloc}{parts.path}" != ISSUER + "/protocol/openid-connect/auth"
+                or any(len(value) != 1 for value in values.values())
+                or set(query) != {*expected, "state", "code_challenge"}
+                or any(query[name] != value for name, value in expected.items())):
+            raise Stopped("L'outil propose un lien de connexion inattendu.")
+        answer = self.authorization_code(query, username, password)
+        if self.request(f"{VALIDATION}?{answer}", headers={"Host": self.callback},
+                        address=self.callback_address)[0] != 200:
+            raise Stopped("L'outil n'a pas accepté la connexion.")
 
 
 def prepare_account(keycloak, installed_password, agent):
@@ -358,8 +405,10 @@ def display(text):
         say(readable(text))
 
 
-def run_operation(command, root, log_path, confirm, human):
+def run_operation(command, root, log_path, confirm, human, cutover=None):
     """Run the genuine command on its own terminal and answer its prompts.
+
+    A cutover brings its own prompts, login link and progress; its raw output stays in the log.
 
     Its output goes to a file and it ignores hang-ups: if this assistant disappears, a running backup still
     finishes and restarts the services, and the next prompt then fails without an answer.
@@ -379,16 +428,19 @@ def run_operation(command, root, log_path, confirm, human):
         os.close(log)
     refused = None
     screen = ""
+    prompts = cutover.prompts if cutover else {CONFIRM: confirm}
+    show = cutover.show if cutover else display
 
-    def respond(produce):
+    def respond(produce, refusal=b"\x04"):
         """Send one answer, or an end of input that makes the command stop by itself."""
         nonlocal refused
-        answer = b"\x04"
+        answer = refusal
         if refused is None:
             try:
                 try:
                     signal.signal(signal.SIGINT, signal.default_int_handler)
-                    answer = produce().encode("ascii") + b"\n"
+                    text = produce()
+                    answer = b"" if text is None else text.encode("ascii") + b"\n"
                 finally:
                     signal.signal(signal.SIGINT, busy)
             except Stopped as error:
@@ -412,29 +464,35 @@ def run_operation(command, root, log_path, confirm, human):
                     with contextlib.suppress(OSError):
                         screen += os.read(master, 65536).decode("utf-8", "replace")
                 shown += output.read()
-                if shown.endswith(CONFIRM):
-                    text, shown = shown.removesuffix(CONFIRM).rstrip("\n"), ""
+                if cutover:
+                    cutover.progress()
+                if prompt := next((prompt for prompt in prompts if shown.endswith(prompt)), None):
+                    text, shown = shown.removesuffix(prompt).rstrip("\n"), ""
                     context, _, phrase = text.rpartition("\n")
-                    display(context)
-                    respond(lambda: confirm(phrase))
+                    show(context)
+                    respond(lambda: prompts[prompt](phrase))
+                elif cutover and (link := VALIDATION_LINK.search(shown)):
+                    shown = shown[link.end():]
+                    # The command is not reading its input here: only an interruption makes it stop.
+                    respond(lambda: cutover.visit(link[0].strip()), b"\x03")
                 elif proof := PROOF.search(screen):
                     screen = ""
                     respond(lambda: human.answer(proof[0]))
                 elif finished:
-                    display(shown.strip("\n"))
+                    show(shown.strip("\n"))
                     return process.returncode, refused
                 elif shown.count("\n") > 1:
                     # Hold the last complete line: it may be the phrase of the next question.
                     lines, last, tail = shown.rsplit("\n", 2)
-                    display(lines)
+                    show(lines)
                     shown = last + "\n" + tail
     finally:
         signal.signal(signal.SIGINT, previous)
         os.close(master)
 
 
-def projects(installation):
-    """The projects of this installation, read without any write access."""
+def read_database(installation, query):
+    """Rows of one query on this installation, read without any write access."""
     containers = subprocess.run(
         ["docker", "ps", "-q", "--no-trunc", "--filter", f"label=com.docker.compose.project={installation}",
          "--filter", "label=com.docker.compose.service=postgres"],
@@ -444,16 +502,23 @@ def projects(installation):
     result = subprocess.run(
         ["docker", "exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=5000",
          containers[0], "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "devlog_bootstrap", "-d", "devlog_ai",
-         "-c", "SELECT id || ' ' || slug FROM projects ORDER BY slug"],
+         "-c", query],
         capture_output=True, text=True, timeout=30, check=False)
-    rows = [line.split(" ", 1) for line in result.stdout.splitlines()]
-    if result.returncode or not rows or any(len(row) != 2 or not re.fullmatch(UUID, row[0]) for row in rows):
+    if result.returncode:
+        raise Stopped("La base de l'installation est illisible.")
+    return result.stdout.splitlines()
+
+
+def projects(installation):
+    rows = [line.split(" ", 1) for line in
+            read_database(installation, "SELECT id || ' ' || slug FROM projects ORDER BY slug")]
+    if not rows or any(len(row) != 2 or not re.fullmatch(UUID, row[0]) for row in rows):
         raise Stopped("La liste des projets est illisible.")
     return rows
 
 
-def access_report(port, access_token, rows, granted):
-    """Ask Core itself: the granted project must answer, and the others must stay hidden."""
+def access_codes(port, access_token, rows):
+    """Ask Core itself which projects answer this person."""
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     codes = {}
     for project, slug in rows:
@@ -467,8 +532,13 @@ def access_report(port, access_token, rows, granted):
             codes[slug] = error.code
         except OSError:
             codes[slug] = 0
-    slugs = dict(rows)
     say("Accès constatés : " + ", ".join(f"{readable(slug)} {code}" for slug, code in codes.items()))
+    return codes
+
+
+def access_report(port, access_token, rows, granted):
+    """The granted project must answer, and the others must stay hidden."""
+    codes, slugs = access_codes(port, access_token, rows), dict(rows)
     return codes[slugs[granted]] == 200, [slug for slug, code in codes.items()
                                           if slug != slugs[granted] and code != 404]
 
@@ -476,24 +546,317 @@ def access_report(port, access_token, rows, granted):
 def installation_settings(root):
     installation = (root / ".project").read_text(encoding="ascii").strip()
     selected = (root / ".active-operations").read_text(encoding="ascii").strip()
-    operation = json.loads(private_file(root / ".fresh-cutover.json")).get("operationId", "")
     settings = dict(line.split("=", 1) for line in private_file(root / ".env").decode().splitlines()
                     if "=" in line and not line.startswith("#"))
     port, agent = settings.get("FRONTEND_PORT", ""), settings.get("KEYCLOAK_MCP_AGENT_PRINCIPAL_ID", "")
     if (not re.fullmatch(r"devlog-[0-9a-f]{16}", installation) or not re.fullmatch(r"[0-9a-f]{64}", selected)
-            or not re.fullmatch(UUID, operation) or not re.fullmatch(r"[1-9][0-9]{3,4}", port)):
+            or not re.fullmatch(r"[1-9][0-9]{3,4}", port)):
         raise Stopped("Cette installation n'est pas dans l'état attendu.")
-    return installation, root / "operations" / selected / "deploy.py", operation, port, agent
+    return installation, root / "operations" / selected / "deploy.py", port, agent
+
+
+def journal(root):
+    return json.loads(private_file(root / ".fresh-cutover.json"))
+
+
+class Cutover:
+    """The preparation, the opening and the return, each through the installed command."""
+
+    def __init__(self, root, manager, backups, installation, port):
+        self.root, self.manager, self.backups = root, manager, backups
+        self.installation, self.port = installation, port
+        self.keycloak = Keycloak(port)
+        self.operation = self.note = self.username = self.password = None
+        self.prompts, self.approved, self.stages = {}, False, 0
+
+    def status(self):
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(self.manager), "fresh-cutover", "reconcile", str(self.root)],
+            cwd=self.root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+        if result.returncode:
+            raise Stopped("L'état de la bascule est illisible.")
+        return json.loads(result.stdout)
+
+    def show(self, text):
+        for line in text.split("\n"):
+            # EOFError only repeats the human's own refusal.
+            if re.match(r"[A-Z][a-z ]+ blocked: ", line) and "EOFError" not in line:
+                say(readable(line))
+
+    def progress(self):
+        """Tell each stage that the command has durably recorded for this operation."""
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            record = journal(self.root)
+            if record["operationId"] == self.operation:
+                for entry in record["stages"][self.stages:]:
+                    self.stages += 1
+                    if entry["stage"] in PROGRESS and self.approved:
+                        say(PROGRESS[entry["stage"]])
+
+    def visit(self, link):
+        say("Connexion à la nouvelle installation, avec le mot de passe déjà saisi…")
+        try:
+            self.keycloak.answer_link(link, self.username, self.password)
+        finally:
+            self.password = None
+
+    def log(self, name):
+        stamp = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+        return self.backups / f"{self.installation}-{name}-{stamp}.log"
+
+    def run(self, name, command):
+        log = self.log(name)
+        say(f"Journal : {log}")
+        started = time.monotonic()
+        command = [sys.executable, "-I", "-B", *map(str, command)]
+        code, refused = run_operation(command, self.root, log, None, None, self)
+        say(f"Durée : {round(time.monotonic() - started)} s")
+        return code, refused
+
+    def note_path(self):
+        return self.backups / f"{self.installation}-cutover-{self.operation}.json"
+
+    def paths(self):
+        return ["--root", self.root, "--backup-output", self.note["backup"],
+                "--target-destination", self.note["destination"], "--operation-id", self.operation]
+
+    def identify(self):
+        for attempt in range(3):
+            self.username = ask("Votre nom d'utilisateur DevLog : ")
+            self.password = hidden(f"Mot de passe DevLog de {readable(self.username)} : ")
+            try:
+                token, access = self.keycloak.login(self.username, self.password)
+                return claims_of(token)["sub"], access
+            except WrongPassword as error:
+                if attempt == 2:
+                    raise
+                say(str(error) + " Réessayez.")
+
+    def prepare(self, identity, destination):
+        if self.status().get("blocksNewOperation"):
+            raise Stopped("Une bascule est déjà ouverte : continuez avec « activate » ou « return ».")
+        destination = destination.parent.resolve(strict=True) / destination.name
+        if os.path.lexists(destination):
+            raise Stopped("Le dossier de la nouvelle installation existe déjà.")
+        say("Votre mot de passe est essayé maintenant, avant tout arrêt. Il servira une seconde fois, "
+            "pour vérifier la nouvelle installation, puis sera oublié.")
+        subject, access = self.identify()
+        codes = access_codes(self.port, access, projects(self.installation))
+        allowed, denied = ([slug for slug, code in codes.items() if code == wanted] for wanted in (200, 404))
+        if not allowed or not denied or set(codes.values()) != {200, 404}:
+            raise Stopped("La vérification exige un projet que vous pouvez lire et un autre qui vous est refusé.")
+        if read_database(self.installation, "SELECT EXISTS (SELECT FROM project_commits)") != ["t"]:
+            raise Stopped("La vérification exige un historique de projet déjà importé.")
+        self.operation = str(uuid.uuid4())
+        backup = self.log("cutover").with_suffix(".age")
+        self.note = {"operationId": self.operation, "backup": str(backup), "destination": str(destination),
+                     "username": self.username, "subject": subject, "access": codes}
+        exact = (rf"PREPARE FRESH CLUSTER {self.operation} {self.installation} {SHA} "
+                 rf"{hashlib.sha256(os.fsencode(destination)).hexdigest()} {SHA} {SHA} {SHA}")
+
+        def confirm(phrase):
+            if not re.fullmatch(exact, phrase):
+                raise Stopped("L'outil demande une confirmation inattendue.")
+            say("Les contrôles sont bons. Voici ce qui va se passer :")
+            say(f"  Installation d'origine : {self.root}")
+            say(f"  Sauvegarde chiffrée : {backup}")
+            say(f"  Nouvelle installation : {destination}")
+            say("DevLog s'arrête et reste arrêté jusqu'à l'ouverture de la nouvelle installation, ou jusqu'au "
+                "retour à celle d'origine. Rien n'est supprimé.")
+            if not agreed("Arrêter DevLog et préparer la nouvelle installation ?"):
+                raise Stopped("Vous avez refusé cette étape.")
+            # Kept first: without these paths, neither the opening nor the return could be resumed.
+            fd = os.open(self.note_path(), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(self.note, stream, indent=1)
+                stream.flush()
+                os.fsync(stream.fileno())
+            self.approved = True
+            say("Merci. Plusieurs minutes d'attente, ne fermez pas le terminal…")
+            return phrase
+
+        self.prompts = {
+            CHALLENGE: confirm,
+            "Confirmed Keycloak user subject (UUID): ": lambda _: subject,
+            "Existing project slug this user can read: ": lambda _: allowed[0],
+            "Existing project slug this user cannot read: ": lambda _: denied[0],
+        }
+        say(f"Identifiant de l'opération, à conserver : {self.operation}")
+        say("Contrôles de l'installation en cours (une à deux minutes)…")
+        try:
+            code, refused = self.run("prepare", [
+                self.manager, "fresh-cutover", "run", *self.paths(), "--recovery-identity", identity,
+                "--confirm-production-run"])
+        finally:
+            self.password = None
+        if not self.approved:
+            raise Stopped(f"{refused or 'Les contrôles ont échoué.'} Aucun service n'a été arrêté et il n'y a "
+                          "rien à reprendre.")
+        status = self.status()
+        if code == 0 and not refused and (status["operationId"], status["state"]) == (
+                self.operation, "READY_FOR_SEPARATE_CUTOVER"):
+            say("La nouvelle installation est prête et refermée. DevLog est arrêté.")
+            say("Pour l'ouvrir, lancez « activate » ; pour revenir à l'installation d'origine, « return ».")
+            return
+        if refused:
+            say(str(refused))
+        if status.get("operationId") != self.operation or not status["blocksNewOperation"]:
+            raise Stopped("La préparation a échoué avant tout arrêt ; il n'y a rien à reprendre.")
+        say("La préparation a échoué. L'installation d'origine est intacte.")
+        self.go_back()
+        raise Stopped("La préparation a échoué ; DevLog fonctionne à nouveau sur l'installation d'origine.")
+
+    def resume(self, status):
+        """Find the paths of the recorded operation, and check them against its journal."""
+        self.operation = status["operationId"]
+        try:
+            self.note = json.loads(private_file(self.note_path()))
+        except FileNotFoundError:
+            raise Stopped(f"Cette bascule n'a pas été préparée ici : {self.note_path()} est introuvable.") from None
+        record = journal(self.root)
+        digest = lambda path: hashlib.sha256(os.fsencode(path)).hexdigest()
+        if (record["operationId"], self.note["operationId"], record["binding"]["targetDestinationSha256"],
+                record["binding"]["preparation"]["backupPathSha256"]) != (
+                self.operation, self.operation, digest(self.note["destination"]), digest(self.note["backup"])):
+            raise Stopped("La fiche de cette bascule ne correspond pas à son journal.")
+        self.stages = len(record["stages"])
+        return record
+
+    def go_back(self):
+        status = self.status()
+        if not status.get("blocksNewOperation"):
+            raise Stopped("Aucune bascule n'est ouverte ; il n'y a rien à reprendre.")
+        if status["boundaryCrossed"]:
+            raise Stopped("La nouvelle installation a déjà été ouverte : le retour n'est plus possible.")
+        record = self.resume(status)
+        self.approved = False
+
+        def confirm(phrase):
+            if not re.fullmatch(rf"RECOVER SOURCE {self.operation} {SHA}", phrase):
+                raise Stopped("L'outil demande une confirmation inattendue.")
+            say("Le retour redémarre l'installation d'origine et abandonne définitivement la nouvelle.")
+            if not agreed("Revenir à l'installation d'origine ?"):
+                raise Stopped("Vous avez refusé le retour.")
+            self.approved = True
+            say("Merci. Redémarrage en cours, ne fermez pas le terminal…")
+            return phrase
+
+        self.prompts = {CHALLENGE: confirm}
+        say("Contrôles avant le retour…")
+        code, refused = self.run("return", [
+            self.manager, "fresh-cutover", "recover-source", *self.paths(),
+            "--expected-release-manifest", (self.root / ".active-release").read_text(encoding="ascii").strip(),
+            "--source-volume-identities", json.dumps(record["binding"]["preparation"]["volumeIdentities"]),
+            "--confirm-source-recovery"])
+        if refused and not self.approved:
+            raise Stopped(f"{refused} Rien n'a changé ; DevLog reste arrêté. Vous pouvez relancer « return ».")
+        if not self.approved:
+            raise Stopped("Les contrôles du retour ont échoué ; rien n'a changé. Si une préparation est encore en "
+                          "cours, attendez sa fin, puis relancez « return ».")
+        if code or refused or self.status()["state"] != "SOURCE_RECOVERED":
+            raise Stopped("Le retour n'est pas confirmé. Lisez le journal avant de relancer « return ».")
+        say("DevLog fonctionne à nouveau sur l'installation d'origine.")
+        say("La sauvegarde et le dossier de la nouvelle installation, s'ils existent, sont conservés.")
+
+    def transition(self, name, prefix, record, question):
+        """Read the exact statement that the command requires, then give it only after a oui."""
+        binding = record["binding"]
+        command = [self.manager.parent / "historical_migration.py", name, "--target", self.note["destination"],
+                   "--operation-id", self.operation, "--fresh-backup", self.note["backup"], "--confirm"]
+        asked = subprocess.run([sys.executable, "-I", "-B", *map(str, command), ""], cwd=self.root,
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300, check=False)
+        exact = re.fullmatch(
+            "Historical migration blocked: fresh cutover requires exact confirmation: "
+            rf"({prefix} operation={self.operation} target={re.escape(binding['targetProject'])} "
+            rf"backup={re.escape(binding['backupSetId'])} handoff={SHA})\n", asked.stderr)
+        if asked.returncode == 0 or not exact:
+            self.show(asked.stderr)
+            raise Stopped("L'outil refuse cette étape. Rien n'a changé.")
+        if not agreed(question):
+            raise Stopped("Vous avez refusé cette étape. Rien n'a changé.")
+        self.prompts = {}
+        code, _ = self.run(name, [*command, exact[1]])
+        return code == 0
+
+    def wait_for_ports(self):
+        """The validation login keeps these two ports busy for about a minute after it closes."""
+        deadline = time.monotonic() + 150
+        for port in (int(urllib.parse.urlsplit(KEYCLOAK_ADDRESS).port), int(self.port)):
+            told = False
+            while True:
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                    with contextlib.suppress(OSError):
+                        probe.bind(("127.0.0.1", port))
+                        break
+                if time.monotonic() > deadline:
+                    raise Stopped(f"Le port {port} est occupé par un autre programme. Rien n'a changé.")
+                if not told:
+                    say(f"Attente de la libération du port {port} (une à deux minutes au plus)…")
+                    told = True
+                time.sleep(1)
+
+    def activate(self):
+        status = self.status()
+        if status["state"] not in {"READY_FOR_SEPARATE_CUTOVER", "CUTOVER_AUTHORIZED", "SUCCEEDED"}:
+            raise Stopped("Aucune nouvelle installation n'est prête à être ouverte."
+                          if not status.get("boundaryCrossed") else
+                          "L'ouverture a été interrompue. Ne redémarrez pas l'installation d'origine ; "
+                          "lisez le journal.")
+        record = self.resume(status)
+        recorded = False
+        if status["state"] == "SUCCEEDED":
+            say("La nouvelle installation est déjà ouverte.")
+            binding = json.loads(private_file(Path(self.note["destination"]) / BINDING))
+            recorded = binding["operationId"] == self.operation and "source" not in binding
+            question = "Compléter l'enregistrement de son ouverture, resté inachevé ?"
+        else:
+            checked = next(entry["evidence"] for entry in record["stages"] if entry["stage"] == "TARGET_VALIDATED")
+            say("Nouvelle installation prête :")
+            say(f"  Dossier : {self.note['destination']}")
+            say(f"  Sauvegarde : {self.note['backup']}")
+            say(f"  Projets : {checked['projectRows']} ; commits importés : {checked['historyRows']}")
+            say("  Votre connexion, l'accès autorisé et l'accès refusé y ont été vérifiés.")
+            if status["state"] == "READY_FOR_SEPARATE_CUTOVER":
+                if not self.transition("authorize-cutover", "CUTOVER-HISTORICAL", record,
+                                       "Autoriser la bascule ? Rien ne démarre encore et le retour reste possible."):
+                    raise Stopped("L'autorisation n'est pas enregistrée. Lisez le journal.")
+                say("Bascule autorisée.")
+            self.wait_for_ports()
+            question = ("Ouvrir la nouvelle installation ? C'est définitif : ensuite, aucun retour à "
+                        "l'installation d'origine n'est possible.")
+        released = recorded or self.transition("release-target", "RELEASE-HISTORICAL-TARGET", record, question)
+        status = self.status()
+        if not released or status["state"] != "SUCCEEDED":
+            raise Stopped("L'ouverture n'est pas confirmée. Lisez le journal ; " + (
+                "ne redémarrez pas l'installation d'origine." if status["boundaryCrossed"] else
+                "l'installation d'origine reste disponible avec « return »."))
+        say("Vérification de vos accès à la nouvelle installation.")
+        human = Human(self.keycloak, self.note["subject"], self.note["username"])
+        human.sign_in("Identifiez-vous sur la nouvelle installation.")
+        human.password = None
+        if access_codes(self.port, human.access, projects(record["binding"]["targetProject"])) != self.note["access"]:
+            raise Stopped("La bascule est faite, mais les accès constatés diffèrent de ceux d'avant.")
+        say("Vos accès sont les mêmes qu'avant. La bascule est terminée.")
 
 
 def assist(args):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise Stopped("Lancez cet assistant dans un terminal.")
-    root, identity, backups = (path.resolve(strict=True) for path in (args.root, args.recovery_identity, args.backups))
-    require_private(identity, identity.lstat())  # Checked only; the Operations command reads the key.
-    installation, manager, retained, port, agent = installation_settings(root)
-    mode = {"enroll": "enroll", "grant": "apply"}[args.mode]
+    root, backups = (path.resolve(strict=True) for path in (args.root, args.backups))
+    identity = args.recovery_identity
+    if identity is not None:
+        identity = identity.resolve(strict=True)
+        require_private(identity, identity.lstat())  # Checked only; the Operations command reads the key.
+    installation, manager, port, agent = installation_settings(root)
     say(f"Installation : {installation}")
+    if args.mode in {"prepare", "activate", "return"}:
+        cutover = Cutover(root, manager, backups, installation, port)
+        return {"prepare": lambda: cutover.prepare(identity, args.destination),
+                "activate": cutover.activate, "return": cutover.go_back}[args.mode]()
+    mode = {"enroll": "enroll", "grant": "apply"}[args.mode]
+    retained = journal(root)["operationId"]
+    if not re.fullmatch(UUID, retained):
+        raise Stopped("Cette installation n'est pas dans l'état attendu.")
     keycloak = Keycloak(port)
     subject, username = prepare_account(
         keycloak, private_file(root / "secrets" / "keycloak-admin").decode().strip(), agent)
@@ -547,16 +910,23 @@ def assist(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("mode", choices=("enroll", "grant"))
+    parser.add_argument("mode", choices=("enroll", "grant", "prepare", "activate", "return"))
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--recovery-identity", required=True, type=Path)
+    parser.add_argument("--recovery-identity", type=Path)
     parser.add_argument("--backups", required=True, type=Path)
+    parser.add_argument("--destination", type=Path, help="prepare only: the new installation's unused directory")
     args = parser.parse_args(argv)
+    if (args.recovery_identity is None) != (args.mode in {"activate", "return"}):
+        parser.error("--recovery-identity is for enroll, grant and prepare")
+    if (args.destination is None) == (args.mode == "prepare"):
+        parser.error("--destination is for prepare only")
     try:
         assist(args)
         return 0
     except Stopped as error:
         print(f"Arrêt : {error}", file=sys.stderr)
+    except KeyboardInterrupt:
+        print("\nArrêt demandé.", file=sys.stderr)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         # The message of such an error may quote its input.
         print(f"Arrêt : erreur inattendue ({type(error).__name__}).", file=sys.stderr)

@@ -1470,3 +1470,37 @@ Limits:
   the return.
 
 No Operations version containing this correction is published. AC36 remains open.
+
+## Cutover through the terminal assistant (2026-12-23)
+
+`tools/standalone/owner_assistant.py` now also drives the cutover. It still runs the installed commands unchanged, and
+the human still decides: each step below needs a typed `oui`.
+
+| Mode | Questions to the human |
+|---|---|
+| `prepare` | User name and hidden password, then stopping DevLog. If the preparation fails, the return is offered at once |
+| `activate` | Authorizing the cutover, then opening the new installation, which is final; the password again to compare access |
+| `return` | Going back to the original installation and abandoning the new one |
+
+- `prepare` tries the login, and finds one readable and one refused project through Core, before anything stops.
+- It then keeps the password in memory for one more login: the validation of the new installation, which used to need a
+  browser. The assistant follows only the exact login link of the command. The recorded method stays
+  `OPERATOR_BROWSER_AND_CORE_ACCESS`, although no browser is used.
+- It writes a private note with the paths, the user name and the observed access next to the backup. `activate` and
+  `return` need it, and check its paths against the cutover journal.
+- `activate` waits until ports 18084 and the frontend's are free, which removes the refusal described above.
+
+Local evidence, not operational acceptance. On the throwaway V109 installation, with an unpublished trial version whose
+signature was simulated, a script typed the answers of the human. It covered: a refusal before any stop; a failure
+during reconstruction, then the return; a refusal of each step; the return after authorization; an assistant killed
+during the backup, then the return; and a complete cutover with the same access before and after. No password or token
+appeared on screen, in the logs, in the notes or in process arguments.
+
+One check failed first: running `activate` again after the opening was refused instead of only verifying the access. It
+was corrected and that check replayed. Completing an unfinished record of the opening is covered by unit tests only.
+
+If the assistant disappears during `prepare`, the command continues alone, fails at its next question and leaves DevLog
+stopped. Wait for it to end, then run `return`.
+
+No Operations version containing the return correction is published, so `prepare` must not be used on the retained
+installation yet. AC36 remains open.

@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ import threading
 import time
 import unittest
 from unittest import mock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import owner_assistant as assistant
 
@@ -38,6 +39,102 @@ one = f._personal_owner_proof("Fresh DevLog ID token for operator proof 1: ")
 two = f._personal_owner_proof("Sign in again; fresh ID token for distinct operator proof 2: ")
 assert one != two
 print("Recorded with", one)
+"""
+
+
+# Stands for the installed command. The prompts, the login link and its callback are the genuine ones.
+MANAGER = f"""
+import hashlib, json, os, sys
+from pathlib import Path
+sys.path.insert(0, {str(HERE)!r})
+import fresh_cutover as f
+root = Path(__file__).resolve().parents[2]
+plan = json.loads((root / "plan.json").read_text())
+journal = root / ".fresh-cutover.json"
+def write(value):
+    journal.write_text(json.dumps(value)); journal.chmod(0o600)
+def option(name):
+    return sys.argv[sys.argv.index(name) + 1]
+def stage(record, name, **evidence):
+    record["stages"].append(dict(stage=name, evidence=evidence)); write(record)
+if sys.argv[2] == "reconcile":
+    record = json.loads(journal.read_text())
+    names = [entry["stage"] for entry in record["stages"]]
+    crossed = "WRITE_BOUNDARY_INTENT" in names
+    state = record.get("state") or dict(TARGET_VALIDATED="READY_FOR_SEPARATE_CUTOVER").get(names[-1], names[-1])
+    print(json.dumps(dict(state=state, operationId=record["operationId"], boundaryCrossed=crossed,
+                          blocksNewOperation=state != "SOURCE_RECOVERED")))
+elif sys.argv[2] == "run":
+    if plan.get("preflight"):
+        sys.exit("Deployment blocked: " + plan["preflight"])
+    actions = f.OperatorActions(root, backup_output=Path(option("--backup-output")), identity=None,
+                                target_destination=Path(option("--target-destination")))
+    one = "1" * 64
+    volumes = dict.fromkeys(("postgres-data", "ai-data"), one)
+    actions.bound = dict(
+        operationId=option("--operation-id"), installationId="{INSTALLATION}", sourceVolumeIdentity=one,
+        sourceContainersSha256=one, sourceConfigurationSha256=one, preparation=dict(volumeIdentities=volumes,
+        backupPathSha256=f.destination_digest(Path(option("--backup-output")))))
+    if plan.get("other"):
+        actions.bound["installationId"] = "devlog-bbbbbbbbbbbbbbbb"
+    binding = actions.authorization()
+    record = dict(operationId=option("--operation-id"), outcome="IN_PROGRESS", stages=[], binding=dict(
+        binding, targetProject="dlrestore-1", backupSetId="set"))
+    for name in ("SOURCE_FENCED", "SOURCE_BACKUP_VERIFIED", "TARGET_RECONSTRUCTED"):
+        stage(record, name)
+    try:
+        if plan.get("fail"):
+            raise f.CutoverBlocked(plan["fail"])
+        build = f.build_opener
+        def rewritten(*handlers):
+            opener = build(*handlers); send = opener.open
+            def open_(request, timeout):
+                request.full_url = request.full_url.replace("http://127.0.0.1:18084", plan["keycloak"])
+                return send(request, timeout=timeout)
+            opener.open = open_
+            return opener
+        f.build_opener = rewritten
+        one_, two = "{PROJECT}", "{OPERATION}"
+        probe = lambda *a, **k: f.subprocess.CompletedProcess(a, 0, b"200\\n404\\n")
+        f.subprocess.run = probe
+        f.verify_browser_access(lambda _: ["mine|" + one_ + "|t", "other|" + two + "|f"], "x", plan["port"])
+    except BaseException as error:
+        record["outcome"] = record["state"] = "FAILED_PRE_BOUNDARY"; write(record)
+        sys.exit("Deployment blocked: " + (str(error) or type(error).__name__))
+    stage(record, "TARGET_VALIDATED", projectRows=2, historyRows=7)
+else:
+    record = json.loads(journal.read_text())
+    assert json.loads(option("--source-volume-identities")) == record["binding"]["preparation"]["volumeIdentities"]
+    if plan.get("busy"):
+        sys.exit("Deployment blocked: MaintenanceError")
+    phrase = "RECOVER SOURCE " + option("--operation-id") + " " + "2" * 64
+    print("Source: x\\nType exactly:\\n" + phrase)
+    if input("> ") != phrase:
+        sys.exit("Deployment blocked: refused")
+    record["state"] = "SOURCE_RECOVERED"; write(record)
+"""
+TRANSITION = f"""
+import json, sys
+from pathlib import Path
+root = Path(__file__).resolve().parents[2]
+journal = root / ".fresh-cutover.json"
+plan = json.loads((root / "plan.json").read_text())
+record = json.loads(journal.read_text())
+release = sys.argv[1] == "release-target"
+expected = (("RELEASE-HISTORICAL-TARGET" if release else "CUTOVER-HISTORICAL") + " operation=" + record["operationId"]
+            + " target=" + plan.get("target", "dlrestore-1") + " backup=set handoff=" + "3" * 64)
+if sys.argv[-1] != expected:
+    sys.exit("Historical migration blocked: fresh cutover requires exact confirmation: " + expected)
+names = ["WRITE_BOUNDARY_INTENT", "CUTOVER_COMPLETE"] if release else ["CUTOVER_AUTHORIZED"]
+record["stages"] += [dict(stage=name, evidence=dict()) for name in names]
+if release:
+    record["state"] = "FORWARD_RECOVERY_REQUIRED" if plan.get("fail_release") else "SUCCEEDED"
+    receipt = dict(operationId=record["operationId"], **(dict(source="x") if plan.get("unfinished") else dict()))
+    path = Path(sys.argv[sys.argv.index("--target") + 1]) / ".fresh-cutover-target.json"
+    path.parent.mkdir(exist_ok=True); path.write_text(json.dumps(receipt)); path.chmod(0o600)
+journal.write_text(json.dumps(record))
+if release and (plan.get("fail_release") or plan.get("unfinished")):
+    sys.exit("Historical migration blocked: not healthy")
 """
 
 
@@ -93,6 +190,8 @@ class FakeKeycloak:
                 if url.path == "/realms/master/protocol/openid-connect/logout":
                     fake.closed += 1
                     return self.reply(204)
+                if url.path.endswith("/openid-configuration"):
+                    return self.reply(200, {"issuer": assistant.ISSUER})
                 if url.path.endswith("/openid-connect/auth"):
                     query = {key: value[0] for key, value in parse_qs(url.query).items()}
                     fake.query = query
@@ -107,14 +206,15 @@ class FakeKeycloak:
                     if fake.extra_step:
                         return self.reply(302, Location="http://devlog.localhost:18084/realms/devlog/required")
                     code = f"code{len(fake.logins)}"
-                    fake.nonce[code] = fake.query["nonce"]
+                    fake.nonce[code] = fake.query.get("nonce")
                     fake.logins.append(form["username"])
                     return self.reply(302, Location=f"{fake.query['redirect_uri']}?state={fake.query['state']}"
                                                     f"&code={code}")
                 if url.path == "/realms/devlog/protocol/openid-connect/token":
-                    return self.reply(200, {"access_token": "access", "id_token": token(
-                        iss=assistant.ISSUER, sub=fake.subject, nonce=fake.nonce[form["code"]],
-                        email_verified=fake.verified, jti=form["code"])})
+                    nonce = fake.nonce[form["code"]]
+                    signed = token(iss=assistant.ISSUER, sub=fake.subject, nonce=nonce,
+                                   email_verified=fake.verified, jti=form["code"])
+                    return self.reply(200, {"access_token": "access" if nonce else signed, "id_token": signed})
                 return self.reply(404)
 
             do_GET = do_POST = do_PUT = handle_all
@@ -306,7 +406,224 @@ class OperationTest(Case):
         self.assertIn("restarted", (directory / "log").read_text())
 
 
+class CutoverTest(Case):
+    CODES = {"mine": 200, "other": 404}
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root, self.backups, self.destination = base / "root", base / "backups", base / "new"
+        directory = self.root / "operations" / "x"
+        directory.mkdir(parents=True)
+        self.backups.mkdir()
+        (directory / "deploy.py").write_text(MANAGER)
+        (directory / "historical_migration.py").write_text(TRANSITION)
+        (self.root / ".active-release").write_text("a" * 64 + "\n")
+        self.journal = self.root / ".fresh-cutover.json"
+        self.journal.write_text(json.dumps({"operationId": OTHER, "stages": [{"stage": "x"}],
+                                            "state": "SOURCE_RECOVERED"}))
+        self.journal.chmod(0o600)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.plan()
+        self.codes = self.enterContext(mock.patch.object(assistant, "access_codes", return_value=self.CODES))
+        rows = [[PROJECT, "mine"], [OPERATION, "other"]]
+        self.enterContext(mock.patch.object(assistant, "projects", return_value=rows))
+        self.history = self.enterContext(mock.patch.object(assistant, "read_database", return_value=["t"]))
+        self.ports = self.enterContext(mock.patch.object(assistant.Cutover, "wait_for_ports"))
+
+    def plan(self, **values):
+        (self.root / "plan.json").write_text(json.dumps({"keycloak": self.fake.address, "port": self.port, **values}))
+
+    def cutover(self):
+        manager = self.root / "operations/x/deploy.py"
+        value = assistant.Cutover(self.root, manager, self.backups, INSTALLATION, self.port)
+        value.keycloak.address = self.fake.address
+        return value
+
+    def person(self, answers, passwords=()):
+        self.asked = mock.Mock(side_effect=answers)
+        return mock.patch.multiple(assistant, ask=self.asked, hidden=mock.Mock(side_effect=passwords))
+
+    def prepare(self, *answers, passwords=(PASSWORD,)):
+        with self.person(("human", *answers), passwords):
+            self.cutover().prepare(self.root / "key", self.destination)
+
+    def state(self):
+        value = json.loads(self.journal.read_text())
+        return value.get("state") or value["stages"][-1]["stage"]
+
+    def test_preparation_then_opening(self):
+        self.prepare("oui")
+        shown = self.output.getvalue()
+        self.assertEqual(self.state(), "TARGET_VALIDATED")
+        for text in ("Services arrêtés", "Sauvegarde vérifiée", "« activate »", str(self.destination)):
+            self.assertIn(text, shown)
+        self.assertNotRegex(shown, "Type exactly|PREPARE FRESH|openid-connect|state=")
+        notes = list(self.backups.glob("*-cutover-*.json"))
+        self.assertEqual([path.stat().st_mode & 0o777 for path in notes], [0o600])
+        written = "".join(path.read_text() for path in self.backups.iterdir())
+        self.assertNotIn(PASSWORD, shown + written)
+        self.assertNotRegex(written, assistant.TOKEN)
+        self.assertEqual(self.fake.logins, ["human", "human"])
+
+        with self.person(("oui", "oui"), (PASSWORD,)):
+            self.cutover().activate()
+        self.assertEqual(self.state(), "SUCCEEDED")
+        self.assertIn("Projets : 2 ; commits importés : 7", self.output.getvalue())
+        self.assertIn("définitif", self.asked.call_args_list[1][0][0])
+        self.assertIn("La bascule est terminée", self.output.getvalue())
+        with self.person((), (PASSWORD,)):
+            self.cutover().activate()  # Asking again only verifies the access.
+        for again in (self.cutover().go_back, lambda: self.cutover().prepare(self.root / "key", self.destination)):
+            with self.assertRaisesRegex(assistant.Stopped, "n'est plus possible|déjà ouverte"):
+                again()
+
+    def test_nothing_stops_without_consent_or_a_provable_check(self):
+        before = self.journal.read_bytes()
+        cases = {
+            "refusal": (("non",), {}, "Aucun service"),
+            "failed checks": ((), {"preflight": "insufficient memory"}, "Aucun service"),
+            "another installation": ((), {"other": True}, "inattendue"),
+        }
+        for name, (answers, plan, reason) in cases.items():
+            self.plan(**plan)
+            with self.subTest(name), self.assertRaisesRegex(assistant.Stopped, reason):
+                self.prepare(*answers)
+        self.assertIn("insufficient memory", self.output.getvalue())
+        for codes in ({"mine": 200}, {"other": 404}, {**self.CODES, "broken": 500}):
+            self.codes.return_value = codes
+            with self.subTest(codes), self.assertRaisesRegex(assistant.Stopped, "exige un projet"):
+                self.prepare()
+        self.codes.return_value, self.history.return_value = self.CODES, ["f"]
+        with self.assertRaisesRegex(assistant.Stopped, "historique"):
+            self.prepare()
+        with self.assertRaises(assistant.WrongPassword), \
+                self.person(["human"] * 3, ["a", "b", "c"]):
+            self.cutover().prepare(self.root / "key", self.destination)
+        self.destination.mkdir()
+        with self.assertRaisesRegex(assistant.Stopped, "existe déjà"):
+            self.cutover().prepare(self.root / "key", self.destination)
+        self.assertEqual((self.journal.read_bytes(), list(self.backups.glob("*-cutover-*"))), (before, []))
+
+    def test_a_failure_offers_the_return_at_once(self):
+        self.plan(fail="restored role model differs")
+        with self.assertRaisesRegex(assistant.Stopped, "fonctionne à nouveau"):
+            self.prepare("oui", "oui")
+        self.assertEqual(self.state(), "SOURCE_RECOVERED")
+        self.assertIn("restored role model differs", self.output.getvalue())
+
+    def test_a_failed_validation_login_stops_the_command_at_once(self):
+        started = time.monotonic()
+        with mock.patch.object(assistant.Keycloak, "answer_link", side_effect=assistant.Stopped("refusé")), \
+                self.assertRaisesRegex(assistant.Stopped, "fonctionne à nouveau"):
+            self.prepare("oui", "oui")
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertIn("KeyboardInterrupt", self.output.getvalue())
+
+    def test_the_return_can_be_declined_then_resumed(self):
+        self.prepare("oui")
+        self.plan(busy=True)
+        with self.assertRaisesRegex(assistant.Stopped, "encore en cours"):
+            self.cutover().go_back()
+        self.plan()
+        with self.person(("non",)), self.assertRaisesRegex(assistant.Stopped, "DevLog reste arrêté"):
+            self.cutover().go_back()
+        self.assertEqual(self.state(), "TARGET_VALIDATED")
+        with self.person(("oui",)):
+            self.cutover().go_back()
+        self.assertEqual(self.state(), "SOURCE_RECOVERED")
+        self.assertEqual(self.output.getvalue().count("Services arrêtés"), 1)
+        with self.assertRaisesRegex(assistant.Stopped, "rien à reprendre"):
+            self.cutover().go_back()
+        with self.assertRaisesRegex(assistant.Stopped, "Aucune nouvelle installation"):
+            self.cutover().activate()
+
+    def test_each_opening_step_needs_its_own_consent(self):
+        self.prepare("oui")
+        with self.person(("non",)), self.assertRaisesRegex(assistant.Stopped, "Rien n'a changé"):
+            self.cutover().activate()
+        self.assertEqual(self.state(), "TARGET_VALIDATED")
+        with self.person(("oui", "non")), self.assertRaisesRegex(assistant.Stopped, "Rien n'a changé"):
+            self.cutover().activate()
+        self.assertEqual(self.state(), "CUTOVER_AUTHORIZED")
+        self.plan(target="dlrestore-2")
+        with self.person(()), self.assertRaisesRegex(assistant.Stopped, "refuse cette étape"):
+            self.cutover().activate()
+        self.plan(fail_release=True)
+        with self.person(("oui",)), self.assertRaisesRegex(assistant.Stopped, "ne redémarrez pas"):
+            self.cutover().activate()
+        with self.assertRaisesRegex(assistant.Stopped, "interrompue"):
+            self.cutover().activate()
+
+    def test_an_unfinished_record_of_the_opening_can_be_completed(self):
+        self.prepare("oui")
+        self.plan(unfinished=True)
+        with self.person(("oui", "oui")), self.assertRaisesRegex(assistant.Stopped, "pas confirmée"):
+            self.cutover().activate()
+        self.plan()
+        with self.person(("oui",), (PASSWORD,)):
+            self.cutover().activate()
+        self.assertIn("resté inachevé", self.asked.call_args[0][0])
+
+    def test_changed_access_is_reported_after_the_opening(self):
+        self.prepare("oui")
+        self.codes.return_value = {"mine": 200, "other": 200}
+        with self.person(("oui", "oui"), (PASSWORD,)), self.assertRaisesRegex(assistant.Stopped, "diffèrent"):
+            self.cutover().activate()
+
+    def test_paths_that_do_not_match_the_journal_are_refused(self):
+        self.prepare("oui")
+        note = next(self.backups.glob("*-cutover-*.json"))
+        note.write_text(note.read_text().replace(str(self.destination), str(self.destination) + "2"))
+        for step in (self.cutover().activate, self.cutover().go_back):
+            with self.assertRaisesRegex(assistant.Stopped, "ne correspond pas"):
+                step()
+        note.unlink()
+        with self.assertRaisesRegex(assistant.Stopped, "introuvable"):
+            self.cutover().go_back()
+
+    def test_only_the_expected_login_link_is_followed(self):
+        good = {"client_id": "devlog-core", "response_type": "code", "scope": "openid", "prompt": "login",
+                "redirect_uri": "http://devlog.localhost:18092/fresh-cluster-validation",
+                "code_challenge_method": "S256", "state": "s", "code_challenge": "c"}
+        link = assistant.ISSUER + "/protocol/openid-connect/auth?"
+        bad = [link.replace("devlog.localhost", "other.localhost") + urlencode(good),
+               link + urlencode({**good, "redirect_uri": "http://devlog.localhost:18092/"}),
+               link + urlencode({**good, "extra": "1"}), link + urlencode(good) + "&state=t"]
+        for value in bad:
+            with self.subTest(value), self.assertRaisesRegex(assistant.Stopped, "inattendu"):
+                self.keycloak.answer_link(value, "human", PASSWORD)
+        self.assertEqual(self.fake.logins, [])
+
+
+class PortTest(Case):
+    def test_the_opening_waits_for_a_busy_port(self):
+        with socket.socket() as busy, socket.socket() as probe:
+            busy.bind(("127.0.0.1", 0))
+            probe.bind(("127.0.0.1", 0))
+            free = probe.getsockname()[1]
+            probe.close()
+            cutover = assistant.Cutover(Path("/"), Path("/x"), Path("/"), INSTALLATION, str(free))
+            address = f"http://127.0.0.1:{busy.getsockname()[1]}"
+            with mock.patch.object(assistant, "KEYCLOAK_ADDRESS", address), \
+                    mock.patch.object(assistant.time, "sleep", side_effect=lambda _: busy.close()):
+                cutover.wait_for_ports()
+        self.assertEqual(self.output.getvalue().count("Attente"), 1)
+
+
 class ContractTest(unittest.TestCase):
+    def test_every_prompt_of_the_cutover_is_known(self):
+        source = (HERE / "fresh_cutover.py").read_text()
+        access = source[source.index("def verify_browser_access("):source.index("def _validate_record(")]
+        test = (HERE / "owner_assistant.py").read_text()
+        for prompt in re.findall(r'input\("([^"]+)"\)', access):
+            self.assertIn(f'"{prompt}": lambda', test)
+        for name in ("def run_source_recovery(", "class OperatorActions:"):
+            section = source[source.index(name):]
+            self.assertIn('input("> ")', section[:4000])
+
     def test_every_prompt_of_the_two_operations_is_known(self):
         source = (HERE / "fresh_cutover.py").read_text()
         section = source[source.index('if args.mode == "enroll":'):source.index("\ndef main(")]
