@@ -19,13 +19,17 @@ class LineageRehearsalTest(unittest.TestCase):
         self.addCleanup(silent.stop)
 
     def test_every_version_is_pinned_and_the_run_matches_the_bootstrap_pin(self):
-        for version in ("ops-8", *rehearsal.BEFORE_V109, *rehearsal.AFTER_V109, rehearsal.SUCCESSOR):
+        for version in ("ops-8", *rehearsal.BEFORE_V109, *rehearsal.AFTER_V109):
             pin = rehearsal.operations_pin(version)
             self.assertEqual(pin["operationsVersion"], version)
             if "workflowRunId" in pin:
                 self.assertEqual(pin["workflowRunId"], rehearsal.RUNS[version])
         with self.assertRaisesRegex(rehearsal.StageFailed, "not pinned"):
             rehearsal.operations_pin("ops-999")
+
+    def test_the_corrected_candidates_only_authorizing_version_is_selected_before_the_update(self):
+        self.assertEqual(rehearsal.AFTER_V109[-3:], ("ops-30", "ops-31", "ops-32"))
+        self.assertIsNone(rehearsal.SUCCESSOR)
 
     def record(self, **values):
         path = self.root / rehearsal.deploy.OPERATIONS_TRANSITION_HISTORY / ("b" * 64) / "transition.json"
@@ -122,6 +126,7 @@ class LineageRehearsalTest(unittest.TestCase):
         self.assertEqual(self.report.call_args.args, ("prospective baseline diagnostic", "INFO"))
 
     def test_succession_must_name_the_established_baseline_and_both_managers(self):
+        self.enterContext(patch.object(rehearsal, "SUCCESSOR", "ops-31"))
         successor = rehearsal.operations_pin(rehearsal.SUCCESSOR)["manifestSha256"]
         good = (f"Recorded baseline={self.BASELINE['baseline']} receipt=r predecessor={'a' * 64} "
                 f"successor={successor} transition=t")
@@ -141,6 +146,9 @@ class LineageRehearsalTest(unittest.TestCase):
                         rehearsal.consume_baseline(self.root, self.root, self.BASELINE)
 
     def test_read_back_requires_cores_receipt_and_exactly_the_expected_rows(self):
+        published = patch.object(rehearsal, "SUCCESSOR", "ops-31")
+        published.start()
+        self.addCleanup(published.stop)
         base, successor = self.BASELINE, rehearsal.operations_pin(rehearsal.SUCCESSOR)["manifestSha256"]
         receipt = ("Baseline state: ESTABLISHED\noperation={operation}\ninstallation=i\nbaseline={baseline}\n"
                    "subject={subject}\nestablished=now\n").format(**base)
@@ -161,6 +169,10 @@ class LineageRehearsalTest(unittest.TestCase):
                                 ({"succession": succession.replace("true", "false")}, "stored succession")):
             with self.subTest(change=change), self.assertRaisesRegex(rehearsal.StageFailed, message):
                 check(**change)
+        published.stop()  # without a published successor, Core must hold no succession at all
+        check(succession="")
+        with self.assertRaisesRegex(rehearsal.StageFailed, "stored succession"):
+            check()
 
     def test_cutover_and_handoff_run_the_selected_managers_own_files(self):
         selected = self.root / "operations" / "deploy.py"

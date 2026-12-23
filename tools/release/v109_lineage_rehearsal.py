@@ -1,4 +1,4 @@
-"""HD-IL-13: rehearse ops-30 and ops-31 from rc.19 to a baseline and its successor (non-publishing).
+"""HD-IL-13: rehearse ops-30 to ops-32 from rc.19 to the corrected candidate and a baseline (non-publishing).
 
 Disposable CI runner only. Every lifecycle step runs the real CLI of a genuine published manager, with nothing replaced.
 No provenance, journal, selector or record is substituted or written by this script. It writes two operator inputs: the
@@ -43,17 +43,21 @@ RC22 = ("v0.4.0-rc.22", "334d4724cbd533d6bc27c1b2c480a67d4cf320b7b218d7c6ad1b752
 RC23 = ("v0.4.0-rc.23", "2c935acecb8da867a348186f217ec7622c4704e038c7dfc0771e00ef2fc5d68d")
 V109_CANDIDATE = "67b83597cd7c2ad135386edcc75ecaf3b69060ab4993e02b3cbdbf7a465435b6"
 V109_RELEASE = "b0a580e6ea3028087fbebdc3bd47a89ec354579bce6df35660b370b965e6659e"
-CANDIDATE = "e5de5f7c7d49088ae59fd33632b5a3d916381da51b5c329e6ba4c2a1f1e6657e"
-CANDIDATE_RELEASE = "b1fdf0b1318e3b0d9bee51c1a9675a1ae979fe4146cb44ce1cd00a6581730daa"
+CANDIDATE = "e9641409c1228ae0162bf231f518265dd06551ccb1191003bed68e0e1d75d694"
+CANDIDATE_RELEASE = "1054fa601bd40000ea4e555150435251a5af8384a545dafb483e2ad06cd84876"
 RUNS = {"ops-14": "50378403180", "ops-15": "50469820512", "ops-16": "50483173710", "ops-17": "50491505460",
         "ops-18": "50494525212", "ops-19": "50496732569", "ops-20": "50498288159", "ops-21": "50499600442",
-        "ops-22": "50503634678", "ops-23": "50505785939", "ops-30": "51209334262", "ops-31": "51216376708"}
+        "ops-22": "50503634678", "ops-23": "50505785939", "ops-30": "51209334262", "ops-31": "51216376708",
+        "ops-32": "51339630879"}
 BEFORE_V109 = ("ops-9", "ops-10", "ops-11", "ops-13", "ops-14", "ops-15")
 # Each of these must be recorded as an authenticated transition; the baseline's lineage depends on every edge.
 # ops-25 is absent: once selected on this source, it refuses every later version.
-AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-30")
-# ops-30 establishes the baseline; this distinct version consumes it.
-SUCCESSOR = "ops-31"
+AFTER_V109 = ("ops-16", "ops-17", "ops-18", "ops-19", "ops-20", "ops-21", "ops-22", "ops-23", "ops-30",
+              "ops-31", "ops-32")
+# Only ops-32 authorizes CANDIDATE, so it must be selected before the update and establishes the baseline itself.
+# A distinct later version would consume that baseline. None is published: the succession stage is skipped and reported
+# as not exercised. ops-30 to ops-31 exercised them on the previous candidate (run in the HD-IL-13 Story).
+SUCCESSOR: str | None = None
 # The product accepts only this scope for the first update of a released target (deploy.released_transition).
 DESIGNATION = {"schemaVersion": 1, "enabled": True, "scope": "PERMANENT_PERSONAL"}
 SECRET = re.compile(r"eyJ[A-Za-z0-9_.-]{12,}|gh[pousr]_[A-Za-z0-9_]{8,}|AGE-SECRET-KEY-[A-Z0-9]+")
@@ -531,7 +535,7 @@ def consume_baseline(work: Path, target: Path, baseline: dict) -> None:
 
 
 def read_back(target: Path, baseline: dict) -> None:
-    """Core's own receipt through the successor's manager, then the stored rows."""
+    """Core's own receipt through the selected manager, then the stored rows."""
     receipt = manager(target, "fresh-cutover", "prospective-baseline", "reconcile", "--root", str(target),
                       "--operation-id", baseline["operation"]).splitlines()
     expected = ["Baseline state: ESTABLISHED", *(f"{name}={baseline[name]}" for name in
@@ -544,11 +548,14 @@ def read_back(target: Path, baseline: dict) -> None:
     if stored != [f"{baseline['baseline']}|{baseline['operation']}|{baseline['subject']}|{baseline['operations']}|"
                   f"{application}|CONSUMED"]:
         raise StageFailed("the stored baseline differs: " + clean(stored, 800))
-    successor = operations_pin(SUCCESSOR)["manifestSha256"]
+    expected = []
+    if SUCCESSOR is not None:
+        successor = operations_pin(SUCCESSOR)["manifestSha256"]
+        expected = [f"{baseline['baseline']}|{baseline['operations']}|{successor}|{application}|true"]
     successions = database_rows(target, SUCCESSION_ROWS)
-    if successions != [f"{baseline['baseline']}|{baseline['operations']}|{successor}|{application}|true"]:
+    if successions != expected:
         raise StageFailed("the stored succession differs: " + clean(successions, 800))
-    report("baseline and succession read-back", "PASS", baselines=1, successions=1)
+    report("baseline and succession read-back", "PASS", baselines=1, successions=len(expected))
 
 
 def main() -> int:
@@ -628,11 +635,14 @@ def main() -> int:
         stage = "prospective baseline"
         baseline = establish_baseline(destination, identity, user, candidate["artifacts"]["ai-engine"]["reference"])
         stage = "baseline succession"
-        consume_baseline(work, destination, baseline)
+        if SUCCESSOR is None:
+            report(stage, "NOT_EXERCISED", reason="no published version succeeds the establishing one")
+        else:
+            consume_baseline(work, destination, baseline)
         stage = "baseline and succession read-back"
         read_back(destination, baseline)
-        stage = "operations continuity after succession"
-        require_continuity(destination, len(AFTER_V109) + 1)
+        stage = "final operations continuity"
+        require_continuity(destination, len(AFTER_V109) + (SUCCESSOR is not None))
         return 0
     except Exception as error:  # fail closed; the first refusal is the answer
         report(stage, "FAIL", error=clean(f"{type(error).__name__}: {error}"))
