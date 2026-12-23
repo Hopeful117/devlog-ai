@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Terminal assistant for the operator enrollment, the owner grant and the cutover (ADR-093).
+"""Terminal assistant for the operator enrollment, the owner grant, the cutover and Claude Desktop (ADR-093).
 
 It runs the unchanged command of the selected Operations version and answers its prompts from plain
 questions to the human. It never decides: every confirmation needs an explicit "oui", and every identity
@@ -16,6 +16,10 @@ The cutover takes two separate runs. Before the opening, "return" always leads b
   owner_assistant.py prepare  --root ROOT --recovery-identity KEY --backups DIRECTORY --destination NEW
   owner_assistant.py activate --root ROOT --backups DIRECTORY
   owner_assistant.py return   --root ROOT --backups DIRECTORY
+
+On the installation in use, "desktop" creates the dedicated identity of Claude Desktop and proves its access.
+
+  owner_assistant.py desktop --root NEW --secret-file FILE
 """
 
 import argparse
@@ -51,6 +55,19 @@ KEYCLOAK_ADDRESS = "http://127.0.0.1:18084"
 CLIENT = "devlog-core"
 ADMINISTRATOR = "devlog-technical-admin"
 MIGRATED_ADMINISTRATOR = "admin"  # Default of the historical Compose file; only suggested, never tried alone.
+DESKTOP = "devlog-mcp-claude-desktop"
+# A service identity only: no browser, no password login, no inherited role, and tokens for Core alone.
+DESKTOP_SETTINGS = {
+    "clientId": DESKTOP, "name": "DevLog MCP Claude Desktop", "enabled": True, "protocol": "openid-connect",
+    "publicClient": False, "serviceAccountsEnabled": True, "standardFlowEnabled": False,
+    "implicitFlowEnabled": False, "directAccessGrantsEnabled": False, "fullScopeAllowed": False,
+}
+DESKTOP_AUDIENCE = {
+    "name": "devlog-core-audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
+    "config": {"included.client.audience": CLIENT, "access.token.claim": "true", "id.token.claim": "false"},
+}
+# Keycloak adds these three to every service identity. They only describe the caller.
+SERVICE_NOTES = {"client_id", "clientHost", "clientAddress"}
 MASTER = "/realms/master/protocol/openid-connect"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 CONFIRM = "Type the exact confirmation: "
@@ -208,18 +225,19 @@ class Keycloak:
 
     @contextlib.contextmanager
     def administration(self, installed_password):
-        """A short administrator session, closed as soon as the account is ready."""
+        """A short administrator session, closed as soon as the work is done."""
         session = self.administrator(installed_password)
 
-        def call(path, value=None):
+        def call(path, value=None, method="PUT"):
             status, _, body = self.request(
                 "/admin/realms/devlog" + path, None if value is None else json.dumps(value).encode(),
-                method="GET" if value is None else "PUT",
+                method="GET" if value is None else method,
                 headers={"Authorization": "Bearer " + session["access_token"], "Content-Type": "application/json"})
             if status == 409:
-                raise Stopped("Cet e-mail est déjà utilisé par un autre compte.")
-            if status not in {200, 204}:
-                raise Stopped(f"Keycloak refuse l'opération sur le compte (code {status}).")
+                raise Stopped("Cet e-mail est déjà utilisé par un autre compte." if path.startswith("/users")
+                              else "Cette identité vient d'être créée par ailleurs.")
+            if status not in {200, 201, 204}:
+                raise Stopped(f"Keycloak refuse l'opération (code {status}).")
             return json.loads(body) if body else None
 
         try:
@@ -280,6 +298,19 @@ class Keycloak:
         if len(token) > 4000:
             raise Stopped("Le jeton est trop long pour la saisie de l'outil.")
         return token, tokens["access_token"]
+
+    def service_token(self, client, secret):
+        """A token of a service identity, limited to Core and without any role."""
+        status, _, body = self.request("/realms/devlog/protocol/openid-connect/token", urllib.parse.urlencode({
+            "grant_type": "client_credentials", "client_id": client, "client_secret": secret}).encode())
+        if status != 200:
+            raise Stopped(f"Keycloak refuse l'identité avec le secret de ce fichier (code {status}).")
+        token = json.loads(body)["access_token"]
+        claims = claims_of(token)
+        if ((claims.get("iss"), claims.get("azp")) != (ISSUER, client) or claims.get("aud") not in (CLIENT, [CLIENT])
+                or claims.get("realm_access") or claims.get("resource_access")):
+            raise Stopped("Le jeton de cette identité n'a pas les limites attendues.")
+        return token
 
     def answer_link(self, link, username, password):
         """Sign in through the exact link that the cutover command prints, instead of a browser."""
@@ -536,6 +567,110 @@ def access_codes(port, access_token, rows):
     return codes
 
 
+def desktop_secret(path):
+    """The secret kept in this file, or None while the file does not exist."""
+    try:
+        secret = private_file(path).decode("ascii", "replace")
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(SHA + "\n", secret):
+        raise Stopped(f"Le fichier {path} n'a pas été écrit par cet assistant, ou il est incomplet. Rien n'a changé.")
+    return secret.strip()
+
+
+def keep_secret(path):
+    """Write a new secret once, durably, before Keycloak knows it: a stopped run can always continue."""
+    secret = secrets.token_hex(32)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "w") as stream:
+        stream.write(secret + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return secret
+
+
+def desktop_limits(client):
+    """Whether this identity has exactly the expected settings, and only the expected token contents."""
+    audiences = 0
+    for mapper in client.get("protocolMappers") or []:
+        config = mapper.get("config", {})
+        if (mapper.get("protocolMapper") == "oidc-usersessionmodel-note-mapper"
+                and config.get("user.session.note") in SERVICE_NOTES
+                and config.get("claim.name") == config["user.session.note"]):
+            continue
+        # Keycloak completes the configuration with options that are off.
+        extra = {key: value for key, value in config.items() if key not in DESKTOP_AUDIENCE["config"]}
+        kept = {key: value for key, value in config.items() if key not in extra}
+        if ({**{key: mapper.get(key) for key in DESKTOP_AUDIENCE}, "config": kept} != DESKTOP_AUDIENCE
+                or set(extra.values()) - {"false"}):
+            return False
+        audiences += 1
+    return (audiences == 1 and not client.get("redirectUris")
+            and all(client.get(key) == value for key, value in DESKTOP_SETTINGS.items()))
+
+
+def prepare_desktop(keycloak, installed_password, path):
+    """Create the identity once. An existing one is accepted only with these exact limits and this secret file."""
+    with keycloak.administration(installed_password) as call:
+        def find():
+            found = [client for client in call("/clients?clientId=" + DESKTOP) if client["clientId"] == DESKTOP]
+            if len(found) > 1:
+                raise Stopped("Keycloak annonce plusieurs identités du même nom.")
+            return found[0] if found else None
+
+        secret, client, created = desktop_secret(path), find(), False
+        if client is None:
+            secret = secret or keep_secret(path)
+            call("/clients", {**DESKTOP_SETTINGS, "protocolMappers": [DESKTOP_AUDIENCE], "secret": secret}, "POST")
+            client, created = find(), True
+        elif secret is None:
+            raise Stopped("Cette identité existe déjà et son secret n'est pas dans ce fichier. Rien n'a changé.")
+        if client is None or not desktop_limits(client):
+            raise Stopped("L'identité créée n'a pas les réglages attendus." if created else
+                          "Cette identité existe déjà avec d'autres réglages. Rien n'a changé.")
+    return secret, created
+
+
+def desktop(root, port, path):
+    """The dedicated identity of Claude Desktop, then what Core really lets it read."""
+    path = path.parent.resolve(strict=True) / path.name
+    folder = path.parent.stat()
+    if folder.st_uid != os.geteuid() or folder.st_mode & 0o022 or path.is_relative_to(root):
+        raise Stopped("Choisissez pour le secret un dossier à vous, hors de l'installation.")
+    settings = environment(root)
+    listed = {name: {item.strip() for item in settings.get(name, "").split(",") if item.strip()}
+              for name in ("KEYCLOAK_MCP_ACTOR_CLIENT_ID", "KEYCLOAK_MCP_AGENT_PROJECTS")}
+    if DESKTOP not in listed["KEYCLOAK_MCP_ACTOR_CLIENT_ID"]:
+        raise Stopped("Cette installation n'est pas configurée pour accepter Claude Desktop.")
+    result = subprocess.run([sys.executable, "-I", "-B", str(root / "maintenance.py"), "runtime-project", str(root)],
+                            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    if result.returncode:
+        raise Stopped("L'installation en service n'est pas reconnue.")
+    rows = projects(result.stdout.strip())
+    expected = {slug: 200 if slug in listed["KEYCLOAK_MCP_AGENT_PROJECTS"] else 404 for _, slug in rows}
+    if set(expected.values()) != {200, 404}:
+        raise Stopped("La vérification exige un projet autorisé et un projet refusé.")
+    desktop_secret(path)  # An unusable file stops here, before any question.
+    say(f"Identité à préparer pour Claude Desktop : {DESKTOP}")
+    say("  Projets autorisés : " + ", ".join(readable(slug) for slug, code in expected.items() if code == 200))
+    say("  Projets refusés : " + ", ".join(readable(slug) for slug, code in expected.items() if code == 404))
+    say(f"  Secret, jamais affiché : {path}")
+    if not agreed("Créer cette identité dans Keycloak si elle n'existe pas encore, puis vérifier ses accès ?"):
+        raise Stopped("Vous avez refusé cette étape. Rien n'a changé.")
+    keycloak = Keycloak(port)
+    administrator = private_file(root / "secrets" / "keycloak-admin").decode().strip()
+    secret, created = prepare_desktop(keycloak, administrator, path)
+    say("Identité créée." if created else "Identité déjà présente, avec les réglages attendus.")
+    if access_codes(port, keycloak.service_token(DESKTOP, secret), rows) != expected:
+        raise Stopped("L'identité existe, mais les accès constatés ne sont pas ceux attendus. "
+                      "Ne l'utilisez pas dans Claude Desktop.")
+    say("Accès conformes. La configuration de Claude Desktop n'a pas été modifiée.")
+
+
 def access_report(port, access_token, rows, granted):
     """The granted project must answer, and the others must stay hidden."""
     codes, slugs = access_codes(port, access_token, rows), dict(rows)
@@ -543,11 +678,15 @@ def access_report(port, access_token, rows, granted):
                                           if slug != slugs[granted] and code != 404]
 
 
+def environment(root):
+    return dict(line.split("=", 1) for line in private_file(root / ".env").decode().splitlines()
+                if "=" in line and not line.startswith("#"))
+
+
 def installation_settings(root):
     installation = (root / ".project").read_text(encoding="ascii").strip()
     selected = (root / ".active-operations").read_text(encoding="ascii").strip()
-    settings = dict(line.split("=", 1) for line in private_file(root / ".env").decode().splitlines()
-                    if "=" in line and not line.startswith("#"))
+    settings = environment(root)
     port, agent = settings.get("FRONTEND_PORT", ""), settings.get("KEYCLOAK_MCP_AGENT_PRINCIPAL_ID", "")
     if (not re.fullmatch(r"devlog-[0-9a-f]{16}", installation) or not re.fullmatch(r"[0-9a-f]{64}", selected)
             or not re.fullmatch(r"[1-9][0-9]{3,4}", port)):
@@ -842,7 +981,12 @@ class Cutover:
 def assist(args):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise Stopped("Lancez cet assistant dans un terminal.")
-    root, backups = (path.resolve(strict=True) for path in (args.root, args.backups))
+    root = args.root.resolve(strict=True)
+    if args.mode == "desktop":
+        installation, _, port, _ = installation_settings(root)
+        say(f"Installation : {installation} ({root})")
+        return desktop(root, port, args.secret_file)
+    backups = args.backups.resolve(strict=True)
     identity = args.recovery_identity
     if identity is not None:
         identity = identity.resolve(strict=True)
@@ -910,13 +1054,18 @@ def assist(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("mode", choices=("enroll", "grant", "prepare", "activate", "return"))
+    parser.add_argument("mode", choices=("enroll", "grant", "prepare", "activate", "return", "desktop"))
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--recovery-identity", type=Path)
-    parser.add_argument("--backups", required=True, type=Path)
+    parser.add_argument("--backups", type=Path)
     parser.add_argument("--destination", type=Path, help="prepare only: the new installation's unused directory")
+    parser.add_argument("--secret-file", type=Path, help="desktop only: the private file of the identity's secret")
     args = parser.parse_args(argv)
-    if (args.recovery_identity is None) != (args.mode in {"activate", "return"}):
+    if (args.secret_file is None) == (args.mode == "desktop"):
+        parser.error("--secret-file is for desktop only")
+    if (args.backups is None) != (args.mode == "desktop"):
+        parser.error("--backups is for every mode except desktop")
+    if (args.recovery_identity is None) != (args.mode in {"activate", "return", "desktop"}):
         parser.error("--recovery-identity is for enroll, grant and prepare")
     if (args.destination is None) == (args.mode == "prepare"):
         parser.error("--destination is for prepare only")

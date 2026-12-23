@@ -152,6 +152,7 @@ class FakeKeycloak:
         self.administrator, self.tried = assistant.ADMINISTRATOR, []
         self.subject, self.verified, self.extra_step = SUBJECT, True, False
         self.users = [self.user(SUBJECT, "human")]
+        self.clients, self.lost, self.claims = [], False, {}
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -182,7 +183,31 @@ class FakeKeycloak:
                     if url.path.endswith("/users"):
                         return self.reply(200, fake.users)
                     return self.reply(200, next(u for u in fake.users if u["id"] == url.path.rsplit("/", 1)[1]))
+                if url.path == "/admin/realms/devlog/clients":
+                    if self.headers["Authorization"] != "Bearer admin":
+                        return self.reply(401)
+                    if self.command == "POST":
+                        if fake.lost:
+                            return self.reply(500)
+                        # As observed on Keycloak 26.0.8.
+                        client = {"id": OTHER, "redirectUris": [], **json.loads(body)}
+                        for mapper in client["protocolMappers"]:
+                            mapper["config"]["userinfo.token.claim"] = "false"
+                        client["protocolMappers"] += [
+                            {"id": note, "name": note, "protocol": "openid-connect",
+                             "protocolMapper": "oidc-usersessionmodel-note-mapper",
+                             "config": {"user.session.note": note, "claim.name": note, "access.token.claim": "true"}}
+                            for note in ("client_id", "clientHost", "clientAddress")]
+                        fake.clients.append(client)
+                        return self.reply(201)
+                    return self.reply(200, fake.clients)
                 form = {key: value[0] for key, value in parse_qs(body.decode()).items()}
+                if form.get("grant_type") == "client_credentials":
+                    if not any((form["client_id"], form["client_secret"]) == (c["clientId"], c["secret"])
+                               for c in fake.clients):
+                        return self.reply(401)
+                    return self.reply(200, {"access_token": token(**{
+                        "iss": assistant.ISSUER, "azp": form["client_id"], "aud": "devlog-core", **fake.claims})})
                 if url.path == "/realms/master/protocol/openid-connect/token":
                     fake.tried.append(form["username"])
                     good = (form["username"], form["password"]) == (fake.administrator, "administrator")
@@ -596,6 +621,114 @@ class CutoverTest(Case):
             with self.subTest(value), self.assertRaisesRegex(assistant.Stopped, "inattendu"):
                 self.keycloak.answer_link(value, "human", PASSWORD)
         self.assertEqual(self.fake.logins, [])
+
+
+class DesktopTest(Case):
+    CODES = {"mine": 200, "other": 404}
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root, self.secret = base / "root", base / "private" / "secret"
+        (self.root / "secrets").mkdir(parents=True)
+        self.secret.parent.mkdir(mode=0o700)
+        self.private(self.root / "secrets/keycloak-admin", "administrator\n")
+        self.configure("another, " + assistant.DESKTOP)
+        (self.root / "maintenance.py").write_text("import sys\nassert sys.argv[1] == 'runtime-project'\nprint('p')\n")
+        genuine = assistant.Keycloak
+        self.enterContext(mock.patch.object(
+            assistant, "Keycloak", side_effect=lambda port: genuine(port, self.fake.address)))
+        self.enterContext(mock.patch.object(
+            assistant, "projects", side_effect=lambda name: {"p": [[PROJECT, "mine"], [OTHER, "other"]]}[name]))
+        self.codes = self.enterContext(mock.patch.object(assistant, "access_codes", return_value=self.CODES))
+
+    @staticmethod
+    def private(path, text):
+        path.write_text(text)
+        path.chmod(0o600)
+
+    def configure(self, actors, allowed="mine"):
+        self.private(self.root / ".env", f"KEYCLOAK_MCP_ACTOR_CLIENT_ID={actors}\n"
+                                         f"KEYCLOAK_MCP_AGENT_PROJECTS={allowed}\n")
+
+    def run_desktop(self, answer="oui"):
+        with mock.patch("builtins.input", side_effect=[answer]):
+            assistant.desktop(self.root, "18092", self.secret)
+
+    def refused(self, reason, answer="oui"):
+        with self.assertRaisesRegex(assistant.Stopped, reason):
+            self.run_desktop(answer)
+
+    def test_the_identity_is_created_once_then_only_verified(self):
+        self.run_desktop()
+        [client] = self.fake.clients
+        kept = self.secret.read_text()
+        self.assertEqual(client["secret"] + "\n", kept)
+        self.assertEqual(self.secret.stat().st_mode & 0o777, 0o600)
+        self.assertEqual({key: client[key] for key in assistant.DESKTOP_SETTINGS}, assistant.DESKTOP_SETTINGS)
+        self.run_desktop()
+        self.assertEqual((self.fake.clients, self.secret.read_text()), ([client], kept))
+        self.assertEqual(self.fake.closed, 2)
+        self.assertNotIn(kept.strip(), self.output.getvalue())
+        self.assertNotIn("eyJ", self.output.getvalue())
+
+    def test_a_run_stopped_before_the_creation_continues_with_the_same_secret(self):
+        self.fake.lost = True
+        self.refused("code 500")
+        kept = self.secret.read_text()
+        self.fake.lost = False
+        self.run_desktop()
+        self.assertEqual(self.fake.clients[0]["secret"] + "\n", kept)
+
+    def test_refusals_change_nothing(self):
+        self.refused("refusé", "non")
+        self.configure("another")
+        self.refused("pas configurée")
+        self.configure(assistant.DESKTOP, "mine,other")
+        self.refused("un projet refusé")
+        self.configure(assistant.DESKTOP)
+        self.secret.parent.chmod(0o777)
+        self.refused("dossier à vous")
+        self.assertEqual((self.fake.clients, self.fake.tried, self.secret.exists()), ([], [], False))
+
+    def test_a_foreign_secret_file_is_never_used_or_replaced(self):
+        self.secret.parent.chmod(0o700)
+        for text in ("an older secret\n", "", "a" * 64):
+            self.private(self.secret, text)
+            self.refused("pas été écrit par cet assistant")
+            self.assertEqual(self.secret.read_text(), text)
+        self.assertEqual((self.fake.clients, self.fake.tried), ([], []))
+
+    def test_an_existing_identity_is_never_changed(self):
+        self.run_desktop()
+        [client] = self.fake.clients
+        kept = self.secret.read_text()
+        self.secret.unlink()
+        self.refused("son secret n'est pas dans ce fichier")
+        self.assertFalse(self.secret.exists())
+        self.private(self.secret, "a" * 64 + "\n")
+        self.refused("refuse l'identité")
+        self.private(self.secret, kept)
+        audience, *notes = client["protocolMappers"]
+        renamed = {**notes[0], "config": {**notes[0]["config"], "claim.name": "azp"}}
+        wider = {**audience, "config": {**audience["config"], "included.custom.audience": "account"}}
+        for change in ({"fullScopeAllowed": True}, {"publicClient": True}, {"protocolMappers": notes},
+                       {"redirectUris": ["*"]}, {"protocolMappers": [audience, audience]},
+                       {"protocolMappers": [audience, renamed]}, {"protocolMappers": [wider, *notes]},
+                       {"protocolMappers": [audience, {"protocolMapper": "oidc-hardcoded-claim-mapper"}]}):
+            self.fake.clients = [{**client, **change}]
+            self.refused("autres réglages")
+            self.assertEqual(self.fake.clients, [{**client, **change}])
+
+    def test_unexpected_limits_or_access_are_reported(self):
+        for claims in ({"aud": ["devlog-core", "account"]}, {"azp": "another"}, {"iss": "x"},
+                       {"realm_access": {"roles": ["admin"]}}):
+            self.fake.claims = claims
+            self.refused("limites attendues")
+        self.fake.claims = {}
+        for codes in ({"mine": 200, "other": 200}, {"mine": 404, "other": 404}, {"mine": 0, "other": 0}):
+            self.codes.return_value = codes
+            self.refused("Ne l'utilisez pas")
 
 
 class PortTest(Case):

@@ -1516,3 +1516,28 @@ the manifest. These files are byte-identical to those of the trial version used 
 
 ops-34 is not published. Its final identities will differ, because the manifest contains the source commit. AC36 remains
 open.
+
+## Dedicated identity of Claude Desktop (2026-12-23)
+
+`tools/standalone/owner_assistant.py desktop --root INSTALLATION --secret-file FILE` replaces the manual Keycloak work.
+It is not part of an Operations version and changes no installation file.
+
+- **Identity.** `devlog-mcp-claude-desktop`: confidential, client credentials only, no browser or password login, no
+  inherited role, tokens for `devlog-core` alone. An existing identity is only verified; any other setting is refused
+  and left as found.
+- **Secret.** Generated locally, written once to a new private file outside the installation, then given to Keycloak.
+  Because the file comes first, an interrupted run continues with the same secret. It is never shown, logged or passed
+  as an argument. A file that the assistant did not write is refused and kept.
+- **Consent and proof.** Nothing is created without a typed `oui`. The assistant then checks the limits of a real token
+  and asks Core about every project: those in `KEYCLOAK_MCP_AGENT_PROJECTS` must answer 200, all others 404.
+
+**Rehearsed** on the throwaway installation after its cutover, with the genuine Keycloak and Core: creation, second run,
+refusal, wrong administrator password, older secret file, stopped original installation, file inside the installation,
+killed assistant, file without identity, unknown secret, changed settings. No other client and no installation file changed.
+
+**Order.** The V109 Core answers 404 to this identity even on its allowed projects, as already known: it rejects every
+agent that carries a client identifier. The published candidate `e9641409…` corrects it. The protected update therefore
+comes before this step. On the throwaway installation that update took 106 s with the published images; the signature of
+its Operations version was simulated.
+
+**Not covered.** The Desktop launcher and its configuration, and any action on the real installation.
