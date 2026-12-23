@@ -1408,3 +1408,30 @@ Local evidence, not operational acceptance:
   volumes were observed read-only. No account, cold backup, Core command or cutover was exercised.
 
 ops-33 is not published. AC35 and AC36 remain open.
+
+## AC35 accepted on the retained installation (2026-12-23)
+
+**The human accepted AC35 on 2026-12-23**, on the evidence below. It was collected on `devlog-cda8c6278d8748ec`, still
+the V109 pre-fence source, with the published and attested ops-33. Earlier statements that ops-33 is unpublished or
+that AC35 is open are superseded.
+
+| Requirement | Evidence |
+|---|---|
+| First Operations edge | With ops-33, the command returned `ALREADY_RECONCILED` and the existing record stayed byte-identical |
+| Separately enrolled operator | Enrollment `99551f4c-f21c-4da7-926d-9953681d99bb`, before any grant, after a verified encrypted cold backup |
+| Additive owner under ADR-093 | Operation `bdd35f72-2f1e-41e4-92a9-3845a2dffe46`: plan approved by the human, second verified backup, one-time authorization consumed, exactly one membership added |
+| Allowed access | `devlog-ai` answered 200 with the new owner's own login |
+| Denied access | The ten other projects answered 404 with the same login |
+| Historical memberships | The six earlier `devlog-ai` rows, read back read-only, reproduce the approved plan digest exactly; removing or altering a row does not |
+
+The human answered every confirmation and typed every password in a terminal, through
+`tools/standalone/owner_assistant.py`, which runs the unchanged ops-33 commands. The five services were healthy after
+each operation, with the same containers, images and volumes. They were stopped for about 4.5 minutes each time.
+
+Limits known at acceptance:
+
+- One person holds both roles, as ADR-093 allows. Nobody else reviewed the grant.
+- The digest covers the memberships of `devlog-ai`. Those of other projects were counted, not compared.
+- The grant cannot be undone by this tooling.
+
+This acceptance authorizes neither the cutover nor any later step. AC36 remains open.
