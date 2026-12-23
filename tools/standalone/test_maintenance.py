@@ -786,6 +786,24 @@ class MaintenanceTest(unittest.TestCase):
         os.close(observer)
         self.assertEqual((lock_path.read_bytes(), lock_path.stat().st_mtime_ns), before)
 
+    def test_availability_checks_coexist_with_observers_but_not_with_maintenance(self):
+        os.close(maintenance.acquire(self.root))
+        observers = [maintenance.acquire_observation_lock(self.root) for _ in range(2)]
+        try:
+            maintenance.assert_available(self.root)
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "maintenance is busy"):
+                maintenance.acquire(self.root, timeout=0)
+        finally:
+            for observer in observers:
+                os.close(observer)
+        fd = maintenance.acquire(self.root)
+        try:
+            with self.assertRaisesRegex(maintenance.MaintenanceError, "maintenance is busy"):
+                maintenance.assert_available(self.root)
+        finally:
+            os.close(fd)
+        maintenance.assert_available(self.root)
+
     def test_process_death_releases_lock_but_does_not_resolve_migration(self):
         helper = str(Path(maintenance.__file__).parent)
         with subprocess.Popen(

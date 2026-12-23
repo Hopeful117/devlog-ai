@@ -1361,3 +1361,23 @@ Local evidence, not operational acceptance: the whole rehearsal then passed with
 place of the ops-31 files, without bypassing any check. It covered enrollment, one grant, access 200 and refusal 404,
 a wrong confirmation, an interrupted grant and its retry, a lost reply, a killed tool, revocation and a new
 enrollment. The corrected code has not been packaged, signed or installed as an Operations version. AC35 remains open.
+
+## Desktop access corrections (2026-12-23)
+
+A local rehearsal of the Desktop launcher and of strict documentary reading found three defects. ADR-093 records the
+approved rules.
+
+- Core refused the configured MCP agent on every project, because it read the calling client's name as an incomplete
+  delegation. V109 and V111 are affected; AC36 cannot pass with either.
+- Two launches at the same moment refused each other.
+- `REPOSITORY_OBSERVATION_ENABLED=false` did not stop repository observation.
+
+Local evidence, not operational acceptance:
+
+- The new tests fail on the previous code. The backend suite (2,443 tests, 5 skipped) and the 1,322 tooling tests pass.
+- The rehearsal then ran on five V109 containers with synthetic data and an unsigned local Operations build. Two
+  sessions started together through the real launcher; the agent read `devlog-ai` strictly at the exact revision and
+  stayed refused on another project. Core ran with the two corrected classes replaced in its V109 archive.
+
+The corrections need a new application candidate and a later Operations version. Neither is built, signed or
+published. The Claude Desktop application itself was not used. AC35 and AC36 remain open.

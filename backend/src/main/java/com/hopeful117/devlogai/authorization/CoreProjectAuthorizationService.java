@@ -34,6 +34,9 @@ public class CoreProjectAuthorizationService {
         if (principal == null) {
             return false;
         }
+        if (isConfiguredAgent(principal) && hasNoGrantMetadata(principal)) {
+            return agentProjectSlugs.contains(project.getSlug());
+        }
         if (hasPartialDelegation(principal)) {
             return false;
         }
@@ -41,10 +44,6 @@ public class CoreProjectAuthorizationService {
             return project.getId().toString().equals(principal.delegatedProjectId())
                     && principal.hasDelegatedScope(requiredScope)
                     && hasMembership(principal, project.getId());
-        }
-        if (principal.kind() == PrincipalKind.AI_AGENT
-                && principal.principalId().equals(agentPrincipalId)) {
-            return agentProjectSlugs.contains(project.getSlug());
         }
         return hasMembership(principal, project.getId());
     }
@@ -85,8 +84,12 @@ public class CoreProjectAuthorizationService {
     }
 
     private boolean hasNoDelegationMetadata(AuthenticatedPrincipal principal) {
-        return principal.technicalActorId() == null
-                && principal.delegationGrantId() == null
+        return principal.technicalActorId() == null && hasNoGrantMetadata(principal);
+    }
+
+    /** The technical actor only names the calling client; the grant, project and scopes delegate. */
+    private boolean hasNoGrantMetadata(AuthenticatedPrincipal principal) {
+        return principal.delegationGrantId() == null
                 && principal.delegatedProjectId() == null
                 && principal.delegatedScopes() == null;
     }

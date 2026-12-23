@@ -3,8 +3,12 @@ package com.hopeful117.devlogai.authorization;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import jakarta.servlet.http.HttpServletRequest;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -79,6 +83,44 @@ class CoreProjectAuthorizationServiceTest {
         assertThat(service.isAuthorized(agent(), project, "MCP_ENGINEERING_CONTEXT_READ")).isFalse();
     }
 
+    /** The resolver always names the technical client; that alone is not an incomplete delegation. */
+    @Test
+    void agentResolvedFromItsClientTokenReadsOnlyItsConfiguredProjects() {
+        ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);
+        CoreProjectAuthorizationService service = new CoreProjectAuthorizationService(
+                mock(ProjectRepository.class), memberships, "agent-principal", "devlog-ai");
+        AuthenticatedPrincipal resolved = resolvedAgent("desktop-client,opencode-client", "desktop-client");
+
+        assertThat(resolved.technicalActorId()).isEqualTo("desktop-client");
+        assertThat(service.isAuthorized(resolved, project("devlog-ai"), "MCP_ENGINEERING_CONTEXT_READ")).isTrue();
+        assertThat(service.isAuthorized(resolved, project("private-project"), "MCP_ENGINEERING_CONTEXT_READ"))
+                .isFalse();
+        assertThat(service.isProjectOwner(resolved, UUID.randomUUID())).isFalse();
+        assertThat(service.isHumanCrudPrincipal(resolved)).isFalse();
+    }
+
+    @Test
+    void agentWithIncompleteDelegationOrAnotherIdentityIsRefused() {
+        ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);
+        when(memberships.existsByPrincipalIdAndProjectIdAndRoleIn(any(), any(), any())).thenReturn(true);
+        Project project = project("devlog-ai");
+        String projectId = project.getId().toString();
+        CoreProjectAuthorizationService service = new CoreProjectAuthorizationService(
+                mock(ProjectRepository.class), memberships, "agent-principal", "devlog-ai");
+
+        for (AuthenticatedPrincipal refused : java.util.List.of(
+                agent("agent-principal", null, "grant", null, null),
+                agent("agent-principal", "client", null, projectId, null),
+                agent("agent-principal", "client", null, null, "MCP_ENGINEERING_CONTEXT_READ"),
+                agent("other-agent", "client", null, null, null))) {
+            assertThat(service.isAuthorized(refused, project, "MCP_ENGINEERING_CONTEXT_READ"))
+                    .as(refused.toString()).isFalse();
+        }
+        assertThat(new CoreProjectAuthorizationService(mock(ProjectRepository.class), memberships, "", "devlog-ai")
+                .isAuthorized(agent("agent-principal", "client", null, null, null), project,
+                        "MCP_ENGINEERING_CONTEXT_READ")).isFalse();
+    }
+
     @Test
     void delegatedPrincipalStillRequiresGrantScopeAndMembership() {
         ProjectRepository projects = mock(ProjectRepository.class);
@@ -128,6 +170,23 @@ class CoreProjectAuthorizationServiceTest {
                 .slug(slug)
                 .status(ProjectStatus.ACTIVE)
                 .build();
+    }
+
+    private static AuthenticatedPrincipal resolvedAgent(String configuredClients, String client) {
+        Jwt jwt = Jwt.withTokenValue("redacted").header("alg", "none").subject("service-account")
+                .issuer("https://keycloak/realms/devlog").claim("azp", client)
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(300)).build();
+        HttpServletRequest request = mock(HttpServletRequest.class);
+        when(request.getUserPrincipal()).thenReturn(new JwtAuthenticationToken(jwt, java.util.List.of()));
+        return new RequestAuthenticatedPrincipalResolver(
+                "https://keycloak/realms/devlog", configuredClients, "agent-principal", "devlog-mcp",
+                mock(McpDelegationGrantService.class)).resolve(request).orElseThrow();
+    }
+
+    private static AuthenticatedPrincipal agent(
+            String principalId, String actor, String grant, String projectId, String scopes) {
+        return new AuthenticatedPrincipal(
+                principalId, PrincipalKind.AI_AGENT, "keycloak", actor, grant, projectId, scopes);
     }
 
     private static AuthenticatedPrincipal agent() {
