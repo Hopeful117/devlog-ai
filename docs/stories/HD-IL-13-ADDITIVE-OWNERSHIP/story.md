@@ -1381,3 +1381,30 @@ Local evidence, not operational acceptance:
 
 The corrections need a new application candidate and a later Operations version. Neither is built, signed or
 published. The Claude Desktop application itself was not used. AC35 and AC36 remain open.
+
+## First Operations edge: image names correction (2026-12-23)
+
+ops-32 was published in Development mode and installed on the retained installation after ops-30 and ops-31. The
+operator then ran and confirmed `reconcile-first-operations-transition`. The record was written, but the command's
+final check refused it: `retrospective record names different application artifacts`. The application, its containers
+and its data did not change.
+
+The record is correct. The check compared the names of the running images with those of the inner release manifest,
+which differ for every Development candidate. The fixtures used the same names on both sides, which hid the defect.
+ADR-093 records the rule.
+
+**With ops-32, do not run the command again, and neither delete nor edit the record.** Owner enrollment, the owner
+grant and the cutover stay blocked on that installation until a corrected Operations version is installed.
+
+Local evidence, not operational acceptance:
+
+- The corrected tests fail on the previous code; the tooling suites pass.
+- A trial ops-33, built from the merged correction with ops-32 as its pinned predecessor, differs from ops-32 only in
+  `deploy.py` and the manifest. It passes the prepublication gate.
+- On a throwaway copy of the installation's records, without its secrets or configuration, the published ops-32 gave
+  the same refusal, then installed the trial ops-33. The same command then returned `ALREADY_RECONCILED` and left the
+  record byte-identical. The V109 source checks required by owner recovery and cutover also passed.
+- In that rehearsal the ops-33 signature was simulated and the live migration fingerprint was supplied. Containers and
+  volumes were observed read-only. No account, cold backup, Core command or cutover was exercised.
+
+ops-33 is not published. AC35 and AC36 remain open.
