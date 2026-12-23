@@ -1174,10 +1174,16 @@ def _verify_retrospective_first_operations_edge(root: Path, activation_record: d
         release_manifest = json.loads(release_bytes)
     except (OSError, ValueError, json.JSONDecodeError) as error:
         raise DeploymentBlocked("authenticated active application manifest is unavailable") from error
+    # Development images run under their own names, which the inner release manifest does not carry.
+    candidate_digest = case["applicationCandidateManifestSha256"]
+    runtime = runtime_manifest(release_manifest, VerifiedTarget(
+        "DEVELOPMENT", release_manifest, release_bytes, case["applicationReleaseManifestSha256"],
+        "sha256:" + candidate_digest, root / "development-candidates" / candidate_digest, None, None,
+    ))
     application_identity = {
         "releaseVersion": release_manifest.get("releaseVersion"),
         "coreArtifactSha256": case["applicationCoreArtifactSha256"],
-        "runtimeImages": release_images(release_manifest),
+        "runtimeImages": release_images(runtime),
     }
     core_image = application_identity["runtimeImages"].get("core", "")
     if not core_image.endswith("@sha256:" + case["applicationCoreArtifactSha256"]):

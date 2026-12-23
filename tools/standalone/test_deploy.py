@@ -1874,13 +1874,21 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
         release_manifest = {
             "releaseVersion": "v0.0.0-dev.test",
             "artifacts": {"images": {
-                "core": "ghcr.io/hopeful117/devlog-ai-development-core@sha256:"
+                "core": "ghcr.io/hopeful117/devlog-ai-release-core@sha256:"
                         + self.case["applicationCoreArtifactSha256"],
-                "ai-engine": "ghcr.io/hopeful117/devlog-ai-development-ai-engine@sha256:" + "f" * 64,
-                "frontend": "ghcr.io/hopeful117/devlog-ai-development-frontend@sha256:" + "1" * 64,
+                "ai-engine": "ghcr.io/hopeful117/devlog-ai-release-ai-engine@sha256:" + "f" * 64,
+                "frontend": "ghcr.io/hopeful117/devlog-ai-release-frontend@sha256:" + "1" * 64,
             }},
             "infrastructure": {"images": {}},
         }
+        # As published: the inner release manifest and the candidate name the same digests differently.
+        self.runtime_images = {name: image.replace("-release-", "-development-")
+                               for name, image in release_manifest["artifacts"]["images"].items()}
+        self.candidate = {"artifacts": {name: {"reference": image, "digest": image.partition("@")[2]}
+                                        for name, image in self.runtime_images.items()}}
+        self.enterContext(patch.object(
+            deploy.development_candidate, "verify_candidate",
+            side_effect=lambda directory: (self.candidate, "sha256:" + directory.name)))
         release_bytes = json.dumps(release_manifest, sort_keys=True, separators=(",", ":")).encode()
         self.case["applicationReleaseManifestSha256"] = hashlib.sha256(release_bytes).hexdigest()
         self.case["applicationCandidateManifestSha256"] = "b" * 64
@@ -2015,7 +2023,7 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
             "applicationIdentity": {
                 "releaseVersion": "v0.0.0-dev.test",
                 "coreArtifactSha256": self.case["applicationCoreArtifactSha256"],
-                "runtimeImages": release_manifest["artifacts"]["images"],
+                "runtimeImages": self.runtime_images,
             },
             "historicalEvidence": {
                 "installerExecution": "OPERATOR_SESSION_RESULT",
@@ -2051,7 +2059,8 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
         record_path.write_text(json.dumps(self.record, sort_keys=True) + "\n")
         record_path.chmod(0o600)
 
-    def test_exact_first_edge_is_accepted_only_as_retrospective_evidence(self):
+    def verify_edge(self):
+        """Run the genuine edge verification; only installed inventories and archive contents are supplied."""
         installed = {
             self.case["predecessor"]["manifestSha256"]: self.ops15,
             self.case["successor"]["manifestSha256"]: self.ops16,
@@ -2074,14 +2083,33 @@ class RetrospectiveFirstOperationsEdgeTest(Fixture):
             patch.object(deploy.operations, "extract_archive", side_effect=extract_archive),
             patch.object(deploy, "verify_operations_successor_continuity") as direct,
         ):
-            accepted = deploy._verify_retrospective_first_operations_edge(
+            return direct, deploy._verify_retrospective_first_operations_edge(
                 self.root, self.activation, self.case["successor"]["manifestSha256"],
             )
+
+    def test_exact_first_edge_is_accepted_only_as_retrospective_evidence(self):
+        direct, accepted = self.verify_edge()
         self.assertEqual(accepted["state"], "RECONCILED")
         # Only the recovery manager's own descent from ops-16 goes through ordinary continuity.
         direct.assert_called_once_with(
             self.root, self.activation, {"state": "SELECTED", "operationsManifestSha256": "e" * 64},
             through_digest=self.case["successor"]["manifestSha256"])
+
+    def test_first_edge_refuses_images_other_than_the_candidates_own(self):
+        record_path = self.evidence_dir.parent / "reconciliation.json"
+        recorded = self.record["applicationIdentity"]
+        inner = {name: image.replace("-development-", "-release-") for name, image in self.runtime_images.items()}
+        other = dict(self.runtime_images, core=self.runtime_images["core"][:-64] + "9" * 64)
+        for images in (inner, other):
+            record = dict(self.record, applicationIdentity=dict(recorded, runtimeImages=images))
+            record_path.write_text(json.dumps(record, sort_keys=True) + "\n")
+            with self.subTest(core=images["core"]), \
+                    self.assertRaisesRegex(deploy.DeploymentBlocked, "different application artifacts"):
+                self.verify_edge()
+        record_path.write_text(json.dumps(self.record, sort_keys=True) + "\n")
+        self.candidate["artifacts"]["core"]["digest"] = "sha256:" + "9" * 64
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "differs from embedded release identity"):
+            self.verify_edge()
 
     def test_exact_v109_target_comparison_normalizes_candidate_digest_prefix(self):
         case = {
@@ -2382,7 +2410,10 @@ class FirstOperationsEdgeReconciliationTest(Fixture):
         self.services = dict(zip(deploy.maintenance.SERVICES, (c * 64 for c in "12345")))
         self.volumes = {name: c * 64 for name, c in zip(runtime_identity.VOLUMES, "6789")}
         release_raw = self.application()
+        # As published: the signed release manifest and the candidate name the same digests differently.
         self.runtime_manifest = json.loads(release_raw)
+        images = self.runtime_manifest["artifacts"]["images"]
+        images.update({name: image.replace("-release-", "-development-") for name, image in images.items()})
         self.release = hashlib.sha256(release_raw).hexdigest()
         self.target = {"channel": "DEVELOPMENT", "candidateManifestSha256": self.candidate,
                        "releaseManifestSha256": self.release}
@@ -2414,7 +2445,7 @@ class FirstOperationsEdgeReconciliationTest(Fixture):
         self.core, self.candidate = "e" * 64, "b" * 64
         return json.dumps({
             "releaseVersion": "v0.0.0-dev.50353398255",
-            "artifacts": {"images": {name: f"ghcr.io/example/{name}@sha256:{digest}" for name, digest in (
+            "artifacts": {"images": {name: f"ghcr.io/example/x-release-{name}@sha256:{digest}" for name, digest in (
                 ("core", self.core), ("ai-engine", "f" * 64), ("frontend", "1" * 64))}},
             "infrastructure": {"images": {}},
         }, sort_keys=True).encode()
@@ -2538,6 +2569,10 @@ class FirstOperationsEdgeReconciliationTest(Fixture):
             "DEVELOPMENT", self.runtime_manifest, b"", self.release, "sha256:" + self.candidate, None, None, None))
         self.enter("database_fingerprint", return_value="c" * 64)
         self.enter("target_from_operation_record", return_value=(self.runtime_manifest, None))
+        candidate = {"artifacts": {name: {"reference": image, "digest": image.partition("@")[2]}
+                                   for name, image in self.runtime_manifest["artifacts"]["images"].items()}}
+        self.enterContext(patch.object(deploy.development_candidate, "verify_candidate",
+                                       side_effect=lambda directory: (candidate, "sha256:" + directory.name)))
         self.enter("observe_target", side_effect=lambda *a, **k: {
             name: {"ID": value} for name, value in self.services.items()})
         self.enter("_operations_runtime_snapshot", side_effect=lambda root: self.snapshot)
