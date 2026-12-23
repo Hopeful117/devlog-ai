@@ -1047,12 +1047,7 @@ def main() -> None:
             source_recovery_start = (
                 command == "start"
                 and os.environ.get("DEVLOG_SOURCE_RECOVERY") == "true"
-                and is_recoverable_pre_boundary_failure(fresh_cutover)
-                and recovery is not None and recovery["state"] == "IN_PROGRESS"
-                and recovery["operationId"] == fresh_cutover["operationId"]
-                and recovery["events"][-1]["stage"] == "SOURCE_START_REQUESTED"
-                and recovery["events"][-2]["evidence"].get("sourceFenceSha256")
-                == fresh_cutover["binding"]["sourceFenceSha256"]
+                and _fresh_cutover_module().source_recovery_start_allowed(fresh_cutover, recovery)
                 and fd is not None
                 and is_fresh_cutover_manager(lock_owner_pid(fd, installation_identity(root)))
                 and has_manager_ancestor(os.getppid(), is_fresh_cutover_manager)

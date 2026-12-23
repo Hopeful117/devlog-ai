@@ -915,16 +915,36 @@ def _boundary_crossed(record: dict) -> bool:
     return any(entry["stage"] == BOUNDARY_STAGE for entry in record["stages"])
 
 
-def source_recovery_preconditions(record: dict, observation: dict, *, target_absent: bool,
+def source_was_fenced(record: dict) -> bool:
+    return any(entry["stage"] == "SOURCE_FENCED" for entry in record["stages"])
+
+
+def source_recovery_start_allowed(record: dict | None, recovery: dict | None) -> bool:
+    """The Compose guard's rule: a terminal pre-boundary failure with a durable, matching start intent."""
+    if (not record or record.get("outcome") != "FAILED_PRE_BOUNDARY" or not record.get("stages")
+            or _boundary_crossed(record) or not recovery or recovery["state"] != "IN_PROGRESS"
+            or recovery["operationId"] != record["operationId"]
+            or recovery["events"][-1]["stage"] != "SOURCE_START_REQUESTED"):
+        return False
+    authorized = recovery["events"][-2]["evidence"].get("sourceFenceSha256")
+    if source_was_fenced(record):
+        return authorized == record["binding"]["sourceFenceSha256"]
+    return _is_sha256(authorized) and "sourceFenceSha256" not in record["binding"]
+
+
+def source_recovery_preconditions(record: dict, observation: dict, *, target_closed: bool,
                                   now: float, resuming: bool = False) -> None:
-    """Fail closed before source recovery unless the original source is proven safe to start."""
-    if (record.get("outcome") != "FAILED_PRE_BOUNDARY"
+    """Fail closed before source recovery unless the original source is proven safe to start.
+
+    Any stop before the write boundary qualifies: a recorded failure, or an operation still in progress
+    that the operator gives up or whose process died. The caller holds the maintenance lock, so no
+    preparation or activation is running, and records the abandonment before starting the source."""
+    if (record.get("outcome") not in {"IN_PROGRESS", "FAILED_PRE_BOUNDARY"}
             or not record.get("stages")
-            or record["stages"][-1].get("stage") != "SOURCE_FENCED"
             or _boundary_crossed(record)):
-        raise CutoverBlocked("source recovery is only allowed for a fenced FAILED_PRE_BOUNDARY operation")
-    if not target_absent:
-        raise CutoverBlocked("a fresh target or backup artifact is present; source recovery is blocked")
+        raise CutoverBlocked("source recovery is only allowed before the write boundary was recorded")
+    if not target_closed:
+        raise CutoverBlocked("the fresh target is not proven closed; source recovery is blocked")
     if not _observation_fresh(observation, now):
         raise CutoverBlocked("source recovery observation is stale")
     binding = record["binding"]
@@ -936,13 +956,17 @@ def source_recovery_preconditions(record: dict, observation: dict, *, target_abs
         raise CutoverBlocked("source PostgreSQL volume identity conflicts with the failed operation")
     if observation.get("sourceVolumeIdentitiesMatch") is not True:
         raise CutoverBlocked("complete source volume identities are not established")
-    if observation.get("sourceFenceSha256") != binding.get("sourceFenceSha256"):
-        raise CutoverBlocked("complete source volume identities and stopped state do not match the journaled fence")
+    if source_was_fenced(record):
+        if observation.get("sourceFenceSha256") != binding.get("sourceFenceSha256"):
+            raise CutoverBlocked("complete source volume identities and stopped state do not match the journaled fence")
+    elif "preparation" not in binding or not _is_sha256(observation.get("sourceFenceSha256")):
+        # The stop itself was interrupted: only the full observation taken at authorization can vouch for it.
+        raise CutoverBlocked("an interrupted source stop requires the complete authorized source observation")
     if observation.get("sourceHistoricalConfigurationSha256") != binding.get("sourceConfigurationSha256"):
         raise CutoverBlocked("source configuration differs from the failed operation")
     if observation.get("sourceReleaseVerified") is not True:
         raise CutoverBlocked("source release identity is not verified")
-    if not resuming and observation.get("allSourceServicesStopped") is not True:
+    if source_was_fenced(record) and not resuming and observation.get("allSourceServicesStopped") is not True:
         raise CutoverBlocked("source services are not all stopped before recovery")
     if observation.get("sourceStateSafe") is not True:
         raise CutoverBlocked("source container state or restart policy is conflicting")
@@ -1117,7 +1141,8 @@ def source_failure_resolved(root, record):
         return source_recovery_succeeded(root, record)
     path = pre_fence_receipt_path(root, record)
     if not os.path.lexists(path):
-        return False
+        # An interrupted source stop has no never-fenced receipt; its verified recovery resolves it.
+        return source_recovery_succeeded(root, record)
     try:
         receipt = json.loads(read_private_evidence(path))
         if (receipt["version"] != 1 or receipt["operationId"] != record["operationId"]
@@ -1131,6 +1156,20 @@ def source_failure_resolved(root, record):
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise CutoverBlocked("pre-fence reconciliation evidence does not match the retained failure") from error
     return True
+
+
+def resolved_source_observation(root, record):
+    """Identities of the source proven when its pre-boundary failure was resolved."""
+    if not source_failure_resolved(root, record) or _boundary_crossed(record):
+        raise CutoverBlocked("the original source is not reconciled")
+    if is_pre_fence_failure(record) and os.path.lexists(pre_fence_receipt_path(root, record)):
+        observed = json.loads(read_private_evidence(pre_fence_receipt_path(root, record)))["sourceObservation"]
+        return {"volumeIdentities": observed["volumeIdentities"],
+                "sourceContainersSha256": record["binding"]["sourceContainersSha256"],
+                "runningIdentitySha256": observed["runningIdentitySha256"]}
+    verified = read_source_recovery_journal(root)["events"][-1]["evidence"]
+    return {"volumeIdentities": verified["sourceVolumeIdentities"],
+            "sourceContainersSha256": verified["sourceContainerIdentitySha256"]}
 
 
 def _archive_recovered_failure(root: Path, record: dict) -> None:
@@ -1191,7 +1230,7 @@ def write_new_evidence(path, payload):
 
 def run_source_recovery(root: Path, actions, operation_id: str, confirmation: str,
                         *, clock=time.time) -> dict:
-    """Restore only the already-existing source after an explicitly confirmed pre-boundary failure."""
+    """Return to the original source after any explicitly confirmed stop before the write boundary."""
     if not _is_uuid(operation_id):
         raise CutoverBlocked("source recovery operation identity is malformed")
     descriptor = actions.acquire_lock()
@@ -1204,15 +1243,20 @@ def run_source_recovery(root: Path, actions, operation_id: str, confirmation: st
             raise CutoverBlocked("another cutover operation already owns the source recovery journal")
         if recovery is not None and recovery["state"] == "SUCCEEDED":
             raise CutoverBlocked("source recovery is already verified; reconcile instead of restarting it")
-        target_absent = actions.target_absent(original)
-        observation = actions.observe(original, recovery)
-        source_recovery_preconditions(
-            original, observation, target_absent=target_absent, now=clock(),
-            resuming=recovery is not None,
-        )
+        if source_failure_resolved(root, original):
+            raise CutoverBlocked("this failure is already reconciled; the source needs no recovery")
+
+        def established():
+            target = actions.observe_target(original)
+            observation = actions.observe(original, recovery)
+            source_recovery_preconditions(original, observation, target_closed=target["attributed"],
+                                          now=clock(), resuming=recovery is not None)
+            return target, observation
+
+        target, observation = established()
         if hasattr(actions, "display_observation"):
-            actions.display_observation(original, observation, recovery)
-        challenge = actions.authorization_challenge(original, observation, recovery)
+            actions.display_observation(original, observation, recovery, target)
+        challenge = actions.authorization_challenge(original, observation, recovery, target)
         if confirmation is None:
             print(f"Source: {root}\nType exactly:\n{challenge}")
             confirmation = input("> ")
@@ -1220,14 +1264,21 @@ def run_source_recovery(root: Path, actions, operation_id: str, confirmation: st
             raise CutoverBlocked(f"source recovery requires exact confirmation: {challenge}")
         # Operator review may take time. Re-establish every live predicate after
         # confirmation and before recording intent or starting any source service.
-        target_absent = actions.target_absent(original)
-        observation = actions.observe(original, recovery)
-        source_recovery_preconditions(
-            original, observation, target_absent=target_absent, now=clock(),
-            resuming=recovery is not None,
-        )
-        if actions.authorization_challenge(original, observation, recovery) != challenge:
+        target, observation = established()
+        if actions.authorization_challenge(original, observation, recovery, target) != challenge:
             raise CutoverBlocked("source identity changed after operator confirmation; no service was started")
+        if original["outcome"] == "IN_PROGRESS":
+            # First and durably: activation requires IN_PROGRESS, so this target can never be opened again,
+            # whatever happens next. A failure below stays resumable by this same command.
+            terminate(root, original, "FAILED_PRE_BOUNDARY", failure={
+                "check": STAGES[len(original["stages"])],
+                "detail": "operator returned to the source before activation; this target can never be activated",
+            })
+        if target["running"]:
+            actions.close_target(target)
+        target, observation = established()
+        if target["running"]:
+            raise CutoverBlocked("the fresh target could not be proven stopped; no source service was started")
         if recovery is None:
             recovery = {
                 "version": 1,
@@ -1274,20 +1325,87 @@ class SourceRecoveryObservation:
         self.expected_release_manifest = expected_release_manifest
         self.compose = compose or self.root / "compose.sh"
 
-    def target_absent(self, original: dict) -> bool:
+    def observe_target(self, original: dict) -> dict:
+        """Attribute every retained artifact to this operation and list what still runs. It changes nothing.
+
+        The backup, destination, containers and volumes stay in place. The journal proves that the target
+        never opened to writes; this observation proves which services must be stopped, if any."""
+        if _boundary_crossed(original):
+            # After activation the destination carries a released binding: name the real reason first.
+            raise CutoverBlocked("source recovery is only allowed before the write boundary was recorded")
         binding = original["binding"]
-        if any(path.exists() or path.is_symlink() for path in (
-            self.backup_output, self.target_destination,
-            self.root / TARGET_BINDING_NAME,
-        )) or destination_digest(self.target_destination) != binding.get("targetDestinationSha256"):
-            return False
-        if ("preparation" in binding
-                and destination_digest(self.backup_output) != binding["preparation"]["backupPathSha256"]):
-            return False
-        # A restore project is randomly named. The journal's last stage proves
-        # this operation never invoked reconstruction; also reject any fresh
-        # isolated-restore containers or volumes created after its source fence.
-        return self.no_restore_resources_since(original["binding"].get("sourceStoppedAt"))
+        reached = len(original["stages"])
+        if os.path.lexists(self.root / TARGET_BINDING_NAME):
+            raise CutoverBlocked("a released destination cannot be recovered as a cutover source")
+        if (destination_digest(self.target_destination) != binding.get("targetDestinationSha256")
+                or ("preparation" in binding
+                    and destination_digest(self.backup_output) != binding["preparation"]["backupPathSha256"])):
+            raise CutoverBlocked("backup or destination path differs from the authorized operation")
+        if any(path.is_symlink() for path in (self.backup_output, self.target_destination)):
+            raise CutoverBlocked("backup or destination is a symlink")
+        backup, destination = self.backup_output.exists(), self.target_destination.exists()
+        if (backup and reached < STAGES.index("SOURCE_FENCED") + 1
+                or destination and reached < STAGES.index("SOURCE_BACKUP_VERIFIED") + 1):
+            raise CutoverBlocked("a backup or destination exists that this operation never created")
+        project = binding.get("targetProject")
+        if destination and os.path.lexists(self.target_destination / TARGET_BINDING_NAME):
+            retained = sibling("runtime_identity").read_binding(self.target_destination)
+            if (retained.get("source") != str(self.root) or retained["operationId"] != original["operationId"]
+                    or project not in {None, retained["project"]}):
+                raise CutoverBlocked("fresh destination does not belong to this operation")
+            project = retained["project"]
+        cutoff = binding.get("sourceStoppedAt")
+        if cutoff is None and "preparation" in binding:
+            cutoff = binding["preparation"]["observedAt"]
+        containers, volumes, running_mounts = self.restore_resources(cutoff, project)
+        if reached < STAGES.index("SOURCE_BACKUP_VERIFIED") + 1 and (containers or volumes):
+            raise CutoverBlocked("reconstruction resources exist that this operation never created")
+        if ("targetVolumeIdentity" in binding and f"{project}_postgres-data" in volumes
+                and volume_identity(f"{project}_postgres-data") != binding["targetVolumeIdentity"]):
+            raise CutoverBlocked("fresh target volume differs from the reconstructed one")
+        running = {identifier: owner for identifier, (owner, active) in containers.items() if active}
+        if (any(owner != project for owner in running.values())
+                or any(identifier not in running for identifier in running_mounts)):
+            raise CutoverBlocked("an unidentified container still uses reconstruction resources")
+        return {"attributed": True, "project": project, "running": sorted(running),
+                "backupRetained": backup, "destinationRetained": destination,
+                "containers": len(containers), "volumes": len(volumes)}
+
+    @staticmethod
+    def restore_resources(cutoff, project):
+        """Isolated-restore containers and volumes created since the cutoff, or named by this operation."""
+        if not _is_int(cutoff):
+            raise CutoverBlocked("the source stop time is unavailable")
+
+        def created(value):
+            # Python 3.10 accepts at most microseconds; Docker reports nanoseconds.
+            value = re.sub(r"(\.\d{6})\d+", r"\1", value.replace("Z", "+00:00"))
+            return int(datetime.datetime.fromisoformat(value).timestamp())
+
+        def owner(name, labels):
+            label = str((labels or {}).get("com.docker.compose.project", ""))
+            match = re.match(r"dlrestore-[0-9a-f]{16}(?=$|[-_])", name.lstrip("/"))
+            return label if label.startswith("dlrestore-") else match.group() if match else None
+
+        try:
+            names = docker("volume", "ls", "-q").decode("ascii").split()
+            volumes = {item["Name"] for item in (json.loads(docker("volume", "inspect", *names)) if names else [])
+                       if (found := owner(item["Name"], item.get("Labels")))
+                       and (found == project or created(item["CreatedAt"]) >= cutoff)}
+            ids = docker("ps", "-aq", "--no-trunc").decode("ascii").split()
+            containers, mounting = {}, set()
+            for item in json.loads(docker("inspect", *ids)) if ids else []:
+                state = item["State"]
+                active = (state["Running"] is not False or state["Restarting"] is not False
+                          or item["HostConfig"]["RestartPolicy"]["Name"] not in {"no", ""})
+                found = owner(item["Name"], item["Config"].get("Labels"))
+                if found and (found == project or created(item["Created"]) >= cutoff):
+                    containers[item["Id"]] = (found, active)
+                if active and any(mount.get("Name") in volumes for mount in item["Mounts"]):
+                    mounting.add(item["Id"])
+        except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as error:
+            raise CutoverBlocked("reconstruction resources could not be observed") from error
+        return containers, volumes, mounting
 
     def no_restore_resources_since(self, cutoff):
         if not _is_int(cutoff):
@@ -1425,11 +1543,13 @@ class SourceRecoveryObservation:
                     and started["sourceContainerIdentitySha256"] == current_identity
                     and started["sourceConfigurationSha256"] == source_configuration):
                 fence = started.get("sourceFenceSha256")
-        elif all_stopped and all(row["HostConfig"]["RestartPolicy"]["Name"] == "no" for row in rows):
+        elif not source_was_fenced(original) or (
+                all_stopped and all(row["HostConfig"]["RestartPolicy"]["Name"] == "no" for row in rows)):
             fence = source_fence_digest(rows, {f"{installation}_{name}": value for name, value in current_volumes.items()})
         verify_no_storage_users(
-            historical, rows, original_services_allowed=(
-                started is not None and identity_matches and fence == binding["sourceFenceSha256"]
+            historical, rows, original_services_allowed=identity_matches and (
+                not source_was_fenced(original)
+                or started is not None and fence == binding["sourceFenceSha256"]
             ),
         )
         return {
@@ -1538,7 +1658,7 @@ def observe_pre_fence_failure(observer, record):
 
 
 class SourceRecoveryActions(SourceRecoveryObservation):
-    """Bounded recovery of the original source after a pre-boundary failure."""
+    """Bounded recovery of the original source after a stop before the write boundary."""
 
     def acquire_lock(self):
         maintenance = sibling("maintenance")
@@ -1555,8 +1675,13 @@ class SourceRecoveryActions(SourceRecoveryObservation):
         if descriptor is not None:
             os.close(descriptor)
 
+    def close_target(self, target: dict):
+        """Stop the containers attributed to the abandoned target. Nothing is removed."""
+        docker("update", "--restart", "no", *target["running"])
+        docker("stop", "--time", "60", *target["running"])
+
     def authorization_challenge(self, original: dict, observation: dict,
-                                recovery: dict | None) -> str:
+                                recovery: dict | None, target: dict) -> str:
         binding = original["binding"]
         journal_sha = hashlib.sha256(
             (self.root / JOURNAL_NAME).read_bytes()
@@ -1573,10 +1698,11 @@ class SourceRecoveryActions(SourceRecoveryObservation):
             "targetDestinationSha256": binding["targetDestinationSha256"],
             "backupOutput": str(self.backup_output),
             "targetDestination": str(self.target_destination),
+            "abandonedTarget": target["project"],
         }
         return "RECOVER SOURCE " + original["operationId"] + " " + digest(evidence)
 
-    def display_observation(self, original: dict, observation: dict, recovery: dict | None):
+    def display_observation(self, original: dict, observation: dict, recovery: dict | None, target: dict):
         print(json.dumps({
             "operationId": original["operationId"],
             "failedOutcome": original["outcome"],
@@ -1590,7 +1716,8 @@ class SourceRecoveryActions(SourceRecoveryObservation):
             "sourceReleaseManifestSha256": self.expected_release_manifest,
             "allSourceServicesStopped": observation["allSourceServicesStopped"],
             "sourceRecoveryResumption": recovery is not None,
-            "targetAndBackupAbsent": True,
+            "abandonsPreparedTarget": original["outcome"] == "IN_PROGRESS",
+            "retainedTarget": target,
         }, sort_keys=True))
 
     def start_source(self, descriptor, _recovery):
@@ -1618,7 +1745,8 @@ class SourceRecoveryActions(SourceRecoveryObservation):
             observation = self.observe(original, recovery)
             if (not _observation_fresh(observation, time.time())
                     or observation["sourceVolumeIdentitiesMatch"] is not True
-                    or observation["sourceFenceSha256"] != original["binding"]["sourceFenceSha256"]
+                    or observation["sourceFenceSha256"] != original["binding"].get(
+                        "sourceFenceSha256", authorization.get("sourceFenceSha256"))
                     or observation["sourceConfigurationSha256"] != authorization["sourceConfigurationSha256"]
                     or observation["sourceReleaseVerified"] is not True):
                 raise CutoverBlocked("source recovery integrity changed during startup")
@@ -1962,8 +2090,10 @@ def reconcile(root: Path) -> dict:
     else:
         state = record["outcome"]
     resolved = source_failure_resolved(root, record)
-    if resolved and is_pre_fence_failure(record):
+    if resolved and is_pre_fence_failure(record) and os.path.lexists(pre_fence_receipt_path(root, record)):
         state = "RECONCILED_PRE_FENCE"
+    elif resolved:
+        state = "SOURCE_RECOVERED"
     result = {"state": state, "operationId": record["operationId"], "lastStage": last,
               "outcome": record["outcome"], "boundaryCrossed": _boundary_crossed(record),
               "blocksNewOperation": not resolved}
@@ -2499,7 +2629,10 @@ def diagnose_source_recovery(root, backup, destination, operation_id, release_di
             compose=candidate_dir / "compose.sh",
         )
         observation = observer.observe(original, recovery)
-        source_recovery_preconditions(original, observation, target_absent=observer.target_absent(original),
+        if source_failure_resolved(root, original):
+            raise CutoverBlocked("this failure is already reconciled; the source needs no recovery")
+        target = observer.observe_target(original)
+        source_recovery_preconditions(original, observation, target_closed=target["attributed"],
                                       now=time.time(), resuming=recovery is not None)
         return {
             "result": "COMPATIBLE",
@@ -2515,7 +2648,8 @@ def diagnose_source_recovery(root, backup, destination, operation_id, release_di
             "sourceFenceSha256": observation["sourceFenceSha256"],
             "sourceVolumesVerified": len(observation["sourceVolumeIdentities"]),
             "allSourceServicesStopped": observation["allSourceServicesStopped"],
-            "operationalComposeResolved": True, "targetAndBackupAbsent": True,
+            "operationalComposeResolved": True, "retainedTarget": target,
+            "abandonsPreparedTarget": original["outcome"] == "IN_PROGRESS",
         }
     finally:
         os.close(descriptor)
@@ -4140,7 +4274,7 @@ def main(argv=None) -> int:
     reconcile_parser.add_argument("--confirm-pre-fence-reconciliation", action="store_true")
     recovery_parser = commands.add_parser(
         "recover-source", parents=[recovery_inputs],
-        help="explicitly recover the original source after a pre-boundary failure",
+        help="explicitly return to the original source after any stop before the write boundary",
     )
     recovery_parser.add_argument("--source-volume-identities", required=True,
                                  help="JSON object of all four previously observed source volume digests")

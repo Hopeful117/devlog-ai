@@ -702,10 +702,11 @@ class AdditiveOwnerBridgeTest(unittest.TestCase):
 
 class SourceRecoveryTest(ChainMixin, unittest.TestCase):
     class Actions:
-        def __init__(self, *, target_absent=True, observation=None, interrupt=False):
+        def __init__(self, *, target=None, observation=None, interrupt=False):
             self.closed = False
             self.started = False
-            self.target_is_absent = target_absent
+            self.target = dict({"attributed": True, "project": None, "running": []}, **(target or {}))
+            self.closed_targets = []
             self.interrupt = interrupt
             self.observation = dict({
                 "observedAt": NOW,
@@ -731,13 +732,17 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
         def close(self, descriptor):
             self.closed = descriptor == 42
 
-        def target_absent(self, original):
-            return self.target_is_absent
+        def observe_target(self, original):
+            return dict(self.target)
+
+        def close_target(self, target):
+            self.closed_targets.append(target["running"])
+            self.target["running"] = []
 
         def observe(self, original, recovery):
             return self.observation
 
-        def authorization_challenge(self, original, observation, recovery):
+        def authorization_challenge(self, original, observation, recovery, target):
             return "RECOVER SOURCE " + original["operationId"] + " exact"
 
         def start_source(self, descriptor, recovery):
@@ -1008,14 +1013,14 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
         observation["observedAt"] = NOW - cutover.OBSERVATION_MAX_AGE_SECONDS - 1
         with self.assertRaisesRegex(cutover.CutoverBlocked, "stale"):
             cutover.source_recovery_preconditions(
-                record, observation, target_absent=True, now=NOW,
+                record, observation, target_closed=True, now=NOW,
             )
 
     def test_identity_change_after_operator_confirmation_prevents_start(self):
         self.failed_record()
 
         class ChangesAfterPrompt(self.Actions):
-            def authorization_challenge(inner, original, observation, recovery):
+            def authorization_challenge(inner, original, observation, recovery, target):
                 inner.observation["containerIdentityMatches"] = False
                 return "RECOVER SOURCE " + original["operationId"] + " exact"
 
@@ -1037,7 +1042,7 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
             observation[field] = value
             with self.subTest(field=field), self.assertRaises(cutover.CutoverBlocked):
                 cutover.source_recovery_preconditions(
-                    record, observation, target_absent=True, now=NOW,
+                    record, observation, target_closed=True, now=NOW,
                 )
 
     def test_external_storage_user_is_refused_even_after_original_source_starts(self):
@@ -1054,19 +1059,328 @@ class SourceRecoveryTest(ChainMixin, unittest.TestCase):
 
     def test_target_presence_refuses_recovery(self):
         record = self.failed_record()
-        with self.assertRaisesRegex(cutover.CutoverBlocked, "target or backup"):
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "not proven closed"):
             cutover.source_recovery_preconditions(
-                record, self.Actions().observation, target_absent=False, now=NOW,
+                record, self.Actions().observation, target_closed=False, now=NOW,
             )
 
     def test_crossed_boundary_refuses_recovery(self):
         record = self.failed_record()
         record["stages"].append({"stage": cutover.BOUNDARY_STAGE, "evidence": {}})
         record["outcome"] = "FORWARD_RECOVERY_REQUIRED"
-        with self.assertRaisesRegex(cutover.CutoverBlocked, "FAILED_PRE_BOUNDARY"):
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "before the write boundary"):
             cutover.source_recovery_preconditions(
-                record, self.Actions().observation, target_absent=True, now=NOW,
+                record, self.Actions().observation, target_closed=True, now=NOW,
             )
+
+
+    CONFIRM = "RECOVER SOURCE " + UUID + " exact"
+    PREPARED = {"AUTHORIZED": {"preparation": {
+        "runningIdentitySha256": SHA, "backupPathSha256": SHA, "observedAt": NOW - 100,
+        "volumeIdentities": dict(VOLUME_IDENTITIES, **{"postgres-data": SHA})}}}
+
+    def recover(self, actions, confirmation=None):
+        operation = cutover.read_journal(self.root)["operationId"]
+        return cutover.run_source_recovery(
+            self.root, actions, operation, confirmation or f"RECOVER SOURCE {operation} exact", clock=lambda: NOW)
+
+    def actions_for(self, record, **options):
+        options["observation"] = dict({"operationId": record["operationId"]}, **options.get("observation", {}))
+        return self.Actions(**options)
+
+    def test_every_stop_before_the_boundary_returns_to_the_source(self):
+        for stage in cutover.STAGES[cutover.STAGES.index("SOURCE_FENCED"):
+                                    cutover.STAGES.index(cutover.BOUNDARY_STAGE)]:
+            for failed in (True, False):
+                with self.subTest(stage=stage, failed=failed), tempfile.TemporaryDirectory() as directory:
+                    self.root = Path(directory)
+                    record = self.drive(stage)
+                    if failed:
+                        cutover.terminate(self.root, record, "FAILED_PRE_BOUNDARY")
+                    actions = self.actions_for(record)
+                    self.assertEqual(self.recover(actions)["state"], "SUCCEEDED")
+                    self.assertTrue(actions.started)
+                    after = cutover.reconcile(self.root)
+                    self.assertEqual((after["outcome"], after["state"], after["blocksNewOperation"]),
+                                     ("FAILED_PRE_BOUNDARY", "SOURCE_RECOVERED", False))
+                    self.assertEqual("failure" in after, not failed)
+                    cutover.start(self.root, good_evidence("AUTHORIZED"))
+
+    def test_abandonment_is_durable_before_the_target_or_the_source_is_touched(self):
+        record = self.drive("CUTOVER_AUTHORIZED")
+        case = self
+
+        class Watching(self.Actions):
+            def close_target(inner, target):
+                case.assertEqual(cutover.read_journal(case.root)["outcome"], "FAILED_PRE_BOUNDARY")
+                super().close_target(target)
+
+            def start_source(inner, descriptor, recovery):
+                case.assertEqual(inner.closed_targets, [["target-core"]])
+                case.assertEqual(cutover.read_journal(case.root)["outcome"], "FAILED_PRE_BOUNDARY")
+                raise RuntimeError("power loss")
+
+        actions = Watching(observation={"operationId": record["operationId"]}, target={"running": ["target-core"]})
+        with self.assertRaisesRegex(RuntimeError, "power loss"):
+            self.recover(actions)
+        abandoned = cutover.read_journal(self.root)
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "terminal"):
+            self.adv(abandoned, cutover.BOUNDARY_STAGE, good_evidence(cutover.BOUNDARY_STAGE))
+        resumed = self.actions_for(record, observation={"allSourceServicesStopped": False})
+        self.assertEqual(self.recover(resumed)["state"], "SUCCEEDED")
+
+    def test_an_abandoned_target_is_refused_by_both_activation_commands(self):
+        for stage, release in (("TARGET_VALIDATED", False), ("CUTOVER_AUTHORIZED", True)):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                self.root = Path(directory)
+                record = self.drive(stage)
+                self.recover(self.actions_for(record))
+                abandoned = cutover.read_journal(self.root)
+                module = cutover.sibling("historical_migration")
+                maintenance = Mock(acquire=Mock(side_effect=lambda *a, **k: os.dup(0)))
+                fresh_module = Mock(target_journal=Mock(return_value=(self.root, abandoned)),
+                                    sibling=Mock(return_value=maintenance))
+                with patch.object(module, "_fresh_cutover_module", return_value=fresh_module), \
+                        self.assertRaisesRegex(module.MigrationBlocked, "required handoff stage"):
+                    module.fresh_cutover_transition(
+                        self.root, record["operationId"], self.root / "backup", "", release=release)
+                fresh_module.advance.assert_not_called()
+
+    def test_refused_confirmation_or_live_predicate_abandons_nothing(self):
+        record = self.drive("TARGET_VALIDATED")
+        before = (self.root / cutover.JOURNAL_NAME).read_bytes()
+        cases = ((self.actions_for(record), "no"),
+                 (self.actions_for(record, observation={"containerIdentityMatches": False}), None),
+                 (self.actions_for(record, observation={"allSourceServicesStopped": False}), None),
+                 (self.actions_for(record, target={"attributed": False}), None))
+        for actions, confirmation in cases:
+            with self.assertRaises(cutover.CutoverBlocked):
+                self.recover(actions, confirmation)
+            self.assertFalse(actions.started)
+            self.assertEqual((self.root / cutover.JOURNAL_NAME).read_bytes(), before)
+            self.assertIsNone(cutover.read_source_recovery_journal(self.root))
+
+    def test_target_that_cannot_be_stopped_keeps_the_source_closed(self):
+        record = self.drive("TARGET_RECONSTRUCTED")
+        actions = self.actions_for(record, target={"running": ["target-core"]})
+        actions.close_target = lambda target: None
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "could not be proven stopped"):
+            self.recover(actions)
+        self.assertFalse(actions.started)
+
+    def test_recorded_boundary_is_never_recoverable(self):
+        record = self.drive(cutover.BOUNDARY_STAGE)
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "before the write boundary"):
+            self.recover(self.actions_for(record))
+        self.assertEqual(cutover.read_journal(self.root)["outcome"], "IN_PROGRESS")
+
+    def test_interrupted_source_stop_recovers_from_the_complete_authorized_observation(self):
+        for failed in (True, False):
+            with self.subTest(failed=failed), tempfile.TemporaryDirectory() as directory:
+                self.root = Path(directory)
+                record = self.drive("MAINTENANCE_LOCKED", self.PREPARED)
+                if failed:
+                    cutover.terminate(self.root, record, "FAILED_PRE_BOUNDARY")
+                actions = self.actions_for(record, observation={"allSourceServicesStopped": False})
+                self.assertEqual(self.recover(actions)["state"], "SUCCEEDED")
+                record = cutover.read_journal(self.root)
+                self.assertEqual(cutover.reconcile(self.root)["state"], "SOURCE_RECOVERED")
+                self.assertEqual(cutover.resolved_source_observation(self.root, record)["volumeIdentities"],
+                                 actions.observation["sourceVolumeIdentities"])
+                cutover.start(self.root, good_evidence("AUTHORIZED"))
+
+    def test_interrupted_source_stop_without_that_observation_is_refused(self):
+        record = self.drive("MAINTENANCE_LOCKED")
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "complete authorized source observation"):
+            self.recover(self.actions_for(record))
+
+    def test_reconciled_pre_fence_failure_needs_no_recovery(self):
+        record = self.drive("MAINTENANCE_LOCKED", self.PREPARED)
+        cutover.terminate(self.root, record, "FAILED_PRE_BOUNDARY")
+        with patch.object(cutover, "source_failure_resolved", return_value=True), \
+                self.assertRaisesRegex(cutover.CutoverBlocked, "already reconciled"):
+            self.recover(self.actions_for(record))
+
+    def test_migration_state_is_readable_again_after_a_verified_return(self):
+        """Without this, the next preparation of a returned V109 source is refused at its first check."""
+        deploy = cutover.sibling("deploy")
+        (self.root / ".project").write_text(INSTALLATION + "\n")
+        (self.root / deploy.maintenance.LOCK_NAME).touch(mode=0o600)
+        record = self.drive("TARGET_VALIDATED")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "reconciled original source"):
+            deploy.database_fingerprint(self.root)
+        actions = self.actions_for(record)
+        self.recover(actions)
+        rows = [{"Id": format(index + 1, "064x"), "Config": {"Labels": {"com.docker.compose.service": name}}}
+                for index, name in enumerate(sorted(migration.OPERATIONAL_SERVICES))]
+        fresh_module = deploy.maintenance._fresh_cutover_module()
+        volumes = dict(actions.observation["sourceVolumeIdentities"])
+        identity = {"value": SHA}
+        siblings = {"historical_migration": Mock(_target_service_rows=lambda _: rows),
+                    "runtime_identity": Mock(volume_inventory=lambda _: volumes)}
+        observed = {row["Config"]["Labels"]["com.docker.compose.service"]: {"ID": row["Id"][:12]} for row in rows}
+        for target, name, value in (
+                (deploy.maintenance, "_fresh_cutover_module", lambda: fresh_module),
+                (deploy.maintenance, "read_record", lambda _: {
+                    "lastProvenStage": "VERIFIED", "installationId": INSTALLATION, "target": {"manifestSha256": SHA}}),
+                (fresh_module, "sibling", siblings.__getitem__),
+                (fresh_module, "verify_no_storage_users", lambda *a, **k: None),
+                (fresh_module, "container_identity", lambda _: identity["value"]),
+                (deploy, "require_selected_operations", lambda *a, **k: None),
+                (deploy, "target_from_operation_record", lambda *a: ({}, None)),
+                (deploy, "observe_target", lambda *a, **k: observed),
+                (deploy, "_read_fingerprint", lambda _root, ids: "fingerprint")):
+            self.enterContext(patch.object(target, name, side_effect=value))
+        self.assertEqual(deploy.database_fingerprint(self.root), "fingerprint")
+        identity["value"] = SHA_B
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "storage changed"):
+            deploy.database_fingerprint(self.root)
+        identity["value"] = SHA
+        volumes["ai-data"] = SHA_B
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "storage changed"):
+            deploy.database_fingerprint(self.root)
+
+    def test_compose_start_rule_binds_the_recorded_fence_and_intent(self):
+        record = self.drive("TARGET_VALIDATED")
+        cutover.terminate(self.root, record, "FAILED_PRE_BOUNDARY")
+        recovery = {"operationId": record["operationId"], "state": "IN_PROGRESS", "events": [
+            {"stage": "AUTHORIZED", "evidence": {"sourceFenceSha256": SHA_B}}, {"stage": "SOURCE_START_REQUESTED"}]}
+        self.assertTrue(cutover.source_recovery_start_allowed(record, recovery))
+        for change in ({"operationId": UUID}, {"state": "SUCCEEDED"}, {"events": recovery["events"][:1]},
+                       {"events": [{"stage": "AUTHORIZED", "evidence": {"sourceFenceSha256": SHA}},
+                                   recovery["events"][1]]}):
+            self.assertFalse(cutover.source_recovery_start_allowed(record, dict(recovery, **change)))
+        for change in ({"outcome": "IN_PROGRESS"}, {"outcome": "FORWARD_RECOVERY_REQUIRED"},
+                       {"stages": [*record["stages"], {"stage": cutover.BOUNDARY_STAGE}]}):
+            self.assertFalse(cutover.source_recovery_start_allowed(dict(record, **change), recovery))
+        self.assertFalse(cutover.source_recovery_start_allowed(record, None))
+
+
+class RetainedTargetTest(ChainMixin, unittest.TestCase):
+    """observe_target against an in-memory Docker: what is retained, whose it is, and what still runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.backup, self.target = self.root / "source.age", self.root / "permanent"
+        self.volumes, self.containers = {}, []
+        self.enterContext(patch.object(cutover, "docker", side_effect=self.docker))
+        self.enterContext(patch.object(cutover, "volume_identity", side_effect=lambda name: SHA_B))
+
+    def docker(self, *args):
+        if args[:2] == ("volume", "ls"):
+            return "\n".join(self.volumes).encode()
+        if args[:2] == ("volume", "inspect"):
+            return json.dumps([dict(self.volumes[name], Name=name) for name in args[2:]]).encode()
+        if args[0] == "ps":
+            return "\n".join(row["Id"] for row in self.containers).encode()
+        if args[0] == "inspect":
+            return json.dumps([row for row in self.containers if row["Id"] in args]).encode()
+        raise AssertionError(args)
+
+    def volume(self, name, created="2026-12-23T19:00:00Z"):
+        self.volumes[name] = {"CreatedAt": created, "Labels": None}
+
+    def container(self, name, *, project=None, running=False, policy="no", volume=None,
+                  created="2026-12-23T19:00:00.123456789Z"):
+        self.containers.append({
+            "Id": name, "Name": "/" + name, "Created": created,
+            "State": {"Running": running, "Restarting": False},
+            "HostConfig": {"RestartPolicy": {"Name": policy}},
+            "Config": {"Labels": {"com.docker.compose.project": project} if project else None},
+            "Mounts": [{"Name": volume}] if volume else []})
+
+    def record(self, stage, **binding):
+        return {"operationId": UUID, "outcome": "IN_PROGRESS",
+                "stages": [{"stage": name} for name in cutover.STAGES[:cutover.STAGES.index(stage) + 1]],
+                "binding": {"targetDestinationSha256": cutover.destination_digest(self.target),
+                            "sourceStoppedAt": 1798000000, "preparation": {
+                                "backupPathSha256": cutover.destination_digest(self.backup),
+                                "observedAt": 1797999000}, **binding}}
+
+    def bind(self, **changes):
+        self.target.mkdir(mode=0o700, exist_ok=True)
+        for name, content in ((".compose-project", PROJECT + "\n"), (cutover.TARGET_BINDING_NAME, json.dumps(
+                dict({"source": str(self.source), "operationId": UUID, "project": PROJECT}, **changes)))):
+            (self.target / name).write_text(content)
+            (self.target / name).chmod(0o600)
+
+    def observe(self, record):
+        return cutover.SourceRecoveryObservation(
+            self.source, backup_output=self.backup, target_destination=self.target,
+            source_volume_identities=None, expected_release_manifest=SHA).observe_target(record)
+
+    def test_stopped_validated_target_is_attributed_and_kept(self):
+        self.backup.touch()
+        self.bind()
+        self.volume(PROJECT + "_postgres-data")
+        self.container("core", project=PROJECT, volume=PROJECT + "_postgres-data")
+        observed = self.observe(self.record("TARGET_VALIDATED", targetProject=PROJECT, targetVolumeIdentity=SHA_B))
+        self.assertEqual((observed["project"], observed["running"], observed["containers"], observed["volumes"]),
+                         (PROJECT, [], 1, 1))
+        self.assertTrue(self.backup.exists() and self.target.exists())
+
+    def test_interrupted_reconstruction_names_its_running_containers(self):
+        self.backup.touch()
+        self.bind()
+        self.volume(PROJECT + "_logical-source")
+        self.container("core", project=PROJECT, running=True)
+        self.container(PROJECT + "-logical-source", running=True, policy="", volume=PROJECT + "_logical-source")
+        observed = self.observe(self.record("SOURCE_BACKUP_VERIFIED"))
+        self.assertEqual(observed["running"], ["core", PROJECT + "-logical-source"])
+
+    def test_foreign_users_and_resources_are_refused(self):
+        other = "dlrestore-0123456789abcdef"
+        cases = (
+            lambda: self.container("other", project=other, running=True),
+            lambda: self.container("reader", running=True, volume=PROJECT + "_postgres-data"),
+            lambda: self.container("other", project=other, policy="unless-stopped"),
+        )
+        for add in cases:
+            self.volumes, self.containers = {}, []
+            self.bind()
+            self.volume(PROJECT + "_postgres-data")
+            add()
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "unidentified container"):
+                self.observe(self.record("TARGET_RECONSTRUCTED", targetProject=PROJECT))
+        # A stopped restore from another day, or an unrelated container, is none of this operation's business.
+        self.volumes, self.containers = {}, []
+        self.container("old", project=other, running=True, created="2020-01-01T00:00:00Z")
+        self.container("unrelated", running=True, policy="always")
+        self.assertEqual(self.observe(self.record("TARGET_RECONSTRUCTED", targetProject=PROJECT))["running"], [])
+
+    def test_paths_and_bindings_of_another_operation_are_refused(self):
+        self.bind(operationId="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "does not belong"):
+            self.observe(self.record("TARGET_VALIDATED", targetProject=PROJECT))
+        self.bind(source="/elsewhere")
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "does not belong"):
+            self.observe(self.record("TARGET_VALIDATED", targetProject=PROJECT))
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "path differs"):
+            self.observe(self.record("TARGET_VALIDATED", targetDestinationSha256=SHA))
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "never created"):
+            self.observe(self.record("SOURCE_FENCED"))
+
+    def test_nothing_may_exist_before_the_source_was_fenced(self):
+        self.assertEqual(self.observe(self.record("MAINTENANCE_LOCKED"))["running"], [])
+        self.volume(PROJECT + "_postgres-data", created="2027-01-01T00:00:00Z")
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "never created"):
+            self.observe(self.record("MAINTENANCE_LOCKED"))
+        self.volumes = {}
+        self.backup.touch()
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "never created"):
+            self.observe(self.record("MAINTENANCE_LOCKED"))
+
+    def test_an_activated_target_is_refused_for_its_real_reason(self):
+        for stage in (cutover.BOUNDARY_STAGE, "CUTOVER_COMPLETE"):
+            with self.assertRaisesRegex(cutover.CutoverBlocked, "before the write boundary"):
+                self.observe(self.record(stage))
+
+    def test_replaced_target_volume_is_refused(self):
+        self.volume(PROJECT + "_postgres-data")
+        with self.assertRaisesRegex(cutover.CutoverBlocked, "volume differs"):
+            self.observe(self.record("TARGET_VALIDATED", targetProject=PROJECT, targetVolumeIdentity=SHA))
 
 
 class RunTest(ChainMixin, unittest.TestCase):
