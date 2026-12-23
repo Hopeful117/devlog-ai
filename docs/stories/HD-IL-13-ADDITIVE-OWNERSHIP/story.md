@@ -1504,3 +1504,15 @@ stopped. Wait for it to end, then run `return`.
 
 No Operations version containing the return correction is published, so `prepare` must not be used on the retained
 installation yet. AC36 remains open.
+
+## ops-34 prepared locally (2026-12-23)
+
+ops-33, published and attested, is pinned as the authenticated bootstrap predecessor of ops-34. Its genuine signature
+was verified again, and the same recipe rebuilds its published archive byte for byte.
+
+A local, unsigned ops-34 was built twice from the merged corrections, with identical bytes. It passes the prepublication
+gate, in which ops-33 installs it. It differs from ops-33 only in `deploy.py`, `fresh_cutover.py`, `maintenance.py` and
+the manifest. These files are byte-identical to those of the trial version used in the cutover rehearsals above.
+
+ops-34 is not published. Its final identities will differ, because the manifest contains the source commit. AC36 remains
+open.
