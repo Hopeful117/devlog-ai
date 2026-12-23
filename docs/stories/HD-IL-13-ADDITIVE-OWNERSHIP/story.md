@@ -1324,3 +1324,22 @@ Core keeps validation of integrity, binding, continuity and applicability of the
 
 **Explicit operational validation limitation.** No end-to-end owner recovery run has been executed against a live
 installation. This remains an operational validation limitation and is not evidence for AC33.
+
+## First Operations edge correction (2026-12-23)
+
+Preparing AC35 and AC36 exposed three defects in `reconcile-first-operations-transition`, on which additive
+ownership, cutover and the Desktop launcher depend for the retained installation. As released through ops-31, the
+command always refuses there. With that refusal alone fixed, it would store evidence that continuity then rejects.
+Correct evidence would also be rejected after the cutover. ADR-093 records the approved rules.
+
+**Do not run the command from ops-31 or any earlier version.**
+
+Local evidence, not operational acceptance:
+
+- `FirstOperationsEdgeReconciliationTest` runs the whole command; eight of its eleven tests fail on the previous code.
+- The published ops-15 to ops-31 archives, with their genuine attestations, give an accepted chain before cutover,
+  after cutover and after an update. Docker and the V109 activation were simulated in that check.
+- The 1,271 tooling tests pass.
+
+No real installation was read or changed. The correction takes effect only through a later Operations version, whose
+publication and installation need separate approval. AC35 and AC36 remain open.
