@@ -43,6 +43,8 @@ KEYCLOAK_HOST = "devlog.localhost:18084"
 KEYCLOAK_ADDRESS = "http://127.0.0.1:18084"
 CLIENT = "devlog-core"
 ADMINISTRATOR = "devlog-technical-admin"
+MIGRATED_ADMINISTRATOR = "admin"  # Default of the historical Compose file; only suggested, never tried alone.
+MASTER = "/realms/master/protocol/openid-connect"
 UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 CONFIRM = "Type the exact confirmation: "
 TOKEN = re.compile(r"[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
@@ -78,6 +80,14 @@ def say(text=""):
 def ask(prompt):
     try:
         return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        say()
+        raise Stopped("Arrêt demandé.") from None
+
+
+def hidden(prompt):
+    try:
+        return getpass.getpass(prompt)
     except (EOFError, KeyboardInterrupt):
         say()
         raise Stopped("Arrêt demandé.") from None
@@ -146,16 +156,35 @@ class Keycloak:
         with response:
             return response.status, response.headers, response.read(4 * 1024 * 1024)
 
-    @contextlib.contextmanager
-    def administration(self, password):
-        """A short administrator session, closed as soon as the account is ready."""
-        endpoint = "/realms/master/protocol/openid-connect"
-        status, _, body = self.request(endpoint + "/token", urllib.parse.urlencode({
-            "grant_type": "password", "client_id": "admin-cli", "username": ADMINISTRATOR,
+    def administrator_session(self, username, password):
+        status, _, body = self.request(MASTER + "/token", urllib.parse.urlencode({
+            "grant_type": "password", "client_id": "admin-cli", "username": username,
             "password": password}).encode())
+        if status == 401:
+            raise WrongPassword("Keycloak refuse ce nom ou ce mot de passe.")
         if status != 200:
-            raise Stopped("Keycloak refuse le compte administrateur de l'installation.")
-        session = json.loads(body)
+            raise Stopped(f"Keycloak n'ouvre pas de session administrateur (code {status}).")
+        return json.loads(body)
+
+    def administrator(self, installed_password):
+        """The installed administrator, or the one a migrated installation kept, named by the human."""
+        with contextlib.suppress(WrongPassword):
+            return self.administrator_session(ADMINISTRATOR, installed_password)
+        say("Le compte administrateur prévu n'est pas accepté : une installation migrée garde l'ancien.")
+        for attempt in range(3):
+            username = ask(f"Nom de l'administrateur Keycloak [{MIGRATED_ADMINISTRATOR}] : ") or MIGRATED_ADMINISTRATOR
+            try:
+                return self.administrator_session(username, hidden(
+                    f"Mot de passe Keycloak de l'administrateur {readable(username)} : "))
+            except WrongPassword as error:
+                if attempt == 2:
+                    raise
+                say(str(error) + " Réessayez.")
+
+    @contextlib.contextmanager
+    def administration(self, installed_password):
+        """A short administrator session, closed as soon as the account is ready."""
+        session = self.administrator(installed_password)
 
         def call(path, value=None):
             status, _, body = self.request(
@@ -172,7 +201,7 @@ class Keycloak:
             yield call
         finally:
             with contextlib.suppress(Stopped):
-                self.request(endpoint + "/logout", urllib.parse.urlencode({
+                self.request(MASTER + "/logout", urllib.parse.urlencode({
                     "client_id": "admin-cli", "refresh_token": session.get("refresh_token", "")}).encode())
 
     def login(self, username, password, subject):
@@ -223,9 +252,9 @@ class Keycloak:
         return token, tokens["access_token"]
 
 
-def prepare_account(keycloak, administrator_password, agent):
+def prepare_account(keycloak, installed_password, agent):
     """Let the human name their own account, and confirm its email. Nothing else in it changes."""
-    with keycloak.administration(administrator_password) as call:
+    with keycloak.administration(installed_password) as call:
         people = [user for user in call("/users?max=200")
                   if user.get("enabled") and not user.get("serviceAccountClientId")
                   and not user.get("federationLink") and user["id"].lower() != agent.lower()
@@ -272,11 +301,7 @@ class Human:
     def sign_in(self, reason):
         for attempt in range(3):
             say(reason)
-            try:
-                self.password = getpass.getpass(f"Mot de passe DevLog de {readable(self.username)} : ")
-            except (EOFError, KeyboardInterrupt):
-                say()
-                raise Stopped("Arrêt demandé.") from None
+            self.password = hidden(f"Mot de passe DevLog de {readable(self.username)} : ")
             try:
                 return self.proof()
             except WrongPassword as error:

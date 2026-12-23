@@ -52,6 +52,7 @@ class FakeKeycloak:
     def __init__(self):
         fake = self
         self.logins, self.puts, self.closed, self.nonce = [], [], 0, {}
+        self.administrator, self.tried = assistant.ADMINISTRATOR, []
         self.subject, self.verified, self.extra_step = SUBJECT, True, False
         self.users = [self.user(SUBJECT, "human")]
 
@@ -86,7 +87,8 @@ class FakeKeycloak:
                     return self.reply(200, next(u for u in fake.users if u["id"] == url.path.rsplit("/", 1)[1]))
                 form = {key: value[0] for key, value in parse_qs(body.decode()).items()}
                 if url.path == "/realms/master/protocol/openid-connect/token":
-                    good = form["password"] == "administrator"
+                    fake.tried.append(form["username"])
+                    good = (form["username"], form["password"]) == (fake.administrator, "administrator")
                     return self.reply(200 if good else 401, {"access_token": "admin", "refresh_token": "r"})
                 if url.path == "/realms/master/protocol/openid-connect/logout":
                     fake.closed += 1
@@ -192,6 +194,24 @@ class AccountTest(Case):
                     self.assertRaises(assistant.Stopped):
                 self.prepare()
         self.assertEqual((self.fake.puts, self.fake.closed), ([], 3))
+
+    def test_a_migrated_installation_asks_for_its_own_administrator(self):
+        self.fake.administrator = "admin"
+        self.answers("", "", "oui", "oui", "oui")
+        entries = self.passwords("mistyped", "administrator")
+        self.assertEqual(self.prepare(), (SUBJECT, "human"))
+        self.assertEqual(self.fake.tried, [assistant.ADMINISTRATOR, "admin", "admin"])
+        self.assertIn("Keycloak de l'administrateur admin", entries.call_args[0][0])
+        self.assertEqual((len(self.fake.puts), self.fake.closed), (1, 1))
+        self.assertNotIn("mistyped", self.output.getvalue())
+
+    def test_an_unknown_administrator_stops_after_three_attempts(self):
+        self.fake.administrator = "someone"
+        self.answers("admin", "admin", "admin")
+        self.passwords("administrator", "administrator", "administrator")
+        with self.assertRaises(assistant.Stopped):
+            self.prepare()
+        self.assertEqual((len(self.fake.tried), self.fake.puts), (4, []))
 
     def test_agents_services_and_disabled_accounts_are_never_offered(self):
         self.fake.users += [FakeKeycloak.user(OTHER, "agent"),
