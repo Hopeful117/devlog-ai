@@ -21,6 +21,11 @@ import org.springframework.stereotype.Component;
 @Component
 public class SyncProjectHistoryTool {
 
+    private static final String OPERATION = "project history import";
+    /** Core has no import status, so stored commits are the only observable state. */
+    private static final String RECONCILIATION = "search_project_history shows which commits are stored now; "
+            + "a missing commit does not prove that the import failed. Ask the user before starting another import.";
+
     private final DevlogAdminClient adminClient;
     private final ResourceSupport support;
     private final McpAuthenticatedPrincipalProvider principalProvider;
@@ -44,7 +49,9 @@ public class SyncProjectHistoryTool {
             description = "Triggers a Git history import for a DevLog project's active repository source. "
                     + "Must be called after register_project before search_project_history, "
                     + "devlog_story_agent, or get_engineering_context can return results. "
-                    + "Returns the import result including the number of commits imported."
+                    + "Returns the import result including the number of commits imported. "
+                    + "A long import can outlast the connection: OPERATION_OUTCOME_UNKNOWN means it may still "
+                    + "be running or already finished, so do not repeat it automatically."
     )
     public String syncProjectHistory(
             @McpToolParam(description = "Slug identifying the DevLog project", required = true)
@@ -71,13 +78,15 @@ public class SyncProjectHistoryTool {
         var projectId = support.requireProjectId(projectSlug, requestContext);
         var repositoryId = support.requireActiveSourceId(projectId, projectSlug);
         try {
-            return adminClient.importProjectHistoryAuthenticated(authorization, repositoryId, revision);
+            String result = adminClient.importProjectHistoryAuthenticated(authorization, repositoryId, revision);
+            if (result == null || result.isBlank()) throw CoreCallPolicy.outcomeUnknown(OPERATION, RECONCILIATION);
+            return result;
         } catch (McpError error) {
             throw error;
         } catch (Exception exception) {
-            throw CoreCallPolicy.map(exception,
-                    "Project '%s' not found or access denied".formatted(projectSlug), false,
-                    "syncing project history");
+            throw CoreCallPolicy.mapMutation(exception,
+                    "Project '%s' not found or access denied".formatted(projectSlug),
+                    OPERATION, RECONCILIATION);
         }
     }
 }

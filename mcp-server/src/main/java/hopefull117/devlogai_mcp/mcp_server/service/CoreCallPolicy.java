@@ -7,6 +7,10 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import hopefull117.devlogai_mcp.mcp_server.config.DevlogAuthDiagnostic;
 
+import tools.jackson.databind.ObjectMapper;
+
+import java.net.ConnectException;
+import java.net.http.HttpConnectTimeoutException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
@@ -18,6 +22,7 @@ import java.util.Map;
 public final class CoreCallPolicy {
 
     static final long MAX_RETRY_AFTER_SECONDS = 60;
+    private static final ObjectMapper ERROR_BODY = new ObjectMapper();
 
     private CoreCallPolicy() {
     }
@@ -62,6 +67,60 @@ public final class CoreCallPolicy {
             return transientInfrastructure("DevLog backend is unavailable");
         }
         return coreInternal("DevLog backend failed while " + operation);
+    }
+
+    /**
+     * Mapping for a mutation Core may still be executing when the response is lost.
+     * Only two facts settle the outcome without a result: no connection was made, or Core itself
+     * answered with an error. A proxy answer, a timeout or a broken exchange proves neither.
+     *
+     * @param operation noun phrase naming the operation, for example "project history import"
+     * @param reconciliation how the caller can check the state without repeating the operation
+     */
+    public static McpError mapMutation(
+            Exception exception,
+            String notFoundMessage,
+            String operation,
+            String reconciliation
+    ) {
+        if (exception instanceof RestClientResponseException response) {
+            if (!response.getStatusCode().is5xxServerError()) {
+                return map(exception, notFoundMessage, false, operation);
+            }
+            return isCoreError(response)
+                    ? coreInternal("DevLog Core reported a failure during the " + operation)
+                    : outcomeUnknown(operation, reconciliation);
+        }
+        return neverConnected(exception)
+                ? map(exception, notFoundMessage, false, operation)
+                : outcomeUnknown(operation, reconciliation);
+    }
+
+    /** The request may have reached Core, and nothing received says how it ended. */
+    public static McpError outcomeUnknown(String operation, String reconciliation) {
+        return categorized("The outcome of the " + operation + " is unknown: the request may have reached "
+                        + "DevLog Core, but no confirmed result was received. It may still be running, or may "
+                        + "have succeeded or failed. Do not repeat it automatically. " + reconciliation,
+                "UNKNOWN", "OPERATION_OUTCOME_UNKNOWN", "RECONCILE_OPERATION_STATUS");
+    }
+
+    private static boolean neverConnected(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            // HttpConnectTimeoutException is not a ConnectException.
+            if (cause instanceof ConnectException || cause instanceof HttpConnectTimeoutException) return true;
+        }
+        return false;
+    }
+
+    /** Core's error body repeats the HTTP status next to its own code; a proxy's error page does not. */
+    private static boolean isCoreError(RestClientResponseException response) {
+        try {
+            var body = ERROR_BODY.readTree(response.getResponseBodyAsString());
+            return body.path("status").asInt(0) == response.getStatusCode().value()
+                    && !body.path("code").asText("").isBlank();
+        } catch (RuntimeException notJson) {
+            return false;
+        }
     }
 
     public static McpError notFound(String message) {

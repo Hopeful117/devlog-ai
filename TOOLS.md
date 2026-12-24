@@ -58,7 +58,7 @@ proves that a whole document was delivered. Files named only in `intent` or
 | Tool | Description |
 |------|-------------|
 | `register_project` | Registers a new DevLog project. |
-| `sync_project_history` | Triggers a git history import for a project's active source. |
+| `sync_project_history` | Triggers a git history import for a project's active source. `OPERATION_OUTCOME_UNKNOWN` means that no confirmed result was received: the import may still be running, or may have succeeded or failed. Do not repeat it automatically. |
 | `sync_project_stories` | Synchronises Engineering Stories from the repository into DevLog. |
 
 ### Proposal review and acceptance
