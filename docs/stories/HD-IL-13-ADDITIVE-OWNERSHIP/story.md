@@ -1613,3 +1613,37 @@ The cutover uses the same restore. A new Operations version is needed to deliver
 
 **Not covered.** The retained installation still has the defect; its repair needs its own approval. A complete cutover
 with the corrected restore was not replayed.
+
+## AC36 accepted on the retained installation (2026-12-24)
+
+**The human accepted AC36 on 2026-12-24**, with the reservation below. The evidence was collected on installation
+`devlog-cda8c6278d8748ec` with the published and attested ops-34. Earlier statements that AC36 is open, that the Desktop
+launcher is not connected, or that the retained volumes are still left to root are superseded.
+
+| Requirement | Evidence |
+|---|---|
+| Permanent writer transfer | Operation `52e916f9-feb6-4d39-85a9-7d19f55106e7` ended `SUCCEEDED` at `CUTOVER_COMPLETE` after a verified backup, a reconstruction identical to the source and a human review. The source is stopped and kept |
+| Protected successor update | `development-update` from V109 to candidate `e9641409…` ended `SUCCEEDED` at `VERIFIED`, schema 109 to 111, after a verified backup. Memberships are identical; row counts of the 69 original tables too, except migration history and sync jobs (+2 each) |
+| Strict documentary retrieval | ADR-093 returned in `DOCUMENTARY_STRICT` mode at the exact revision `775711946432ae8c75e41ff35ce3db5bad176973`, from the installation's own checkout, with no trust exception. Another revision is refused |
+| Actual Claude Desktop | After a full restart, the application itself started the installed launcher, discovered the tools, searched `devlog-ai`, was refused an unauthorized project and performed the strict read above. The launcher instance and the application log confirm the origin |
+
+Before the documentary evidence, both restored volumes were returned to their services with the merged code: 116 s,
+identical content, no restart. The `devlog-ai` history was then imported from GitHub.
+
+**Reservation.** The update preceded the Desktop connection, because the V109 Core refused that identity. That the Desktop
+launcher keeps working across an update was observed only in rehearsal. The Desktop entry contains the Operations digest
+and must change with every Operations version.
+
+Limits known at acceptance:
+
+- ops-34 still leaves restored volumes to root. Until a version with the correction is installed, any restore needs the
+  same repair.
+- A strict read can omit the requested document without naming it, when the request has no precise question or the
+  response reaches its size limit. The first Desktop attempt met this; a question naming ADR-093 returned its text.
+- `sync_project_history` answers that the backend is unavailable after 60 s while the import continues and succeeds.
+- The project context analysis is older than the repository, and strict reads report it as `PROJECT_CONTEXT_STALE`.
+- The prospective installation baseline is not recorded.
+- No backup of the permanent installation has been restored.
+
+This acceptance does not close HD-IL-13. It authorizes no publication, no installation of another Operations version, no
+baseline and no removal of the stopped source, its volumes or its backups.
