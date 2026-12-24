@@ -310,6 +310,18 @@ Story 0297 remains `IN_PROGRESS`; Phase 10 and the epic closure gate remain
 outstanding; global Operational Acceptance remains suspended. The canonical
 DevLog registry status of HD-IL-13 remains UNKNOWN.
 
+### HD-IL-13 closed by the human — 2026-12-24
+
+This supersedes the statement above that HD-IL-13 remains provisional and
+unaccepted. The human accepted AC34, AC35, AC36 and the prospective baseline of
+the retained installation, then closed HD-IL-13 with the limits listed in the
+[Story](stories/HD-IL-13-ADDITIVE-OWNERSHIP/story.md). Its canonical DevLog
+registry status remains UNKNOWN. PR #418, open in the statement above, was
+merged on 2026-12-21.
+
+This closure does not change the status of Phase 09 / Story 0297, Phase 10 or
+the epic closure gate. Global Operational Acceptance remains suspended.
+
 ## Future Evolution
 
 Potential future capabilities include:
