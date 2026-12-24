@@ -12,6 +12,7 @@ import org.springframework.ai.mcp.annotation.context.McpSyncRequestContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -27,7 +28,8 @@ import java.util.UUID;
  * <ol>
  *   <li>{@code list_pending_proposals} — discover what is waiting for review</li>
  *   <li>{@code get_proposal_review} — inspect proposals with full evidence</li>
- *   <li>{@code validate_proposal} — accept or reject each proposal</li>
+ *   <li>{@code validate_proposal} — accept or reject; Core refuses anyone but the signed-in
+ *       human project owner (ADR-094), so an agent hands over to the web interface instead</li>
  * </ol>
  */
 @Component
@@ -67,7 +69,7 @@ public class ProposalFlowTool {
             description = "Lists all proposals with status PROPOSED (pending human review) for a DevLog project. "
                     + "Each item carries its id, type, analysisId, sourceIndex, confidence, createdAt, and a summary "
                     + "of its payload. Use get_proposal_review to inspect proposals with full evidence, "
-                    + "then validate_proposal to accept or reject."
+                    + "then ask the project owner to accept or reject them in the DevLog web interface."
     )
     public String listPendingProposals(
             @McpToolParam(description = "Slug identifying the DevLog project", required = true)
@@ -142,8 +144,9 @@ public class ProposalFlowTool {
             name = "validate_proposal",
             description = "Accepts or rejects a DevLog proposal. When ACCEPTED, the proposal is promoted to trusted "
                     + "knowledge (Insight, EngineeringEvent, or other depending on type). "
-                    + "Requires an authenticated MCP principal whose ID is a valid UUID. "
-                    + "For INSIGHT proposals, optionally set insightSeverity (LOW, MEDIUM, HIGH, CRITICAL)."
+                    + "Only the human project owner, signed in to the DevLog web interface, may decide: "
+                    + "DevLog refuses a decision sent by an agent, so ask the owner to decide there. "
+                    + "For INSIGHT proposals, optionally set insightSeverity (INFO, WARNING, CRITICAL)."
     )
     public String validateProposal(
             @McpToolParam(description = "UUID of the proposal to validate (from list_pending_proposals)", required = true)
@@ -170,16 +173,6 @@ public class ProposalFlowTool {
 
         UUID proposalUuid = support.requireUuid(proposalId, "proposalId");
 
-        UUID validatedBy;
-        try {
-            validatedBy = UUID.fromString(principal.principalId());
-        } catch (IllegalArgumentException e) {
-            throw ResourceSupport.invalidParams(
-                    ("Cannot validate — the MCP principal ID '%s' is not a valid UUID. "
-                            + "Use the DevLog web interface to validate this proposal.")
-                                    .formatted(principal.principalId()));
-        }
-
         if (!"ACCEPTED".equals(decision) && !"REJECTED".equals(decision)) {
             throw ResourceSupport.invalidParams(
                     "decision must be ACCEPTED or REJECTED, got: " + decision);
@@ -188,7 +181,6 @@ public class ProposalFlowTool {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("proposalId", proposalUuid.toString());
         body.put("decision", decision);
-        body.put("validatedBy", validatedBy.toString());
         if (comment != null && !comment.isBlank()) {
             body.put("comment", comment);
         }
@@ -200,6 +192,10 @@ public class ProposalFlowTool {
             return adminClient.validateProposalAuthenticated(principal.bearerToken(), body);
         } catch (McpError error) {
             throw error;
+        } catch (HttpClientErrorException.Forbidden forbidden) {
+            throw CoreCallPolicy.coreAuthorizationFailed(
+                    "Only the project owner can decide on this proposal. "
+                            + "Ask them to accept or reject it in the DevLog web interface.");
         } catch (Exception exception) {
             throw CoreCallPolicy.map(exception,
                     "Proposal '%s' not found".formatted(proposalId),

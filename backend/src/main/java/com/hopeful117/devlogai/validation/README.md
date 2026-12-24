@@ -42,7 +42,10 @@ Analysis
 
 Only proposals with the `PROPOSED` status can be validated.
 
-A user submits one of the following decisions:
+Only a human signed in through the DevLog web interface who owns the project may
+decide (ADR-094). Any other caller receives `403 PROPOSAL_DECISION_FORBIDDEN`.
+
+The owner submits one of the following decisions:
 
 | Decision | Effect on the proposal |
 | --- | --- |
@@ -64,7 +67,9 @@ The database also enforces this rule with a unique constraint on `proposal_id`.
 | `proposalId` | Identifier of the validated proposal |
 | `decision` | Human decision: `ACCEPTED` or `REJECTED` |
 | `validatedAt` | Timestamp automatically recorded when the validation is created |
-| `validatedBy` | Identifier of the user who made the decision |
+| `channel` | `WEB`: decided by the signed-in project owner; `LEGACY`: recorded before ADR-094 |
+| `decidedBy` | Account verified by Core; empty on `LEGACY` decisions |
+| `validatedBy` | Unverified identifier once sent by the caller; `LEGACY` decisions only |
 | `comment` | Optional explanation, limited to 2,000 characters |
 
 ---
@@ -85,8 +90,7 @@ Example creation request:
 {
   "proposalId": "0f6f6d83-b6e3-4a1c-a2a8-7d59da755e7d",
   "decision": "ACCEPTED",
-  "comment": "The proposal matches the project context.",
-  "validatedBy": "3f876bc4-0751-4d10-8a01-85db98b6d547"
+  "comment": "The proposal matches the project context."
 }
 ```
 
@@ -97,7 +101,8 @@ Example creation request:
 The Validation domain is responsible for:
 
 - Recording a human decision for a proposal.
-- Associating the decision with its author and optional comment.
+- Refusing a decision from anyone but the project owner.
+- Associating the decision with its verified author and optional comment.
 - Updating the proposal status to `ACCEPTED` or `REJECTED`.
 - Preventing a proposal from being validated more than once.
 - Retrieving validations by their identifier or proposal.

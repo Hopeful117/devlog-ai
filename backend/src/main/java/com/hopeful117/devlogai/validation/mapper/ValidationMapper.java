@@ -11,6 +11,10 @@ public interface ValidationMapper {
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "proposal", ignore = true)
     @Mapping(target = "validatedAt", ignore = true)
+    @Mapping(target = "validatedBy", ignore = true)
+    @Mapping(target = "channel", ignore = true)
+    @Mapping(target = "decidedBy", ignore = true)
+    @Mapping(target = "decidedByKind", ignore = true)
     Validation toEntity(
             CreateValidationRequest request
     );

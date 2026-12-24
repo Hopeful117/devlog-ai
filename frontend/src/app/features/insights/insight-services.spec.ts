@@ -47,7 +47,6 @@ describe('Insight review services', () => {
   it('sends the exact Accept validation payload', () => {
     proposals
       .acceptProposal('p', {
-        validatedBy: 'reviewer',
         comment: 'Approved',
         insightSeverity: 'WARNING',
       })
@@ -56,19 +55,17 @@ describe('Insight review services', () => {
     expect(request.request.body).toEqual({
       proposalId: 'p',
       decision: 'ACCEPTED',
-      validatedBy: 'reviewer',
       comment: 'Approved',
       insightSeverity: 'WARNING',
     });
     request.flush({});
   });
   it('sends the exact Reject validation payload without severity', () => {
-    proposals.rejectProposal('p', { validatedBy: 'reviewer', comment: 'Unsupported' }).subscribe();
+    proposals.rejectProposal('p', { comment: 'Unsupported' }).subscribe();
     const request = http.expectOne('/api/v1/validations');
     expect(request.request.body).toEqual({
       proposalId: 'p',
       decision: 'REJECTED',
-      validatedBy: 'reviewer',
       comment: 'Unsupported',
       insightSeverity: null,
     });

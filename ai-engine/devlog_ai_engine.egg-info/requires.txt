@@ -1,4 +1,5 @@
 fastapi[standard]<1.0,>=0.116
+opentelemetry-api<1.46
 httpx<1.0,>=0.28
 openai<3.0,>=2.0
 google-genai<2.0,>=1.33

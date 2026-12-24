@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.validation.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.validation.entity.DecisionChannel;
 import com.hopeful117.devlogai.proposal.entity.ProposalStatus;
 import com.hopeful117.devlogai.proposal.entity.ValidatableProposal;
 import com.hopeful117.devlogai.proposal.repository.ValidatableProposalRepository;
@@ -29,17 +32,23 @@ public class ValidationServiceImpl implements ValidationService {
     private final ValidationMapper validationMapper;
     private final ProposalPromotionService promotionService;
     private final TrustedKnowledgeDuplicateGuard trustedKnowledgeDuplicateGuard;
+    private final CoreProjectAuthorizationService authorization;
 
     @Override
     @Transactional
     public ValidationResponse validate(
-            CreateValidationRequest request
+            CreateValidationRequest request,
+            AuthenticatedPrincipal principal
     ) {
 
         ValidatableProposal proposal =
                 proposalRepository.findByIdForValidation(request.proposalId())
                         .orElseThrow(() -> new EntityNotFoundException(
                                 "Proposal", request.proposalId()));
+
+        if (!authorization.isHumanProjectOwner(principal, proposal.getProject())) {
+            throw new ProposalDecisionForbiddenException();
+        }
 
         if (proposal.getStatus() != ProposalStatus.PROPOSED) {
             throw new ConflictException(
@@ -59,6 +68,9 @@ public class ValidationServiceImpl implements ValidationService {
                 validationMapper.toEntity(request);
 
         validation.setProposal(proposal);
+        validation.setChannel(DecisionChannel.WEB);
+        validation.setDecidedBy(principal.principalId());
+        validation.setDecidedByKind(principal.kind());
 
         if (request.decision() == ValidationDecision.ACCEPTED) {
             trustedKnowledgeDuplicateGuard.assertCanAccept(proposal);

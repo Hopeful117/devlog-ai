@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.validation.dto.response;
 
+import com.hopeful117.devlogai.validation.entity.DecisionChannel;
 import com.hopeful117.devlogai.validation.entity.ValidationDecision;
 
 import java.time.Instant;
@@ -16,6 +17,10 @@ public record ValidationResponse(
 
         UUID validatedBy,
 
-        String comment
+        String comment,
+
+        DecisionChannel channel,
+
+        String decidedBy
 ) {
 }

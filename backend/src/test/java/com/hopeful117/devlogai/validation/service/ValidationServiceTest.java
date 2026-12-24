@@ -1,5 +1,11 @@
 package com.hopeful117.devlogai.validation.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
+import com.hopeful117.devlogai.project.entity.Project;
+import com.hopeful117.devlogai.validation.entity.DecisionChannel;
+import org.junit.jupiter.api.BeforeEach;
 import com.hopeful117.devlogai.proposal.entity.ProposalStatus;
 import com.hopeful117.devlogai.proposal.entity.ValidatableProposal;
 import com.hopeful117.devlogai.proposal.repository.ValidatableProposalRepository;
@@ -27,6 +33,16 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class ValidationServiceTest {
+    private static final AuthenticatedPrincipal OWNER =
+            new AuthenticatedPrincipal("owner-subject", PrincipalKind.HUMAN, "test-issuer");
+
+    private final Project project = Project.builder().id(UUID.randomUUID()).build();
+
+    @BeforeEach
+    void callerOwnsTheProject() {
+        lenient().when(authorization.isHumanProjectOwner(OWNER, project)).thenReturn(true);
+    }
+
     @Mock
     ValidationRepository validationRepository;
 
@@ -42,6 +58,9 @@ class ValidationServiceTest {
     @Mock
     TrustedKnowledgeDuplicateGuard trustedKnowledgeDuplicateGuard;
 
+    @Mock
+    CoreProjectAuthorizationService authorization;
+
     @InjectMocks
     ValidationServiceImpl service;
 
@@ -53,6 +72,7 @@ class ValidationServiceTest {
         ValidatableProposal proposal =
                 ValidatableProposal.builder()
                         .id(proposalId)
+                        .project(project)
                         .status(ProposalStatus.PROPOSED)
                         .build();
 
@@ -61,7 +81,6 @@ class ValidationServiceTest {
                         proposalId,
                         ValidationDecision.ACCEPTED,
                         "Approved",
-                        UUID.randomUUID(),
                         InsightSeverity.WARNING
                 );
 
@@ -95,7 +114,7 @@ class ValidationServiceTest {
                 .thenReturn(response);
 
         ValidationResponse result =
-                service.validate(request);
+                service.validate(request, OWNER);
 
         assertThat(result)
                 .isSameAs(response);
@@ -108,6 +127,10 @@ class ValidationServiceTest {
 
         assertThat(validation.getProposal())
                 .isSameAs(proposal);
+        assertThat(validation.getChannel()).isEqualTo(DecisionChannel.WEB);
+        assertThat(validation.getDecidedBy()).isEqualTo("owner-subject");
+        assertThat(validation.getDecidedByKind()).isEqualTo(PrincipalKind.HUMAN);
+        assertThat(validation.getValidatedBy()).isNull();
 
         verify(proposalRepository)
                 .save(proposal);
@@ -127,15 +150,14 @@ class ValidationServiceTest {
                 new CreateValidationRequest(
                         proposalId,
                         ValidationDecision.ACCEPTED,
-                        "Approved",
-                        UUID.randomUUID()
+                        "Approved"
                 );
 
         when(proposalRepository.findByIdForValidation(proposalId))
                 .thenReturn(Optional.empty());
 
         assertThatThrownBy(() ->
-                service.validate(request)
+                service.validate(request, OWNER)
         )
                 .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining(proposalId.toString());
@@ -154,6 +176,7 @@ class ValidationServiceTest {
         ValidatableProposal proposal =
                 ValidatableProposal.builder()
                         .id(proposalId)
+                        .project(project)
                         .status(ProposalStatus.ACCEPTED)
                         .build();
 
@@ -161,15 +184,14 @@ class ValidationServiceTest {
                 new CreateValidationRequest(
                         proposalId,
                         ValidationDecision.REJECTED,
-                        "Changed my mind",
-                        UUID.randomUUID()
+                        "Changed my mind"
                 );
 
         when(proposalRepository.findByIdForValidation(proposalId))
                 .thenReturn(Optional.of(proposal));
 
         assertThatThrownBy(() ->
-                service.validate(request)
+                service.validate(request, OWNER)
         )
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Proposal has already been decided");
@@ -191,6 +213,7 @@ class ValidationServiceTest {
         ValidatableProposal proposal =
                 ValidatableProposal.builder()
                         .id(proposalId)
+                        .project(project)
                         .status(ProposalStatus.REJECTED)
                         .build();
 
@@ -198,15 +221,14 @@ class ValidationServiceTest {
                 new CreateValidationRequest(
                         proposalId,
                         ValidationDecision.ACCEPTED,
-                        "Trying to accept again",
-                        UUID.randomUUID()
+                        "Trying to accept again"
                 );
 
         when(proposalRepository.findByIdForValidation(proposalId))
                 .thenReturn(Optional.of(proposal));
 
         assertThatThrownBy(() ->
-                service.validate(request)
+                service.validate(request, OWNER)
         )
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Proposal has already been decided");
@@ -228,6 +250,7 @@ class ValidationServiceTest {
         ValidatableProposal proposal =
                 ValidatableProposal.builder()
                         .id(proposalId)
+                        .project(project)
                         .status(ProposalStatus.PROPOSED)
                         .build();
 
@@ -235,8 +258,7 @@ class ValidationServiceTest {
                 new CreateValidationRequest(
                         proposalId,
                         ValidationDecision.ACCEPTED,
-                        "Approved",
-                        UUID.randomUUID()
+                        "Approved"
                 );
 
         when(proposalRepository.findByIdForValidation(proposalId))
@@ -246,7 +268,7 @@ class ValidationServiceTest {
                 .thenReturn(true);
 
         assertThatThrownBy(() ->
-                service.validate(request)
+                service.validate(request, OWNER)
         )
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Proposal has already been validated");
@@ -311,13 +333,13 @@ class ValidationServiceTest {
         UUID proposalId = UUID.randomUUID();
         ValidatableProposal proposal = ValidatableProposal.builder()
                 .id(proposalId)
+                .project(project)
                 .status(ProposalStatus.PROPOSED)
                 .build();
         CreateValidationRequest request = new CreateValidationRequest(
                 proposalId,
                 ValidationDecision.REJECTED,
-                "Rejected",
-                UUID.randomUUID()
+                "Rejected"
         );
         Validation validation = Validation.builder().build();
         Validation savedValidation = Validation.builder()
@@ -333,7 +355,7 @@ class ValidationServiceTest {
         when(validationRepository.save(validation)).thenReturn(savedValidation);
         when(validationMapper.toResponse(savedValidation)).thenReturn(response);
 
-        ValidationResponse result = service.validate(request);
+        ValidationResponse result = service.validate(request, OWNER);
 
         assertThat(result).isSameAs(response);
         verifyNoInteractions(trustedKnowledgeDuplicateGuard);
@@ -345,13 +367,13 @@ class ValidationServiceTest {
         UUID proposalId = UUID.randomUUID();
         ValidatableProposal proposal = ValidatableProposal.builder()
                 .id(proposalId)
+                .project(project)
                 .status(ProposalStatus.PROPOSED)
                 .build();
         CreateValidationRequest request = new CreateValidationRequest(
                 proposalId,
                 ValidationDecision.ACCEPTED,
                 "Approved",
-                UUID.randomUUID(),
                 InsightSeverity.INFO
         );
         Validation validation = Validation.builder().build();
@@ -362,7 +384,7 @@ class ValidationServiceTest {
         doThrow(new ConflictException("Accepted insight would create duplicate trusted knowledge"))
                 .when(trustedKnowledgeDuplicateGuard).assertCanAccept(proposal);
 
-        assertThatThrownBy(() -> service.validate(request))
+        assertThatThrownBy(() -> service.validate(request, OWNER))
                 .isInstanceOf(ConflictException.class)
                 .hasMessage("Accepted insight would create duplicate trusted knowledge");
 
@@ -371,5 +393,27 @@ class ValidationServiceTest {
         verify(validationRepository, never()).save(any());
         verify(proposalRepository, never()).save(any());
         verifyNoInteractions(promotionService);
+    }
+
+    @Test
+    void shouldRefuseACallerWhoDoesNotOwnTheProjectBeforeRevealingItsState() {
+        UUID proposalId = UUID.randomUUID();
+        AuthenticatedPrincipal other = new AuthenticatedPrincipal(
+                "other-subject", PrincipalKind.HUMAN, "test-issuer");
+        ValidatableProposal proposal = ValidatableProposal.builder()
+                .id(proposalId)
+                .project(project)
+                .status(ProposalStatus.ACCEPTED)
+                .build();
+        CreateValidationRequest request = new CreateValidationRequest(
+                proposalId, ValidationDecision.REJECTED, "No");
+        when(proposalRepository.findByIdForValidation(proposalId)).thenReturn(Optional.of(proposal));
+
+        assertThatThrownBy(() -> service.validate(request, other))
+                .isInstanceOf(ProposalDecisionForbiddenException.class);
+
+        assertThat(proposal.getStatus()).isEqualTo(ProposalStatus.ACCEPTED);
+        verify(proposalRepository, never()).save(any());
+        verifyNoInteractions(validationRepository, validationMapper, promotionService);
     }
 }

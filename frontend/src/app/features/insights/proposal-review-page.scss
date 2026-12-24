@@ -30,7 +30,6 @@
 }
 
 .progress-panel,
-.session-panel,
 .completion-panel,
 .proposal-panel,
 .decision-panel {
@@ -42,8 +41,7 @@
   gap: 0.9rem;
 }
 
-.progress-panel__summary,
-.session-panel {
+.progress-panel__summary {
   display: flex;
   justify-content: space-between;
   gap: var(--space-md);
@@ -95,12 +93,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.55rem;
-}
-
-.session-panel__actions {
-  display: grid;
-  justify-items: end;
-  gap: 0.75rem;
 }
 
 .completion-panel {
@@ -252,14 +244,12 @@ pre {
 
 @media (max-width: 42rem) {
   .progress-panel__summary,
-  .session-panel,
   .proposal-panel__header {
     flex-direction: column;
   }
 
   .progress-panel__meter,
-  .proposal-panel__meta,
-  .session-panel__actions {
+  .proposal-panel__meta {
     width: 100%;
     justify-items: start;
     text-align: left;

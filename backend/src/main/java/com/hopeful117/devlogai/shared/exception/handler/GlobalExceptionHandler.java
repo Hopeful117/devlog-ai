@@ -9,6 +9,7 @@ import com.hopeful117.devlogai.evidence.resolution.EvidenceResolutionFailureCode
 import com.hopeful117.devlogai.project.exception.ProjectSlugAlreadyExistsException;
 import com.hopeful117.devlogai.projectfreshness.SourceRevisionUnavailableException;
 import com.hopeful117.devlogai.source.exception.SourceSelectionException;
+import com.hopeful117.devlogai.validation.service.ProposalDecisionForbiddenException;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.shared.exception.InvalidParameterException;
@@ -51,6 +52,13 @@ public class GlobalExceptionHandler {
                 request.getRequestURI());
         return response(HttpStatus.UNAUTHORIZED, ApiErrorCode.UNAUTHENTICATED,
                 "Authentication is required.", request);
+    }
+
+    @ExceptionHandler(ProposalDecisionForbiddenException.class)
+    public ResponseEntity<ApiErrorResponse> handleProposalDecisionForbidden(
+            ProposalDecisionForbiddenException exception, HttpServletRequest request) {
+        return response(HttpStatus.FORBIDDEN, ApiErrorCode.PROPOSAL_DECISION_FORBIDDEN,
+                exception.getMessage(), request);
     }
 
     @ExceptionHandler(CredentialAssociationVerificationException.class)

@@ -22,6 +22,14 @@ public final class ProjectOwnershipEligibility {
     }
 
     /**
+     * Whether the caller is a human signed in through the human-facing client. This says nothing
+     * about any project: ownership is checked separately.
+     */
+    public static boolean isSignedInHuman(AuthenticatedPrincipal principal, Jwt jwt) {
+        return initialOwner(principal, jwt).isPresent();
+    }
+
+    /**
      * Returns the principal that receives initial PROJECT_OWNER on creation, or empty when the
      * caller is not eligible. Delegated, agent, client-credentials and unknown principals are never
      * eligible.

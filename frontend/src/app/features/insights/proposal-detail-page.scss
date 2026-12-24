@@ -50,18 +50,6 @@
 .section-note {
   color: var(--text-muted);
 }
-.session-callout {
-  display: grid;
-  gap: 0.9rem;
-  margin-bottom: var(--space-md);
-  padding: var(--space-md);
-  border: 1px solid rgb(102 181 223 / 0.22);
-  border-radius: var(--radius-lg);
-  background: linear-gradient(145deg, rgb(12 26 44 / 0.95), rgb(9 18 33 / 0.95));
-}
-.session-callout h3 {
-  margin-bottom: 0.35rem;
-}
 .evidence-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -148,8 +136,7 @@ pre {
   .evidence-grid {
     grid-template-columns: 1fr;
   }
-  .decision-panel__header,
-  .session-callout {
+  .decision-panel__header {
     grid-template-columns: 1fr;
   }
 }

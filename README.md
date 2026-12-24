@@ -306,8 +306,8 @@ The review projection is available at
 `GET /api/v1/analyses/{analysisId}/proposal-review?page=0&size=10`. It returns stable pending-first
 ordering, Analysis-wide progress counts, bounded evidence summaries, persisted decisions, and
 resulting Insights. Decisions still use one `POST /api/v1/validations` per proposal; there is no
-bulk or automatic validation. The reviewer UUID is an explicitly generated local MVP identity,
-kept only in browser session storage and never represented as authentication. The direct
+bulk or automatic validation. Only the signed-in human project owner may decide, and Core
+records the account it verified; a reviewer sent in the request is ignored. The direct
 `/proposals/{id}` API and `/proposals/:id` UI route remain the audit surfaces.
 8. Open a Proposal, inspect its rationale and evidence, then explicitly accept or reject it.
 9. Confirm that only a Core-accepted Proposal appears as an immutable validated Insight.

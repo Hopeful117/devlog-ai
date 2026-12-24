@@ -6,7 +6,7 @@
       <h1>Proposal review</h1>
       <p class="review-page__intro">
         Review one proposal at a time, keep explicit human decisions, and resume the queue
-        predictably on the same device.
+        predictably.
       </p>
     </div>
   </header>
@@ -69,24 +69,6 @@
             After each explicit decision, the workspace refreshes and advances to the next pending
             proposal automatically when one remains.
           </p>
-        </section>
-        <section class="panel session-panel">
-          <div>
-            <p class="eyebrow">Local review session</p>
-            <h2>Reviewer continuity</h2>
-            <p>{{ reviewerSessionMessage() }}</p>
-          </div>
-          <div class="session-panel__actions">
-            <span class="badge badge--info">Session-local reviewer identity</span>
-            <button
-              class="secondary-button"
-              type="button"
-              (click)="startFreshReviewerSession()"
-              [disabled]="action.state === 'pending'"
-            >
-              Start a fresh local session
-            </button>
-          </div>
         </section>
         @if (vm.data.counts.pending === 0) {
           <section class="panel completion-panel">
@@ -182,8 +164,8 @@
                 <form [formGroup]="form">
                   <h2>Human decision</h2>
                   <p class="section-note">
-                    This queue uses the active local review session automatically. Core still
-                    records a deterministic reviewer identifier for every immutable decision.
+                    Only the project owner can decide. DevLog records the account you are signed in
+                    with.
                   </p>
                   <label for="comment">Decision note</label
                   ><textarea id="comment" formControlName="comment"></textarea>
@@ -221,8 +203,11 @@
               } @else {
                 <h2>Final decision</h2>
                 <p class="decision-panel__final">
-                  {{ item.decision?.decision }} by {{ item.decision?.validatedBy }}
+                  {{ item.decision?.decision }}
                 </p>
+                @if (item.decision) {
+                  <p class="section-note">{{ decisionOrigin(item.decision) }}</p>
+                }
                 <p>{{ item.decision?.comment || 'No decision note.' }}</p>
                 @if (item.insight) {
                   <a [routerLink]="['/insights', item.insight.id]">{{ item.insight.title }}</a>
