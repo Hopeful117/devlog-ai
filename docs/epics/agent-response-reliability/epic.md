@@ -298,3 +298,41 @@ Its entry is an objective, not an authorized implementation Story. It may be
 prepared only after the accepted 0298 security correction has been reconciled
 and reviewed; this checkpoint creates no new Story and authorizes no memory
 implementation, model change, ingestion, reindexing, or AI campaign.
+
+## Product development resumption — human-approved 2026-12-24
+
+This Epic is the primary development priority again. The decisions (D1–D5) and
+the deferred Installation & Lifecycle obligations are in the
+[roadmap](../../roadmap.md#product-development-resumed--human-approved-2026-12-24).
+
+**Current increment:** strict documentary lookups name the requested files and
+proofs they leave out. See the
+[corrective Story](../../stories/bugfix-strict-delivery-transparency/story.md).
+It has no registry number and awaits human acceptance. It addresses a concrete
+weakness in priority 1, "Targeted and Traceable Evidence Delivery", and
+authorizes no further increment.
+
+### Earlier approved decisions restored to this record
+
+These were approved before the Installation & Lifecycle resumption but were
+kept only in a local archive. Only their applicable content is restored here.
+
+- **Pilot suspension and time limits (D6–D9 of that earlier decision set).**
+  Product Value Validation is a development aid, not a prerequisite for product
+  work. The pilot stays suspended while `PRODUCT_ASSISTED` is blocked. Its
+  cumulative ceilings are 60 minutes of preparation, 30 minutes of prerequisite
+  verification, 20 minutes to run both conditions, 60 minutes of analysis and
+  3 hours of additional effort in total. They do not restart in a new session.
+  An honest `BLOCKED` or `INCONCLUSIVE` result is acceptable. Story 0280 remains
+  `INCONCLUSIVE`; Product Value Validation remains `NOT_EVALUATED`; the
+  72-observation criterion is unchanged.
+- **Working rule.** Prefer small increments on evidenced problems. Stop and ask
+  if a task grows into several extra days, a material architectural change or a
+  new infrastructure dependency.
+- **Story 0283 request size.** Serialized requests grew from 60,312 to 67,905
+  bytes for Q5 bis (+12.59%) and from 76,614 to 82,486 bytes for Q8 bis
+  (+7.66%). Current evidence identifies no unnecessary component, so no
+  correction is justified. Story 0283's lifecycle status does not change.
+
+Story 0265 keeps its recorded limits: technical acceptance approved, one
+operational observation completed, functional acceptance pending.
