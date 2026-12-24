@@ -43,7 +43,12 @@ Analysis
 Only proposals with the `PROPOSED` status can be validated.
 
 Only a human signed in through the DevLog web interface who owns the project may
-decide (ADR-094). Any other caller receives `403 PROPOSAL_DECISION_FORBIDDEN`.
+decide here (ADR-094). Any other caller receives `403 PROPOSAL_DECISION_FORBIDDEN`.
+
+The configured agent can also submit a batch the user confirmed in the MCP client, on
+projects listed in `KEYCLOAK_MCP_CLIENT_DECISION_PROJECTS` (empty by default). The batch
+is recorded entirely or not at all; a refusal is `409 PROPOSAL_BATCH_REFUSED` and names
+the proposal.
 
 The owner submits one of the following decisions:
 
@@ -67,7 +72,7 @@ The database also enforces this rule with a unique constraint on `proposal_id`.
 | `proposalId` | Identifier of the validated proposal |
 | `decision` | Human decision: `ACCEPTED` or `REJECTED` |
 | `validatedAt` | Timestamp automatically recorded when the validation is created |
-| `channel` | `WEB`: decided by the signed-in project owner; `LEGACY`: recorded before ADR-094 |
+| `channel` | `WEB`: decided by the signed-in project owner; `CLIENT_CONFIRMED`: submitted by the agent after a confirmation in the MCP client; `LEGACY`: recorded before ADR-094 |
 | `decidedBy` | Account verified by Core; empty on `LEGACY` decisions |
 | `validatedBy` | Unverified identifier once sent by the caller; `LEGACY` decisions only |
 | `comment` | Optional explanation, limited to 2,000 characters |
@@ -81,6 +86,8 @@ The domain currently exposes the following endpoints:
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/v1/validations` | Create a validation for a proposed proposal |
+| `POST` | `/api/v1/projects/{projectId}/client-confirmed-decisions/preview` | Check a batch and read the content to confirm (MCP server) |
+| `POST` | `/api/v1/projects/{projectId}/client-confirmed-decisions` | Record a confirmed batch (MCP server) |
 | `GET` | `/api/v1/validations/{id}` | Retrieve a validation by its identifier |
 | `GET` | `/api/v1/validations/proposal/{proposalId}` | Retrieve the validation associated with a proposal |
 

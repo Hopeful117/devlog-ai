@@ -1,42 +1,34 @@
 package hopefull117.devlogai_mcp.mcp_server.tool;
 
-import hopefull117.devlogai_mcp.mcp_server.client.DevlogAdminClient;
 import hopefull117.devlogai_mcp.mcp_server.client.DevlogResourceClient;
 import hopefull117.devlogai_mcp.mcp_server.resource.ResourceSupport;
-import hopefull117.devlogai_mcp.mcp_server.service.CoreCallPolicy;
 import hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProvider;
-import io.modelcontextprotocol.spec.McpError;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.ai.mcp.annotation.context.McpSyncRequestContext;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpClientErrorException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
 import java.util.UUID;
 
 /**
- * MCP tools for the proposal review and acceptance flow.
+ * Read-only MCP tools for proposal review. {@link DecideProposalsTool} submits decisions.
  *
  * <p>Typical agent sequence:
  * <ol>
  *   <li>{@code list_pending_proposals} — discover what is waiting for review</li>
  *   <li>{@code get_proposal_review} — inspect proposals with full evidence</li>
- *   <li>{@code validate_proposal} — accept or reject; Core refuses anyone but the signed-in
- *       human project owner (ADR-094), so an agent hands over to the web interface instead</li>
+ *   <li>{@code decide_proposals} — submit the decisions the user asked for</li>
  * </ol>
  */
 @Component
 public class ProposalFlowTool {
 
     private final DevlogResourceClient resourceClient;
-    private final DevlogAdminClient adminClient;
     private final ResourceSupport support;
     private final ObjectMapper objectMapper;
     @Nullable
@@ -44,21 +36,18 @@ public class ProposalFlowTool {
 
     public ProposalFlowTool(
             DevlogResourceClient resourceClient,
-            DevlogAdminClient adminClient,
             ResourceSupport support,
             ObjectMapper objectMapper) {
-        this(resourceClient, adminClient, support, objectMapper, null);
+        this(resourceClient, support, objectMapper, null);
     }
 
     @Autowired
     public ProposalFlowTool(
             DevlogResourceClient resourceClient,
-            DevlogAdminClient adminClient,
             ResourceSupport support,
             ObjectMapper objectMapper,
             @Nullable McpAuthenticatedPrincipalProvider principalProvider) {
         this.resourceClient = resourceClient;
-        this.adminClient = adminClient;
         this.support = support;
         this.objectMapper = objectMapper;
         this.principalProvider = principalProvider;
@@ -69,7 +58,7 @@ public class ProposalFlowTool {
             description = "Lists all proposals with status PROPOSED (pending human review) for a DevLog project. "
                     + "Each item carries its id, type, analysisId, sourceIndex, confidence, createdAt, and a summary "
                     + "of its payload. Use get_proposal_review to inspect proposals with full evidence, "
-                    + "then ask the project owner to accept or reject them in the DevLog web interface."
+                    + "then decide_proposals once the user asks to accept or reject some of them."
     )
     public String listPendingProposals(
             @McpToolParam(description = "Slug identifying the DevLog project", required = true)
@@ -138,69 +127,6 @@ public class ProposalFlowTool {
         return support.getScoped(
                 () -> resourceClient.getProposalReview(analysisUuid, effectivePage, effectiveSize),
                 notFound);
-    }
-
-    @McpTool(
-            name = "validate_proposal",
-            description = "Accepts or rejects a DevLog proposal. When ACCEPTED, the proposal is promoted to trusted "
-                    + "knowledge (Insight, EngineeringEvent, or other depending on type). "
-                    + "Only the human project owner, signed in to the DevLog web interface, may decide: "
-                    + "DevLog refuses a decision sent by an agent, so ask the owner to decide there. "
-                    + "For INSIGHT proposals, optionally set insightSeverity (INFO, WARNING, CRITICAL)."
-    )
-    public String validateProposal(
-            @McpToolParam(description = "UUID of the proposal to validate (from list_pending_proposals)", required = true)
-            String proposalId,
-            @McpToolParam(description = "Validation decision: ACCEPTED or REJECTED", required = true)
-            String decision,
-            @McpToolParam(description = "Optional comment explaining the decision (max 2000 characters)", required = false)
-            @Nullable String comment,
-            @McpToolParam(description = "Insight severity for INSIGHT proposals: INFO, WARNING, or CRITICAL", required = false)
-            @Nullable String insightSeverity,
-            McpSyncRequestContext requestContext
-    ) {
-        if (principalProvider == null) {
-            throw ResourceSupport.unauthenticated(
-                    "validate_proposal requires an authenticated MCP principal");
-        }
-        var principal = principalProvider.currentPrincipal(requestContext)
-                .orElseThrow(() -> ResourceSupport.unauthenticated(
-                        "Authentication is required to validate proposals"));
-        if (principal.bearerToken() == null || principal.bearerToken().isBlank()) {
-            throw ResourceSupport.unauthenticated(
-                    "A bearer token is required to validate proposals");
-        }
-
-        UUID proposalUuid = support.requireUuid(proposalId, "proposalId");
-
-        if (!"ACCEPTED".equals(decision) && !"REJECTED".equals(decision)) {
-            throw ResourceSupport.invalidParams(
-                    "decision must be ACCEPTED or REJECTED, got: " + decision);
-        }
-
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("proposalId", proposalUuid.toString());
-        body.put("decision", decision);
-        if (comment != null && !comment.isBlank()) {
-            body.put("comment", comment);
-        }
-        if (insightSeverity != null && !insightSeverity.isBlank()) {
-            body.put("insightSeverity", insightSeverity);
-        }
-
-        try {
-            return adminClient.validateProposalAuthenticated(principal.bearerToken(), body);
-        } catch (McpError error) {
-            throw error;
-        } catch (HttpClientErrorException.Forbidden forbidden) {
-            throw CoreCallPolicy.coreAuthorizationFailed(
-                    "Only the project owner can decide on this proposal. "
-                            + "Ask them to accept or reject it in the DevLog web interface.");
-        } catch (Exception exception) {
-            throw CoreCallPolicy.map(exception,
-                    "Proposal '%s' not found".formatted(proposalId),
-                    false, "validating the proposal");
-        }
     }
 
     private String filterProposed(String allProposalsJson) {

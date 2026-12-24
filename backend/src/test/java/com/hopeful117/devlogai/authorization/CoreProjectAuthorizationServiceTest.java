@@ -18,6 +18,31 @@ import static org.mockito.Mockito.when;
 
 class CoreProjectAuthorizationServiceTest {
     @Test
+    void clientConfirmedDecisionsNeedTheAgentOnAProjectEnabledForBothAccessAndDecisions() {
+        ProjectRepository projects = mock(ProjectRepository.class);
+        ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);
+        AuthenticatedPrincipal agent = new AuthenticatedPrincipal(
+                "opencode-agent", PrincipalKind.AI_AGENT, "issuer", "mcp-client", null, null, null);
+
+        assertThat(new CoreProjectAuthorizationService(projects, memberships, "opencode-agent", "devlog-ai")
+                .canSubmitClientConfirmedDecisions(agent, project("devlog-ai"))).isFalse();
+
+        CoreProjectAuthorizationService service = new CoreProjectAuthorizationService(
+                projects, memberships, "opencode-agent", "devlog-ai,other", "devlog-ai,not-readable");
+        assertThat(service.canSubmitClientConfirmedDecisions(agent, project("devlog-ai"))).isTrue();
+        assertThat(service.canSubmitClientConfirmedDecisions(agent, project("other"))).isFalse();
+        assertThat(service.canSubmitClientConfirmedDecisions(agent, project("not-readable"))).isFalse();
+        assertThat(service.canSubmitClientConfirmedDecisions(null, project("devlog-ai"))).isFalse();
+        assertThat(service.canSubmitClientConfirmedDecisions(new AuthenticatedPrincipal(
+                "opencode-agent", PrincipalKind.HUMAN, "issuer"), project("devlog-ai"))).isFalse();
+        assertThat(service.canSubmitClientConfirmedDecisions(new AuthenticatedPrincipal(
+                "another-agent", PrincipalKind.AI_AGENT, "issuer"), project("devlog-ai"))).isFalse();
+        assertThat(service.canSubmitClientConfirmedDecisions(new AuthenticatedPrincipal(
+                "opencode-agent", PrincipalKind.AI_AGENT, "issuer", "mcp-client", "grant", null, null),
+                project("devlog-ai"))).isFalse();
+    }
+
+    @Test
     void protectedAuthorizationFailsClosedForMissingPrincipal() {
         ProjectRepository projects = mock(ProjectRepository.class);
         ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);

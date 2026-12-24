@@ -114,6 +114,10 @@ describe('ProposalReviewPage', () => {
   });
   it.each([
     ['WEB', 'Decided in DevLog by the signed-in project owner'],
+    [
+      'CLIENT_CONFIRMED',
+      'Confirmed in the MCP client, submitted by the agent: reviewer identity not verified',
+    ],
     ['LEGACY', 'Older decision: reviewer identity not verified'],
   ])('shows the origin of a %s decision', (channel, expected) => {
     getReview.mockReturnValue(

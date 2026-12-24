@@ -20,7 +20,6 @@ import com.hopeful117.devlogai.shared.exception.ConflictException;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -40,6 +39,9 @@ class ValidationServiceTest {
 
     @BeforeEach
     void callerOwnsTheProject() {
+        service = new ValidationServiceImpl(validationRepository, proposalRepository, validationMapper,
+                authorization, new ProposalDecisionRecorder(validationRepository, proposalRepository,
+                        validationMapper, promotionService, trustedKnowledgeDuplicateGuard));
         lenient().when(authorization.isHumanProjectOwner(OWNER, project)).thenReturn(true);
     }
 
@@ -61,7 +63,6 @@ class ValidationServiceTest {
     @Mock
     CoreProjectAuthorizationService authorization;
 
-    @InjectMocks
     ValidationServiceImpl service;
 
     @Test
@@ -376,11 +377,9 @@ class ValidationServiceTest {
                 "Approved",
                 InsightSeverity.INFO
         );
-        Validation validation = Validation.builder().build();
 
         when(proposalRepository.findByIdForValidation(proposalId)).thenReturn(Optional.of(proposal));
         when(validationRepository.existsByProposalId(proposalId)).thenReturn(false);
-        when(validationMapper.toEntity(request)).thenReturn(validation);
         doThrow(new ConflictException("Accepted insight would create duplicate trusted knowledge"))
                 .when(trustedKnowledgeDuplicateGuard).assertCanAccept(proposal);
 

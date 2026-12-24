@@ -14,7 +14,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-/** V112 on a database that already holds decisions: nothing is rewritten, nothing is presented as verified. */
+/** V112 and V113 on a database that already holds decisions: nothing is rewritten, nothing is presented as verified. */
 @Testcontainers
 class ProposalDecisionIdentityMigrationPostgresTest {
     @Container
@@ -56,6 +56,20 @@ class ProposalDecisionIdentityMigrationPostgresTest {
         refused("LEGACY", null, null, null);
         refused("LEGACY", reviewer, "owner", "HUMAN");
         refused("OTHER", null, "owner", "HUMAN");
+        refused("CLIENT_CONFIRMED", null, "agent", "AI_AGENT");
+
+        String stored = "select jsonb_agg(to_jsonb(v) order by v.id)::text from validations v";
+        String beforeV113 = jdbc.queryForObject(stored, String.class);
+        migrate("113");
+        assertThat(jdbc.queryForObject(stored, String.class)).isEqualTo(beforeV113);
+
+        insert("CLIENT_CONFIRMED", null, "agent", "AI_AGENT");
+        insert("WEB", null, "owner", "HUMAN");
+        refused("CLIENT_CONFIRMED", null, "owner", "HUMAN");
+        refused("CLIENT_CONFIRMED", null, "agent", null);
+        refused("CLIENT_CONFIRMED", null, null, "AI_AGENT");
+        refused("CLIENT_CONFIRMED", reviewer, "agent", "AI_AGENT");
+        refused("WEB", null, "agent", "AI_AGENT");
     }
 
     private void migrate(String target) {
