@@ -1592,3 +1592,24 @@ Operations version. No installation file changed and no secret or token was writ
 so that duration is not a measure of the retained installation.
 
 **Not covered.** The complete start on the retained installation and the Claude Desktop configuration.
+
+### Restored volumes left to root (2026-12-24)
+
+Backups record every file as 0:0, and a restore left the volumes that way. PostgreSQL takes its volume back when it
+starts; Core and the AI Engine run unprivileged and could only read theirs. After a cutover, history sync therefore
+failed and the AI Engine could not write its bindings, credentials or OAuth stores. No data is lost. The cutover
+rehearsals did not detect it: none of them wrote to those volumes, and their workspace was empty.
+
+`recovery.py` now returns `ai-data` and `core-workspaces` to the account that each service's own image declares, before
+any service starts, and refuses the restore when that account cannot be established or a file is left to another owner.
+The cutover uses the same restore. A new Operations version is needed to deliver it.
+
+**Rehearsed** on the throwaway installation, with an old checkout and AI stores left to root:
+
+- before: strict read of the old revision accepted, history sync refused, AI stores read-only;
+- both volumes returned to their services in 34 s without a restart, with identical content and the same containers;
+- after: AI stores writable, history synchronized, current revision read strictly, other revision refused;
+- a genuine backup, then an isolated restore with the corrected code: both volumes writable by their services.
+
+**Not covered.** The retained installation still has the defect; its repair needs its own approval. A complete cutover
+with the corrected restore was not replayed.
