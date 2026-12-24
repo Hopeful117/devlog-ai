@@ -20,6 +20,9 @@ The cutover takes two separate runs. Before the opening, "return" always leads b
 On the installation in use, "desktop" creates the dedicated identity of Claude Desktop and proves its access.
 
   owner_assistant.py desktop --root NEW --secret-file FILE
+
+With --check, it changes nothing: it reviews an identity that already exists, using the file that holds its secret.
+With --replace-secret, it keeps a conforming identity and gives it a new secret, kept in a new file.
 """
 
 import argparse
@@ -300,17 +303,17 @@ class Keycloak:
         return token, tokens["access_token"]
 
     def service_token(self, client, secret):
-        """A token of a service identity, limited to Core and without any role."""
+        """A token of a service identity, and whether it is limited to Core and carries no role."""
         status, _, body = self.request("/realms/devlog/protocol/openid-connect/token", urllib.parse.urlencode({
             "grant_type": "client_credentials", "client_id": client, "client_secret": secret}).encode())
         if status != 200:
             raise Stopped(f"Keycloak refuse l'identité avec le secret de ce fichier (code {status}).")
         token = json.loads(body)["access_token"]
         claims = claims_of(token)
-        if ((claims.get("iss"), claims.get("azp")) != (ISSUER, client) or claims.get("aud") not in (CLIENT, [CLIENT])
-                or claims.get("realm_access") or claims.get("resource_access")):
-            raise Stopped("Le jeton de cette identité n'a pas les limites attendues.")
-        return token
+        limited = ((claims.get("iss"), claims.get("azp")) == (ISSUER, client)
+                   and claims.get("aud") in (CLIENT, [CLIENT])
+                   and not claims.get("realm_access") and not claims.get("resource_access"))
+        return token, limited
 
     def answer_link(self, link, username, password):
         """Sign in through the exact link that the cutover command prints, instead of a browser."""
@@ -593,8 +596,10 @@ def keep_secret(path):
     return secret
 
 
-def desktop_limits(client):
-    """Whether this identity has exactly the expected settings, and only the expected token contents."""
+def desktop_review(call, client):
+    """What goes beyond the expected limits of this identity, then what is unusual but has no effect."""
+    gaps = [f"{key} = {readable(json.dumps(client.get(key)))}" for key, value in DESKTOP_SETTINGS.items()
+            if key != "name" and client.get(key) != value]
     audiences = 0
     for mapper in client.get("protocolMappers") or []:
         config = mapper.get("config", {})
@@ -602,40 +607,109 @@ def desktop_limits(client):
                 and config.get("user.session.note") in SERVICE_NOTES
                 and config.get("claim.name") == config["user.session.note"]):
             continue
-        # Keycloak completes the configuration with options that are off.
-        extra = {key: value for key, value in config.items() if key not in DESKTOP_AUDIENCE["config"]}
-        kept = {key: value for key, value in config.items() if key not in extra}
-        if ({**{key: mapper.get(key) for key in DESKTOP_AUDIENCE}, "config": kept} != DESKTOP_AUDIENCE
-                or set(extra.values()) - {"false"}):
-            return False
-        audiences += 1
-    return (audiences == 1 and not client.get("redirectUris")
-            and all(client.get(key) == value for key, value in DESKTOP_SETTINGS.items()))
+        kept = {key: config.get(key) for key in DESKTOP_AUDIENCE["config"]}
+        # Keycloak completes the configuration with options that are off, or that only concern introspection.
+        extra = {value for key, value in config.items() if key not in {*kept, "introspection.token.claim"}}
+        if (any(mapper.get(key) != DESKTOP_AUDIENCE[key] for key in ("protocol", "protocolMapper"))
+                or kept != DESKTOP_AUDIENCE["config"] or extra - {"false"}):
+            gaps.append(f"contenu de jeton « {readable(str(mapper.get('name')))} »")
+        else:
+            audiences += 1
+    if audiences != 1:
+        gaps.append(f"destinataires {CLIENT} déclarés : {audiences} au lieu de 1")
+    if client.get("serviceAccountsEnabled"):
+        account = call(f"/clients/{client['id']}/service-account-user")
+        roles = call(f"/users/{account['id']}/role-mappings")
+        names = [role["name"] for role in roles.get("realmMappings") or [] if role["name"] != "default-roles-devlog"]
+        names += [f"{owner}/{role['name']}" for owner, value in (roles.get("clientMappings") or {}).items()
+                  for role in value["mappings"]]
+        if names:
+            gaps.append("rôles attribués : " + readable(", ".join(names)))
+    # Without a browser login, a return address is never used.
+    browser = client.get("standardFlowEnabled") or client.get("implicitFlowEnabled")
+    unused = client.get("redirectUris") and not browser
+    return gaps, ["adresses de retour enregistrées"] if unused else []
+
+
+def find_desktop(call):
+    found = [client for client in call("/clients?clientId=" + DESKTOP) if client["clientId"] == DESKTOP]
+    if len(found) > 1:
+        raise Stopped("Keycloak annonce plusieurs identités du même nom.")
+    return found[0] if found else None
 
 
 def prepare_desktop(keycloak, installed_password, path):
     """Create the identity once. An existing one is accepted only with these exact limits and this secret file."""
     with keycloak.administration(installed_password) as call:
-        def find():
-            found = [client for client in call("/clients?clientId=" + DESKTOP) if client["clientId"] == DESKTOP]
-            if len(found) > 1:
-                raise Stopped("Keycloak annonce plusieurs identités du même nom.")
-            return found[0] if found else None
-
-        secret, client, created = desktop_secret(path), find(), False
+        secret, client, created = desktop_secret(path), find_desktop(call), False
         if client is None:
             secret = secret or keep_secret(path)
             call("/clients", {**DESKTOP_SETTINGS, "protocolMappers": [DESKTOP_AUDIENCE], "secret": secret}, "POST")
-            client, created = find(), True
+            client, created = find_desktop(call), True
         elif secret is None:
-            raise Stopped("Cette identité existe déjà et son secret n'est pas dans ce fichier. Rien n'a changé.")
-        if client is None or not desktop_limits(client):
+            raise Stopped("Cette identité existe déjà et son secret n'est pas dans ce fichier. Rien n'a changé. "
+                          "Vérifiez-la avec « --check » et le fichier qui contient son secret.")
+        if client is None or desktop_review(call, client)[0]:
             raise Stopped("L'identité créée n'a pas les réglages attendus." if created else
                           "Cette identité existe déjà avec d'autres réglages. Rien n'a changé.")
     return secret, created
 
 
-def desktop(root, port, path):
+def replace_secret(keycloak, installed_password, path):
+    """Give a conforming identity a new secret, and nothing else. The file comes first, as for a creation."""
+    with keycloak.administration(installed_password) as call:
+        before = find_desktop(call)
+        if before is None:
+            raise Stopped("Cette identité n'existe pas encore. Rien n'a changé.")
+        if desktop_review(call, before)[0]:
+            raise Stopped("Cette identité n'a pas les réglages attendus : vérifiez-la avec « --check ». "
+                          "Rien n'a changé.")
+        secret = desktop_secret(path) or keep_secret(path)
+        call("/clients/" + before["id"], {**before, "secret": secret})
+        after = find_desktop(call)
+
+        def settings(client):
+            attributes = {key: value for key, value in (client.get("attributes") or {}).items()
+                          if not key.startswith("client.secret.")}
+            return {**client, "secret": None, "attributes": attributes}
+
+        if after is None or settings(after) != settings(before):
+            raise Stopped("Le secret est remplacé, mais un autre réglage de l'identité a changé. Ne l'utilisez pas.")
+    return secret
+
+
+def check_desktop(keycloak, installed_password, path, port, rows, expected):
+    """Review an existing identity completely before concluding. Nothing is written."""
+    try:
+        secret = private_file(path).decode("ascii", "replace").strip()
+    except FileNotFoundError:
+        raise Stopped(f"Le fichier {path} n'existe pas. Rien n'a changé.") from None
+    if not re.fullmatch(r"[!-~]{16,256}", secret):
+        raise Stopped(f"Le fichier {path} ne contient pas de secret utilisable. Rien n'a changé.")
+    with keycloak.administration(installed_password) as call:
+        client = find_desktop(call)
+        if client is None:
+            raise Stopped("Cette identité n'existe pas encore. Rien n'a changé.")
+        gaps, notes = desktop_review(call, client)
+    say("Réglages : " + ("conformes." if not gaps else "écarts constatés."))
+    for gap in gaps:
+        say(f"  Écart : {gap}")
+    for note in notes:
+        say(f"  Sans effet : {note}")
+    try:
+        token, limited = keycloak.service_token(DESKTOP, secret)
+    except Stopped as error:
+        say(f"Secret : {error}")
+        raise Stopped("L'identité existante n'est pas utilisable telle quelle. Rien n'a changé.") from None
+    say("Secret : accepté.")
+    say("Jeton : " + ("limité à DevLog, sans rôle." if limited else "limites dépassées."))
+    allowed = access_codes(port, token, rows) == expected
+    if gaps or not limited or not allowed:
+        raise Stopped("L'identité existante n'est pas conforme. Rien n'a changé.")
+    say("Accès conformes. L'identité existante et son secret peuvent être gardés. Rien n'a changé.")
+
+
+def desktop(root, port, path, check=False, replace=False):
     """The dedicated identity of Claude Desktop, then what Core really lets it read."""
     path = path.parent.resolve(strict=True) / path.name
     folder = path.parent.stat()
@@ -654,18 +728,32 @@ def desktop(root, port, path):
     expected = {slug: 200 if slug in listed["KEYCLOAK_MCP_AGENT_PROJECTS"] else 404 for _, slug in rows}
     if set(expected.values()) != {200, 404}:
         raise Stopped("La vérification exige un projet autorisé et un projet refusé.")
-    desktop_secret(path)  # An unusable file stops here, before any question.
-    say(f"Identité à préparer pour Claude Desktop : {DESKTOP}")
+    if not check:
+        desktop_secret(path)  # An unusable file stops here, before any question.
+    say(f"Identité de Claude Desktop à {'vérifier' if check else 'préparer'} : {DESKTOP}")
+    if replace:
+        say("  Son secret actuel sera définitivement refusé : tout programme qui l'utilise devra recevoir le nouveau.")
     say("  Projets autorisés : " + ", ".join(readable(slug) for slug, code in expected.items() if code == 200))
     say("  Projets refusés : " + ", ".join(readable(slug) for slug, code in expected.items() if code == 404))
     say(f"  Secret, jamais affiché : {path}")
-    if not agreed("Créer cette identité dans Keycloak si elle n'existe pas encore, puis vérifier ses accès ?"):
+    if not agreed("Vérifier cette identité existante, sans rien modifier ?" if check else
+                  "Remplacer le secret de cette identité dans Keycloak, puis vérifier ses accès ?" if replace else
+                  "Créer cette identité dans Keycloak si elle n'existe pas encore, puis vérifier ses accès ?"):
         raise Stopped("Vous avez refusé cette étape. Rien n'a changé.")
     keycloak = Keycloak(port)
     administrator = private_file(root / "secrets" / "keycloak-admin").decode().strip()
-    secret, created = prepare_desktop(keycloak, administrator, path)
-    say("Identité créée." if created else "Identité déjà présente, avec les réglages attendus.")
-    if access_codes(port, keycloak.service_token(DESKTOP, secret), rows) != expected:
+    if check:
+        return check_desktop(keycloak, administrator, path, port, rows, expected)
+    if replace:
+        secret = replace_secret(keycloak, administrator, path)
+        say("Secret remplacé. Les réglages de l'identité sont inchangés.")
+    else:
+        secret, created = prepare_desktop(keycloak, administrator, path)
+        say("Identité créée." if created else "Identité déjà présente, avec les réglages attendus.")
+    token, limited = keycloak.service_token(DESKTOP, secret)
+    if not limited:
+        raise Stopped("Le jeton de cette identité n'a pas les limites attendues.")
+    if access_codes(port, token, rows) != expected:
         raise Stopped("L'identité existe, mais les accès constatés ne sont pas ceux attendus. "
                       "Ne l'utilisez pas dans Claude Desktop.")
     say("Accès conformes. La configuration de Claude Desktop n'a pas été modifiée.")
@@ -985,7 +1073,7 @@ def assist(args):
     if args.mode == "desktop":
         installation, _, port, _ = installation_settings(root)
         say(f"Installation : {installation} ({root})")
-        return desktop(root, port, args.secret_file)
+        return desktop(root, port, args.secret_file, args.check, args.replace_secret)
     backups = args.backups.resolve(strict=True)
     identity = args.recovery_identity
     if identity is not None:
@@ -1060,7 +1148,14 @@ def main(argv=None):
     parser.add_argument("--backups", type=Path)
     parser.add_argument("--destination", type=Path, help="prepare only: the new installation's unused directory")
     parser.add_argument("--secret-file", type=Path, help="desktop only: the private file of the identity's secret")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--check", action="store_true",
+                        help="desktop only: review an existing identity, change nothing")
+    action.add_argument("--replace-secret", action="store_true",
+                        help="desktop only: keep an existing identity and give it a new secret")
     args = parser.parse_args(argv)
+    if (args.check or args.replace_secret) and args.mode != "desktop":
+        parser.error("--check and --replace-secret are for desktop only")
     if (args.secret_file is None) == (args.mode == "desktop"):
         parser.error("--secret-file is for desktop only")
     if (args.backups is None) != (args.mode == "desktop"):

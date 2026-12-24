@@ -153,6 +153,8 @@ class FakeKeycloak:
         self.subject, self.verified, self.extra_step = SUBJECT, True, False
         self.users = [self.user(SUBJECT, "human")]
         self.clients, self.lost, self.claims = [], False, {}
+        self.roles, self.writes = {"realmMappings": [{"name": "default-roles-devlog"}]}, 0
+        self.drift = {}
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -172,6 +174,7 @@ class FakeKeycloak:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if self.headers["Host"] != "devlog.localhost:18084":
                     return self.reply(400)
+                fake.writes += self.command != "GET" and url.path.startswith("/admin/")
                 if url.path.startswith("/admin/realms/devlog/users"):
                     if self.headers["Authorization"] != "Bearer admin":
                         return self.reply(401)
@@ -180,9 +183,18 @@ class FakeKeycloak:
                         fake.users = [json.loads(body) if u["id"] == url.path.rsplit("/", 1)[1] else u
                                       for u in fake.users]
                         return self.reply(204)
+                    if url.path.endswith("/role-mappings"):
+                        return self.reply(200, fake.roles)
                     if url.path.endswith("/users"):
                         return self.reply(200, fake.users)
                     return self.reply(200, next(u for u in fake.users if u["id"] == url.path.rsplit("/", 1)[1]))
+                if url.path == f"/admin/realms/devlog/clients/{OTHER}/service-account-user":
+                    return self.reply(200, {"id": OTHER})
+                if self.command == "PUT" and url.path == f"/admin/realms/devlog/clients/{OTHER}":
+                    if fake.lost:
+                        return self.reply(500)
+                    fake.clients = [{**json.loads(body), **fake.drift}]
+                    return self.reply(204)
                 if url.path == "/admin/realms/devlog/clients":
                     if self.headers["Authorization"] != "Bearer admin":
                         return self.reply(401)
@@ -651,13 +663,13 @@ class DesktopTest(Case):
         self.private(self.root / ".env", f"KEYCLOAK_MCP_ACTOR_CLIENT_ID={actors}\n"
                                          f"KEYCLOAK_MCP_AGENT_PROJECTS={allowed}\n")
 
-    def run_desktop(self, answer="oui"):
+    def run_desktop(self, answer="oui", check=False, replace=False):
         with mock.patch("builtins.input", side_effect=[answer]):
-            assistant.desktop(self.root, "18092", self.secret)
+            assistant.desktop(self.root, "18092", self.secret, check, replace)
 
-    def refused(self, reason, answer="oui"):
+    def refused(self, reason, answer="oui", check=False, replace=False):
         with self.assertRaisesRegex(assistant.Stopped, reason):
-            self.run_desktop(answer)
+            self.run_desktop(answer, check, replace)
 
     def test_the_identity_is_created_once_then_only_verified(self):
         self.run_desktop()
@@ -713,7 +725,7 @@ class DesktopTest(Case):
         renamed = {**notes[0], "config": {**notes[0]["config"], "claim.name": "azp"}}
         wider = {**audience, "config": {**audience["config"], "included.custom.audience": "account"}}
         for change in ({"fullScopeAllowed": True}, {"publicClient": True}, {"protocolMappers": notes},
-                       {"redirectUris": ["*"]}, {"protocolMappers": [audience, audience]},
+                       {"protocolMappers": [audience, audience]},
                        {"protocolMappers": [audience, renamed]}, {"protocolMappers": [wider, *notes]},
                        {"protocolMappers": [audience, {"protocolMapper": "oidc-hardcoded-claim-mapper"}]}):
             self.fake.clients = [{**client, **change}]
@@ -729,6 +741,90 @@ class DesktopTest(Case):
         for codes in ({"mine": 200, "other": 200}, {"mine": 404, "other": 404}, {"mine": 0, "other": 0}):
             self.codes.return_value = codes
             self.refused("Ne l'utilisez pas")
+
+
+    def existing(self, **changes):
+        """An identity created by hand in the console, with the secret that Keycloak generated."""
+        self.run_desktop()
+        [client] = self.fake.clients
+        audience, *notes = client["protocolMappers"]
+        audience = {**audience, "name": "by hand",
+                    "config": {**audience["config"], "introspection.token.claim": "true"}}
+        self.fake.clients = [{**client, "name": "", "secret": "A1b2" * 8, "protocolMappers": [audience, *notes],
+                              **changes}]
+        self.private(self.secret, "A1b2" * 8)
+        self.fake.writes = 0
+        self.output.truncate(0)
+
+    def test_an_identity_made_by_hand_is_reviewed_without_any_change(self):
+        self.existing(redirectUris=["/*"])
+        before = json.dumps(self.fake.clients)
+        self.run_desktop(check=True)
+        shown = self.output.getvalue()
+        self.assertIn("peuvent être gardés", shown)
+        self.assertIn("Sans effet : adresses de retour", shown)
+        self.assertNotIn("A1b2", shown)
+        self.assertEqual((json.dumps(self.fake.clients), self.fake.writes, self.secret.read_text()),
+                         (before, 0, "A1b2" * 8))
+
+    def test_a_review_names_every_gap_at_once(self):
+        self.existing(fullScopeAllowed=True, standardFlowEnabled=True, redirectUris=["/*"])
+        self.fake.roles = {"realmMappings": [{"name": "default-roles-devlog"}, {"name": "boss"}],
+                           "clientMappings": {"realm-management": {"mappings": [{"name": "manage-users"}]}}}
+        self.fake.claims = {"realm_access": {"roles": ["boss"]}}
+        self.codes.return_value = {"mine": 200, "other": 200}
+        self.refused("pas conforme", check=True)
+        shown = self.output.getvalue()
+        for text in ("fullScopeAllowed = true", "standardFlowEnabled = true", "boss, realm-management/manage-users",
+                     "limites dépassées", "Secret : accepté"):
+            self.assertIn(text, shown)
+        self.assertNotIn("Sans effet", shown)
+        self.assertEqual(self.fake.writes, 0)
+
+    def test_a_review_needs_an_identity_and_a_valid_secret(self):
+        self.refused("n'existe pas. Rien", check=True)
+        self.private(self.secret, "short")
+        self.refused("pas de secret utilisable", check=True)
+        self.private(self.secret, "A1b2" * 8)
+        self.refused("n'existe pas encore", check=True)
+        self.refused("refusé", "non", check=True)
+        self.assertEqual((self.fake.clients, self.fake.writes), ([], 0))
+        self.secret.unlink()
+        self.existing()
+        self.private(self.secret, "B1b2" * 8)
+        self.refused("pas utilisable telle quelle", check=True)
+        self.assertEqual(self.fake.writes, 0)
+
+
+    def test_only_the_secret_of_a_conforming_identity_is_replaced(self):
+        self.existing()
+        [before] = self.fake.clients
+        self.refused("pas été écrit par cet assistant", replace=True)
+        self.secret = self.secret.with_name("new")
+        self.refused("refusé", "non", replace=True)
+        self.assertEqual((self.fake.clients, self.fake.writes, self.secret.exists()), ([before], 0, False))
+        self.fake.lost = True
+        self.refused("code 500", replace=True)
+        kept = self.secret.read_text()
+        self.assertEqual(self.fake.clients, [before])
+        self.fake.lost = False
+        self.run_desktop(replace=True)
+        self.assertEqual(self.fake.clients, [{**before, "secret": kept.strip()}])
+        self.assertEqual(self.secret.read_text(), kept)
+        self.run_desktop(replace=True)
+        self.assertEqual(self.fake.clients, [{**before, "secret": kept.strip()}])
+        self.assertNotIn(kept.strip(), self.output.getvalue())
+
+    def test_a_replacement_refuses_other_identities_and_reports_a_drift(self):
+        self.refused("n'existe pas encore", replace=True)
+        self.assertFalse(self.secret.exists())
+        self.existing(fullScopeAllowed=True)
+        self.secret = self.secret.with_name("new")
+        self.refused("--check", replace=True)
+        self.assertEqual((self.fake.writes, self.secret.exists()), (0, False))
+        self.fake.clients[0]["fullScopeAllowed"] = False
+        self.fake.drift = {"webOrigins": ["*"]}
+        self.refused("un autre réglage", replace=True)
 
 
 class PortTest(Case):
