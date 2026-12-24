@@ -6,7 +6,8 @@
 dated 2026-12-18; canonical registry allocation pending.**
 
 **CLOSED by the human on 2026-12-24, with the limits listed in the last section. Canonical registry allocation is still
-pending.** Earlier statements in this document that HD-IL-13 remains open are historical.
+pending.** Earlier statements in this document that HD-IL-13 remains open are historical. So are the statements
+that AC34 is not started, not claimed or a blocker: see "AC34 accepted" below.
 
 Provisional reference: `HD-IL-13-ADDITIVE-OWNERSHIP`
 Canonical Story number/UUID: **NOT ASSIGNED**
@@ -1411,6 +1412,16 @@ Local evidence, not operational acceptance:
   volumes were observed read-only. No account, cold backup, Core command or cutover was exercised.
 
 ops-33 is not published. AC35 and AC36 remain open.
+
+## AC34 accepted (2026-12-23)
+
+**Human decision:** "Oui, j'accepte AC34", on the evidence of
+[run `51217809945`](https://github.com/Hopeful117/devlog-ai/actions/runs/51217809945), attempt 2. With published versions only and on a
+disposable runner, ops-23 introduced ops-30, ops-30 established the baseline, and Core recorded ops-31 as its successor.
+
+"Before artifact publication" was ruled to mean Stable publication. No Stable publication exists. The decisions still in force, the
+limits and the link to the full record are in [ADR-093](../../decisions/ADR-093.md), "AC34 decisions and evidence: summary". The
+automatic gate planned before later publications is not in `main`.
 
 ## AC35 accepted on the retained installation (2026-12-23)
 
