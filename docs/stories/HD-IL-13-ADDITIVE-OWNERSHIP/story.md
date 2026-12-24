@@ -1711,3 +1711,34 @@ origin.
 A future restore by the installed Operations version returns the volumes to their services. This was observed in
 rehearsal, not on the retained installation. The other limits recorded at the acceptance of AC36 remain. The prospective
 installation baseline is not recorded, and HD-IL-13 remains open.
+
+## Prospective baseline driven from the terminal, rehearsed (2026-12-24)
+
+`tools/standalone/owner_assistant.py baseline --root ROOT --recovery-identity KEY --backups DIRECTORY` runs the unchanged
+ops-35 command. The human types a user name, the password twice and two explicit answers, instead of pasting three tokens
+and two long phrases. No Keycloak administrator password is needed. The three identity proofs remain three separate
+logins, and neither the password nor a token is displayed, logged or passed as an argument.
+
+Before the final answer, the assistant checks that the displayed plan names this installation, account, operation,
+Operations version and application release, and that its digest is the one in the confirmation. Afterwards it reports
+only the state that Core returns for the operation. Run again, it only reads the recorded baseline.
+
+The rehearsal used a throwaway installation brought to the state of the retained one: same candidate, ops-35, schema 111.
+
+| Case | Result |
+|---|---|
+| Refusal at the first question, three wrong passwords | No service stopped, nothing recorded |
+| Refusal of the final plan | Services restarted by the command, nothing recorded |
+| Assistant killed during the backup | The command finished, services came back healthy, nothing recorded |
+| Assistant killed right after the authorization | Nothing recorded; a new attempt was told to wait until the unused authorization expired |
+| Complete recording | `ESTABLISHED` in 120 s; containers, memberships and history unchanged |
+| Second run, then the installed command itself | Read only; a second baseline is refused |
+| Next Operations version, a local ops-36 trial | Installed by ops-35 with one exact succession receipt, no restart, memberships unchanged |
+| Same version again | `ALREADY_SELECTED`, no other receipt |
+| Unchanged Desktop launcher | Works after the baseline; then refuses the replaced digest and works with the new one |
+
+The first attempt was refused at once, with nothing stopped: this command also requires a terminal for its error output,
+which the assistant sent to a file. The assistant now provides one, and the stand-in command of the tests requires it.
+
+The signature of the ops-36 trial was simulated. Not rehearsed: a restore of a backup made after the baseline, and an
+application update after it. The baseline of the retained installation is not recorded, and HD-IL-13 remains open.

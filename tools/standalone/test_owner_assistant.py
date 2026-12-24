@@ -137,6 +137,67 @@ if release and (plan.get("fail_release") or plan.get("unfinished")):
     sys.exit("Historical migration blocked: not healthy")
 """
 
+# Stands for the installed baseline command. The questions and the proofs are the genuine ones.
+BASELINE = f"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, {str(HERE)!r})
+import fresh_cutover as f
+root = Path(__file__).resolve().parents[2]
+plan = json.loads((root / "plan.json").read_text())
+option = lambda name: sys.argv[sys.argv.index(name) + 1]
+operation, record, digest = option("--operation-id"), root / "core.json", "b" * 64
+def core(state, **values):
+    record.write_text(json.dumps(dict(state=state, **values)))
+if sys.argv[1:4] == ["fresh-cutover", "prospective-baseline", "reconcile"]:
+    if plan.get("silent"):
+        sys.exit("Deployment blocked: CutoverBlocked")
+    value = json.loads(record.read_text()) if record.exists() else dict(state="NOT_STARTED")
+    print("Baseline state: " + value.pop("state"))
+    print("operation=" + operation + "\\ninstallation=" + plan.get("installation", "{INSTALLATION}"))
+    for item in value.items():
+        print("=".join(item))
+    sys.exit()
+assert sys.argv[1:4] == ["fresh-cutover", "prospective-baseline", "establish"]
+assert not Path(option("--backup-output")).exists() and Path(option("--recovery-identity")).name == "key"
+if not sys.stdin.isatty() or not sys.stderr.isatty():
+    sys.exit("Deployment blocked: an interactive terminal is required")
+if plan.get("blocked"):
+    sys.exit("Deployment blocked: not healthy")
+try:
+    subject = option("--subject")
+    proofs = [f._personal_owner_proof("Fresh DevLog browser ID token for prospective baseline assessment: ")]
+    phrase = "PROTECT-PROSPECTIVE-BASELINE {INSTALLATION} " + operation + " " + "a" * 64
+    f._challenge("Review:\\n" + phrase, phrase)
+    (root / "stopped").touch()
+    if plan.get("backup"):
+        raise f.CutoverBlocked("backup failed")
+    print("Final prospective-baseline plan (secret-free):", flush=True)
+    print(json.dumps(dict(dict(installationId="{INSTALLATION}", scope="PERSONAL", humanSubject=subject,
+        operationId=operation, operationsManifestSha256="x", releaseManifestSha256="a" * 64,
+        finalPlanSha256=digest, historicalLimitations=["one"]), **plan.get("shown", dict())),
+        sort_keys=True, indent=2), flush=True)
+    phrase = "AUTHORIZE PERSONAL PROSPECTIVE BASELINE {INSTALLATION} " + operation + " " + digest
+    f._challenge("Confirm only this exact final baseline plan:\\n" + phrase, phrase)
+    proofs.append(f._personal_owner_proof("Fresh DevLog browser ID token for exact final baseline authorization: "))
+    core("ISSUED", authorization="{OTHER}", plan=digest)
+    proofs.append(f._personal_owner_proof("Fresh DevLog browser ID token for baseline consumption: "))
+    assert len(set(proofs)) == 3
+    if plan.get("lost"):
+        phrase = "REVOKE PERSONAL BASELINE AUTHORIZATION {OTHER} {INSTALLATION} " + subject
+        f._challenge("Not committed:\\n" + phrase, phrase)
+        f._personal_owner_proof("Fresh DevLog browser ID token for unused baseline authorization revocation: ")
+        core("REVOKED", authorization="{OTHER}", plan=digest)
+        raise f.CutoverBlocked("revoked")
+    core("ESTABLISHED", authorization="{OTHER}", plan=plan.get("recorded", digest), baseline="{PROJECT}",
+         subject=subject, established="2026-12-24T00:00:00Z")
+    if plan.get("late"):
+        raise f.CutoverBlocked("evidence")
+    print("Established prospective baseline {PROJECT}")
+except f.CutoverBlocked as error:
+    sys.exit("Deployment blocked: " + str(error))
+"""
+
 
 def token(**claims):
     encode = lambda value: base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
@@ -424,12 +485,18 @@ class OperationTest(Case):
         self.assertIn("inattendue", str(refused))
 
     def test_a_running_command_survives_the_loss_of_the_assistant(self):
+        for terminal in (False, True):
+            with self.subTest(error_terminal=terminal):
+                self.lose_the_assistant(terminal)
+
+    def lose_the_assistant(self, terminal):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        child = ("import sys,time; print('started', flush=True); time.sleep(1.5); print('restarted', flush=True);"
+        child = ("import sys,time; print('started', flush=True); time.sleep(1.5); print('restarted', file=sys.stderr, flush=True);"
                  "open('finished','w').write('yes')")
         helper = subprocess.Popen([sys.executable, "-B", "-c", (
             f"import sys; sys.path.insert(0, {str(HERE)!r}); import owner_assistant as a; from pathlib import Path;"
-            f"d = Path({str(directory)!r}); a.run_operation([sys.executable, '-c', {child!r}], d, d / 'log', None, None)")],
+            f"d = Path({str(directory)!r}); a.run_operation([sys.executable, '-c', {child!r}], d, d / 'log', None, None,"
+            f"error_terminal={terminal})")],
             stdout=subprocess.DEVNULL)
         deadline = time.monotonic() + 20
         while not ((directory / "log").exists() and "started" in (directory / "log").read_text()):
@@ -440,7 +507,9 @@ class OperationTest(Case):
         while not (directory / "finished").exists():
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)
-        self.assertIn("restarted", (directory / "log").read_text())
+        while "restarted\n" not in (directory / "log").read_text():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
 
 
 class CutoverTest(Case):
@@ -827,6 +896,118 @@ class DesktopTest(Case):
         self.refused("un autre réglage", replace=True)
 
 
+class BaselineTest(Case):
+    def setUp(self):
+        super().setUp()
+        base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root, self.backups = base / "root", base / "backups"
+        directory = self.root / "operations" / "x"
+        directory.mkdir(parents=True)
+        self.backups.mkdir()
+        (directory / "deploy.py").write_text(BASELINE)
+        (self.root / ".active-release").write_text("a" * 64 + "\n")
+        (self.root / "maintenance.py").write_text("import sys\nassert sys.argv[1] == 'runtime-project'\nprint('p')\n")
+        self.recorded, self.live = [], "f"
+        self.enterContext(mock.patch.object(assistant, "read_database", side_effect=self.rows))
+        genuine = assistant.Keycloak
+        self.enterContext(mock.patch.object(
+            assistant, "Keycloak", side_effect=lambda port: genuine(port, self.fake.address)))
+        self.plan()
+
+    def rows(self, project, query):
+        self.assertEqual(project, "p")
+        return self.recorded if "prospective_installation_baselines" in query else [self.live]
+
+    def plan(self, **values):
+        (self.root / "plan.json").write_text(json.dumps(values))
+        for name in ("core.json", "stopped"):
+            (self.root / name).unlink(missing_ok=True)
+
+    def record(self, *answers, passwords=(PASSWORD, PASSWORD)):
+        self.asked, self.typed = mock.Mock(side_effect=("human", *answers)), mock.Mock(side_effect=passwords)
+        with mock.patch.multiple(assistant, ask=self.asked, hidden=self.typed), \
+                mock.patch.object(assistant.datetime, "datetime", wraps=assistant.datetime.datetime) as clock:
+            clock.now.return_value = assistant.datetime.datetime.fromtimestamp(self.next_second())
+            assistant.baseline(self.root, self.root / "operations/x/deploy.py", self.backups,
+                               self.root / "key", INSTALLATION, "18092")
+
+    def next_second(self):
+        """Every run writes to its own file, named after the second."""
+        self.second = getattr(self, "second", 1_800_000_000) + 1
+        return self.second
+
+    def refused(self, reason, *answers, **values):
+        with self.assertRaisesRegex(assistant.Stopped, reason):
+            self.record(*answers, **values)
+
+    def stopped(self):
+        return (self.root / "stopped").exists()
+
+    def test_the_baseline_is_recorded_with_two_typed_passwords_then_only_read(self):
+        self.record("oui", "oui")
+        self.assertEqual((self.typed.call_count, len(self.fake.logins)), (2, 4))
+        shown = self.output.getvalue()
+        self.assertIn("La baseline est enregistrée.", shown)
+        self.assertIn(PROJECT, shown)
+        [log] = self.backups.glob("*.log")
+        self.assertNotIn(PASSWORD, shown + log.read_text())
+        self.assertNotIn("eyJ", shown + log.read_text())
+        self.recorded = [OPERATION]
+        self.record()
+        self.assertEqual((self.asked.call_count, self.typed.call_count, len(self.fake.logins)), (0, 0, 4))
+        self.assertIn("déjà enregistrée", self.output.getvalue())
+
+    def test_nothing_stops_before_the_first_consent(self):
+        self.refused("Aucun service n'a été arrêté", "non")
+        self.plan(blocked=True)
+        self.refused("Aucun service n'a été arrêté")
+        self.live = "t"
+        self.refused("dix minutes")
+        self.assertEqual(self.asked.call_count, 0)
+        self.assertFalse(self.stopped())
+
+    def test_a_refusal_after_the_backup_records_nothing(self):
+        for answers, passwords in ((("oui", "non"), (PASSWORD,)),
+                                   (("oui", "oui"), (PASSWORD, "a", "b", "c"))):
+            with self.subTest(answers):
+                self.plan()
+                self.refused("Rien n'est enregistré et aucune", *answers, passwords=passwords)
+                self.assertTrue(self.stopped())
+                self.assertFalse((self.root / "core.json").exists())
+        self.plan(backup=True)
+        self.refused("Rien n'est enregistré et aucune", "oui")
+
+    def test_a_plan_for_another_state_is_never_offered(self):
+        for shown in ({"installationId": "devlog-bbbbbbbbbbbbbbbb"}, {"humanSubject": OTHER}, {"operationId": OTHER},
+                      {"operationsManifestSha256": "y"}, {"releaseManifestSha256": "c" * 64},
+                      {"finalPlanSha256": "c" * 64}, {"scope": "ORGANIZATION"}):
+            with self.subTest(shown):
+                self.plan(shown=shown)
+                self.refused("Rien n'est enregistré", "oui")
+                self.assertEqual(self.asked.call_count, 2)
+        self.assertIn("ne correspond pas à cette installation", self.output.getvalue())
+
+    def test_an_unused_authorization_is_explained(self):
+        self.plan(lost=True)
+        self.refused("aucune autorisation ne reste", "oui", "oui", "oui", passwords=(PASSWORD,) * 3)
+        self.plan(lost=True)
+        self.refused("expire seule en dix minutes", "oui", "oui", "non")
+
+    def test_only_the_recorded_state_is_reported(self):
+        self.plan(late=True)
+        self.refused("ne s'est pas terminée normalement", "oui", "oui")
+        self.assertIn("La baseline est enregistrée.", self.output.getvalue())
+        self.plan(recorded="c" * 64)
+        self.refused("pas celle que vous avez approuvée", "oui", "oui")
+        self.plan(silent=True)
+        self.refused("illisible", "oui", "oui")
+        self.plan(installation="devlog-bbbbbbbbbbbbbbbb")
+        self.refused("illisible", "oui", "oui")
+        self.plan()
+        self.recorded = [OPERATION]
+        self.refused("pas celle attendue")
+
+
 class PortTest(Case):
     def test_the_opening_waits_for_a_busy_port(self):
         with socket.socket() as busy, socket.socket() as probe:
@@ -857,11 +1038,17 @@ class ContractTest(unittest.TestCase):
         source = (HERE / "fresh_cutover.py").read_text()
         section = source[source.index('if args.mode == "enroll":'):source.index("\ndef main(")]
         prompts = set(re.findall(r'_personal_owner_proof\(\s*"([^"]+)"', section))
+        baseline = source[source.index("def establish_prospective_baseline("):
+                          source.index("def _personal_owner_protection_mac(")]
+        prompts |= set(re.findall(r'_personal_owner_proof\(\s*"([^"]+)"', baseline))
+        prompts.remove("Fresh DevLog browser ID token for baseline revocation: ")  # The revoke mode is not offered.
         plan_only = {"Fresh DevLog ID token for beneficiary: ", "Fresh DevLog ID token for enrolled operator: "}
         self.assertEqual(prompts - plan_only,
                          assistant.FIRST_PROOFS | assistant.SECOND_PROOFS | assistant.SINGLE_PROOFS)
         self.assertIn(f'input("{assistant.CONFIRM}")', source)
-        self.assertEqual(section.count("_challenge("), 5)
+        self.assertEqual((section.count("_challenge("), baseline.count("_challenge(")), (5, 5))
+        self.assertIn("not sys.stdin.isatty() or not sys.stderr.isatty()", baseline)  # As the stand-in requires.
+        self.assertIn('print("Final prospective-baseline plan (secret-free):", flush=True)', baseline)
 
     def test_grant_confirmations_are_bound_to_the_exact_choice(self):
         def ask(phrase):
