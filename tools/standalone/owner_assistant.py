@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Terminal assistant for the operator enrollment, the owner grant, the cutover and Claude Desktop (ADR-093).
+"""Terminal assistant for the ownership, cutover, Claude Desktop and prospective baseline steps (ADR-093).
 
 It runs the unchanged command of the selected Operations version and answers its prompts from plain
 questions to the human. It never decides: every confirmation needs an explicit "oui", and every identity
@@ -23,6 +23,10 @@ On the installation in use, "desktop" creates the dedicated identity of Claude D
 
 With --check, it changes nothing: it reviews an identity that already exists, using the file that holds its secret.
 With --replace-secret, it keeps a conforming identity and gives it a new secret, kept in a new file.
+
+"baseline" records the single, permanent starting point of the installation in use. Run again, it only reads it.
+
+  owner_assistant.py baseline --root ROOT --recovery-identity KEY --backups DIRECTORY
 """
 
 import argparse
@@ -81,14 +85,22 @@ FIRST_PROOFS = {
     "Fresh DevLog ID token for beneficiary plan: ",
     "Fresh DevLog ID token for beneficiary authorization: ",
     "Fresh DevLog ID token for beneficiary apply: ",
+    "Fresh DevLog browser ID token for exact final baseline authorization: ",
 }
 SECOND_PROOFS = {
     "Sign in again; fresh ID token for distinct operator proof 2: ",
     "Fresh DevLog ID token for enrolled operator plan: ",
     "Fresh DevLog ID token for enrolled operator authorization: ",
     "Fresh DevLog ID token for enrolled operator apply: ",
+    # Its first login is the trial made just before the command starts.
+    "Fresh DevLog browser ID token for prospective baseline assessment: ",
+    "Fresh DevLog browser ID token for baseline consumption: ",
 }
-SINGLE_PROOFS = {"Fresh DevLog ID token for enrolled operator revocation: "}
+SINGLE_PROOFS = {
+    "Fresh DevLog ID token for enrolled operator revocation: ",
+    "Fresh DevLog browser ID token for lost-response authorization revocation: ",
+    "Fresh DevLog browser ID token for unused baseline authorization revocation: ",
+}
 CHALLENGE = "\n> "
 VALIDATION = "/fresh-cluster-validation"
 BINDING = ".fresh-cutover-target.json"  # In the new installation: its pending source, then the final receipt.
@@ -425,6 +437,14 @@ def approval(mode, phrase, installation, operation, subject, project):
             (rf"REVOKE PERSONAL OWNER AUTHORIZATION {UUID} {subject}",
              "L'ajout n'a pas eu lieu. Annuler l'autorisation restée inutilisée ?"),
         ],
+        "baseline": [
+            (rf"PROTECT-PROSPECTIVE-BASELINE {installation} {operation} {SHA}",
+             "Arrêter les services le temps d'une sauvegarde chiffrée, puis les redémarrer ?"),
+            (rf"AUTHORIZE PERSONAL PROSPECTIVE BASELINE {installation} {operation} {SHA}",
+             "Enregistrer cet état comme point de départ ? C'est définitif : ni modification, ni suppression."),
+            (rf"REVOKE PERSONAL BASELINE AUTHORIZATION {UUID} {installation} {subject}",
+             "L'enregistrement n'a pas eu lieu. Annuler l'autorisation restée inutilisée ?"),
+        ],
     }[mode]
     for pattern, question in expected:
         if re.fullmatch(pattern, phrase):
@@ -439,25 +459,40 @@ def display(text):
         say(readable(text))
 
 
-def run_operation(command, root, log_path, confirm, human, cutover=None):
+def run_operation(command, root, log_path, confirm, human, cutover=None, error_terminal=False):
     """Run the genuine command on its own terminal and answer its prompts.
 
     A cutover brings its own prompts, login link and progress; its raw output stays in the log.
 
     Its output goes to a file and it ignores hang-ups: if this assistant disappears, a running backup still
     finishes and restarts the services, and the next prompt then fails without an answer.
+
+    A command that insists on a terminal for its errors gets one, copied to the same file by a separate process
+    that also outlives this assistant.
     """
     master, slave = pty.openpty()
     log = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+
+    errors, relay, settings = log, None, None
+    if error_terminal:
+        source, errors = pty.openpty()
+        attributes = termios.tcgetattr(errors)
+        attributes[1] &= ~termios.OPOST  # The file keeps the text as it was written.
+        termios.tcsetattr(errors, termios.TCSANOW, attributes)
+        relay = subprocess.Popen(["cat"], stdin=source, stdout=log, stderr=subprocess.DEVNULL, start_new_session=True)
+        os.close(source)
+        settings = {**os.environ, "COMPOSE_PROGRESS": "plain", "COMPOSE_ANSI": "never"}
 
     def own_terminal():
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
     try:
-        process = subprocess.Popen(command, cwd=root, stdin=slave, stdout=log, stderr=log,
+        process = subprocess.Popen(command, cwd=root, stdin=slave, stdout=log, stderr=errors, env=settings,
                                    start_new_session=True, preexec_fn=own_terminal)
     finally:
+        if relay:
+            os.close(errors)
         os.close(slave)
         os.close(log)
     refused = None
@@ -494,6 +529,9 @@ def run_operation(command, root, log_path, confirm, human, cutover=None):
             shown = ""
             while True:
                 finished = process.poll() is not None
+                if finished and relay:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        relay.wait(timeout=10)
                 if select.select([master], [], [], 0.2)[0]:
                     with contextlib.suppress(OSError):
                         screen += os.read(master, 65536).decode("utf-8", "replace")
@@ -709,6 +747,15 @@ def check_desktop(keycloak, installed_password, path, port, rows, expected):
     say("Accès conformes. L'identité existante et son secret peuvent être gardés. Rien n'a changé.")
 
 
+def runtime_project(root):
+    """The Compose project that serves this installation, which a reconstructed one keeps under another name."""
+    result = subprocess.run([sys.executable, "-I", "-B", str(root / "maintenance.py"), "runtime-project", str(root)],
+                            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
+    if result.returncode:
+        raise Stopped("L'installation en service n'est pas reconnue.")
+    return result.stdout.strip()
+
+
 def desktop(root, port, path, check=False, replace=False):
     """The dedicated identity of Claude Desktop, then what Core really lets it read."""
     path = path.parent.resolve(strict=True) / path.name
@@ -720,11 +767,7 @@ def desktop(root, port, path, check=False, replace=False):
               for name in ("KEYCLOAK_MCP_ACTOR_CLIENT_ID", "KEYCLOAK_MCP_AGENT_PROJECTS")}
     if DESKTOP not in listed["KEYCLOAK_MCP_ACTOR_CLIENT_ID"]:
         raise Stopped("Cette installation n'est pas configurée pour accepter Claude Desktop.")
-    result = subprocess.run([sys.executable, "-I", "-B", str(root / "maintenance.py"), "runtime-project", str(root)],
-                            cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=False)
-    if result.returncode:
-        raise Stopped("L'installation en service n'est pas reconnue.")
-    rows = projects(result.stdout.strip())
+    rows = projects(runtime_project(root))
     expected = {slug: 200 if slug in listed["KEYCLOAK_MCP_AGENT_PROJECTS"] else 404 for _, slug in rows}
     if set(expected.values()) != {200, 404}:
         raise Stopped("La vérification exige un projet autorisé et un projet refusé.")
@@ -780,6 +823,20 @@ def installation_settings(root):
             or not re.fullmatch(r"[1-9][0-9]{3,4}", port)):
         raise Stopped("Cette installation n'est pas dans l'état attendu.")
     return installation, root / "operations" / selected / "deploy.py", port, agent
+
+
+def identify(keycloak):
+    """A trial login of the account that the human names. Returns the name, password, subject and access token."""
+    for attempt in range(3):
+        username = ask("Votre nom d'utilisateur DevLog : ")
+        password = hidden(f"Mot de passe DevLog de {readable(username)} : ")
+        try:
+            token, access = keycloak.login(username, password)
+            return username, password, claims_of(token)["sub"], access
+        except WrongPassword as error:
+            if attempt == 2:
+                raise
+            say(str(error) + " Réessayez.")
 
 
 def journal(root):
@@ -847,18 +904,6 @@ class Cutover:
         return ["--root", self.root, "--backup-output", self.note["backup"],
                 "--target-destination", self.note["destination"], "--operation-id", self.operation]
 
-    def identify(self):
-        for attempt in range(3):
-            self.username = ask("Votre nom d'utilisateur DevLog : ")
-            self.password = hidden(f"Mot de passe DevLog de {readable(self.username)} : ")
-            try:
-                token, access = self.keycloak.login(self.username, self.password)
-                return claims_of(token)["sub"], access
-            except WrongPassword as error:
-                if attempt == 2:
-                    raise
-                say(str(error) + " Réessayez.")
-
     def prepare(self, identity, destination):
         if self.status().get("blocksNewOperation"):
             raise Stopped("Une bascule est déjà ouverte : continuez avec « activate » ou « return ».")
@@ -867,7 +912,7 @@ class Cutover:
             raise Stopped("Le dossier de la nouvelle installation existe déjà.")
         say("Votre mot de passe est essayé maintenant, avant tout arrêt. Il servira une seconde fois, "
             "pour vérifier la nouvelle installation, puis sera oublié.")
-        subject, access = self.identify()
+        self.username, self.password, subject, access = identify(self.keycloak)
         codes = access_codes(self.port, access, projects(self.installation))
         allowed, denied = ([slug for slug, code in codes.items() if code == wanted] for wanted in (200, 404))
         if not allowed or not denied or set(codes.values()) != {200, 404}:
@@ -1066,6 +1111,112 @@ class Cutover:
         say("Vos accès sont les mêmes qu'avant. La bascule est terminée.")
 
 
+def baseline_state(root, manager, installation, operation):
+    """What Core has really recorded for this operation. Reading it changes nothing."""
+    unknown = "L'état enregistré est illisible. Ne relancez rien avant d'avoir compris pourquoi."
+    result = subprocess.run(
+        [sys.executable, "-I", "-B", str(manager), "fresh-cutover", "prospective-baseline", "reconcile",
+         "--root", str(root), "--operation-id", operation],
+        cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, check=False)
+    lines = [line for line in result.stdout.splitlines() if re.match(r"Baseline state: |[a-z]+=", line)]
+    if result.returncode or not lines or not lines[0].startswith("Baseline state: "):
+        raise Stopped(unknown)
+    values = dict(line.split("=", 1) for line in lines[1:])
+    if (values.get("operation"), values.get("installation")) != (operation, installation):
+        raise Stopped(unknown)
+    return {**values, "state": lines[0].removeprefix("Baseline state: ")}
+
+
+def show_baseline(value):
+    say(f"  Baseline : {readable(value['baseline'])}")
+    say(f"  Enregistrée le : {readable(value['established'])}")
+    say(f"  Par le compte : {readable(value['subject'])}")
+    say(f"  Opération : {readable(value['operation'])}")
+    say(f"  Plan : {readable(value['plan'])}")
+
+
+def baseline(root, manager, backups, identity, installation, port):
+    """Record the permanent starting point of this installation once, then report only what Core confirms."""
+    database = runtime_project(root)
+    if recorded := read_database(database, "SELECT operation_id FROM prospective_installation_baselines"):
+        value = baseline_state(root, manager, installation, recorded[0])
+        if len(recorded) != 1 or value["state"] != "ESTABLISHED":
+            raise Stopped("La baseline enregistrée n'est pas celle attendue. Rien n'a changé.")
+        say("La baseline de cette installation est déjà enregistrée. Rien n'a changé.")
+        return show_baseline(value)
+    if read_database(database, "SELECT EXISTS (SELECT FROM exceptional_installation_recovery_authorizations "
+                               "WHERE state = 'ISSUED' AND expires_at > now())") != ["f"]:
+        raise Stopped("Une autorisation précédente est encore valable. Attendez dix minutes, puis recommencez.")
+    say("Cette étape enregistre l'état vérifié de l'installation comme point de départ de son historique.")
+    say("Elle ne donne aucun droit, ne modifie aucun projet et ne peut être faite qu'une seule fois.")
+    say("Votre mot de passe est essayé maintenant, avant tout arrêt ; il sera redemandé une fois, à la fin.")
+    keycloak = Keycloak(port)
+    username, password, subject, _ = identify(keycloak)
+    human = Human(keycloak, subject, username)
+    human.password = password
+    say("Connexion réussie.")
+
+    operation = str(uuid.uuid4())
+    backup = backups / f"{installation}-baseline-{datetime.datetime.now():%Y%m%d-%H%M%S}.age"
+    log, approved, plan = backup.with_suffix(".log"), [], None
+    say(f"Identifiant de l'opération, à conserver : {operation}")
+    say(f"Journal : {log}")
+    say("Contrôles de l'installation en cours (une à deux minutes)…")
+
+    def confirm(phrase):
+        nonlocal plan
+        question = approval("baseline", phrase, installation, operation, subject, None)
+        if phrase.startswith("AUTHORIZE "):
+            # The command shows this plan just before its question, sometimes on the line of the previous one.
+            shown = re.findall(r"Final prospective-baseline plan \(secret-free\):\n(\{\n.*?^\})$",
+                               log.read_text(encoding="utf-8"), re.M | re.S)
+            value = json.loads(shown[0]) if len(shown) == 1 else {}
+            expected = {"installationId": installation, "scope": "PERSONAL", "humanSubject": subject,
+                        "operationId": operation, "operationsManifestSha256": manager.parent.name,
+                        "releaseManifestSha256": (root / ".active-release").read_text(encoding="ascii").strip(),
+                        "finalPlanSha256": phrase.rsplit(" ", 1)[1]}
+            if any(value.get(key) != wanted for key, wanted in expected.items()):
+                raise Stopped("Le plan affiché ne correspond pas à cette installation.")
+            plan = value["finalPlanSha256"]
+            say("Les services ont redémarré et la sauvegarde est vérifiée. Le plan désigne bien votre compte, "
+                "cette installation et ses versions en service.")
+        if not agreed(question):
+            raise Stopped("Vous avez refusé cette étape.")
+        approved.append(phrase)
+        say("Merci. Opération en cours, ne fermez pas le terminal…")
+        return phrase
+
+    started = time.monotonic()
+    code, refused = run_operation(
+        [sys.executable, "-I", "-B", str(manager), "fresh-cutover", "prospective-baseline", "establish",
+         "--root", str(root), "--operation-id", operation, "--subject", subject,
+         "--backup-output", str(backup), "--recovery-identity", str(identity)], root, log, confirm, human,
+        error_terminal=True)
+    say(f"Durée : {round(time.monotonic() - started)} s")
+    if not approved:
+        raise Stopped(f"{refused or 'Les contrôles ont échoué.'} Aucun service n'a été arrêté, rien n'est "
+                      "enregistré et il n'y a rien à reprendre.")
+    if refused:
+        say(str(refused))
+    value = baseline_state(root, manager, installation, operation)
+    if value["state"] == "ESTABLISHED":
+        if (value.get("plan"), value.get("subject")) != (plan, subject):
+            raise Stopped("La baseline enregistrée n'est pas celle que vous avez approuvée. Ne relancez rien.")
+        say("La baseline est enregistrée.")
+        show_baseline(value)
+        if code or refused:
+            raise Stopped("L'enregistrement est fait, mais la commande ne s'est pas terminée normalement. "
+                          "Lisez le journal.")
+        return
+    if value["state"] == "ISSUED":
+        raise Stopped("Rien n'est enregistré. L'autorisation restée inutilisée expire seule en dix minutes. "
+                      "Lisez le journal avant de recommencer.")
+    if value["state"] in {"NOT_STARTED", "REVOKED"}:
+        raise Stopped("Rien n'est enregistré et aucune autorisation ne reste ouverte. "
+                      "Lisez le journal avant de recommencer.")
+    raise Stopped(f"L'état enregistré est inattendu ({readable(value['state'])}). Ne relancez rien.")
+
+
 def assist(args):
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise Stopped("Lancez cet assistant dans un terminal.")
@@ -1085,6 +1236,8 @@ def assist(args):
         cutover = Cutover(root, manager, backups, installation, port)
         return {"prepare": lambda: cutover.prepare(identity, args.destination),
                 "activate": cutover.activate, "return": cutover.go_back}[args.mode]()
+    if args.mode == "baseline":
+        return baseline(root, manager, backups, identity, installation, port)
     mode = {"enroll": "enroll", "grant": "apply"}[args.mode]
     retained = journal(root)["operationId"]
     if not re.fullmatch(UUID, retained):
@@ -1142,7 +1295,8 @@ def assist(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("mode", choices=("enroll", "grant", "prepare", "activate", "return", "desktop"))
+    parser.add_argument("mode", choices=("enroll", "grant", "prepare", "activate", "return", "desktop",
+                                         "baseline"))
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--recovery-identity", type=Path)
     parser.add_argument("--backups", type=Path)
@@ -1161,7 +1315,7 @@ def main(argv=None):
     if (args.backups is None) != (args.mode == "desktop"):
         parser.error("--backups is for every mode except desktop")
     if (args.recovery_identity is None) != (args.mode in {"activate", "return", "desktop"}):
-        parser.error("--recovery-identity is for enroll, grant and prepare")
+        parser.error("--recovery-identity is for enroll, grant, prepare and baseline")
     if (args.destination is None) == (args.mode == "prepare"):
         parser.error("--destination is for prepare only")
     try:
