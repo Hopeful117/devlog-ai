@@ -1675,3 +1675,39 @@ with the new digest. The prepublication gate covers only the installation of ops
 
 ops-35 is not published. Its final identities will differ, because the manifest contains the source commit. The retained
 installation still uses ops-34, and HD-IL-13 remains open.
+
+## ops-35 published and installed; AC36 reservation partly lifted (2026-12-24)
+
+This section supersedes the statements above that ops-35 is not published, that the retained installation uses ops-34,
+and that replacing ops-34 on an updated permanent installation was not rehearsed.
+
+ops-35 was published in Development mode at the first attempt, run 51498160383 from source `5581484e`, without a tag or
+a permanent release. It is byte-identical to the local build, and its genuine signature is valid.
+
+| Identity | SHA-256 |
+|---|---|
+| Manifest | `9101335d26e25c3b927f9772aa7a8b7f6a9081974d28a8ccca2b63e0c27e74bb` |
+| Archive | `ee75c22a65d28de7bdebc5830934a62c8ff5326a71374162bde2218e7b00a60a` |
+| Attestation | `ae1da4382cb472ae982730999364b2a642fbc0874de032829d7fd719f51ea20c` |
+
+The replacement of ops-34 was first rehearsed with the same archive on a throwaway installation brought to the same
+state. The unchanged launcher refused the replaced digest and started with the new one.
+
+ops-34 then installed ops-35 on `devlog-cda8c6278d8748ec`, once, in 20 s. Containers, volumes and the application release
+are unchanged, without a restart. Only the Operations selection and the maintenance lock changed, plus the 28 files of
+ops-35. In the Claude Desktop configuration, only the Operations digest of the `devlog` entry was replaced.
+
+After a full restart, Claude Desktop itself started the launcher with the new digest. The human searched `devlog-ai`
+successfully and was refused an unauthorized project. The process ancestry, the application log and Core agree on this
+origin.
+
+**Decision of the human on the AC36 reservation: partly lifted.**
+
+- Lifted: the Desktop connection survives a genuine change of Operations version on the retained installation, once the
+  digest in its entry is replaced.
+- Kept as a known limit, not a precondition of closure: a DevLog application update made after the Desktop connection was
+  observed only in rehearsal. The next genuine update must verify it.
+
+A future restore by the installed Operations version returns the volumes to their services. This was observed in
+rehearsal, not on the retained installation. The other limits recorded at the acceptance of AC36 remain. The prospective
+installation baseline is not recorded, and HD-IL-13 remains open.
