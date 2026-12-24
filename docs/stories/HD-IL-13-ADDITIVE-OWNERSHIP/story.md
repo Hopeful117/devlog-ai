@@ -1798,3 +1798,18 @@ Limits known at closure:
 The closure authorizes no publication, no merge of the AC34 implementation branch, and no removal of the stopped source,
 its volumes or its backups. Each remains a separate decision. It does not close the Installation & Lifecycle epic, and
 global Operational Acceptance remains suspended.
+
+## After closure (2026-12-24)
+
+These records change no acceptance and no limit listed at closure.
+
+- **Predecessor of the next Operations version.** ops-35 is pinned and kept as the prerelease `ops-dev-35`, so building its
+  successor no longer depends on run artifacts that expire on 2027-01-07 ([ADR-090](../../decisions/ADR-090.md) D18). No
+  successor is published. One built locally differed from ops-35 only in its manifest.
+- **Known defect, not corrected.** A manual history import started while the automatic synchronization of the same source is
+  running fails with an internal Core error. The database refuses the duplicate and the other import completes, so nothing
+  is lost. Wait for queued synchronizations to finish before starting one by hand.
+- **Repository cleanup.** Superseded Releases, merged branches and files committed by accident were removed with the human's
+  approval: [cleanup record](../../investigations/github-cleanup-2026-12-24.md).
+- **Planning history of AC34:** [candidate lineage](../../investigations/hd-il-13-ac34-candidate-lineage-proposal.md) and
+  [publication plan](../../investigations/hd-il-13-ac34-publication-plan.md), kept as historical records.

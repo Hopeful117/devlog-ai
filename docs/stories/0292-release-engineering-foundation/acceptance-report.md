@@ -528,7 +528,7 @@ only. It does not reclassify `rc.1`.
 
 | Field | Final identity / evidence |
 |---|---|
-| Release | [`v0.4.0-rc.2`](https://github.com/Hopeful117/devlog-ai/releases/tag/v0.4.0-rc.2), GitHub Release ID `471905106`, published `2026-12-07T06:48:40Z`, `draft=false`, `prerelease=true`. |
+| Release | [`v0.4.0-rc.2`](https://github.com/Hopeful117/devlog-ai/releases/tag/v0.4.0-rc.2), GitHub Release ID `471905106`, published `2026-12-07T06:48:40Z`, `draft=false`, `prerelease=true`. The Release was deleted on 2026-12-24; the tag remains. See the [cleanup record](../../investigations/github-cleanup-2026-12-24.md). |
 | Source | `Hopeful117/devlog-ai`, full commit `0da6dd6cb32cb850204958a05f03ef853f42b5dc`. The public tag ref resolves directly to that commit. |
 | Workflow | `.github/workflows/release.yml`, workflow ID `443319815`, workflow SHA `0da6dd6cb32cb850204958a05f03ef853f42b5dc`. Workflow path, SHA, run ID and attempt are also recorded in the public manifest. |
 | Production run | [Run `47765122624`, attempt 1](https://github.com/Hopeful117/devlog-ai/actions/runs/47765122624/attempts/1), event `workflow_dispatch`, actor and triggering actor `Hopeful117`; final conclusion `success`. Inputs were `release_version=v0.4.0-rc.2`, the exact source SHA above, and `confirm_public_release_assets=true`. |
