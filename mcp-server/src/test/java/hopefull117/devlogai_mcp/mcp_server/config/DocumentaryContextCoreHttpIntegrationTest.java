@@ -205,7 +205,8 @@ class DocumentaryContextCoreHttpIntegrationTest {
                 ReflectionTestUtils.setField(semantic, "adrSemanticEnabled", adrEnabled);
                 for (String query : List.of(question, "")) {
                     String json = tool.getDocumentaryEngineeringContext(project.getSlug(), "Inspect ADR-001 documentary evidence",
-                            List.of("docs/decisions/ADR-001.md"), null, query, revision, "DOCUMENTARY_STRICT", null);
+                            List.of("docs/decisions/ADR-001.md", "docs/decisions/ADR-404.md"), null, query, revision,
+                            "DOCUMENTARY_STRICT", null);
                     var result = mapper.readTree(json);
                     assertThat(result.has("error")).as(json).isFalse();
                     assertThat(json.length()).isLessThanOrEqualTo(25_000);
@@ -220,6 +221,14 @@ class DocumentaryContextCoreHttpIntegrationTest {
                                 .contains("DOCUMENTARY_ADR_SEMANTIC_OMITTED");
                     }
                     assertThat(result.at("/delivery/returnedCount").asInt()).isPositive();
+                    assertThat(result.at("/delivery/requestedFiles").size()).isEqualTo(2);
+                    assertThat(result.at("/delivery/requestedFiles/0/path").asText())
+                            .isEqualTo("docs/decisions/ADR-001.md");
+                    assertThat(result.at("/delivery/requestedFiles/0/outcome").asText())
+                            .as(result.path("delivery").toString())
+                            .isIn("REPRESENTED", "PARTIALLY_REPRESENTED");
+                    assertThat(result.at("/delivery/requestedFiles/1/outcome").asText())
+                            .isEqualTo("NOT_IN_CORE_PROJECTION");
                     assertThat(result.at("/context/evidence").toString()).contains("cobalt documentary evidence");
                     assertThat(result.at("/context/evidence").toString()).contains("HUMAN_AUTHORED", revision);
                     System.out.printf("Story 0286 Core HTTP: semantic=%s ADR=%s question=%s UTF-16=%d proofs=%d%n",
@@ -399,6 +408,7 @@ class DocumentaryContextCoreHttpIntegrationTest {
                 requestedStoryId, requestedRevision));
         assertThat(denied.at("/error/code").asText()).isEqualTo("STRICT_ROUTE_OR_PROJECT_UNAVAILABLE");
         assertThat(denied.toString()).doesNotContain("AC-287 authorized canonical story", "COMPLETED");
+        assertThat(denied.propertyNames()).containsExactly("error");
         verifyNoInteractions(projectKnowledgeCollector, evidenceSelector, outsider.historical());
 
         String crossProjectJson = lookup(authorized.tool(), requestedProject.getSlug(),

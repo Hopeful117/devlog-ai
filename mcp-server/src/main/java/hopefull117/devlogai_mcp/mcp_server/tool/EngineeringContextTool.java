@@ -140,7 +140,9 @@ public class EngineeringContextTool {
 
     @McpTool(name = "get_documentary_engineering_context",
             description = "Strict documentary lookup without generation, embedding, analysis, investigation, "
-                    + "ingestion or indexing. Never fall back to get_engineering_context for strict requests.")
+                    + "ingestion or indexing. Never fall back to get_engineering_context for strict requests. "
+                    + "Pass `files` for documents you need: `delivery.requestedFiles` reports what happened to each. "
+                    + "A document named only inside `intent` or `question` is not tracked.")
     public String getDocumentaryEngineeringContext(
             String projectSlug, String intent,
             @McpArg(required = false) @Nullable List<String> files,
@@ -171,7 +173,7 @@ public class EngineeringContextTool {
                             || !revision.strip().equalsIgnoreCase(response.requestedRevision())))) {
                 return DocumentaryContextDelivery.error("STRICT_MODE_UNCONFIRMED");
             }
-            return new DocumentaryContextDelivery(objectMapper).serialize(response);
+            return new DocumentaryContextDelivery(objectMapper).serialize(response, files);
         } catch (org.springframework.web.client.RestClientResponseException failure) {
             return DocumentaryContextDelivery.upstreamError(failure, objectMapper);
         } catch (RuntimeException failure) {
