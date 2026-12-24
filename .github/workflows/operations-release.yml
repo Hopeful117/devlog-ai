@@ -74,7 +74,7 @@ jobs:
     name: Build deterministic operations bundle
     needs: validate
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 40
     permissions:
       contents: read
       attestations: read
@@ -311,6 +311,33 @@ jobs:
             --archive "dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz" \
             --version "$OPERATIONS_VERSION" "${args[@]}" \
             --summary dist/prepublication-gate.json
+      - name: Install the pinned ORAS client that downloads the verified candidate
+        if: ${{ inputs.development_only }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cd "$work"
+          curl --disable --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --max-time 120 https://github.com/oras-project/oras/releases/download/v1.5.0/oras_1.5.0_linux_amd64.tar.gz \
+            -o oras.tar.gz
+          printf '%s  %s\n' a3f9600ede822fa0eacc1160cb27243c1253f62cf2ddada7bebe203c551e6bb6 oras.tar.gz | sha256sum -c -
+          tar -xzf oras.tar.gz oras
+          sudo install -o root -g root -m 0755 oras /usr/local/bin/oras
+      - name: Record a baseline succession to and from the built archive with the real application (ADR-093 D34)
+        if: ${{ inputs.development_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          predecessors=("$RUNNER_TEMP"/authenticated-bootstrap/devlog-operations-ops-*.tar.gz \
+            "$RUNNER_TEMP"/operations-predecessors/*/devlog-operations-ops-*.tar.gz)
+          [[ ${#predecessors[@]} == 1 ]] || { echo "expected exactly one verified predecessor archive" >&2; exit 1; }
+          python3 -I -B tools/operations/succession_check.py \
+            --archive "dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz" \
+            --predecessor-archive "${predecessors[0]}" \
+            --summary dist/succession-check.json
       - name: Require an accepted succession rehearsal of these exact files (ADR-093 AC34; permanent releases only)
         if: ${{ !inputs.development_only }}
         env:
