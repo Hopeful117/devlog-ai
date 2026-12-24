@@ -5,6 +5,9 @@
 **PROVISIONAL — implementation authorized by the explicit HD-IL-13 assignment
 dated 2026-12-18; canonical registry allocation pending.**
 
+**CLOSED by the human on 2026-12-24, with the limits listed in the last section. Canonical registry allocation is still
+pending.** Earlier statements in this document that HD-IL-13 remains open are historical.
+
 Provisional reference: `HD-IL-13-ADDITIVE-OWNERSHIP`
 Canonical Story number/UUID: **NOT ASSIGNED**
 Governing decision: [ADR-093](../../decisions/ADR-093.md)
@@ -1742,3 +1745,45 @@ which the assistant sent to a file. The assistant now provides one, and the stan
 
 The signature of the ops-36 trial was simulated. Not rehearsed: a restore of a backup made after the baseline, and an
 application update after it. The baseline of the retained installation is not recorded, and HD-IL-13 remains open.
+
+## Prospective baseline recorded; HD-IL-13 closed (2026-12-24)
+
+This section supersedes the statements above that the baseline of the retained installation is not recorded and that
+HD-IL-13 remains open.
+
+The human recorded the single prospective baseline of `devlog-cda8c6278d8748ec` through the terminal assistant and the
+published ops-35.
+
+| Identity | Value |
+|---|---|
+| Baseline | `31cecd1e-0958-459c-9bd8-f0ddcb2f3f78`, established at 04:40:36 UTC |
+| Operation | `dce18089-e5ec-4c15-97c3-7863dfb5e8c4` |
+| Final plan | `a0bdb8ee0acc11c5f3517896b66f61c723e2c0c344062c622e6599de4c849217` |
+| Protection backup | `8dc4778b7bcd4d78c43b76325fa8c657d8e897a3605d366442f028d73cea234b`, `VERIFIED` |
+
+Core returned the same identities and `ESTABLISHED` when the operation was read again. The operation took 678 s, with the
+services stopped for 6 min 39 s. Containers and volumes are identical and the five services are healthy. In the
+installation directory, only the maintenance lock changed and five evidence files were added. The Desktop launcher,
+started separately, read the three authorized projects and was refused two others. Claude Desktop itself and the human's
+browser access were not tested again after the recording.
+
+**Decision of the human: the baseline is accepted and HD-IL-13 is closed**, after the acceptance of AC34, AC35 and AC36.
+
+Limits known at closure:
+
+- A DevLog application update made after the Desktop connection was observed only in rehearsal. The next genuine update
+  must verify it.
+- No backup of the permanent installation has been restored; restores succeeded only on throwaway copies. Restoring a
+  backup made after the baseline, and updating the application after it, were not rehearsed.
+- Every later Operations version must record its succession to the baseline, or its installation is refused. This
+  succeeded in rehearsal with a simulated signature.
+- `sync_project_history` can answer that the backend is unavailable while a long import continues and succeeds.
+- A strict read can omit the requested document without naming it.
+- Failures of the online signature verification are neither retried nor explained.
+- The project context analysis is older than the repository, and strict reads report it as `PROJECT_CONTEXT_STALE`.
+- The three historical limitations recorded in the baseline itself remain unresolved.
+- The canonical Story number and registry status are not assigned.
+
+The closure authorizes no publication, no merge of the AC34 implementation branch, and no removal of the stopped source,
+its volumes or its backups. Each remains a separate decision. It does not close the Installation & Lifecycle epic, and
+global Operational Acceptance remains suspended.
