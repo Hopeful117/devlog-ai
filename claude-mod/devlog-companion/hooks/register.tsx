@@ -1,6 +1,8 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 import type {} from '../types'
+import { clean, EMPTY_PROPOSALS, findEvidence, hasNextPage, parseResult, REVIEW_PAGE_SIZE, toProposals } from './proposals'
+import type { EvidenceEntry, EvidenceState, Proposal, ProposalsState } from './proposals'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -12,6 +14,7 @@ type Op = {
   duration: number | null
   status: OpStatus
   projectId?: string
+  projectSlug?: string
   aiTaskId?: string
   intent?: string
 }
@@ -19,7 +22,7 @@ type Op = {
 type TraceSection = 'overview' | 'sources' | 'context' | 'diagnostics'
 type TraceState = { opId: string; section: TraceSection; data: Record<string, unknown> | null; loading: boolean; error: string | null }
 
-type View = 'now' | 'context' | 'history'
+type View = 'now' | 'context' | 'proposals' | 'history'
 type CompanionState = 'IDLE' | 'WORKING' | 'READY' | 'ERROR' | 'DISCONNECTED'
 
 // ── Atoms ─────────────────────────────────────────────────────────────────────
@@ -28,10 +31,13 @@ const ops        = atom({ plugin: 'devlog-companion', key: 'ops' }          as c
 const traceState = atom({ plugin: 'devlog-companion', key: 'trace' }        as const, null as TraceState | null)
 const activeView = atom({ plugin: 'devlog-companion', key: 'view' }         as const, 'now' as View, { shape: 'view-1' })
 const isDisconn  = atom({ plugin: 'devlog-companion', key: 'disconnected' } as const, false as boolean, { shape: 'disconnected-1' })
+const proposals  = atom({ plugin: 'devlog-companion', key: 'proposals' }    as const, EMPTY_PROPOSALS as ProposalsState)
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
-const PREFIX          = 'mcp__devlog__'
+const SERVER          = 'devlog'
+const PREFIX          = `mcp__${SERVER}__`
+const DEFAULT_PROJECT = 'devlog-ai'
 const PANE            = 'devlog-companion'
 const MAX             = 20
 const FONT            = "-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif"
@@ -204,9 +210,12 @@ export const register: Register = (on) => {
     const startedAt = await $.clock.now()
     const input     = ev.input ?? {}
     const projectId = typeof input.projectId === 'string' ? input.projectId : undefined
+    // The engine lays a tool's arguments beside `tool`, not under `input`.
+    const slug        = (e as unknown as Record<string, unknown>).projectSlug
+    const projectSlug = typeof slug === 'string' ? slug : undefined
     const intent    = typeof input.intent === 'string' ? input.intent : undefined
     await update($, ops, list => [
-      { id, tool: shortName, startedAt, duration: null, status: 'running' as OpStatus, projectId, intent },
+      { id, tool: shortName, startedAt, duration: null, status: 'running' as OpStatus, projectId, projectSlug, intent },
       ...list
     ].slice(0, MAX))
     await update($, isDisconn, () => false)
@@ -294,11 +303,13 @@ export const register: Register = (on) => {
     let trace: TraceState | null
     let view: View
     let disco: boolean
+    let review: ProposalsState
     try {
       list  = await read($, ops)
       trace = await read($, traceState)
       view  = await read($, activeView)
       disco = await read($, isDisconn)
+      review = await read($, proposals)
     } catch (atomErr) {
       const { Box, Text } = $.ui.resolve(e)
       return <Box padding={1}><Text color="#f85149">atom read error: {String(atomErr)}</Text></Box>
@@ -365,14 +376,68 @@ export const register: Register = (on) => {
       void fetchTrace(op)
     }
 
+    // ── Proposals: explicit, read-only MCP reads on the client's DevLog connection ──
+
+    const failure = (err: unknown): string => clean(err instanceof Error ? err.message : String(err), 300)
+
+    const loadProposals = async () => {
+      const project = list.find(o => o.status === 'done' && o.projectSlug)?.projectSlug ?? DEFAULT_PROJECT
+      const request = (await read($, proposals)).request + 1
+      await update($, proposals, s => ({
+        ...(s.project === project ? s : EMPTY_PROPOSALS), request, project, loading: true, error: null
+      }))
+      // A reply that a later request overtook is dropped.
+      const settle = (change: (s: ProposalsState) => ProposalsState) =>
+        update($, proposals, s => s.request === request ? { ...change(s), loading: false } : s)
+      try {
+        const items = toProposals(parseResult(await $.mcp.call(SERVER, 'list_pending_proposals', { projectSlug: project })))
+        await settle(s => {
+          const isKept = items.some(p => p.id === s.selected)
+          return { ...s, items, loaded: true, selected: isKept ? s.selected : null, evidence: isKept ? s.evidence : null }
+        })
+      } catch (err) {
+        await settle(s => ({ ...s, error: failure(err) }))
+      }
+    }
+
+    const loadEvidence = async (proposal: Proposal) => {
+      const settle = (change: Partial<EvidenceState>) => update($, proposals, s =>
+        s.evidence?.proposalId === proposal.id ? { ...s, evidence: { ...s.evidence, ...change, loading: false } } : s)
+      try {
+        let entries: EvidenceEntry[] | null = null
+        for (let page = 0; entries === null; page++) {
+          const reply = parseResult(await $.mcp.call(SERVER, 'get_proposal_review', {
+            projectSlug: review.project, analysisId: proposal.analysisId, page, size: REVIEW_PAGE_SIZE
+          }))
+          entries = findEvidence(reply, proposal.id)
+          if (entries === null && !hasNextPage(reply)) throw new Error('proposition absente de son analyse')
+        }
+        await settle({ entries })
+      } catch (err) {
+        await settle({ error: failure(err) })
+      }
+    }
+
+    const openProposal = async (proposal: Proposal) => {
+      const hasSupport = proposal.supportCount > 0
+      await update($, proposals, s => ({
+        ...s, selected: proposal.id,
+        evidence: { proposalId: proposal.id, loading: hasSupport, error: null, entries: [] }
+      }))
+      if (hasSupport) void loadEvidence(proposal)
+    }
+
     // ── Tab navigation bar ────────────────────────────────────────────────
 
     const renderTabs = () => (
       <Box flexDirection="row" gap={0} paddingX={1} paddingBottom={1}>
-        {(['now', 'context', 'history'] as const).map(tab => (
-          <Button key={tab} plain onPress={async () => { await update($, activeView, () => tab) }}>
+        {(['now', 'context', 'proposals', 'history'] as const).map(tab => (
+          <Button key={tab} plain onPress={async () => {
+            await update($, activeView, () => tab)
+            if (tab === 'proposals') void loadProposals()
+          }}>
             <Text bold={view === tab} dimColor={view !== tab} color={view === tab ? '#58a6ff' : undefined}>
-              {tab === 'now' ? 'Now' : tab === 'context' ? 'Context' : 'History'}{'  '}
+              {tab === 'now' ? 'Now' : tab === 'context' ? 'Context' : tab === 'proposals' ? 'Propositions' : 'History'}{'  '}
             </Text>
           </Button>
         ))}
@@ -647,6 +712,93 @@ export const register: Register = (on) => {
           </Box>
           {renderSectionTabs()}
           {renderContent()}
+        </Box>
+      )
+    }
+
+    // ── Proposals tab (read-only) ─────────────────────────────────────────
+
+    if (view === 'proposals') {
+      const selected = review.items.find(p => p.id === review.selected)
+      const errorBox = review.error
+        ? <Box paddingX={1} paddingBottom={1}><Text color="#f85149">Lecture impossible : {review.error}</Text></Box>
+        : null
+
+      if (selected) {
+        const evidence = review.evidence?.proposalId === selected.id ? review.evidence : null
+        return (
+          <Box flexDirection="column">
+            {renderTabs()}
+            {errorBox}
+            <Box flexDirection="column" paddingX={1} gap={1}>
+              <Button key="proposals-back" plain onPress={async () => {
+                await update($, proposals, s => ({ ...s, selected: null, evidence: null }))
+              }}>
+                <Text color="#58a6ff">← Toutes les propositions</Text>
+              </Button>
+              <Box flexDirection="column">
+                <Text bold wrap="wrap">{selected.title}</Text>
+                <Text dimColor>
+                  {[selected.type, selected.createdOn,
+                    selected.confidence != null ? `confiance déclarée ${Math.round(selected.confidence * 100)} %` : '']
+                    .filter(Boolean).join(' · ')}
+                </Text>
+                <Text dimColor wrap="wrap">Texte produit par l'IA, non validé.</Text>
+              </Box>
+              {selected.fields.map(field => (
+                <Box key={field.label} flexDirection="column">
+                  <Text dimColor>{field.label}</Text>
+                  <Text wrap="wrap">{field.value}</Text>
+                </Box>
+              ))}
+              <Box flexDirection="column">
+                <Text dimColor>Références ({selected.references.length})</Text>
+                {selected.references.length === 0 ? <Text>Aucune.</Text> : null}
+                {selected.references.map((ref, i) => <Text key={String(i)} wrap="wrap">• {ref}</Text>)}
+              </Box>
+              <Box flexDirection="column">
+                <Text dimColor>Faits et observations ({selected.supportCount})</Text>
+                {selected.supportCount === 0 ? <Text>Aucun.</Text> : null}
+                {evidence?.loading ? <Text dimColor>Chargement…</Text> : null}
+                {evidence?.error ? <Text color="#f85149" wrap="wrap">Lecture impossible : {evidence.error}</Text> : null}
+                {(evidence?.entries ?? []).map((entry, i) => (
+                  <Box key={String(i)} flexDirection="column" paddingBottom={1}>
+                    <Text dimColor wrap="wrap">{entry.kind}</Text>
+                    <Text wrap="wrap">{entry.content}</Text>
+                    {entry.provenance ? <Text dimColor wrap="wrap">{entry.provenance}</Text> : null}
+                  </Box>
+                ))}
+                {evidence && !evidence.loading && !evidence.error && evidence.entries.length < selected.supportCount
+                  ? <Text dimColor>{evidence.entries.length} sur {selected.supportCount} affichés, limite fixée par DevLog.</Text>
+                  : null}
+              </Box>
+              <Text dimColor wrap="wrap">Lecture seule : la décision se prend dans l'interface web de DevLog.</Text>
+            </Box>
+          </Box>
+        )
+      }
+
+      return (
+        <Box flexDirection="column">
+          {renderTabs()}
+          <Box flexDirection="row" gap={1} paddingX={1} paddingBottom={1}>
+            <Text bold>{review.loaded ? `${review.items.length} en attente` : 'Propositions'}</Text>
+            <Text dimColor>· {review.project || DEFAULT_PROJECT}</Text>
+            <Button key="proposals-refresh" plain onPress={async () => { void loadProposals() }}>
+              <Text color="#58a6ff">{review.loading ? 'Chargement…' : 'Actualiser'}</Text>
+            </Button>
+          </Box>
+          {errorBox}
+          {review.loaded && review.items.length === 0 && !review.error
+            ? <Box paddingX={1}><Text dimColor>Aucune proposition en attente.</Text></Box> : null}
+          {review.items.map(proposal => (
+            <Box key={proposal.id} paddingX={1} paddingBottom={1}>
+              <Button key={`proposal-${proposal.id}`} plain onPress={async () => { await openProposal(proposal) }}>
+                <Text wrap="wrap">{proposal.title}</Text>
+                <Text dimColor>{'  '}{proposal.createdOn}</Text>
+              </Button>
+            </Box>
+          ))}
         </Box>
       )
     }
