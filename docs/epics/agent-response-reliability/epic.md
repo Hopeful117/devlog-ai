@@ -343,7 +343,7 @@ backend. See the
 [corrective Story](../../stories/bugfix-history-import-unknown-outcome/story.md).
 It has no registry number and authorizes no further increment.
 
-**Increment awaiting acceptance (2026-12-24):** overlapping history imports of one
+**Accepted increment (2026-12-24, merged as `89fdd433`):** overlapping history imports of one
 source no longer fail with an internal error, and an import no longer stores the
 Story catalogue of another revision. See the
 [corrective Story](../../stories/bugfix-concurrent-history-imports/story.md). It
