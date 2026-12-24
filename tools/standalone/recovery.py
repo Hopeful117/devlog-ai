@@ -1271,6 +1271,41 @@ def extract_volume_member(payload, root: Path, project: str, name: str, fresh_so
         fail("isolated persistent-volume restore failed")
 
 
+
+# A backup records every file as 0:0. The PostgreSQL image takes its volume back when it starts and Keycloak reads its
+# own through group 0, but these two services run unprivileged and could only read what a restore left to root.
+SERVICE_OWNED_VOLUMES = {"ai-data": "AI_ENGINE_IMAGE", "core-workspaces": "CORE_IMAGE"}
+
+
+def return_volumes_to_services(root: Path, project: str) -> dict[str, str]:
+    """Give each unprivileged service its restored files back, under the account its own image declares."""
+    values = effective_release_values(root)
+    isolated = ["docker", "run", "--pull=never", "--rm", "--network", "none"]
+
+    def run(command):
+        return subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, check=False)
+
+    owners = {}
+    for logical, image_key in SERVICE_OWNED_VOLUMES.items():
+        image = values.get(image_key, "")
+        mount = f"type=volume,source={project}_{logical},target=/restore"
+        account = run([*isolated, "--entrypoint", "sh", image, "-c", 'echo "$(id -u):$(id -g)"'])
+        owner = account.stdout.decode("ascii", "replace").strip()
+        if account.returncode or not re.fullmatch(r"[1-9]\d*:[1-9]\d*", owner):
+            fail(f"the service account of the restored {logical} volume could not be established")
+        changed = run([*isolated, "--user", "0:0", "--mount", mount, "--entrypoint", "chown",
+                       values["POSTGRES_IMAGE"], "-R", "-h", owner, "/restore"])
+        # Observed by the service's own account: nothing may be left to another owner or be out of its reach.
+        uid, gid = owner.split(":")
+        remaining = run([*isolated, "--mount", mount + ",readonly", "--entrypoint", "find", image, "/restore",
+                         "(", "!", "-uid", uid, "-o", "!", "-gid", gid, ")", "-print", "-quit"])
+        if changed.returncode or remaining.returncode or remaining.stdout.strip():
+            fail(f"the restored {logical} volume could not be returned to its service")
+        owners[logical] = owner
+    return owners
+
+
 def assert_restore_inventory(manifest):
     paths = {item["path"] for item in manifest["payloads"]}
     required = {
@@ -2061,6 +2096,7 @@ def restore(args, *, cutover_source=None, cutover_override=RECOVERY_OVERRIDE):
                 fail("restore payload changed after preflight verification")
             if not volume_setup:
                 fail("backup did not contain persistent volumes")
+            return_volumes_to_services(destination, project)
             safe_env = os.environ.copy()
             safe_env["DEVLOG_COMPOSE_PROJECT"] = project
             safe_env["DEVLOG_RECOVERY_SAFE_MODE"] = "true"

@@ -714,6 +714,7 @@ os.execv(sys.executable, [sys.executable, *args])
             mock.patch.object(recovery, "run_checked"),
             mock.patch.object(recovery, "compose_cli", side_effect=fake_compose_cli),
             mock.patch.object(recovery, "extract_volume_member", side_effect=consume_volume),
+            mock.patch.object(recovery, "return_volumes_to_services"),
             mock.patch.object(recovery, "prepare_restored_role_model",
                               return_value={"action": "PRESERVED_COMPLIANT", "evidence": "x"}),
             mock.patch.object(recovery, "isolated_checks",
@@ -772,6 +773,8 @@ os.execv(sys.executable, [sys.executable, *args])
                               return_value=subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")),
             mock.patch.object(recovery, "extract_volume_member",
                               side_effect=lambda payload, *_a, **_k: payload.read()),
+            mock.patch.object(recovery, "return_volumes_to_services",
+                              side_effect=lambda *_: events.append(("return volumes", None))),
             mock.patch.object(recovery, "prepare_restored_role_model") as prepare,
             mock.patch.object(recovery, "reconstruct_fresh_cluster", side_effect=fake_reconstruct),
             mock.patch.object(recovery, "isolated_checks", side_effect=fake_checks),
@@ -789,7 +792,8 @@ os.execv(sys.executable, [sys.executable, *args])
         self.assertLessEqual({"secrets", "development-candidates", "development-candidates/candidate"}, set(folders))
         self.assertEqual({name: oct(mode) for name, mode in folders.items() if mode != 0o700}, {})
         prepare.assert_not_called()
-        self.assertEqual(events, [("up", "postgres"), ("reconstruct", None), ("up", "rest")])
+        self.assertEqual(events, [("return volumes", None), ("up", "postgres"), ("reconstruct", None),
+                                  ("up", "rest")])
         self.assertFalse((destination / "RECOVERY-IN-PROGRESS").exists())
 
     def test_fresh_cluster_and_historical_normalization_are_mutually_exclusive(self):
@@ -842,6 +846,50 @@ os.execv(sys.executable, [sys.executable, *args])
                                                f"volumes/{logical}.tar", fresh_source=fresh)
             mount = [part for part in mounts[0] if part.startswith("type=volume,")]
             self.assertEqual(mount, [f"type=volume,source={expected},target=/restore"])
+
+    def return_volumes(self, *, account=b"999:999\n", chown=0, remaining=b"", observed=0):
+        commands = []
+
+        def fake_run(command, **_kwargs):
+            commands.append(command)
+            if "chown" in command:
+                return subprocess.CompletedProcess(command, chown, stdout=b"")
+            if "find" in command:
+                return subprocess.CompletedProcess(command, observed, stdout=remaining)
+            return subprocess.CompletedProcess(command, 0, stdout=account)
+
+        images = {"POSTGRES_IMAGE": "postgres@sha256:a", "CORE_IMAGE": "core@sha256:b",
+                  "AI_ENGINE_IMAGE": "ai@sha256:c"}
+        with (mock.patch.object(recovery.subprocess, "run", side_effect=fake_run),
+              mock.patch.object(recovery, "effective_release_values", return_value=images)):
+            return recovery.return_volumes_to_services(self.root, "dlrestore-test"), commands
+
+    def test_restored_volumes_return_to_the_account_their_own_image_declares(self):
+        owners, commands = self.return_volumes()
+        self.assertEqual(owners, {"ai-data": "999:999", "core-workspaces": "999:999"})
+        changes = [command for command in commands if "chown" in command]
+        self.assertEqual([part for command in changes for part in command if part.startswith("type=volume,")],
+                         ["type=volume,source=dlrestore-test_ai-data,target=/restore",
+                          "type=volume,source=dlrestore-test_core-workspaces,target=/restore"])
+        for command in changes:
+            # -h: a symbolic link inside the volume is changed itself, never what it points to.
+            self.assertEqual(command[-4:], ["-R", "-h", "999:999", "/restore"])
+        for command in commands:
+            self.assertIn("--pull=never", command)
+            self.assertEqual(command[command.index("--network") + 1], "none")
+        checks = [command for command in commands if "find" in command]
+        self.assertEqual([command[command.index("find") + 1] for command in checks], ["ai@sha256:c", "core@sha256:b"])
+        for command in checks:
+            self.assertNotIn("--user", command)
+            self.assertTrue(any(part.endswith(",readonly") for part in command))
+
+    def test_restore_refuses_volumes_that_did_not_return_to_their_service(self):
+        for account in (b"", b"0:0\n", b"999:0\n", b"devlog\n", b"999:999 /etc\n"):
+            with self.subTest(account=account), self.assertRaisesRegex(recovery.RecoveryError, "service account"):
+                self.return_volumes(account=account)
+        for outcome in ({"chown": 1}, {"remaining": b"/restore/left"}, {"observed": 1}):
+            with self.subTest(outcome=outcome), self.assertRaisesRegex(recovery.RecoveryError, "returned to its service"):
+                self.return_volumes(**outcome)
 
     def test_fresh_cluster_reconstruction_removes_source_helper_on_refusal(self):
         commands = []
