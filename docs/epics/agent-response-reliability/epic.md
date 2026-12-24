@@ -305,10 +305,10 @@ This Epic is the primary development priority again. The decisions (D1–D5) and
 the deferred Installation & Lifecycle obligations are in the
 [roadmap](../../roadmap.md#product-development-resumed--human-approved-2026-12-24).
 
-**Current increment:** strict documentary lookups name the requested files and
+**Accepted increment (2026-12-24, merged as `3b374f18`):** strict documentary lookups name the requested files and
 proofs they leave out. See the
 [corrective Story](../../stories/bugfix-strict-delivery-transparency/story.md).
-It has no registry number and awaits human acceptance. It addresses a concrete
+It has no registry number. It addresses a concrete
 weakness in priority 1, "Targeted and Traceable Evidence Delivery", and
 authorizes no further increment.
 
