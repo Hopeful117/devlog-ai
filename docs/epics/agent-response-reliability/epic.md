@@ -349,7 +349,7 @@ Story catalogue of another revision. See the
 [corrective Story](../../stories/bugfix-concurrent-history-imports/story.md). It
 has no registry number and authorizes no further increment.
 
-**Increment awaiting acceptance (2026-12-24):** `refresh_project_baseline` reports
+**Accepted increment (2026-12-24, merged as `882420a9`):** `refresh_project_baseline` reports
 an unknown outcome when no confirmed result was received, instead of an
 unavailable backend. See the
 [corrective Story](../../stories/bugfix-baseline-refresh-unknown-outcome/story.md).
