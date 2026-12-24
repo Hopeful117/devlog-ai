@@ -2,6 +2,7 @@ package hopefull117.devlogai_mcp.mcp_server.tool;
 
 import com.hopeful117.devlogai.contracts.engineeringcontext.DocumentaryEngineeringContext;
 import com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringEvidence;
+import org.springframework.lang.Nullable;
 import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -19,6 +20,11 @@ final class DocumentaryContextDelivery {
     }
 
     String serialize(DocumentaryEngineeringContext response) {
+        return serialize(response, List.of());
+    }
+
+    /** @param requestedFiles the caller's own explicit files, reported back with their delivery outcome */
+    String serialize(DocumentaryEngineeringContext response, @Nullable List<String> requestedFiles) {
         var context = response.context();
         if (context.metadata() == null || context.project().id() == null || context.evidence() == null
                 || context.sections() == null || context.metadata().freshness() == null) {
@@ -34,43 +40,55 @@ final class DocumentaryContextDelivery {
         ObjectNode payload = (ObjectNode) root.path("context");
         root.put("requestedMode", DocumentaryEngineeringContext.MODE);
         ObjectNode delivery = root.putObject("delivery");
+        var report = new DocumentaryDeliveryReport(mapper, requestedFiles, available.values());
         var delivered = new LinkedHashMap<String, ObjectNode>();
         available.forEach((reference, proof) -> {
             if (usable(proof)) delivered.put(reference, mapper.valueToTree(proof));
         });
         int unusableCount = available.size() - delivered.size();
-        String result = render(root, payload, delivery, response, delivered, available.size(), unusableCount, false);
-        if (fits(result)) return result;
+        String result = render(root, payload, delivery, report, response, delivered, available.size(), unusableCount, false);
+        if (fits(result)) return withInventory(result, root, delivery, report, delivered);
 
         // Project notes and request echo are optional bulk, unlike revision, trust and coverage.
         ((ObjectNode) payload.path("project")).remove(List.of("notes", "description"));
         payload.remove(List.of("requestEcho", "intent"));
         delivered.clear();
-        result = render(root, payload, delivery, response, delivered, available.size(), unusableCount, true);
+        result = render(root, payload, delivery, report, response, delivered, available.size(), unusableCount, true);
+        if (!fits(result)) {
+            // An envelope that fits without the per-file report stays deliverable; the report says it is not exhaustive.
+            report.dropRequestedFiles();
+            result = render(root, payload, delivery, report, response, delivered, available.size(), unusableCount, true);
+        }
         if (!fits(result)) return error("MINIMUM_RESPONSE_EXCEEDS_LIMIT");
 
         for (var proof : available.values()) {
             if (!usable(proof)) continue;
             ObjectNode item = mapper.valueToTree(proof);
             delivered.put(proof.reference(), item);
-            String candidate = render(root, payload, delivery, response, delivered, available.size(), unusableCount, true);
+            String candidate = render(root, payload, delivery, report, response, delivered, available.size(), unusableCount, true);
             if (!fits(candidate) && proof.symbols() != null && hasPassage(proof)) {
                 // Preserve passages and semantic qualifications verbatim. Symbols are a separate enrichment.
                 item.remove("symbols");
                 item.putArray("omittedFields").add("symbols");
-                candidate = render(root, payload, delivery, response, delivered, available.size(), unusableCount, true);
+                candidate = render(root, payload, delivery, report, response, delivered, available.size(), unusableCount, true);
             }
-            if (fits(candidate)) {
-                result = candidate;
-            } else {
-                delivered.remove(proof.reference());
-            }
+            if (!fits(candidate)) delivered.remove(proof.reference());
         }
-        return result;
+        // The last attempt may have been rejected: restore the retained state before completing it.
+        result = render(root, payload, delivery, report, response, delivered, available.size(), unusableCount, true);
+        return withInventory(result, root, delivery, report, delivered);
+    }
+
+    /** Uses only the space evidence left over, so listing omissions never displaces a proof. */
+    private String withInventory(String result, ObjectNode root, ObjectNode delivery,
+                                 DocumentaryDeliveryReport report, Map<String, ObjectNode> delivered) {
+        report.fillInventory(delivery, delivered, EngineeringContextTool.DEFAULT_MAX_CHARS - result.length());
+        String completed = mapper.writeValueAsString(root);
+        return fits(completed) ? completed : result;
     }
 
     private String render(ObjectNode root, ObjectNode payload, ObjectNode delivery,
-                          DocumentaryEngineeringContext response, Map<String, ObjectNode> delivered,
+                          DocumentaryDeliveryReport report, DocumentaryEngineeringContext response, Map<String, ObjectNode> delivered,
                           int available, int unusable, boolean reducedEnvelope) {
         var evidence = payload.putArray("evidence");
         delivered.values().forEach(evidence::add);
@@ -96,14 +114,15 @@ final class DocumentaryContextDelivery {
         delivery.put("usability", delivered.isEmpty() ? "NO_USABLE_EVIDENCE_DELIVERED" : "AVAILABLE");
         var reasons = delivery.putArray("reasons");
         if (available == 0) reasons.add("NO_PROOF_IN_CORE_PROJECTION");
-        if (unusable > 0) reasons.add("INSUFFICIENT_PROOF_CONTENT");
+        if (unusable > 0) reasons.add(DocumentaryDeliveryReport.INSUFFICIENT_CONTENT);
         if (reducedEnvelope) reasons.add("OPTIONAL_CONTEXT_FIELDS_OMITTED");
-        if (omitted > unusable) reasons.add("PROOF_EXCEEDS_REMAINING_TRANSPORT_LIMIT");
-        if (partial > 0) reasons.add("OPTIONAL_PROOF_ENRICHMENT_OMITTED");
+        if (omitted > unusable) reasons.add(DocumentaryDeliveryReport.PROOF_TOO_LARGE);
+        if (partial > 0) reasons.add(DocumentaryDeliveryReport.ENRICHMENT_OMITTED);
+        report.write(delivery, delivered);
         return mapper.writeValueAsString(root);
     }
 
-    private static boolean usable(EngineeringEvidence proof) {
+    static boolean usable(EngineeringEvidence proof) {
         if (proof.trustTier() == null || proof.sourceType() == null || proof.sourceType().isBlank()) return false;
         if (hasPassage(proof)) return true;
         if (proof.symbols() != null && proof.symbols().declarations() != null
@@ -139,7 +158,7 @@ final class DocumentaryContextDelivery {
         return targetCommit == null || targetCommit.matches("[0-9a-fA-F]{40}");
     }
 
-    private static boolean hasPassage(EngineeringEvidence proof) {
+    static boolean hasPassage(EngineeringEvidence proof) {
         return proof.content() != null && proof.content().text() != null && !proof.content().text().isBlank();
     }
 

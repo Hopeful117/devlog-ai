@@ -43,6 +43,16 @@ references, before transport omissions; `returnedCount`, `omittedCount` and
 enrichment. No usable proof delivered is an insufficiency diagnostic, not
 proof that no knowledge exists. Active preflight policy is unchanged.
 
+`delivery.requestedFiles` reports each path passed in `files` as `REPRESENTED`,
+`PARTIALLY_REPRESENTED`, `OMITTED` or `NOT_IN_CORE_PROJECTION`, with reasons.
+The last value only means that Core's projection held no proof for the path; it
+says nothing about existence or authorization. `delivery.omittedEvidence` names
+projected proofs that were not returned. If `delivery.report.coverage` is
+`NOT_EXHAUSTIVE`, some entries did not fit and are counted there. No outcome
+proves that a whole document was delivered. Files named only in `intent` or
+`question` are not tracked. Full contract:
+[strict delivery transparency](docs/stories/bugfix-strict-delivery-transparency/story.md).
+
 ### Project administration
 
 | Tool | Description |

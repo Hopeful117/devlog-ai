@@ -495,3 +495,22 @@ architecture, security and data-protection defects that prevent safe migration
 or normal use in this scope. Installation & Lifecycle is an enabling
 initiative; Agent Response Quality remains the next primary product priority.
 Broader architectural, technical and governance audits follow both initiatives.
+
+## Phase 09 reconciliation — 2026-12-24
+
+The human accepted Claude Desktop as the reference client for the personal
+operational scope. This section compares the criteria with evidence already
+collected. It runs no new check, accepts no criterion and does not complete the
+Story, which remains `IN_PROGRESS`.
+
+| Criteria | Evidence already collected | Position |
+|---|---|---|
+| AC01, AC02, AC05, AC06, AC07, AC11 | Migration operation `26fa1aefc936401096c44452cfd60c96` ended `SUCCEEDED / CUTOVER_COMPLETE`. The configuration and Keycloak dispositions were accepted on 2026-12-12. | Evidence exists. Formal acceptance is still to be recorded. |
+| AC03 | Backup and restore were part of the completed migration. | **Not established.** Independent storage of the recovery kit is unconfirmed, and no backup of the permanent installation has been restored. |
+| AC04 | The owner identity gap was accepted on 2026-12-11 and repaired additively for `devlog-ai`. | **Open.** Ten other projects still refuse that login. |
+| AC08, AC09, AC10 | Claude Desktop is accepted as the reference client for personal use. | **Not met as written.** AC08 and AC09 require an isolated OpenCode client, and OpenCode is unverified. |
+| AC12 | None for the OpenCode and MCP failure cases. | **Unverified.** |
+
+The upgrade between two official Stable releases carried over from Story 0296
+is also not established. Personal readiness does not amount to global
+Operational Acceptance, which remains suspended.

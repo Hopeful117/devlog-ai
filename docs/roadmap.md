@@ -322,6 +322,44 @@ merged on 2026-12-21.
 This closure does not change the status of Phase 09 / Story 0297, Phase 10 or
 the epic closure gate. Global Operational Acceptance remains suspended.
 
+### Product development resumed — human-approved 2026-12-24
+
+The human reviewed the Installation & Lifecycle epic and resumed product
+development, with the remaining obligations deferred. This supersedes the
+2026-12-21 statement that Answer Reliability and Relevance work is paused.
+
+- **D1 — Priority:** Agent Response Reliability is the primary development
+  priority again.
+- **D2 — Phase 09:** Claude Desktop is accepted as the reference client for the
+  personal operational scope. The evidence and open criteria are recorded in
+  [Story 0297](stories/0297-existing-installation-migration/story.md#phase-09-reconciliation--2026-12-24).
+- **D3 — Phase 10:** the remaining architectural and operational acceptance
+  obligations are deferred, not met.
+- **D4 — Updates:** several product increments are grouped before the retained
+  installation is updated.
+- **D5 — Distribution:** all permanent publication controls stay in place.
+  External distribution work is deferred.
+
+Phase 10 obligations deferred by D3:
+
+- no command cleans up an interrupted `PREPARING` operation;
+- online signature failures are neither retried nor explained, and validation
+  is slow;
+- local validation of the application candidate is not established;
+- the architecture gate is not established: authorization that depends on
+  process command lines, duplicated `env_values`, the size of
+  `historical_migration.py`, and exact application/Operations coupling.
+
+Permanent distribution also remains blocked: the succession registry is empty,
+there is no succession rehearsal workflow, ADR-089 is a draft and ADR-090 is
+proposed.
+
+Personal readiness is not global Operational Acceptance. The retained
+installation is accepted for personal use within the limits recorded for
+HD-IL-13. Global Operational Acceptance remains suspended, and the Installation
+& Lifecycle epic is not closed. Product Value Validation remains suspended and
+`NOT_EVALUATED`.
+
 ## Future Evolution
 
 Potential future capabilities include:
