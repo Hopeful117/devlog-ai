@@ -46,6 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: write
       packages: read
       attestations: write
@@ -90,6 +91,8 @@ jobs:
           origin_workflow=$(jq -er .origin.workflow.sha "$record")
           test "$release_version" = "$RELEASE_VERSION_INPUT"
           test "$origin_run" = "$ORIGIN_RUN_ID"
+          # An origin run may predate this rule: its own preflight is not taken as proof (ADR-093 AC34).
+          python3 tools/release/succession_evidence.py application "$source_sha"
           retry gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" > "$work/origin/draft.json"
           for component in core ai-engine frontend; do
             reference="docker://ghcr.io/hopeful117/devlog-ai-release-$component:run-$ORIGIN_RUN_ID-1"

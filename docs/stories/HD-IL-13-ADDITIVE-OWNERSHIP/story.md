@@ -1421,7 +1421,7 @@ disposable runner, ops-23 introduced ops-30, ops-30 established the baseline, an
 
 "Before artifact publication" was ruled to mean Stable publication. No Stable publication exists. The decisions still in force, the
 limits and the link to the full record are in [ADR-093](../../decisions/ADR-093.md), "AC34 decisions and evidence: summary". The
-automatic gate planned before later publications is not in `main`.
+check that refuses a permanent publication without a rehearsal is described there too.
 
 ## AC35 accepted on the retained installation (2026-12-23)
 

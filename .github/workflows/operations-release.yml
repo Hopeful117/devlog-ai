@@ -311,6 +311,15 @@ jobs:
             --archive "dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz" \
             --version "$OPERATIONS_VERSION" "${args[@]}" \
             --summary dist/prepublication-gate.json
+      - name: Require an accepted succession rehearsal of these exact files (ADR-093 AC34; permanent releases only)
+        if: ${{ !inputs.development_only }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATIONS_VERSION: ${{ inputs.operations_version }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/succession_evidence.py operations \
+            "dist/devlog-operations-${OPERATIONS_VERSION}.tar.gz"
       - name: Write the attestation predicate from the built bytes
         env:
           OPERATIONS_VERSION: ${{ inputs.operations_version }}

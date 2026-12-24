@@ -43,6 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       packages: read
     outputs:
@@ -73,6 +74,10 @@ jobs:
           fi
           echo "Repository visibility: $visibility"
           printf 'sha=%s\nvisibility=%s\n' "$SOURCE_SHA" "$visibility" >> "$GITHUB_OUTPUT"
+      - name: Require an accepted succession rehearsal of this exact source (ADR-093 AC34)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/release/succession_evidence.py application "$SOURCE_SHA"
       - name: Confirm the approved public GHCR destinations before building
         env:
           GH_TOKEN: ${{ github.token }}
