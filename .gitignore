@@ -19,6 +19,9 @@ backend/target/
 .vscode/
 *.iml
 
+# Browser snapshots and logs of the Playwright MCP server
+.playwright-mcp/
+
 # Data
 data/
 
