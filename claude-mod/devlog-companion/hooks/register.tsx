@@ -36,6 +36,27 @@ const PANE            = 'devlog-companion'
 const MAX             = 20
 const FONT            = "-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',sans-serif"
 const READY_WINDOW_MS = 10 * 60 * 1000
+// Port of the permanent installation; DEVLOG_BACKEND_BASE_URL overrides it.
+const DEFAULT_BACKEND = 'http://127.0.0.1:18092'
+const TOKEN_URL       = 'http://127.0.0.1:18084/realms/devlog/protocol/openid-connect/token'
+const CURL            = ['curl', '-s', '--max-time', '15', '-w', '\n%{http_code}']
+
+// ── HTTP replies ──────────────────────────────────────────────────────────────
+
+/** Reads a CURL reply (body, then status line). An empty body is a normal reply, for example on a 401. */
+function parseReply(stdout: string, service: string, url: string): Record<string, unknown> {
+  const cut    = stdout.lastIndexOf('\n')
+  const status = Number(stdout.slice(cut + 1))
+  const body   = stdout.slice(0, Math.max(cut, 0)).trim()
+  if (!status) throw new Error(`${service} injoignable sur ${url} (curl : aucune réponse)`)
+  let data: Record<string, unknown> | null = null
+  try { data = JSON.parse(body) as Record<string, unknown> } catch {}
+  if (status === 200 && data) return data
+  if (status === 200) throw new Error(`${service} : réponse illisible`)
+  if (status === 401) throw new Error(`${service} : authentification refusée (HTTP 401)`)
+  const detail = typeof data?.message === 'string' ? ` : ${data.message}` : ''
+  throw new Error(`${service} : HTTP ${status}${detail}`)
+}
 
 // ── State derivation ──────────────────────────────────────────────────────────
 
@@ -306,24 +327,21 @@ export const register: Register = (on) => {
         const home   = await $.env.get('HOME') ?? '/home/ludo'
         const secret = (await $.fs.read(`${home}/.config/opencode/devlog-mcp-client-secret`)).trim()
         const tokenRes = await $.process.run([
-          'curl', '-s', '-X', 'POST',
-          'http://127.0.0.1:18084/realms/devlog/protocol/openid-connect/token',
+          ...CURL, '-X', 'POST', TOKEN_URL,
           '-H', 'Content-Type: application/x-www-form-urlencoded',
           '--data-urlencode', 'grant_type=client_credentials',
           '--data-urlencode', 'client_id=devlog-mcp-opencode',
           '--data-urlencode', `client_secret=${secret}`
         ])
-        const tokenData = JSON.parse(tokenRes.stdout) as Record<string, unknown>
+        const tokenData = parseReply(tokenRes.stdout, 'Keycloak', TOKEN_URL)
         const token = typeof tokenData.access_token === 'string' ? tokenData.access_token : ''
-        if (!token) throw new Error(`Token error: ${tokenRes.stdout.substring(0, 120)}`)
+        if (!token) throw new Error('Keycloak : réponse sans jeton')
+        const backend  = (await $.env.get('DEVLOG_BACKEND_BASE_URL') || DEFAULT_BACKEND).replace(/\/+$/, '')
         const traceRes = await $.process.run([
-          'curl', '-s', '-H', `Authorization: Bearer ${token}`,
-          `http://localhost:18080/api/v1/context-traces/${op.aiTaskId}`
+          ...CURL, '-H', `Authorization: Bearer ${token}`,
+          `${backend}/api/v1/context-traces/${op.aiTaskId}`
         ])
-        const data = JSON.parse(traceRes.stdout) as Record<string, unknown>
-        if (data.status === 404 || (typeof data.error === 'string' && data.status !== 200)) {
-          throw new Error(typeof data.message === 'string' ? data.message : `HTTP ${data.status ?? '?'}`)
-        }
+        const data = parseReply(traceRes.stdout, 'DevLog', backend)
         await update($, isDisconn, () => false)
         await update($, traceState, s => s ? { ...s, data, loading: false } : null)
       } catch (err) {
