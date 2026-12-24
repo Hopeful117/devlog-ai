@@ -18,7 +18,7 @@ class FakeHost:
 
     def __init__(self):
         self.tag = None          # commit sha of the lightweight tag, when it exists
-        self.release_state = None  # None | {"draft", "target", "assets": {name: bytes}}
+        self.release_state = None  # None | {"draft", "prerelease", "target", "assets": {name: bytes}}
         self.writes = []
         self.fail_upload_after = None
         self.download_override = {}
@@ -35,13 +35,15 @@ class FakeHost:
             return None
         return {
             "draft": self.release_state["draft"],
+            "prerelease": self.release_state.get("prerelease", False),
             "target": self.release_state["target"],
             "assets": {name: {"name": name} for name in self.release_state["assets"]},
         }
 
     def create_draft(self, version, source_sha):
         self.writes.append(("create", version))
-        self.release_state = {"draft": True, "target": source_sha, "assets": {}}
+        self.release_state = {"draft": True, "prerelease": version.startswith("ops-dev-"),
+                              "target": source_sha, "assets": {}}
 
     def upload(self, version, path):
         if self.fail_upload_after is not None and len(self.release_state["assets"]) >= self.fail_upload_after:
@@ -81,9 +83,36 @@ class PublicationTest(unittest.TestCase):
         }, sort_keys=True))
         self.host = FakeHost()
 
-    def publish(self, host=None):
+    def publish(self, host=None, **options):
         return publication.publish(VERSION, SOURCE, self.archive, self.bundle, self.record,
-                                   host or self.host)
+                                   host or self.host, **options)
+
+    def test_a_development_version_is_published_only_under_its_own_prerelease_tag(self):
+        self.assertEqual(self.publish(development=True), "created")
+        self.assertEqual(self.host.writes[0], ("create", "ops-dev-1"))
+        self.assertEqual(self.host.writes[-1], ("publish", "ops-dev-1"))
+        self.assertTrue(self.host.release_state["prerelease"])
+        self.assertEqual(set(self.host.release_state["assets"]), set(publication.asset_names(VERSION)))
+        writes = list(self.host.writes)
+        self.assertEqual(self.publish(development=True), "unchanged")
+        self.assertEqual(self.host.writes, writes)
+
+    def test_a_development_tag_is_never_a_version_that_acquisition_accepts(self):
+        tag = publication.development_tag("ops-35")
+        self.assertEqual(tag, "ops-dev-35")
+        self.assertIsNone(publication.VERSION.fullmatch(tag))
+        for bad in ("ops-0", "ops-dev-35", "ops-1/../x"):
+            with self.subTest(version=bad), self.assertRaises(publication.PublicationConflict):
+                publication.development_tag(bad)
+
+    def test_a_development_release_that_is_not_a_prerelease_is_refused(self):
+        for draft in (True, False):
+            with self.subTest(draft=draft):
+                self.host.tag = None if draft else SOURCE
+                self.host.release_state = {"draft": draft, "prerelease": False, "target": SOURCE, "assets": {}}
+                with self.assertRaisesRegex(publication.PublicationConflict, "prerelease"):
+                    self.publish(development=True)
+                self.assertEqual(self.host.writes, [])
 
     def test_first_publication_creates_draft_uploads_all_assets_then_publishes(self):
         self.assertEqual(self.publish(), "created")
@@ -231,8 +260,22 @@ class GhHostTest(unittest.TestCase):
         self.view.write_text(json.dumps({"tagName": "ops-1", "isDraft": True,
                                          "targetCommitish": SOURCE, "assets": [{"name": "a.tar.gz"}]}))
         host = publication.GhHost("o/r", gh=str(self.gh))
-        self.assertEqual(host.release("ops-1"), {"draft": True, "target": SOURCE,
+        self.assertEqual(host.release("ops-1"), {"draft": True, "prerelease": False, "target": SOURCE,
                                                  "assets": {"a.tar.gz": {"name": "a.tar.gz"}}})
+
+    def test_only_a_development_draft_is_created_as_a_prerelease(self):
+        calls = []
+        host = publication.GhHost("o/r", gh=str(self.gh))
+        host._run = lambda *args, **options: calls.append(args)
+        host.create_draft("ops-1", SOURCE)
+        host.create_draft("ops-dev-35", SOURCE)
+        self.assertNotIn("--prerelease", calls[0])
+        self.assertIn("Operations ops-1", calls[0])
+        self.assertIn("--prerelease", calls[1])
+        self.assertIn("Operations ops-35 (Development)", calls[1])
+        for call in calls:
+            self.assertIn("--draft", call)
+            self.assertIn("--latest=false", call)
 
     def test_missing_release_is_none_and_other_failures_are_refused(self):
         host = publication.GhHost("o/r", gh=str(self.gh))
