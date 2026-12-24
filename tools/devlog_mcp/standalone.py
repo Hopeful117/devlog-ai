@@ -4,13 +4,18 @@ Install beside a trusted copy of operations.py from the verified Operations arch
 Run with python3 -I -B standalone.py ROOT OPERATIONS_MANIFEST_SHA256.
 """
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
+import threading
 
 
 def load(name, path):
@@ -23,7 +28,98 @@ def load(name, path):
     return module
 
 
-def select(root, manager, digest):
+class SignatureChecks:
+    """Stand in for subprocess.run during one startup so that no signature is verified twice.
+
+    A signature verification that succeeded is reused only for the same command on byte-identical files.
+    Failures are never kept, nothing is written to disk, and every other command passes straight through.
+    """
+
+    def __init__(self, run):
+        self.run = run
+        self.active = True
+        self.guard = threading.Lock()
+        self.entries = {}
+
+    @staticmethod
+    def identity(command, options):
+        parts = []
+        for value in map(str, command):
+            path = Path(value)
+            if path.is_file():
+                with path.open("rb") as source:
+                    parts.append(("content", hashlib.file_digest(source, "sha256").hexdigest()))
+            else:
+                parts.append(("text", value))
+        return tuple(parts), repr(sorted(options.items()))
+
+    def __call__(self, *args, **options):
+        command = args[0] if len(args) == 1 else None
+        if (not self.active or type(command) is not list
+                or command[:3] != ["gh", "attestation", "verify"]):
+            return self.run(*args, **options)
+        key = self.identity(command, options)
+        with self.guard:
+            entry = self.entries.setdefault(key, {"lock": threading.Lock()})
+        with entry["lock"]:
+            if "result" in entry:
+                return entry["result"]
+            result = self.run(command, **options)
+            if result.returncode == 0 and self.identity(command, options) == key:
+                entry["result"] = result
+            return result
+
+    def close(self):
+        self.active = False
+        self.entries.clear()
+
+
+def verify_signatures_ahead(root, manager, candidate):
+    """Run the manager's own signature verifications in parallel, before its sequential checks need them.
+
+    This decides nothing. Whatever is missed or fails here is verified again by the check that requires it.
+    """
+    jobs = []
+    operations = manager.operations
+
+    def archive(digest, path, bundle):
+        with suppress(Exception):
+            _, manifest = operations.verify_directory(root / operations.VERSIONS_DIR / digest, digest)
+            jobs.append((manager.verify_operations_provenance, path, manifest, bundle))
+
+    with suppress(Exception):
+        for item in sorted((root / manager.OPERATIONS_TRANSITION_HISTORY).iterdir()):
+            archive(item.name, item / "operations.tar.gz", item / "attestation.sigstore.jsonl")
+    with suppress(Exception):
+        edge = manager.FIRST_OPERATIONS_TRANSITION
+        evidence = (root / manager.OPERATIONS_RETROSPECTIVE_HISTORY
+                    / edge["successor"]["manifestSha256"] / "evidence")
+        if evidence.is_dir():
+            for name, side in (("ops15", "predecessor"), ("ops16", "successor")):
+                archive(edge[side]["manifestSha256"], evidence / f"{name}-archive.tar.gz",
+                        evidence / f"{name}-attestation.sigstore.jsonl")
+    candidates = {candidate}
+    with suppress(Exception):
+        receipt = json.loads((root / ".source-update-receipt.json").read_bytes())
+        candidates.add(receipt["target"]["distribution"]["candidateManifestSha256"])
+    development = manager.development_candidate
+    for identity in sorted(candidates):
+        # Collecting returns no evidence, so this enumeration can never pass for a verification.
+        with suppress(Exception):
+            development.verify_candidate(
+                root / "development-candidates" / identity,
+                verifier=lambda *subject: jobs.append((development.verify_attestation, *subject)),
+            )
+
+    def verify(job):
+        with suppress(Exception):
+            job[0](*job[1:])
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(verify, jobs))
+
+
+def select(root, manager, digest, *, verify_ahead=None):
     manager.maintenance.assert_available(root)
     fd = manager.maintenance.acquire_observation_lock(root)
     try:
@@ -47,6 +143,8 @@ def select(root, manager, digest):
         )
         if selected["operationsManifestSha256"] != digest:
             raise RuntimeError("Operations manager is not the exact authenticated selected inventory")
+        if verify_ahead:
+            verify_ahead(root, manager, candidate)
         activation = manager.historical_v109_activation(root)
         manager.verify_operations_successor_continuity(root, activation, selected)
         runtime, verified = manager.target_from_operation_record(root, target)
@@ -89,8 +187,15 @@ def main(root, digest):
     _, manifest = operations.verify_directory(directory, digest)
     if not {"deploy.py", "mcp_runtime.py", "development_candidate.py"} <= manifest["files"].keys():
         raise RuntimeError("incomplete Operations capabilities")
-    manager = load("installed_manager", directory / "deploy.py")
-    settings, artifact = select(root, manager, digest)
+    checks = SignatureChecks(subprocess.run)
+    # Before the manager is loaded: its modules bind subprocess.run as a default argument on import.
+    subprocess.run = checks
+    try:
+        manager = load("installed_manager", directory / "deploy.py")
+        settings, artifact = select(root, manager, digest, verify_ahead=verify_signatures_ahead)
+    finally:
+        checks.close()
+        subprocess.run = checks.run
     supervisor = load("installed_mcp_runtime", directory / "mcp_runtime.py")
     with tempfile.TemporaryDirectory(prefix="devlog-mcp-record-") as work:
         record = Path(work) / "artifact.json"

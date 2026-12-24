@@ -1568,3 +1568,27 @@ file written but not applied, repetition, wider identity and missing identity. O
 **Done on the retained installation** (2026-12-24, run by the operator): the secret was replaced, the other settings were
 unchanged, and Core answered 200 for the three allowed projects and 404 for the eight others. No installation file and
 no Desktop configuration changed. The Desktop launcher is not connected yet, and AC36 remains open.
+
+### Desktop launcher start time (2026-12-24)
+
+On the retained installation the launcher needed 85 s of checks before starting the MCP server: 34 signature
+verifications in sequence, 24 of them distinct, and more with every Operations version. The timeout of Claude Desktop is
+not established; its logs show abandoned requests.
+
+`tools/devlog_mcp/standalone.py` now runs the distinct verifications in parallel, at most six at a time, with the
+installed manager's own functions. The unchanged sequential checks still run afterwards and alone decide.
+
+- A result is reused only within one startup, for the same command and options on byte-identical files.
+- A failure is never kept: the check that requires that signature verifies it again and refuses startup.
+- Nothing is written to disk, and the reuse ends before the MCP server starts. No Operations version changes.
+
+**Measured** read-only on the retained installation, without starting the server: 15.5 s, 15.9 s and 17.8 s, with 24
+genuine verifications each time.
+
+**Rehearsed** on the throwaway installation with the genuine server, Keycloak and Core: two launchers at once, both ready
+in about 19 s; an allowed project read; another project refused with the same words as an unknown one; startup refused
+for an invalid Operations signature, an invalid image signature, an altered signature file, a missing `gh` and another
+Operations version. No installation file changed and no secret or token was written. Signature answers were cached there,
+so that duration is not a measure of the retained installation.
+
+**Not covered.** The complete start on the retained installation and the Claude Desktop configuration.
