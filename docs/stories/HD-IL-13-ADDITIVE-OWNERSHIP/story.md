@@ -1647,3 +1647,31 @@ Limits known at acceptance:
 
 This acceptance does not close HD-IL-13. It authorizes no publication, no installation of another Operations version, no
 baseline and no removal of the stopped source, its volumes or its backups.
+
+## ops-35 prepared locally and rehearsed (2026-12-24)
+
+ops-34, published and attested, is pinned as the authenticated bootstrap predecessor of ops-35. Its genuine signature was
+verified again, and the same recipe rebuilds its published archive byte for byte.
+
+A local, unsigned ops-35 was built twice with identical bytes and passes the prepublication gate, in which ops-34
+installs it. It differs from ops-34 only in `recovery.py`, which returns restored volumes to their services, and in the
+manifest.
+
+A complete cutover was then rehearsed on a throwaway V109 installation, with a genuine Git checkout in its documentary
+workspace. The published ops-34 and the local ops-35 were installed first. The signature of ops-35 was simulated.
+
+| Step | Result |
+|---|---|
+| Cutover through the terminal assistant | Prepared and opened, same access before and after, no return possible after the opening |
+| Restored volumes | All 14,260 workspace entries and the AI Engine stores belong to 999:999. Workspace contents, links and modes are identical to the source |
+| Writes, without any repair | The AI Engine writes its three stores; Core moves the checkout and creates a workspace |
+| Update to candidate `e9641409…` | Succeeded; both services still write |
+| Desktop launcher | 38 tools, allowed read accepted, other project refused, altered or missing signatures refused |
+| History import, then strict read | The current revision is read, the old one is refused, and ADR-093 itself is delivered |
+| Backup, then isolated restore by the installed ops-35 | `VERIFIED`; both services write in the restored copy |
+
+Not rehearsed: replacing ops-34 with ops-35 on an already updated permanent installation, followed by a launcher start
+with the new digest. The prepublication gate covers only the installation of ops-35 over that application selection.
+
+ops-35 is not published. Its final identities will differ, because the manifest contains the source commit. The retained
+installation still uses ops-34, and HD-IL-13 remains open.
