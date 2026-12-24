@@ -336,3 +336,9 @@ kept only in a local archive. Only their applicable content is restored here.
 
 Story 0265 keeps its recorded limits: technical acceptance approved, one
 operational observation completed, functional acceptance pending.
+
+**Increment awaiting acceptance (2026-12-24):** `sync_project_history` reports an
+unknown outcome when no confirmed result was received, instead of an unavailable
+backend. See the
+[corrective Story](../../stories/bugfix-history-import-unknown-outcome/story.md).
+It has no registry number and authorizes no further increment.

@@ -46,6 +46,12 @@ sont idempotents sur `(projectId, storyNumber)`.
 après l'import de l'historique. `sync_project_stories` permet de demander le
 catalogue seul lorsque l'import historique n'est pas nécessaire.
 
+Un import long peut durer plus que la connexion (nginx coupe après 60 s). Sans
+réponse confirmée de Core, `sync_project_history` renvoie
+`OPERATION_OUTCOME_UNKNOWN` : l'import peut être en cours, réussi ou échoué, et
+ne doit pas être rejoué automatiquement. `search_project_history` montre les
+commits enregistrés, mais un commit absent ne prouve pas un échec.
+
 ## `refresh_project_baseline` / `get_project_baseline_status`
 
 Story 0240. `refresh_project_baseline(projectSlug, targetRevision?)` starts or
