@@ -1280,6 +1280,67 @@ class RuntimeTests(unittest.TestCase):
         # Final cleanup: operation and reservation are both released
         self.assertEqual(session.operations, {})
 
+    def _dialog_session(self, directory: str, lease_seconds: float):
+        session = runtime.RuntimeSession(
+            {"renewal_margin_seconds": "30", "renewal_cooldown_seconds": "10"},
+            Path(directory),
+            Mock(),
+            runtime.TokenLease("token", time.time() + lease_seconds),
+        )
+        session.child = Mock(stdin=io.BytesIO())
+        return session
+
+    def test_client_answer_is_forwarded_without_tracking_or_renewal(self) -> None:
+        call = b'{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"decide_proposals"}}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            session = self._dialog_session(directory, 3600)
+            session.forward(call, json.loads(call))
+            session.lease = runtime.TokenLease("token", time.time() + 5)
+            answers = [
+                b'{"jsonrpc":"2.0","id":"server-1","result":{"action":"accept"}}\n',
+                b'{"jsonrpc":"2.0","id":"server-2","error":{"code":-32600,"message":"no"}}\n',
+            ]
+            with patch.object(session, "renew_if_needed") as renew:
+                for answer in answers:
+                    session.forward(answer, json.loads(answer))
+            renew.assert_not_called()
+            self.assertEqual(session.child.stdin.getvalue(), call + b"".join(answers))
+            self.assertEqual(list(session.outstanding), ["7"])
+
+            session.observe_response({"jsonrpc": "2.0", "id": 7, "result": {}})
+            self.assertEqual(session.outstanding, {})
+
+    def test_dialog_call_starts_with_a_token_that_outlives_the_dialog(self) -> None:
+        dialog = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"decide_proposals"}}\n'
+        other = b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_pending_proposals"}}\n'
+        cases = (
+            (dialog, 200, False, True),
+            (dialog, 290, False, False),
+            (dialog, 200, True, False),
+            (other, 200, False, False),
+        )
+        for raw, lease, busy, forced in cases:
+            with self.subTest(raw=raw, lease=lease, busy=busy), tempfile.TemporaryDirectory() as directory:
+                session = self._dialog_session(directory, lease)
+                if busy:
+                    session.outstanding["9"] = 1
+                with patch.object(session, "renew_if_needed") as renew:
+                    session.forward(raw, json.loads(raw))
+                self.assertEqual(any(call.kwargs.get("force") for call in renew.call_args_list), forced)
+
+    def test_failed_early_renewal_keeps_a_session_whose_token_is_still_valid(self) -> None:
+        raw = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"decide_proposals"}}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            session = self._dialog_session(directory, 200)
+            with patch.object(session, "acquire_token_with_retry", side_effect=TimeoutError):
+                session.forward(raw, json.loads(raw))
+            self.assertEqual(session.child.stdin.getvalue(), raw)
+
+            session = self._dialog_session(directory, 200)
+            session.replacement_failed.set()
+            with self.assertRaisesRegex(RuntimeError, "MCP_REAUTH_REQUIRED"):
+                session.forward(raw, json.loads(raw))
+
     def test_tool_operation_emits_started_and_responded_with_stable_identity(self) -> None:
         class Writer:
             def __init__(self):

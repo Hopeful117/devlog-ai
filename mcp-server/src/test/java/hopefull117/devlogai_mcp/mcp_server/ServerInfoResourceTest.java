@@ -36,6 +36,7 @@ class ServerInfoResourceTest {
                  "approve_bounded_live_evaluation_authorization",
                  "complete_story_implementation",
                  "consume_bounded_live_evaluation_authorization",
+                 "decide_proposals",
                  "devlog_story_agent",
                  "get_adr_indexing_readiness",
                  "get_adr_indexing_status",
@@ -68,8 +69,7 @@ class ServerInfoResourceTest {
                 "story_context_agent_prepare_task_binding",
                 "story_context_agent_submit_task",
                 "sync_project_history",
-                "sync_project_stories",
-                "validate_proposal");
+                "sync_project_stories");
         assertThat(values(result.path("tools"), "description"))
                 .allSatisfy(description -> assertThat(description).isNotBlank());
         assertThat(result.path("prompts").isArray()).isTrue();

@@ -194,6 +194,14 @@ RETRY_SAFE_TOOLS = frozenset({
     "story_context_agent_get_snapshot_authenticated",
 })
 
+# These tools wait for the user in a client dialog, for at most 4 minutes (the MCP server's
+# request-timeout). The child keeps its token until it is replaced, and it cannot be replaced
+# while the dialog is open: the call must start with a token that outlives the dialog.
+DIALOG_TOOLS = frozenset({
+    "decide_proposals",
+})
+DIALOG_LEASE_SECONDS = 240 + DEFAULT_RENEWAL_MARGIN_SECONDS
+
 IDEMPOTENT_RETRY_TOOLS = frozenset({
     "devlog_story_agent",
 })
@@ -2034,15 +2042,20 @@ class RuntimeSession:
         retry_operation_id: str | None,
         skip_renewal: bool,
     ) -> None:
-        if not skip_renewal:
+        client_response = self.is_client_response(message)
+        # The answer to a dialog belongs to a call that is still outstanding: renewing here would
+        # end the session, and the server decides by itself whether its token is still usable.
+        if not skip_renewal and not client_response:
+            self.prepare_dialog_lease(message)
             self.renew_if_needed(retry_operation_id=retry_operation_id)
         if self.replacement_failed.is_set():
             raise RuntimeError("MCP_REAUTH_REQUIRED")
         child = self.child
         if child is None or child.stdin is None:
             raise RuntimeError("MCP_PROCESS_FAILED")
-        identifier = self.request_id(message)
-        if isinstance(message, dict) and "id" in message and identifier is None:
+        # A response is not a request: nothing will ever answer it, so it is not tracked.
+        identifier = None if client_response else self.request_id(message)
+        if isinstance(message, dict) and "id" in message and identifier is None and not client_response:
             raise RuntimeError("MCP_PROTOCOL_INVALID")
         if isinstance(message, dict) and message.get("method") == "initialize":
             self.initialize_raw = raw
@@ -2108,6 +2121,32 @@ class RuntimeSession:
                         reason_code="MCP_PROCESS_FAILED",
                     )
                 raise RuntimeError("MCP_PROCESS_FAILED") from exception
+
+    @staticmethod
+    def is_client_response(message: Any) -> bool:
+        """Whether the client answers a request of the server, such as a dialog."""
+        return (isinstance(message, dict) and "id" in message and "method" not in message
+                and ("result" in message or "error" in message))
+
+    def prepare_dialog_lease(self, message: Any) -> None:
+        """Start a dialog call with a fresh token when nothing prevents the replacement.
+
+        Best effort: with a shorter token the server records nothing and says so.
+        """
+        if not isinstance(message, dict) or message.get("method") != "tools/call":
+            return
+        params = message.get("params")
+        if not isinstance(params, dict) or params.get("name") not in DIALOG_TOOLS:
+            return
+        with self.lock:
+            if self.outstanding or self.lease.expires_at - time.time() >= DIALOG_LEASE_SECONDS:
+                return
+        try:
+            self.renew_if_needed(force=True)
+        except RuntimeError:
+            # The current token and child are still usable unless the replacement itself failed.
+            if self.stop_requested.is_set() or self.replacement_failed.is_set():
+                raise
 
     def relay_stdin(self) -> None:
         buffer = b""

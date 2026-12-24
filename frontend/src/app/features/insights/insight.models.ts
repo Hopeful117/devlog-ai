@@ -62,12 +62,17 @@ export interface ProposalDecisionResult {
   readonly channel: DecisionChannel;
   readonly decidedBy: string | null;
 }
-export type DecisionChannel = 'WEB' | 'LEGACY';
+export type DecisionChannel = 'WEB' | 'CLIENT_CONFIRMED' | 'LEGACY';
 
 export function decisionOrigin(decision: { readonly channel: DecisionChannel }): string {
-  return decision.channel === 'WEB'
-    ? 'Decided in DevLog by the signed-in project owner'
-    : 'Older decision: reviewer identity not verified';
+  switch (decision.channel) {
+    case 'WEB':
+      return 'Decided in DevLog by the signed-in project owner';
+    case 'CLIENT_CONFIRMED':
+      return 'Confirmed in the MCP client, submitted by the agent: reviewer identity not verified';
+    default:
+      return 'Older decision: reviewer identity not verified';
+  }
 }
 export interface ProposalReviewEvidence {
   readonly id: string;

@@ -63,13 +63,13 @@ proves that a whole document was delivered. Files named only in `intent` or
 
 ### Proposal review and acceptance
 
-Typical sequence: `list_pending_proposals` → `get_proposal_review`, then the project owner decides in the DevLog web interface.
+Typical sequence: `list_pending_proposals` → `get_proposal_review` → `decide_proposals`.
 
 | Tool | Description |
 |------|-------------|
 | `list_pending_proposals` | Lists all proposals with status `PROPOSED` (pending human review) for a project. Returns `id`, `type`, `analysisId`, `sourceIndex`, `confidence`, `createdAt`, and a payload summary. |
 | `get_proposal_review` | Returns a paginated review page for an analysis (PROPOSED items first). Includes full payload, evidence references, supporting facts, and existing validation decision. Use `analysisId` from `list_pending_proposals`. |
-| `validate_proposal` | Accepts or rejects a proposal. `ACCEPTED` promotes it to trusted knowledge (Insight, EngineeringEvent, etc.). DevLog only accepts a decision from the human project owner signed in to the web interface (ADR-094), so a call from an agent is refused. Optional `insightSeverity` (INFO/WARNING/CRITICAL) for INSIGHT proposals. |
+| `decide_proposals` | Accepts or rejects 1 to 20 proposals of one project after the user confirms them in a dialog opened by DevLog (ADR-094). Nothing is recorded without that confirmation, and a batch is recorded entirely or not at all. The project must be listed in `KEYCLOAK_MCP_CLIENT_DECISION_PROJECTS`, and the client must support MCP elicitation; otherwise the owner decides in the web interface. Accepting an INSIGHT requires `insightSeverity` (INFO/WARNING/CRITICAL). |
 
 ### Engineering Story lifecycle
 
@@ -128,6 +128,8 @@ KEYCLOAK_ISSUER_URI=<issuer-uri>
 KEYCLOAK_AUDIENCE=<configured-audience>
 KEYCLOAK_MCP_AGENT_PRINCIPAL_ID=<agent-account-keycloak-subject>
 KEYCLOAK_MCP_AGENT_PROJECTS=<comma-separated-authorized-project-slugs>
+# Optional. Projects where the agent may submit decisions confirmed by the user. Empty = disabled.
+KEYCLOAK_MCP_CLIENT_DECISION_PROJECTS=<comma-separated-project-slugs>
 ```
 
 ## Agent DevLog identity

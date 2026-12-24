@@ -3,6 +3,7 @@ package com.hopeful117.devlogai.authorization;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
@@ -18,16 +19,28 @@ public class CoreProjectAuthorizationService {
     private final ProjectMembershipRepository membershipRepository;
     private final String agentPrincipalId;
     private final Set<String> agentProjectSlugs;
+    private final Set<String> clientDecisionProjectSlugs;
 
     public CoreProjectAuthorizationService(
             ProjectRepository projectRepository,
             ProjectMembershipRepository membershipRepository,
+            String agentPrincipalId,
+            String agentProjects) {
+        this(projectRepository, membershipRepository, agentPrincipalId, agentProjects, "");
+    }
+
+    @Autowired
+    public CoreProjectAuthorizationService(
+            ProjectRepository projectRepository,
+            ProjectMembershipRepository membershipRepository,
             @Value("${devlog.security.mcp.agent-principal-id:}") String agentPrincipalId,
-            @Value("${devlog.security.mcp.agent-projects:}") String agentProjects) {
+            @Value("${devlog.security.mcp.agent-projects:}") String agentProjects,
+            @Value("${devlog.security.mcp.client-decision-projects:}") String clientDecisionProjects) {
         this.projectRepository = projectRepository;
         this.membershipRepository = membershipRepository;
         this.agentPrincipalId = agentPrincipalId == null ? "" : agentPrincipalId.trim();
         this.agentProjectSlugs = parseProjectSlugs(agentProjects);
+        this.clientDecisionProjectSlugs = parseProjectSlugs(clientDecisionProjects);
     }
 
     public boolean isAuthorized(AuthenticatedPrincipal principal, Project project, String requiredScope) {
@@ -113,6 +126,17 @@ public class CoreProjectAuthorizationService {
         return projectRepository.findById(projectId)
                 .map(project -> agentProjectSlugs.contains(project.getSlug()))
                 .orElse(false);
+    }
+
+    /**
+     * ADR-094 D4: the configured agent may submit decisions confirmed in the MCP client only on a project
+     * listed in {@code devlog.security.mcp.client-decision-projects}, which is empty by default. The
+     * project must also be open to the agent, but that access alone never allows a decision.
+     */
+    public boolean canSubmitClientConfirmedDecisions(AuthenticatedPrincipal principal, Project project) {
+        return isConfiguredAgent(principal) && hasNoGrantMetadata(principal)
+                && agentProjectSlugs.contains(project.getSlug())
+                && clientDecisionProjectSlugs.contains(project.getSlug());
     }
 
     /** Story 0270 A5-D2: the configured, non-delegated MCP agent principal (no project scope). */

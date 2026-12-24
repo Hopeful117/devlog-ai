@@ -108,9 +108,17 @@ public interface DevlogAdminClient {
             @PathVariable("projectId") UUID projectId
     );
 
-    @PostExchange("/validations")
-    String validateProposalAuthenticated(
+    @PostExchange("/projects/{projectId}/client-confirmed-decisions/preview")
+    String previewClientConfirmedDecisions(
             @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @RequestBody Map<String, Object> request
+    );
+
+    @PostExchange("/projects/{projectId}/client-confirmed-decisions")
+    String submitClientConfirmedDecisions(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
             @RequestBody Map<String, Object> request
     );
 
