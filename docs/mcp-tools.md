@@ -59,6 +59,13 @@ reuses a Core Project Understanding execution for the project's single active
 repository source (`POST /api/v1/projects/{projectId}/understanding-executions`),
 with the caller's bearer token. It returns the analysis id, status and outcome.
 
+A refresh can last longer than the connection (nginx stops waiting after 60 s).
+Without a confirmed answer from Core, the tool returns
+`OPERATION_OUTCOME_UNKNOWN`: the refresh may be running, finished or failed, and
+must not be repeated automatically, because a repeat can run a second AI
+analysis. The freshness summary names the latest baseline analysis; check that
+analysis with `get_project_baseline_status`.
+
 `get_project_baseline_status(projectSlug, analysisId)` returns a bounded
 projection of that analysis (id, type, intent, status, timestamps) and the Core
 project freshness summary. An analysis that belongs to another project is

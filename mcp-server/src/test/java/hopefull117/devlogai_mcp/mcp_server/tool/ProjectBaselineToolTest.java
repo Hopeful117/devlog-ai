@@ -9,9 +9,19 @@ import hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProv
 import io.modelcontextprotocol.spec.McpError;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.ConnectException;
+import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,6 +29,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -118,5 +129,83 @@ class ProjectBaselineToolTest {
         assertThatThrownBy(() -> tool.getProjectBaselineStatus(SLUG, ANALYSIS_ID.toString(), null))
                 .isInstanceOf(McpError.class);
         verify(adminClient, never()).executeProjectUnderstandingAuthenticated(any(), any(), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {502, 503, 504})
+    void refreshAnsweredByAProxyLeavesTheOutcomeUnknown(int status) {
+        // nginx answers 504 after 60 s while Core keeps preparing the analysis.
+        assertRefreshUnknown(refreshFailure(answer(status, "<html>Gateway internal-host</html>")));
+    }
+
+    @Test
+    void refreshTimeoutLeavesTheOutcomeUnknown() {
+        assertRefreshUnknown(refreshFailure(
+                new ResourceAccessException("internal-host", new HttpTimeoutException("timed out"))));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {"", " "})
+    void emptyRefreshResultIsNotReportedAsSuccess(String body) {
+        when(adminClient.executeProjectUnderstandingAuthenticated(any(), any(), any())).thenReturn(body);
+        assertRefreshUnknown(refreshError());
+    }
+
+    @Test
+    void refusedRefreshConnectionIsAnUnavailableBackend() {
+        McpError error = refreshFailure(new ResourceAccessException("refused", new ConnectException("refused")));
+
+        assertThat(data(error)).containsEntry("code", "TRANSIENT_INFRASTRUCTURE");
+        assertThat(error.getJsonRpcError().message()).isEqualTo("DevLog backend is unavailable");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"400,FUNCTIONAL_ERROR", "401,CORE_AUTHENTICATION_FAILED", "403,CORE_AUTHORIZATION_FAILED",
+            "404,CORE_RESOURCE_NOT_FOUND", "409,CORE_CONFLICT", "429,RATE_LIMITED", "500,CORE_INTERNAL_ERROR"})
+    void refreshErrorsReportedByCoreAreConfirmed(int status, String code) {
+        McpError error = refreshFailure(answer(status, "{\"status\":" + status + ",\"code\":\"CORE_CODE\"}"));
+
+        assertThat(data(error)).containsEntry("code", code).containsEntry("retryable", false);
+    }
+
+    @Test
+    void lostStatusReadIsStillAnUnavailableBackend() {
+        when(adminClient.getAnalysisAuthenticated("Bearer test", ANALYSIS_ID)).thenThrow(answer(504, ""));
+
+        McpError error = catchThrowableOfType(McpError.class,
+                () -> tool(authenticated()).getProjectBaselineStatus(SLUG, ANALYSIS_ID.toString(), null));
+
+        assertThat(data(error)).containsEntry("code", "TRANSIENT_INFRASTRUCTURE");
+    }
+
+    private void assertRefreshUnknown(McpError error) {
+        assertThat(data(error)).containsEntry("code", "OPERATION_OUTCOME_UNKNOWN")
+                .containsEntry("retryable", false).containsEntry("action", "RECONCILE_OPERATION_STATUS");
+        assertThat(error.getJsonRpcError().message())
+                .contains("outcome of the project baseline refresh is unknown", "Do not repeat it automatically",
+                        "get_project_baseline_status")
+                .doesNotContain("unavailable", "internal-host");
+        verify(adminClient).executeProjectUnderstandingAuthenticated(any(), any(), any());
+    }
+
+    private McpError refreshFailure(RuntimeException failure) {
+        when(adminClient.executeProjectUnderstandingAuthenticated(any(), any(), any())).thenThrow(failure);
+        return refreshError();
+    }
+
+    private McpError refreshError() {
+        return catchThrowableOfType(McpError.class,
+                () -> tool(authenticated()).refreshProjectBaseline(SLUG, null, null));
+    }
+
+    private static RestClientResponseException answer(int status, String body) {
+        return new RestClientResponseException("answer", status, "status", new HttpHeaders(),
+                body.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> data(McpError error) {
+        return (Map<String, Object>) error.getJsonRpcError().data();
     }
 }

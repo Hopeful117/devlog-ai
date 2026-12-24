@@ -25,6 +25,12 @@ import java.util.UUID;
  */
 @Component
 public class ProjectBaselineTool {
+    private static final String REFRESH = "project baseline refresh";
+    /** The lost response carried the analysis id; only the freshness summary still names it. */
+    private static final String RECONCILIATION = "The freshness summary names the latest baseline analysis: read "
+            + "devlog://projects/{slug}/freshness, or call get_project_baseline_status with an earlier analysis id, "
+            + "then check that analysis with get_project_baseline_status. An unchanged baseline does not prove that "
+            + "the refresh failed. Ask the user before starting another refresh: it can run a second AI analysis.";
 
     private static final List<String> ANALYSIS_FIELDS = List.of(
             "id", "projectId", "type", "intentId", "intentVersion", "status",
@@ -48,7 +54,9 @@ public class ProjectBaselineTool {
             description = "Starts (or reuses) a Core Project Understanding execution for the project's active "
                     + "repository source, refreshing the knowledge baseline used by project freshness. "
                     + "Returns the analysis id, status and outcome (STARTED or REUSED). Follow it with "
-                    + "get_project_baseline_status. Resulting proposals still require human review."
+                    + "get_project_baseline_status. Resulting proposals still require human review. "
+                    + "A long refresh can outlast the connection: OPERATION_OUTCOME_UNKNOWN means it may still be "
+                    + "running or already finished, so do not repeat it automatically."
     )
     public String refreshProjectBaseline(
             @McpToolParam(description = "Slug identifying the DevLog project", required = true)
@@ -69,13 +77,15 @@ public class ProjectBaselineTool {
             request.put("targetRevision", targetRevision.strip());
         }
         try {
-            return adminClient.executeProjectUnderstandingAuthenticated(authorization, projectId, request);
+            String result = adminClient.executeProjectUnderstandingAuthenticated(authorization, projectId, request);
+            if (result == null || result.isBlank()) throw CoreCallPolicy.outcomeUnknown(REFRESH, RECONCILIATION);
+            return result;
         } catch (McpError error) {
             throw error;
         } catch (Exception exception) {
-            throw CoreCallPolicy.map(exception,
-                    "Project '%s' not found or access denied".formatted(projectSlug), false,
-                    "refreshing the project baseline");
+            throw CoreCallPolicy.mapMutation(exception,
+                    "Project '%s' not found or access denied".formatted(projectSlug),
+                    REFRESH, RECONCILIATION);
         }
     }
 
