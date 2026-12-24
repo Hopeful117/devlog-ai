@@ -80,7 +80,15 @@ public class StoryCatalogSynchronizationServiceImpl implements StoryCatalogSynch
             throw new IllegalArgumentException("A project with an id is required");
         }
 
-        List<DiscoveredStory> discovered = discover(workspace.path());
+        RepositoryCatalog catalog = workspace.readPinned(
+                () -> new RepositoryCatalog(discover(workspace.path()), discoverWarnings(workspace.path())),
+                () -> {
+                    throw new ConflictException(
+                            "The source checkout moved to another revision during synchronization");
+                });
+        List<DiscoveredStory> discovered = catalog.stories();
+        // The catalog belongs to the project, which may have several sources importing at once.
+        storyRepository.acquireCatalogLock("story-catalog:" + project.getId());
         Map<Integer, EngineeringStory> existing = new HashMap<>();
         for (EngineeringStory story : storyRepository.findByProject_Id(project.getId())) {
             existing.put(story.getStoryNumber(), story);
@@ -119,7 +127,7 @@ public class StoryCatalogSynchronizationServiceImpl implements StoryCatalogSynch
             }
         }
 
-        List<String> warnings = discoverWarnings(workspace.path());
+        List<String> warnings = catalog.warnings();
         return new StoryCatalogSynchronizationResult(
                 project.getId(), workspace.sourceId(), workspace.resolvedRevision(),
                 created, updated, unchanged, warnings.size(), warnings);
@@ -188,6 +196,8 @@ public class StoryCatalogSynchronizationServiceImpl implements StoryCatalogSynch
         }
         return new DiscoveredStory(pathNumber, title.group(0).substring(2).trim(), relativePath);
     }
+
+    private record RepositoryCatalog(List<DiscoveredStory> stories, List<String> warnings) {}
 
     private record DiscoveredStory(int storyNumber, String title, String storyPath) {}
 }

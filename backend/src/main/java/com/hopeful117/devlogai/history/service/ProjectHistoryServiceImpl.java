@@ -53,6 +53,8 @@ public class ProjectHistoryServiceImpl implements ProjectHistoryService {
     public HistoryImportResult importHistory(UUID repositoryId, String targetRevision) {
         Source source = sourceRepository.findById(repositoryId)
                 .orElseThrow(() -> new EntityNotFoundException("Source", repositoryId));
+        // Before the checkout moves, so that an import waiting here cannot disturb the running one.
+        lockImport(repositoryId);
         SynchronizedWorkspace workspace = workspaceManager.synchronize(source, targetRevision);
         return importSynchronizedHistory(source, workspace);
     }
@@ -69,6 +71,9 @@ public class ProjectHistoryServiceImpl implements ProjectHistoryService {
         if (!repositoryId.equals(workspace.sourceId())) {
             throw new IllegalArgumentException("Workspace belongs to another Source");
         }
+        // The workspace lock is released before this transaction commits; only a database lock
+        // held until then lets the existence checks below see what a concurrent import stored.
+        lockImport(repositoryId);
         Source managedSource = sourceRepository.findById(repositoryId)
                 .orElseThrow(() -> new EntityNotFoundException("Source", repositoryId));
         List<GitCommitData> discovered =
@@ -80,9 +85,23 @@ public class ProjectHistoryServiceImpl implements ProjectHistoryService {
             commitRepository.save(toEntity(managedSource, data, Instant.now()));
             imported++;
         }
-        storyCatalogSynchronizationService.synchronize(managedSource.getProject(), workspace);
+        storyCatalogSynchronizationService.synchronize(
+                managedSource.getProject(), atItsRevision(managedSource, workspace));
         return new HistoryImportResult(repositoryId, workspace.resolvedRevision(), discovered.size(),
                 imported, discovered.size() - imported);
+    }
+
+    private void lockImport(UUID sourceId) {
+        commitRepository.acquireImportLock("history-import:" + sourceId);
+    }
+
+    /**
+     * History is read from Git objects, but the Story catalog is read from the checkout, which another
+     * operation may have moved since. Restore the exact revision this import resolved.
+     */
+    private SynchronizedWorkspace atItsRevision(Source source, SynchronizedWorkspace workspace) {
+        boolean unchanged = workspace.readPinned(() -> true, () -> false);
+        return unchanged ? workspace : workspaceManager.synchronize(source, workspace.resolvedRevision());
     }
 
     @Override

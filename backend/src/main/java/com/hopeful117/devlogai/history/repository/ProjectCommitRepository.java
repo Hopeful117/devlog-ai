@@ -14,6 +14,10 @@ import java.util.UUID;
 public interface ProjectCommitRepository extends JpaRepository<ProjectCommit, UUID> {
     boolean existsBySourceIdAndCommitHash(UUID sourceId, String commitHash);
 
+    /** Serializes the existence check and insert of one source until the current transaction ends. */
+    @Query(value = "with lock_result as materialized (select pg_advisory_xact_lock(hashtextextended(:lockKey, 0))) select 1 from lock_result", nativeQuery = true)
+    Long acquireImportLock(@Param("lockKey") String lockKey);
+
     @EntityGraph(attributePaths = {"source", "parents"})
     Optional<ProjectCommit> findBySourceIdAndCommitHash(UUID sourceId, String commitHash);
 

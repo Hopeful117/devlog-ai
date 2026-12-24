@@ -15,6 +15,10 @@ import java.util.UUID;
 @Repository
 public interface EngineeringStoryRepository extends JpaRepository<EngineeringStory, UUID> {
 
+    /** Serializes catalog reads and writes of one project until the current transaction ends. */
+    @Query(value = "with lock_result as materialized (select pg_advisory_xact_lock(hashtextextended(:lockKey, 0))) select 1 from lock_result", nativeQuery = true)
+    Long acquireCatalogLock(@Param("lockKey") String lockKey);
+
     @EntityGraph(attributePaths = "project")
     java.util.Optional<EngineeringStory> findDetailedById(UUID id);
 
