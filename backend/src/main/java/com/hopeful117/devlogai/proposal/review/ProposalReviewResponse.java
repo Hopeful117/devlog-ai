@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.proposal.review;
 
+import com.hopeful117.devlogai.validation.entity.DecisionChannel;
 import com.hopeful117.devlogai.proposal.entity.ProposalStatus;
 import com.hopeful117.devlogai.proposal.entity.ProposalType;
 import java.math.BigDecimal;
@@ -24,7 +25,7 @@ public record ProposalReviewResponse(
     public record Evidence(UUID id, String status, String type, String content,
                            String provenance) { }
     public record Decision(UUID id, String decision, UUID validatedBy, String comment,
-                           Instant validatedAt) { }
+                           Instant validatedAt, DecisionChannel channel, String decidedBy) { }
     public record ResultingInsight(UUID id, String type, String severity, String title) { }
     public record ResultingEngineeringEvent(UUID id, String category, String title,
                                             String baseCommit, String targetCommit) { }

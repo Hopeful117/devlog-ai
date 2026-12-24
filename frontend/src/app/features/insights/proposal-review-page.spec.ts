@@ -4,7 +4,6 @@ import { of, Subject, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ProposalReviewPage } from './proposal-review-page';
 import { InsightProposalService } from './insight-proposal.service';
-import { ProposalReviewerSessionService } from './proposal-reviewer-session.service';
 
 describe('ProposalReviewPage', () => {
   const createItem = (overrides: Record<string, unknown> = {}) =>
@@ -26,7 +25,6 @@ describe('ProposalReviewPage', () => {
       decidedAt: null,
       ...overrides,
     }) as const;
-  const reviewer = '123e4567-e89b-42d3-a456-426614174000';
   const item = createItem();
   const review = {
     version: 'proposal-review-v2',
@@ -40,7 +38,6 @@ describe('ProposalReviewPage', () => {
   const accept = vi.fn();
   const reject = vi.fn();
   beforeEach(async () => {
-    sessionStorage.clear();
     getReview.mockReset().mockReturnValue(of(review));
     accept.mockReset().mockReturnValue(of({ id: 'v', proposalId: item.id, decision: 'ACCEPTED' }));
     reject.mockReset().mockReturnValue(of({ id: 'v', proposalId: item.id, decision: 'REJECTED' }));
@@ -60,7 +57,6 @@ describe('ProposalReviewPage', () => {
             rejectProposal: reject,
           },
         },
-        ProposalReviewerSessionService,
       ],
     }).compileComponents();
   });
@@ -75,17 +71,13 @@ describe('ProposalReviewPage', () => {
     expect(fixture.nativeElement.textContent).toContain('Current queue state');
     expect(fixture.nativeElement.textContent).toContain('1 pending');
     expect(fixture.nativeElement.textContent).toContain('Architecture');
-    expect(fixture.componentInstance.form.controls.validatedBy.valid).toBe(true);
-    expect(fixture.nativeElement.textContent).toContain(
-      'A local review session was created automatically',
-    );
+    expect(fixture.nativeElement.textContent).toContain('Only the project owner can decide');
   });
   it('prevents duplicate acceptance while pending', () => {
     const pending = new Subject();
     accept.mockReturnValue(pending);
     const fixture = render();
     const component = fixture.componentInstance;
-    component.form.controls.validatedBy.setValue(reviewer);
     component.confirmation = 'ACCEPTED';
     component.decide(item);
     component.decide(item);
@@ -95,22 +87,55 @@ describe('ProposalReviewPage', () => {
     accept.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 409 })));
     const fixture = render();
     const component = fixture.componentInstance;
-    component.form.controls.validatedBy.setValue(reviewer);
     component.confirmation = 'ACCEPTED';
     component.decide(item);
     fixture.detectChanges();
     expect(accept).toHaveBeenCalledTimes(1);
     expect(getReview).toHaveBeenCalledTimes(2);
   });
-  it('submits an acceptance with the reviewer identity and resets the form', () => {
+  it('shows why Core refused a caller who does not own the project', () => {
+    accept.mockReturnValue(
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 403,
+            error: { message: 'Only the project owner can decide on this proposal.' },
+          }),
+      ),
+    );
+    const fixture = render();
+    fixture.componentInstance.confirmation = 'ACCEPTED';
+    fixture.componentInstance.decide(item);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[role="alert"]').textContent).toContain(
+      'Only the project owner can decide on this proposal.',
+    );
+    expect(getReview).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ['WEB', 'Decided in DevLog by the signed-in project owner'],
+    ['LEGACY', 'Older decision: reviewer identity not verified'],
+  ])('shows the origin of a %s decision', (channel, expected) => {
+    getReview.mockReturnValue(
+      of({
+        ...review,
+        items: [
+          createItem({
+            status: 'REJECTED',
+            decision: { id: 'v', decision: 'REJECTED', comment: null, channel },
+          }),
+        ],
+      }),
+    );
+    expect(render().nativeElement.textContent).toContain(expected);
+  });
+  it('submits an acceptance without any reviewer identifier and resets the form', () => {
     const fixture = render();
     const component = fixture.componentInstance;
-    component.form.controls.validatedBy.setValue(reviewer);
     component.form.controls.comment.setValue('  looks good  ');
     component.confirmation = 'ACCEPTED';
     component.decide(item);
     expect(accept).toHaveBeenCalledWith('proposal-id', {
-      validatedBy: reviewer,
       comment: 'looks good',
       insightSeverity: 'INFO',
     });
@@ -120,7 +145,6 @@ describe('ProposalReviewPage', () => {
   it('surfaces explicit success feedback after a decision', () => {
     const fixture = render();
     const component = fixture.componentInstance;
-    component.form.controls.validatedBy.setValue(reviewer);
     component.confirmation = 'ACCEPTED';
     component.decide(item);
     fixture.detectChanges();
@@ -157,7 +181,6 @@ describe('ProposalReviewPage', () => {
 
     const fixture = render();
     const component = fixture.componentInstance;
-    component.form.controls.validatedBy.setValue(reviewer);
     component.confirmation = 'ACCEPTED';
     component.decide(item);
     fixture.detectChanges();
@@ -201,14 +224,12 @@ describe('ProposalReviewPage', () => {
     expect(fixture.componentInstance.currentId).toBe('proposal-2');
     expect(fixture.nativeElement.textContent).toContain('Performance');
   });
-  it('rejects a proposal with the reviewer identity', () => {
+  it('rejects a proposal without any reviewer identifier', () => {
     const fixture = render();
     const component = fixture.componentInstance;
-    component.form.controls.validatedBy.setValue(reviewer);
     component.confirmation = 'REJECTED';
     component.decide(item);
     expect(reject).toHaveBeenCalledWith('proposal-id', {
-      validatedBy: reviewer,
       comment: null,
     });
     expect(reject).toHaveBeenCalledTimes(1);
@@ -216,12 +237,11 @@ describe('ProposalReviewPage', () => {
   it('marks the form touched instead of submitting when invalid', () => {
     const fixture = render();
     const component = fixture.componentInstance;
-    component.form.controls.validatedBy.setValue('');
-    component.form.controls.validatedBy.markAsUntouched();
+    component.form.controls.comment.setValue('x'.repeat(2001));
     component.confirmation = 'ACCEPTED';
     component.decide(item);
     expect(accept).not.toHaveBeenCalled();
-    expect(component.form.controls.validatedBy.touched).toBe(true);
+    expect(component.form.controls.comment.touched).toBe(true);
   });
   it('surfaces an error when the review fails to load', () => {
     getReview.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
@@ -248,20 +268,5 @@ describe('ProposalReviewPage', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Review complete');
     expect(fixture.nativeElement.textContent).toContain('no remaining pending review work');
-  });
-  it('starts a fresh local reviewer session', () => {
-    const fixture = render();
-    const component = fixture.componentInstance;
-    const first = component.form.controls.validatedBy.value;
-    component.clearReviewer();
-    expect(component.form.controls.validatedBy.value).not.toBe(first);
-    expect(component.reviewerSessionState).toBe('reset');
-  });
-  it('marks the session as resumed when a reviewer already exists', () => {
-    sessionStorage.setItem('devlog.proposal-review.reviewer.v1', reviewer);
-    const fixture = render();
-
-    expect(fixture.componentInstance.reviewerSessionState).toBe('resumed');
-    expect(fixture.nativeElement.textContent).toContain('Review session resumed on this device');
   });
 });

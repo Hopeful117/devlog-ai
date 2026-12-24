@@ -42,25 +42,32 @@ export interface ProposalDecisionRequest {
   readonly proposalId: string;
   readonly decision: ValidationDecision;
   readonly comment: string | null;
-  readonly validatedBy: string;
   readonly insightSeverity: InsightSeverity | null;
 }
 export interface AcceptProposalRequest {
   readonly comment: string | null;
-  readonly validatedBy: string;
   readonly insightSeverity: InsightSeverity | null;
 }
 export interface RejectProposalRequest {
   readonly comment: string | null;
-  readonly validatedBy: string;
 }
 export interface ProposalDecisionResult {
   readonly id: string;
   readonly proposalId: string;
   readonly decision: ValidationDecision;
   readonly validatedAt: string;
-  readonly validatedBy: string;
+  /** Unverified identifier, present on legacy decisions only. */
+  readonly validatedBy: string | null;
   readonly comment: string | null;
+  readonly channel: DecisionChannel;
+  readonly decidedBy: string | null;
+}
+export type DecisionChannel = 'WEB' | 'LEGACY';
+
+export function decisionOrigin(decision: { readonly channel: DecisionChannel }): string {
+  return decision.channel === 'WEB'
+    ? 'Decided in DevLog by the signed-in project owner'
+    : 'Older decision: reviewer identity not verified';
 }
 export interface ProposalReviewEvidence {
   readonly id: string;

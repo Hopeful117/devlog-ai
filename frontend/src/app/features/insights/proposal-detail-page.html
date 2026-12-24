@@ -122,24 +122,10 @@
             </dl>
             @if (vm.data.proposal.status === 'PROPOSED') {
               <form [formGroup]="form">
-                <section class="session-callout">
-                  <div>
-                    <h3>Local review session</h3>
-                    <p class="section-note">{{ reviewerSessionMessage() }}</p>
-                    <p class="section-note">
-                      Core still records a deterministic reviewer identifier for every immutable
-                      decision.
-                    </p>
-                  </div>
-                  <button
-                    class="secondary-button"
-                    type="button"
-                    (click)="resetLocalReviewerId()"
-                    [disabled]="action.state === 'pending'"
-                  >
-                    Start a fresh local session
-                  </button>
-                </section>
+                <p class="section-note">
+                  Only the project owner can decide. DevLog records the account you are signed in
+                  with.
+                </p>
                 <label for="comment">Decision note (optional)</label
                 ><textarea id="comment" formControlName="comment" maxlength="2000"></textarea>
                 @if (form.controls.comment.touched && form.controls.comment.invalid) {
@@ -196,7 +182,9 @@
                 <app-status-badge [value]="vm.data.proposal.status" />
                 <p>{{ vm.data.decision?.validatedAt | date: 'medium' }}</p>
                 <p>{{ vm.data.decision?.comment || 'No decision note.' }}</p>
-                <small>Immutable · Reviewer {{ vm.data.decision?.validatedBy }}</small>
+                @if (vm.data.decision) {
+                  <small>Immutable · {{ decisionOrigin(vm.data.decision) }}</small>
+                }
               </section>
             }
             @if (vm.data.proposal.status === 'ACCEPTED') {

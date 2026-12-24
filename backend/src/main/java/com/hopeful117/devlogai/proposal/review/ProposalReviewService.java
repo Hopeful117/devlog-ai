@@ -116,7 +116,7 @@ public class ProposalReviewService {
     private ProposalReviewResponse.Decision decision(Validation value) {
         return value == null ? null : new ProposalReviewResponse.Decision(value.getId(),
                 value.getDecision().name(), value.getValidatedBy(), value.getComment(),
-                value.getValidatedAt());
+                value.getValidatedAt(), value.getChannel(), value.getDecidedBy());
     }
 
     private ProposalReviewResponse.ResultingInsight resultingInsight(Insight value) {

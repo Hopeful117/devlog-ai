@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.validation.entity;
 
+import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.proposal.entity.ValidatableProposal;
 import jakarta.persistence.*;
 import lombok.*;
@@ -47,8 +48,20 @@ public class Validation {
     @CreatedDate
     private Instant validatedAt;
 
-    @Column(nullable = false)
+    /** Unverified identifier supplied by the caller; present on {@link DecisionChannel#LEGACY} rows only. */
     private UUID validatedBy;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 32, updatable = false)
+    private DecisionChannel channel;
+
+    /** Principal verified by Core; absent on {@link DecisionChannel#LEGACY} rows. */
+    @Column(updatable = false)
+    private String decidedBy;
+
+    @Enumerated(EnumType.STRING)
+    @Column(length = 16, updatable = false)
+    private PrincipalKind decidedByKind;
 
     @Column(columnDefinition = "TEXT")
     private String comment;

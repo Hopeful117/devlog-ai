@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.lineage.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.lineage.dto.KnowledgeLifecycleDiagnosticResponse;
 import com.hopeful117.devlogai.lineage.dto.KnowledgeLifecycleStatus;
 import com.hopeful117.devlogai.lineage.dto.LineageStageStatus;
@@ -8,7 +10,9 @@ import com.hopeful117.devlogai.proposal.entity.ProposalType;
 import com.hopeful117.devlogai.proposal.repository.ValidatableProposalRepository;
 import com.hopeful117.devlogai.insight.entity.InsightSeverity;
 import com.hopeful117.devlogai.validation.dto.request.CreateValidationRequest;
+import com.hopeful117.devlogai.validation.entity.DecisionChannel;
 import com.hopeful117.devlogai.validation.entity.ValidationDecision;
+import com.hopeful117.devlogai.validation.service.ProposalDecisionForbiddenException;
 import com.hopeful117.devlogai.validation.service.ValidationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +27,8 @@ import java.time.OffsetDateTime;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @SpringBootTest
@@ -54,8 +60,24 @@ class KnowledgeLifecycleDiagnosticPostgresIntegrationTest {
         UUID proposalId = insertProposal(project, analysis, "ENGINEERING_DECISION",
                 ProposalStatus.PROPOSED, "{\"title\":\"T\",\"context\":\"C\",\"choice\":\"X\",\"rationale\":\"R\"}");
 
-        validationService.validate(new CreateValidationRequest(
-                proposalId, ValidationDecision.ACCEPTED, "approved", UUID.randomUUID()));
+        CreateValidationRequest request = new CreateValidationRequest(
+                proposalId, ValidationDecision.ACCEPTED, "approved");
+        AuthenticatedPrincipal owner = new AuthenticatedPrincipal(
+                "diagnostic-owner", PrincipalKind.HUMAN, "test-issuer");
+        assertThrows(ProposalDecisionForbiddenException.class,
+                () -> validationService.validate(request, owner));
+        assertEquals("PROPOSED", jdbc.queryForObject(
+                "select status from validatable_proposals where id = ?", String.class, proposalId));
+
+        insertMembership(project, owner.principalId(), "PROJECT_READER");
+        assertThrows(ProposalDecisionForbiddenException.class,
+                () -> validationService.validate(request, owner));
+
+        jdbc.update("update project_memberships set role = 'PROJECT_OWNER' where project_id = ?", project);
+        var recorded = validationService.validate(request, owner);
+        assertEquals(DecisionChannel.WEB, recorded.channel());
+        assertEquals(owner.principalId(), recorded.decidedBy());
+        assertNull(recorded.validatedBy());
 
         KnowledgeLifecycleDiagnosticResponse response = diagnostic.diagnose(proposalId);
 
@@ -126,6 +148,13 @@ class KnowledgeLifecycleDiagnosticPostgresIntegrationTest {
                 insert into projects (id, name, slug, description, status, created_at, updated_at)
                 values (?, ?, ?, '', 'ACTIVE', ?, ?)
                 """, id, name, slug, OffsetDateTime.now(), OffsetDateTime.now());
+    }
+
+    private void insertMembership(UUID projectId, String principalId, String role) {
+        jdbc.update("""
+                insert into project_memberships (id, project_id, principal_id, role)
+                values (?, ?, ?, ?)
+                """, UUID.randomUUID(), projectId, principalId, role);
     }
 
     private UUID insertAnalysis(UUID projectId, String type) {

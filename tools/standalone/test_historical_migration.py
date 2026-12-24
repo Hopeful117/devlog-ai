@@ -320,8 +320,8 @@ class HistoricalInventoryTest(unittest.TestCase):
             Path(migration.__file__).resolve().parents[2]
             / "backend/src/main/resources/db/migration",
         )
-        self.assertEqual(len(migrations), 111)
-        self.assertIn("111", migrations)
+        self.assertEqual(len(migrations), 112)
+        self.assertIn("112", migrations)
         self.assertIn("106", migrations)
         self.assertIn("107", migrations)
         self.assertIn("108", migrations)

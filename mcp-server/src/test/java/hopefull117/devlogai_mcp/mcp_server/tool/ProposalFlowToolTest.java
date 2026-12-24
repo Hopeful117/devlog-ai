@@ -200,7 +200,7 @@ class ProposalFlowToolTest {
     }
 
     @Test
-    void validateProposal_nonUuidPrincipalId_surfacesError() {
+    void validateProposal_refusedByCore_pointsToTheWebInterface() {
         var principal = new McpAuthenticatedPrincipalProvider.McpPrincipal(
                 "not-a-uuid",
                 McpAuthenticatedPrincipalProvider.PrincipalKind.HUMAN,
@@ -211,10 +211,15 @@ class ProposalFlowToolTest {
                 objectMapper, buildRequestScopedProvider(principal));
         McpSyncRequestContext ctx = mock(McpSyncRequestContext.class);
 
+        when(adminClient.validateProposalAuthenticated(eq(BEARER), any())).thenThrow(
+                HttpClientErrorException.create(HttpStatus.FORBIDDEN, "Forbidden",
+                        null, null, StandardCharsets.UTF_8));
+
         assertThatThrownBy(() ->
                 authTool.validateProposal(PROPOSAL_ID.toString(), "ACCEPTED", null, null, ctx))
                 .isInstanceOf(McpError.class)
-                .hasMessageContaining("not a valid UUID");
+                .hasMessageContaining("Only the project owner can decide")
+                .hasMessageContaining("DevLog web interface");
     }
 
     @Test
@@ -251,10 +256,14 @@ class ProposalFlowToolTest {
         when(adminClient.validateProposalAuthenticated(eq(BEARER), any())).thenReturn(validationResponse);
 
         String result = authTool.validateProposal(
-                PROPOSAL_ID.toString(), "ACCEPTED", "looks good", "HIGH", ctx);
+                PROPOSAL_ID.toString(), "ACCEPTED", "looks good", "WARNING", ctx);
 
         assertThat(result).contains("ACCEPTED");
-        verify(adminClient).validateProposalAuthenticated(eq(BEARER), any(Map.class));
+        verify(adminClient).validateProposalAuthenticated(BEARER, Map.of(
+                "proposalId", PROPOSAL_ID.toString(),
+                "decision", "ACCEPTED",
+                "comment", "looks good",
+                "insightSeverity", "WARNING"));
     }
 
     @Test

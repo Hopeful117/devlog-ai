@@ -17,11 +17,9 @@ import {
 import { toRequestError } from '../../core/http/request-error';
 import { InsightProposalService } from './insight-proposal.service';
 import { InsightService } from './insight.service';
-import { InsightSeverity } from './insight.models';
-import { ProposalReviewerSessionService } from './proposal-reviewer-session.service';
+import { decisionOrigin, InsightSeverity } from './insight.models';
 import { StatusBadge } from '../../shared/components/status-badge';
 type Action = 'ACCEPTED' | 'REJECTED';
-type ReviewerSessionState = 'created' | 'resumed' | 'reset';
 interface DecisionAction {
   readonly decision: Action;
   readonly analysisId: string;
@@ -37,22 +35,11 @@ export class ProposalDetailPage {
   private readonly router = inject(Router);
   private readonly proposals = inject(InsightProposalService);
   private readonly insights = inject(InsightService);
-  private readonly reviewerSession = inject(ProposalReviewerSessionService);
   private readonly refresh = new Subject<void>();
   private readonly actions = new Subject<DecisionAction>();
   confirmation: Action | null = null;
-  reviewerSessionState: ReviewerSessionState = 'created';
   readonly severities: readonly InsightSeverity[] = ['INFO', 'WARNING', 'CRITICAL'];
   readonly form = new FormGroup({
-    validatedBy: new FormControl(this.ensureReviewerId(), {
-      nonNullable: true,
-      validators: [
-        Validators.required,
-        Validators.pattern(
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
-        ),
-      ],
-    }),
     comment: new FormControl('', { nonNullable: true, validators: Validators.maxLength(2000) }),
     severity: new FormControl<InsightSeverity>('INFO', { nonNullable: true }),
   });
@@ -97,15 +84,13 @@ export class ProposalDetailPage {
       this.actions.pipe(
         exhaustMap(({ decision, analysisId }) => {
           const comment = this.form.controls.comment.value.trim() || null;
-          const reviewer = this.ensureReviewerId();
           const request$ =
             decision === 'ACCEPTED'
               ? this.proposals.acceptProposal(id, {
-                  validatedBy: reviewer,
                   comment,
                   insightSeverity: this.form.controls.severity.value,
                 })
-              : this.proposals.rejectProposal(id, { validatedBy: reviewer, comment });
+              : this.proposals.rejectProposal(id, { comment });
           return request$.pipe(
             tap(() => {
               this.confirmation = null;
@@ -133,35 +118,5 @@ export class ProposalDetailPage {
       this.actions.next({ decision: this.confirmation, analysisId });
     else this.form.markAllAsTouched();
   }
-
-  resetLocalReviewerId(): void {
-    this.reviewerSession.clear();
-    this.reviewerSessionState = 'reset';
-    this.ensureReviewerId(true);
-  }
-  reviewerSessionMessage(): string {
-    switch (this.reviewerSessionState) {
-      case 'resumed':
-        return 'This review resumed an existing local reviewer session on this device.';
-      case 'reset':
-        return 'A fresh local reviewer session is now active for this proposal review.';
-      default:
-        return 'A local reviewer session was created automatically for this device.';
-    }
-  }
-
-  private ensureReviewerId(forceNew = false): string {
-    const existing = forceNew ? null : this.reviewerSession.get();
-    if (existing) {
-      this.reviewerSessionState = this.reviewerSessionState === 'reset' ? 'reset' : 'resumed';
-      this.form?.controls.validatedBy.setValue(existing);
-      return existing;
-    }
-
-    const generated = crypto.randomUUID();
-    this.reviewerSession.set(generated);
-    this.form?.controls.validatedBy.setValue(generated);
-    if (!forceNew) this.reviewerSessionState = 'created';
-    return generated;
-  }
+  readonly decisionOrigin = decisionOrigin;
 }

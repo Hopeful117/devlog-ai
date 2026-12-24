@@ -63,13 +63,13 @@ proves that a whole document was delivered. Files named only in `intent` or
 
 ### Proposal review and acceptance
 
-Typical sequence: `list_pending_proposals` → `get_proposal_review` → `validate_proposal`.
+Typical sequence: `list_pending_proposals` → `get_proposal_review`, then the project owner decides in the DevLog web interface.
 
 | Tool | Description |
 |------|-------------|
 | `list_pending_proposals` | Lists all proposals with status `PROPOSED` (pending human review) for a project. Returns `id`, `type`, `analysisId`, `sourceIndex`, `confidence`, `createdAt`, and a payload summary. |
 | `get_proposal_review` | Returns a paginated review page for an analysis (PROPOSED items first). Includes full payload, evidence references, supporting facts, and existing validation decision. Use `analysisId` from `list_pending_proposals`. |
-| `validate_proposal` | Accepts or rejects a proposal. `ACCEPTED` promotes it to trusted knowledge (Insight, EngineeringEvent, etc.). Requires authenticated MCP principal. Optional `insightSeverity` (LOW/MEDIUM/HIGH/CRITICAL) for INSIGHT proposals. |
+| `validate_proposal` | Accepts or rejects a proposal. `ACCEPTED` promotes it to trusted knowledge (Insight, EngineeringEvent, etc.). DevLog only accepts a decision from the human project owner signed in to the web interface (ADR-094), so a call from an agent is refused. Optional `insightSeverity` (INFO/WARNING/CRITICAL) for INSIGHT proposals. |
 
 ### Engineering Story lifecycle
 

@@ -7,6 +7,7 @@ import jakarta.validation.constraints.Size;
 
 import java.util.UUID;
 
+/** Carries no reviewer: Core records the principal it authenticated. */
 public record CreateValidationRequest(
         @NotNull
         UUID proposalId,
@@ -17,13 +18,10 @@ public record CreateValidationRequest(
         @Size(max = 2000)
         String comment,
 
-        @NotNull
-        UUID validatedBy,
-
         InsightSeverity insightSeverity
 ) {
     public CreateValidationRequest(UUID proposalId, ValidationDecision decision,
-                                   String comment, UUID validatedBy) {
-        this(proposalId, decision, comment, validatedBy, null);
+                                   String comment) {
+        this(proposalId, decision, comment, null);
     }
 }

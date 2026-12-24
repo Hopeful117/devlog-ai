@@ -5,6 +5,7 @@ export type RequestErrorKind =
   | 'not-found'
   | 'validation'
   | 'conflict'
+  | 'forbidden'
   | 'invalid-revision'
   | 'no-active-source'
   | 'unsupported-intent'
@@ -67,6 +68,14 @@ export function toRequestError(
               ? 'unsupported-intent'
               : 'validation',
         message,
+        status: error.status,
+      };
+    }
+
+    if (error.status === 403) {
+      return {
+        kind: 'forbidden',
+        message: backendMessage(error) ?? `You are not allowed to change this ${subject}.`,
         status: error.status,
       };
     }

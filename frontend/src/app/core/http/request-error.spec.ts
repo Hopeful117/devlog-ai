@@ -25,6 +25,15 @@ describe('toRequestError', () => {
     expect(result.message).toBe('No such project');
   });
 
+  it('maps 403 to a forbidden error with the backend message', () => {
+    const result = toRequestError(
+      new HttpErrorResponse({ status: 403, error: { message: 'Owner only' } }),
+      'proposal',
+    );
+    expect(result.kind).toBe('forbidden');
+    expect(result.message).toBe('Owner only');
+  });
+
   it('maps 400 without hints to a validation error', () => {
     const result = toRequestError(new HttpErrorResponse({ status: 400 }), 'project');
     expect(result.kind).toBe('validation');
