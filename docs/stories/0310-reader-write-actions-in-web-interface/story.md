@@ -1,6 +1,6 @@
 # Story 0310 — Web interface actions for a project reader
 
-**Status:** Implemented, awaiting human acceptance.
+**Status:** Accepted by the human project owner on 2026-12-25. Merged in PR 478 (`63a5dd8d`).
 **Type:** Interface correction. It aligns the web interface with the write rules of Stories
 [0306](../0306-project-route-access/story.md), [0307](../0307-derived-content-route-access/story.md) and
 [0309](../0309-project-content-write-access/story.md).

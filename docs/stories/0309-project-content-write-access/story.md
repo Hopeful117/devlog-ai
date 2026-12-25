@@ -1,6 +1,6 @@
 # Story 0309 — Project access control on project content writes
 
-**Status:** Implemented, awaiting human acceptance.
+**Status:** Accepted by the human project owner on 2026-12-25. Merged in PR 477 (`817ba67e`).
 **Type:** Security correction. It closes the write half of the known limits of
 [Story 0307](../0307-derived-content-route-access/story.md); [Story 0308](../0308-project-content-read-access/story.md)
 closed the read half.

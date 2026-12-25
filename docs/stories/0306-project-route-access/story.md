@@ -1,6 +1,6 @@
 # Story 0306 — Project access control on analysis and knowledge routes
 
-**Status:** Implemented, awaiting human acceptance.
+**Status:** Accepted by the human project owner on 2026-12-25. Merged in PR 475 (`129a1434`).
 **Type:** Security correction. It closes the gap that [Story 0305](../0305-proposal-project-access/story.md) listed under
 known limits, and builds on it.
 **Authorization:** scope handed over by the session that delivered Story 0305, on 2026-12-25. This Story is not

@@ -1,6 +1,6 @@
 # Story 0308 — Project access control on project content reads
 
-**Status:** Implemented, awaiting human acceptance.
+**Status:** Accepted by the human project owner on 2026-12-25. Merged in PR 477 (`817ba67e`).
 **Type:** Security correction. It closes the read half of the known limits of
 [Story 0307](../0307-derived-content-route-access/story.md) and builds on it.
 **Authorization:** scope handed over by the session that delivered Story 0307, on 2026-12-25. This Story is not

@@ -1,6 +1,6 @@
 # Story 0307 — Project access control on routes that repeat protected content
 
-**Status:** Implemented, awaiting human acceptance.
+**Status:** Accepted by the human project owner on 2026-12-25. Merged in PR 476 (`6f941ef2`).
 **Type:** Security correction. It closes the first group of known limits of
 [Story 0306](../0306-project-route-access/story.md) and builds on it.
 **Authorization:** scope handed over by the session that delivered Story 0306, on 2026-12-25. This Story is not
