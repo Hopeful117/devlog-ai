@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.insight.controller;
 
+import com.hopeful117.devlogai.analysis.service.AnalysisService;
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.insight.dto.response.InsightResponse;
 import com.hopeful117.devlogai.insight.dto.response.InsightDuplicateAuditResponse;
 import com.hopeful117.devlogai.insight.entity.InsightSeverity;
@@ -18,20 +21,23 @@ import java.util.UUID;
 public class InsightController {
 
     private final InsightService insightService;
+    private final AnalysisService analysisService;
+    private final ProjectRouteAccess access;
 
     @GetMapping("/{id}")
     public ResponseEntity<InsightResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                insightService.getById(id)
-        );
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        InsightResponse response = insightService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "Insight", id);
+        return ResponseEntity.ok(response);
     }
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<InsightResponse>> getByProject(
-            @PathVariable UUID projectId) {
-
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 insightService.getByProject(projectId)
         );
@@ -39,8 +45,9 @@ public class InsightController {
 
     @GetMapping("/analysis/{analysisId}")
     public ResponseEntity<List<InsightResponse>> getByAnalysis(
-            @PathVariable UUID analysisId) {
-
+            @PathVariable UUID analysisId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, analysisService.getById(analysisId).projectId(), "Analysis", analysisId);
         return ResponseEntity.ok(
                 insightService.getByAnalysis(analysisId)
         );
@@ -49,8 +56,9 @@ public class InsightController {
     @GetMapping("/project/{projectId}/type/{type}")
     public ResponseEntity<List<InsightResponse>> getByProjectAndType(
             @PathVariable UUID projectId,
-            @PathVariable InsightType type) {
-
+            @PathVariable InsightType type,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 insightService.getByProjectAndType(
                         projectId,
@@ -62,8 +70,9 @@ public class InsightController {
     @GetMapping("/project/{projectId}/severity/{severity}")
     public ResponseEntity<List<InsightResponse>> getByProjectAndSeverity(
             @PathVariable UUID projectId,
-            @PathVariable InsightSeverity severity) {
-
+            @PathVariable InsightSeverity severity,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 insightService.getByProjectAndSeverity(
                         projectId,
@@ -79,8 +88,9 @@ public class InsightController {
     getByProjectAndTypeAndSeverity(
             @PathVariable UUID projectId,
             @PathVariable InsightType type,
-            @PathVariable InsightSeverity severity) {
-
+            @PathVariable InsightSeverity severity,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 insightService.getByProjectAndTypeAndSeverity(
                         projectId,
@@ -92,8 +102,9 @@ public class InsightController {
 
     @GetMapping("/project/{projectId}/duplicate-audit")
     public ResponseEntity<InsightDuplicateAuditResponse> getDuplicateAudit(
-            @PathVariable UUID projectId) {
-
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 insightService.getDuplicateAudit(projectId)
         );

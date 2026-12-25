@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.analysis.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskType;
 import com.hopeful117.devlogai.analysis.dto.response.AnalysisResponse;
@@ -52,7 +53,7 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
                 service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
-                request -> java.util.Optional.empty()));
+                request -> java.util.Optional.empty(), mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         UUID taskId = UUID.randomUUID();
@@ -130,7 +131,7 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
                 service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
-                request -> java.util.Optional.empty()));
+                request -> java.util.Optional.empty(), mock(ProjectRouteAccess.class)));
 
         UUID projectId = UUID.randomUUID();
         UUID sourceId = UUID.randomUUID();
@@ -161,7 +162,7 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
                 service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
-                request -> java.util.Optional.empty()));
+                request -> java.util.Optional.empty(), mock(ProjectRouteAccess.class)));
 
         UUID projectId = UUID.randomUUID();
         when(service.create(any()))
@@ -184,7 +185,7 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
                 service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
-                request -> java.util.Optional.empty()));
+                request -> java.util.Optional.empty(), mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
 
         LinkedHashMap<String, Object> context = new LinkedHashMap<>();
@@ -192,6 +193,8 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         context.put("nullableField", null);
         context.put("nested", java.util.Map.of("kind", "context"));
 
+        when(service.getById(id)).thenReturn(new AnalysisResponse(id, UUID.randomUUID(),
+                AnalysisType.ARCHITECTURE_REVIEW, AnalysisStatus.COMPLETED, null, null, null, null));
         when(diagnostics.getContext(id)).thenReturn(context);
 
         mvc.perform(get("/api/v1/analyses/{id}/context", id))
@@ -211,9 +214,9 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
                 service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
-                request -> java.util.Optional.empty()));
+                request -> java.util.Optional.empty(), mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
-        when(selectedEvidence.getSelectedEvidence(id))
+        when(service.getById(id))
                 .thenThrow(new EntityNotFoundException("Analysis", id));
 
         mvc.perform(get("/api/v1/analyses/{id}/selected-evidence", id))

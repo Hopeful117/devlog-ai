@@ -1,18 +1,9 @@
 package com.hopeful117.devlogai.proposal;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.LocalOidcIssuer;
 import com.hopeful117.devlogai.authorization.McpDelegationGrantService;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
-import com.nimbusds.jose.JOSEException;
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.JWSHeader;
-import com.nimbusds.jose.crypto.RSASSASigner;
-import com.nimbusds.jose.jwk.JWKSet;
-import com.nimbusds.jose.jwk.RSAKey;
-import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
-import com.nimbusds.jwt.JWTClaimsSet;
-import com.nimbusds.jwt.SignedJWT;
-import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,15 +19,10 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.Date;
 import java.util.List;
 import java.util.UUID;
 
@@ -60,18 +46,17 @@ class ProposalProjectAccessHttpIntegrationTest {
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("pgvector/pgvector:pg17");
 
     private static final String CONTEXT_READ = "MCP_ENGINEERING_CONTEXT_READ";
-    private static final RSAKey KEY = key();
-    private static final HttpServer ISSUER = issuer();
+    private static final LocalOidcIssuer ISSUER = new LocalOidcIssuer();
 
     @DynamicPropertySource
     static void oidc(DynamicPropertyRegistry registry) {
-        registry.add("devlog.security.oidc.issuer-uri", ProposalProjectAccessHttpIntegrationTest::issuerUri);
+        registry.add("devlog.security.oidc.issuer-uri", ISSUER::uri);
         registry.add("devlog.security.oidc.audience", () -> "");
     }
 
     @AfterAll
     static void stopIssuer() {
-        ISSUER.stop(0);
+        ISSUER.close();
     }
 
     @Autowired
@@ -223,66 +208,16 @@ class ProposalProjectAccessHttpIntegrationTest {
     }
 
     private String delegation(String slug, String scope) {
-        return delegations.issue(new AuthenticatedPrincipal("alice", PrincipalKind.HUMAN, issuerUri()),
+        return delegations.issue(new AuthenticatedPrincipal("alice", PrincipalKind.HUMAN, ISSUER.uri()),
                 slug, List.of(scope), 300L).token();
     }
 
     private static String human(String subject) {
-        return token(subject, "devlog-core");
+        return ISSUER.token(subject, "devlog-core");
     }
 
     private static String agent() {
-        return token("service-account-mcp", "mcp-client");
-    }
-
-    private static String token(String subject, String client) {
-        try {
-            SignedJWT jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(KEY.getKeyID()).build(),
-                    new JWTClaimsSet.Builder().subject(subject).issuer(issuerUri()).claim("azp", client)
-                            .issueTime(new Date()).expirationTime(Date.from(Instant.now().plusSeconds(300))).build());
-            jwt.sign(new RSASSASigner(KEY));
-            return jwt.serialize();
-        } catch (JOSEException failure) {
-            throw new IllegalStateException(failure);
-        }
-    }
-
-    private static RSAKey key() {
-        try {
-            return new RSAKeyGenerator(2048).keyID("test").generate();
-        } catch (JOSEException failure) {
-            throw new IllegalStateException(failure);
-        }
-    }
-
-    private static String issuerUri() {
-        return "http://localhost:" + ISSUER.getAddress().getPort();
-    }
-
-    private static HttpServer issuer() {
-        try {
-            HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
-            String uri = "http://localhost:" + server.getAddress().getPort();
-            respond(server, "/.well-known/openid-configuration", """
-                    {"issuer":"%s","jwks_uri":"%s/jwks","subject_types_supported":["public"]}"""
-                    .formatted(uri, uri));
-            respond(server, "/jwks", new JWKSet(KEY.toPublicJWK()).toString());
-            server.start();
-            return server;
-        } catch (IOException failure) {
-            throw new IllegalStateException(failure);
-        }
-    }
-
-    private static void respond(HttpServer server, String path, String json) {
-        server.createContext(path, exchange -> {
-            byte[] body = json.getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, body.length);
-            try (var out = exchange.getResponseBody()) {
-                out.write(body);
-            }
-        });
+        return ISSUER.token("service-account-mcp", "mcp-client");
     }
 
     private int count() {

@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.analysis.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.authorization.UnauthenticatedPrincipalException;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
@@ -40,25 +41,34 @@ public class AnalysisController {
     private final AnalysisResultQueryService analysisResultQueryService;
     private final AnalysisCommunicationUseCase analysisCommunicationUseCase;
     private final AuthenticatedPrincipalResolver principalResolver;
+    private final ProjectRouteAccess access;
 
     @GetMapping("/{id}/selected-evidence")
     public ResponseEntity<AiTaskSelectedEvidenceResponse> getSelectedEvidence(
-            @PathVariable UUID id) {
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, analysisService.getById(id).projectId(), "Analysis", id);
         return ResponseEntity.ok(aiTaskSelectedEvidenceService.getSelectedEvidence(id));
     }
 
     @GetMapping("/{id}/diagnostics")
-    public ResponseEntity<AnalysisDiagnosticsResponse> getDiagnostics(@PathVariable UUID id) {
+    public ResponseEntity<AnalysisDiagnosticsResponse> getDiagnostics(@PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, analysisService.getById(id).projectId(), "Analysis", id);
         return ResponseEntity.ok(analysisDiagnosticsService.getDiagnostics(id));
     }
 
     @GetMapping("/{id}/warnings")
-    public ResponseEntity<List<CollectionWarningResponse>> getWarnings(@PathVariable UUID id) {
+    public ResponseEntity<List<CollectionWarningResponse>> getWarnings(@PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, analysisService.getById(id).projectId(), "Analysis", id);
         return ResponseEntity.ok(analysisDiagnosticsService.getWarnings(id));
     }
 
     @GetMapping("/{id}/context")
-    public ResponseEntity<Map<String, Object>> getContext(@PathVariable UUID id) {
+    public ResponseEntity<Map<String, Object>> getContext(@PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, analysisService.getById(id).projectId(), "Analysis", id);
         return ResponseEntity.ok(analysisDiagnosticsService.getContext(id));
     }
 
@@ -71,14 +81,17 @@ public class AnalysisController {
     }
 
     @PostMapping("/{id}/communicate")
-    public ResponseEntity<AnalysisCommunicationResponse> communicate(@PathVariable UUID id) {
+    public ResponseEntity<AnalysisCommunicationResponse> communicate(@PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, () -> analysisService.getById(id).projectId(), "Analysis", id);
         return ResponseEntity.ok(analysisCommunicationUseCase.execute(id));
     }
 
     @PostMapping
     public ResponseEntity<AnalysisResponse> create(
-            @Valid @RequestBody CreateAnalysisRequest request) {
-
+            @Valid @RequestBody CreateAnalysisRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, request::getProjectId, "Project", request.getProjectId());
         AnalysisResponse response =
                 analysisService.create(request);
 
@@ -93,17 +106,18 @@ public class AnalysisController {
 
     @GetMapping("/{id}")
     public ResponseEntity<AnalysisResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                analysisService.getById(id)
-        );
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        AnalysisResponse response = analysisService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "Analysis", id);
+        return ResponseEntity.ok(response);
     }
 
     @PostMapping("/{id}/workflow")
     public ResponseEntity<AnalysisWorkflowResult> startWorkflow(
-            @PathVariable UUID id
-    ) {
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, () -> analysisService.getById(id).projectId(), "Analysis", id);
         return ResponseEntity.ok(
                 analysisWorkflowService.start(id)
         );
@@ -111,8 +125,9 @@ public class AnalysisController {
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<AnalysisResponse>> getByProject(
-            @PathVariable UUID projectId) {
-
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 analysisService.getByProject(projectId)
         );
@@ -121,8 +136,9 @@ public class AnalysisController {
     @GetMapping("/project/{projectId}/type/{type}")
     public ResponseEntity<List<AnalysisResponse>> getByProjectAndType(
             @PathVariable UUID projectId,
-            @PathVariable AnalysisType type) {
-
+            @PathVariable AnalysisType type,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 analysisService.getByProjectAndType(
                         projectId,
@@ -134,8 +150,9 @@ public class AnalysisController {
     @GetMapping("/project/{projectId}/status/{status}")
     public ResponseEntity<List<AnalysisResponse>> getByProjectAndStatus(
             @PathVariable UUID projectId,
-            @PathVariable AnalysisStatus status) {
-
+            @PathVariable AnalysisStatus status,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 analysisService.getByProjectAndStatus(
                         projectId,

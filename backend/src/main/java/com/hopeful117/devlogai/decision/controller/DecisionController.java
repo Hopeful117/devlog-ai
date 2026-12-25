@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.decision.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.decision.dto.request.CreateDecisionRequest;
 import com.hopeful117.devlogai.decision.dto.request.UpdateDecisionRequest;
 import com.hopeful117.devlogai.decision.dto.response.DecisionResponse;
@@ -18,11 +20,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class DecisionController {
     private final DecisionService decisionService;
+    private final ProjectRouteAccess access;
 
     @PostMapping
     public ResponseEntity<DecisionResponse> create(
-            @Valid @RequestBody CreateDecisionRequest request) {
-
+            @Valid @RequestBody CreateDecisionRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, request::getProjectId, "Project", request.getProjectId());
         DecisionResponse response =
                 decisionService.create(request);
 
@@ -37,17 +41,18 @@ public class DecisionController {
 
     @GetMapping("/{id}")
     public ResponseEntity<DecisionResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                decisionService.getById(id)
-        );
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        DecisionResponse response = decisionService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "Decision", id);
+        return ResponseEntity.ok(response);
     }
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<DecisionResponse>> getByProject(
-            @PathVariable UUID projectId) {
-
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(
                 decisionService.getByProject(projectId)
         );
@@ -56,16 +61,18 @@ public class DecisionController {
     @PutMapping("/{id}")
     public ResponseEntity<DecisionResponse> update(
             @PathVariable UUID id,
-            @Valid @RequestBody UpdateDecisionRequest request) {
-
+            @Valid @RequestBody UpdateDecisionRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, () -> decisionService.getById(id).projectId(), "Decision", id);
         return ResponseEntity.ok(
                 decisionService.update(id, request)
         );
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable UUID id) {
-
+    public ResponseEntity<Void> delete(@PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, () -> decisionService.getById(id).projectId(), "Decision", id);
         decisionService.delete(id);
 
         return ResponseEntity.noContent().build();

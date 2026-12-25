@@ -63,6 +63,7 @@ public interface DevlogAdminClient {
     @GetExchange("/analyses/{analysisId}")
     String getAnalysisAuthenticated(
             @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = "X-DevLog-Delegation", required = false) String delegation,
             @PathVariable("analysisId") UUID analysisId
     );
 

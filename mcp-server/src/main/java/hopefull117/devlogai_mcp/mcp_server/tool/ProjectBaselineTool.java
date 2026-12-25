@@ -103,7 +103,8 @@ public class ProjectBaselineTool {
 
             McpSyncRequestContext requestContext
     ) {
-        String authorization = bearer(requestContext, "read the project baseline status");
+        var principal = authenticated(requestContext, "read the project baseline status");
+        String authorization = principal.bearerToken();
         UUID projectId = support.requireProjectId(projectSlug, requestContext);
         UUID analysis;
         try {
@@ -112,7 +113,8 @@ public class ProjectBaselineTool {
             throw CoreCallPolicy.invalidParams("analysisId must be a UUID");
         }
         try {
-            JsonNode node = objectMapper.readTree(adminClient.getAnalysisAuthenticated(authorization, analysis));
+            JsonNode node = objectMapper.readTree(adminClient.getAnalysisAuthenticated(
+                    authorization, principal.delegationToken(), analysis));
             if (!projectId.toString().equals(node.path("projectId").asText())) {
                 throw CoreCallPolicy.notFound("Analysis '%s' not found for project '%s'"
                         .formatted(analysisId, projectSlug));
@@ -139,11 +141,16 @@ public class ProjectBaselineTool {
     }
 
     private String bearer(McpSyncRequestContext requestContext, String operation) {
+        return authenticated(requestContext, operation).bearerToken();
+    }
+
+    private McpAuthenticatedPrincipalProvider.McpPrincipal authenticated(
+            McpSyncRequestContext requestContext, String operation) {
         var principal = principalProvider.currentPrincipal(requestContext).orElse(null);
         if (principal == null || principal.bearerToken() == null || principal.bearerToken().isBlank()) {
             throw ResourceSupport.unauthenticated("Authentication is required to " + operation);
         }
-        return principal.bearerToken();
+        return principal;
     }
 
     private static String textOrNull(JsonNode node, String... fields) {

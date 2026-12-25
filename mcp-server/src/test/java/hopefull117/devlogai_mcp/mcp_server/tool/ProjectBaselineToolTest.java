@@ -87,7 +87,7 @@ class ProjectBaselineToolTest {
 
     @Test
     void statusReturnsTheBoundedAnalysisAndFreshness() {
-        when(adminClient.getAnalysisAuthenticated("Bearer test", ANALYSIS_ID)).thenReturn(
+        when(adminClient.getAnalysisAuthenticated("Bearer test", "", ANALYSIS_ID)).thenReturn(
                 "{\"id\":\"" + ANALYSIS_ID + "\",\"projectId\":\"" + PROJECT_ID + "\",\"type\":\"PROJECT_UNDERSTANDING\","
                         + "\"status\":\"COMPLETED\",\"userGuidance\":{\"secret\":\"x\"},"
                         + "\"selectedSourceSnapshot\":{\"resolvedRevision\":\"rev-1\"}}");
@@ -104,8 +104,22 @@ class ProjectBaselineToolTest {
     }
 
     @Test
+    void statusReadsTheAnalysisWithTheDelegationOfTheRequest() {
+        McpAuthenticatedPrincipalProvider delegated = () -> Optional.of(
+                new McpAuthenticatedPrincipalProvider.McpPrincipal("agent",
+                        McpAuthenticatedPrincipalProvider.PrincipalKind.AI_AGENT, "test", "Bearer test", "grant"));
+        when(adminClient.getAnalysisAuthenticated("Bearer test", "grant", ANALYSIS_ID)).thenReturn(
+                "{\"id\":\"" + ANALYSIS_ID + "\",\"projectId\":\"" + PROJECT_ID + "\",\"status\":\"COMPLETED\"}");
+        when(adminClient.getProjectFreshnessSummaryAuthenticated("Bearer test", PROJECT_ID))
+                .thenReturn("{\"status\":\"CURRENT\"}");
+
+        assertThat(tool(delegated).getProjectBaselineStatus(SLUG, ANALYSIS_ID.toString(), null))
+                .contains("COMPLETED");
+    }
+
+    @Test
     void statusRejectsAnAnalysisOfAnotherProject() {
-        when(adminClient.getAnalysisAuthenticated("Bearer test", ANALYSIS_ID)).thenReturn(
+        when(adminClient.getAnalysisAuthenticated("Bearer test", "", ANALYSIS_ID)).thenReturn(
                 "{\"id\":\"" + ANALYSIS_ID + "\",\"projectId\":\"" + UUID.randomUUID() + "\",\"status\":\"COMPLETED\"}");
 
         assertThatThrownBy(() -> tool(authenticated()).getProjectBaselineStatus(SLUG, ANALYSIS_ID.toString(), null))
@@ -171,7 +185,7 @@ class ProjectBaselineToolTest {
 
     @Test
     void lostStatusReadIsStillAnUnavailableBackend() {
-        when(adminClient.getAnalysisAuthenticated("Bearer test", ANALYSIS_ID)).thenThrow(answer(504, ""));
+        when(adminClient.getAnalysisAuthenticated("Bearer test", "", ANALYSIS_ID)).thenThrow(answer(504, ""));
 
         McpError error = catchThrowableOfType(McpError.class,
                 () -> tool(authenticated()).getProjectBaselineStatus(SLUG, ANALYSIS_ID.toString(), null));
