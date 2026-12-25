@@ -779,6 +779,80 @@ class SelectedFileContentEnricherTest {
         assertEquals(metadataOnly.usedTokens(), exhausted.selection().usedTokens());
     }
 
+    @Test
+    void discoveredFilesReuseTheRoomFreedByShortenedPreloadedDocuments() throws IOException {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        String revision = "abc123";
+        Files.createDirectories(workspacePath.resolve("src"));
+        Files.createDirectories(workspacePath.resolve("docs"));
+        List<RepositoryEvidence> selected = new java.util.ArrayList<>();
+        // Without a requested file, three documents fill the 12,000-character ceiling
+        // before any code file is read, and are only shortened after the code files.
+        for (int index = 0; index < 3; index++) {
+            String path = "docs/ADR-00" + index + ".md";
+            String filler = "Unrelated background text. ".repeat(200);
+            Files.writeString(workspacePath.resolve(path),
+                    filler + "\n\nThe catalogue lifecycle is canonical in document " + index + ".\n");
+            selected.add(discovered(evidence(sourceId, "ADR_DOCUMENT", path, 10, 10))
+                    .withContent(new RepositoryEvidenceContent(
+                            RepositoryEvidenceContent.Status.TRUNCATED, filler.substring(0, 4_000),
+                            "DOCUMENT_LIMIT", "document", "v1", revision)));
+        }
+        for (int index = 0; index < 4; index++) {
+            String path = "src/CatalogueLifecycle" + index + ".java";
+            Files.writeString(workspacePath.resolve(path), "class CatalogueLifecycle" + index
+                    + " {\n    void synchronizeCatalogueLifecycle() {\n        keepCanonicalStatus();\n    }\n}\n");
+            selected.add(discovered(evidence(sourceId, "SOURCE_FILE", path, 90 - index, 90)));
+        }
+        Source source = source(projectId, sourceId);
+        SourceRepository sources = mock(SourceRepository.class);
+        WorkspaceManager workspaces = mock(WorkspaceManager.class);
+        when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
+                .thenReturn(Optional.of(source));
+        when(workspaces.synchronize(source, revision)).thenReturn(
+                new SynchronizedWorkspace(sourceId, workspacePath, revision));
+        RepositoryContentPolicy policy = new RepositoryContentPolicy();
+        var enricher = new SelectedFileContentEnricher(policy, new SelectedContentAllocationPolicy(),
+                new SecureRepositoryContentReader(new CollectorLimits()), sources, workspaces);
+
+        var result = enricher.enrich(questionRequest(projectId, sourceId, revision, 12_000,
+                "Which catalogue lifecycle status is canonical?"), selection(selected));
+
+        List<RepositoryEvidence> delivered = result.selection().selected();
+        for (RepositoryEvidence document : delivered.subList(0, 3)) {
+            assertEquals("PASSAGE_ADMITTED", document.content().passage().state());
+            assertTrue(document.content().text().contains("catalogue lifecycle is canonical"));
+        }
+        for (RepositoryEvidence file : delivered.subList(3, 6)) {
+            assertEquals(RepositoryEvidenceContent.Status.COMPLETE, file.content().status(),
+                    file.content().reason());
+            assertTrue(file.content().text().contains("keepCanonicalStatus();"));
+        }
+        assertNull(delivered.get(6).content().text());
+        assertEquals("ENRICHED_FILE_LIMIT", delivered.get(6).content().reason());
+        assertTrue(result.selection().usedTokens() <= 12_000);
+        assertTrue(delivered.stream().map(item -> item.content().text())
+                .filter(java.util.Objects::nonNull).mapToInt(String::length).sum()
+                <= policy.getMaxTotalCharacters());
+        assertEquals(6, delivered.stream().filter(item -> item.content().text() != null).count());
+        assertTrue(result.warnings().contains("CONTENT_ENRICHMENT_SKIPPED"));
+
+        // With one fewer file every loss is recovered, so none may stay reported.
+        var recovered = enricher.enrich(questionRequest(projectId, sourceId, revision, 12_000,
+                "Which catalogue lifecycle status is canonical?"), selection(selected.subList(0, 6)));
+        assertTrue(recovered.selection().selected().stream()
+                .allMatch(item -> item.content().text() != null));
+        assertFalse(recovered.warnings().contains("CONTENT_ENRICHMENT_SKIPPED"));
+        assertFalse(recovered.warnings().contains("CONTENT_ENRICHMENT_LIMIT_APPLIED"));
+    }
+
+    private RepositoryEvidence discovered(RepositoryEvidence item) {
+        Map<String, String> metadata = new java.util.HashMap<>(item.extractionMetadata());
+        metadata.put("questionDiscovery", "matched");
+        return item.withExtractionMetadata(metadata);
+    }
+
     private ContextRequest request(UUID projectId, int maximumTokens) {
         AnalysisContext context = new AnalysisContext(
                 new AnalysisContext.ProjectSnapshot(projectId, "DevLog", "devlog",
