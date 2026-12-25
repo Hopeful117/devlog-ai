@@ -2,15 +2,17 @@
 
 ## Status
 
-Implementation requested by the human on 2026-12-25. Awaiting acceptance. Nothing is published or installed.
+Accepted by the human on 2026-12-26. Merged into `main` as `40a9ac48`
+([PR 487](https://github.com/Hopeful117/devlog-ai/pull/487)), published as ops-39 and installed. The known limitations
+were part of the accepted result.
 
 This corrective Story has no Story number and no DevLog registry entry; allocating one is a human decision. It changes
 no decision of [ADR-093](../../decisions/ADR-093.md).
 
 ## Problem
 
-Since ops-38 was installed, the Claude launcher refuses to start on the retained installation, for Claude Code and
-Claude Desktop. The application, its data and the web interface are not affected.
+After ops-38 was installed, the Claude launcher refused to start on the retained installation, for Claude Code and
+Claude Desktop. The application and its data were not affected.
 
 ## Cause
 
@@ -46,10 +48,14 @@ before publishing an Operations version, then with the published bundle before i
   The diagnosis stopped before starting the MCP server.
 - Two builds of the trial ops-39 give identical bytes. The prepublication gate and the succession check pass from
   ops-38 to ops-39.
+- The published ops-39 archive is signed and identical to the one built and checked locally from `40a9ac48`. With its
+  real signature, it passes `continuity_check.py` before the installation.
+- After the installation, both Claude configurations open a real MCP connection in about 26 seconds, list 38 tools and
+  read from DevLog. The five services are healthy, and the recorded data is unchanged except for one more succession
+  receipt.
 
 ## Known limitations
 
-- A connection with the real MCP server can only be tested after ops-39 is installed.
 - Startup verifies every transition, so it slowly takes longer with each version. This is not changed.
 - `fresh_cutover.recovery_configuration` uses the same bound of 16 for another walk through the versions. It serves
   only the recovery of a failed initial cutover, and it is not changed.
