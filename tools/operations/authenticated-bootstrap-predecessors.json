@@ -110,6 +110,17 @@
       "workflowPath": ".github/workflows/operations-release.yml",
       "workflowRunId": "51695964371",
       "workflowRunAttempt": 1
+    },
+    {
+      "operationsVersion": "ops-37",
+      "manifestSha256": "9934ebb22c06d2be67e8defbeda9525cf21a4ef047ff4389e4ed1570b51faee8",
+      "archiveSha256": "bd3926e99c58740400b9d4c00d42b35d5a90f6b1bb2d7d519340b39da854ef2f",
+      "attestationBundleSha256": "be8f2be830f25f2259550e3c754b430541f3454e251c820503bba604daf82976",
+      "repository": "Hopeful117/devlog-ai",
+      "sourceSha": "bf7121a3cdc484d3d95757d78fce39054ce6cdbf",
+      "workflowPath": ".github/workflows/operations-release.yml",
+      "workflowRunId": "51819633634",
+      "workflowRunAttempt": 1
     }
   ]
 }
