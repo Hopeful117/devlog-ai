@@ -22,6 +22,7 @@ const project = {
   status: 'ACTIVE' as const,
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
+  role: 'PROJECT_OWNER' as const,
 };
 
 describe('ProjectWorkspaceLayout', () => {
@@ -64,8 +65,19 @@ describe('ProjectWorkspaceLayout', () => {
     getProject.mockReturnValue(of(project));
     const element = await render();
 
-    expect(getProject).toHaveBeenCalledWith('devlog-ai');
+    expect(getProject).toHaveBeenCalledExactlyOnceWith('devlog-ai');
     expect(element.textContent).toContain('DevLog AI');
+  });
+
+  it('explains read-only access to a reader, not to the owner', async () => {
+    getProject.mockReturnValue(of(project));
+    expect((await render()).querySelector('[data-testid="read-only-notice"]')).toBeNull();
+
+    TestBed.resetTestingModule();
+    getProject.mockReturnValue(of({ ...project, role: 'PROJECT_READER' }));
+    expect(
+      (await render()).querySelector('[data-testid="read-only-notice"]')?.textContent,
+    ).toContain('Only its owner can change it');
   });
 
   it('falls back to "Workspace" when the project cannot be loaded', async () => {

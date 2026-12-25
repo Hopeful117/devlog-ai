@@ -15,6 +15,7 @@ import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.authorization.ProjectMembership;
 import com.hopeful117.devlogai.authorization.ProjectMembershipRepository;
 import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
+import com.hopeful117.devlogai.authorization.ProjectRole;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
 import com.hopeful117.devlogai.shared.service.SlugService;
@@ -267,6 +268,8 @@ class ProjectServiceTest {
 
         assertEquals(response1, result.get(0));
         assertEquals(response2, result.get(1));
+        assertEquals(ProjectRole.PROJECT_OWNER, result.get(0).getRole());
+        assertEquals(ProjectRole.PROJECT_READER, result.get(1).getRole());
 
         verify(memberships).findAllByPrincipalIdAndRoleIn(anyString(), any());
 

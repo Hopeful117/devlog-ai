@@ -40,6 +40,8 @@ type MaintenanceViewState =
 })
 export class ProjectMaintenanceSection implements OnChanges {
   @Input({ required: true }) projectId = '';
+  /** Only the project owner may write; hidden unless the page knows the caller is the owner. */
+  @Input() canWrite = false;
 
   private readonly service = inject(MaintenanceFindingService);
   private readonly projectIds = new ReplaySubject<string>(1);

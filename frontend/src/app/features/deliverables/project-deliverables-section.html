@@ -1,11 +1,13 @@
 <section class="panel deliverables" aria-labelledby="deliverables-title">
   <h2 id="deliverables-title">Project documentation</h2>
   @if (generation$ | async; as generation) {
-    <app-deliverable-form
-      [projectId]="projectId"
-      [submitting]="generation.state === 'pending'"
-      (generate)="generate($event)"
-    />
+    @if (canWrite) {
+      <app-deliverable-form
+        [projectId]="projectId"
+        [submitting]="generation.state === 'pending'"
+        (generate)="generate($event)"
+      />
+    }
     @if (generation.state === 'pending') {
       <app-loading-indicator message="The AI Engine is organizing the validated knowledge…" />
     }

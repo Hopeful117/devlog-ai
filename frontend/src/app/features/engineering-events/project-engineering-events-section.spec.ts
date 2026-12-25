@@ -35,7 +35,7 @@ describe('ProjectEngineeringEventsSection', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
-  async function render() {
+  async function render(canWrite = true) {
     await TestBed.configureTestingModule({
       imports: [ProjectEngineeringEventsSection],
       providers: [
@@ -46,6 +46,7 @@ describe('ProjectEngineeringEventsSection', () => {
     const fixture = TestBed.createComponent(ProjectEngineeringEventsSection);
     fixture.componentRef.setInput('projectId', 'p1');
     fixture.componentRef.setInput('sources', sources);
+    fixture.componentRef.setInput('canWrite', canWrite);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -70,6 +71,17 @@ describe('ProjectEngineeringEventsSection', () => {
     expect(byProject).toHaveBeenCalledWith('p1', 0, 5);
     expect(fixture.nativeElement.textContent).toContain('Introduced caching');
   });
+
+  it.each([true, false])(
+    'shows the execution form only with write access: %s',
+    async (canWrite) => {
+      byProject.mockReturnValue(of(page([])));
+      const fixture = await render(canWrite);
+
+      expect(!!fixture.nativeElement.querySelector('form')).toBe(canWrite);
+      expect(fixture.nativeElement.textContent).toContain('No validated Engineering Event yet.');
+    },
+  );
 
   it('defaults the source selection to the first active source', async () => {
     byProject.mockReturnValue(of(page([])));

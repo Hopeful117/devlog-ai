@@ -24,6 +24,7 @@ const project: ProjectDetail = {
   status: 'ACTIVE',
   createdAt: '2026-07-20T10:00:00Z',
   updatedAt: '2026-07-22T12:00:00Z',
+  role: 'PROJECT_OWNER',
 };
 
 describe('ProjectDetailPage', () => {
@@ -97,6 +98,28 @@ describe('ProjectDetailPage', () => {
     expect(element.textContent).toContain('Project health');
     expect(element.textContent).toContain('Repository health');
   });
+
+  it('offers every write action to the owner', async () => {
+    getProject.mockReturnValue(of(project));
+    const element = await render();
+
+    for (const action of ['Edit project', 'Delete project', 'New Analysis', 'Run evaluation'])
+      expect(element.textContent).toContain(action);
+    expect(element.querySelector('app-project-understanding-section')).toBeTruthy();
+    expect(element.querySelector('app-project-engineering-events-section form')).toBeTruthy();
+  });
+
+  it.each(['PROJECT_READER', null, undefined] as const)(
+    'keeps the page readable without any write action for role %s',
+    async (role) => {
+      getProject.mockReturnValue(of({ ...project, role }));
+      const element = await render();
+
+      expect(element.textContent).toContain('Project health');
+      expect(element.querySelector('button, form')).toBeNull();
+      expect(element.querySelector('app-project-understanding-section')).toBeNull();
+    },
+  );
 
   it('renders the not-found state for a 404', async () => {
     getProject.mockReturnValue(

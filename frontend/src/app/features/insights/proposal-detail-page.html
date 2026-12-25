@@ -1,3 +1,4 @@
+@let access = access$ | async;
 <section class="proposal">
   <a class="back-link" routerLink="/projects">← Back to Projects</a>
   @if (action$ | async; as action) {
@@ -121,61 +122,79 @@
               </dd>
             </dl>
             @if (vm.data.proposal.status === 'PROPOSED') {
-              <form [formGroup]="form">
-                <p class="section-note">
-                  Only the project owner can decide. DevLog records the account you are signed in
-                  with.
-                </p>
-                <label for="comment">Decision note (optional)</label
-                ><textarea id="comment" formControlName="comment" maxlength="2000"></textarea>
-                @if (form.controls.comment.touched && form.controls.comment.invalid) {
-                  <p class="field-error" role="alert">
-                    The decision note must contain at most 2,000 characters.
+              @if (access) {
+                @if (access === 'owner') {
+                  <form [formGroup]="form">
+                    <p class="section-note">
+                      Only the project owner can decide. DevLog records the account you are signed
+                      in with.
+                    </p>
+                    <label for="comment">Decision note (optional)</label
+                    ><textarea id="comment" formControlName="comment" maxlength="2000"></textarea>
+                    @if (form.controls.comment.touched && form.controls.comment.invalid) {
+                      <p class="field-error" role="alert">
+                        The decision note must contain at most 2,000 characters.
+                      </p>
+                    }
+                    ><label for="severity">Severity when accepted</label
+                    ><select id="severity" formControlName="severity">
+                      @for (severity of severities; track severity) {
+                        <option [value]="severity">{{ severity }}</option>
+                      }
+                    </select>
+                    <div class="decision-actions">
+                      <button
+                        data-testid="accept-proposal"
+                        type="button"
+                        (click)="confirmation = 'ACCEPTED'"
+                        [disabled]="action.state === 'pending'"
+                      >
+                        Accept proposal</button
+                      ><button
+                        data-testid="reject-proposal"
+                        class="danger-button"
+                        type="button"
+                        (click)="confirmation = 'REJECTED'"
+                        [disabled]="action.state === 'pending'"
+                      >
+                        Reject proposal
+                      </button>
+                    </div>
+                    @if (confirmation) {
+                      <div class="confirm" role="group" aria-label="Confirm immutable decision">
+                        <strong
+                          >Confirm
+                          {{ confirmation === 'ACCEPTED' ? 'acceptance' : 'rejection' }}</strong
+                        >
+                        <p>This decision cannot be reversed.</p>
+                        <button
+                          type="button"
+                          (click)="decide(vm.data.proposal.analysisId)"
+                          [disabled]="form.invalid || action.state === 'pending'"
+                        >
+                          Confirm decision</button
+                        ><button
+                          class="secondary-button"
+                          type="button"
+                          (click)="confirmation = null"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    }
+                  </form>
+                } @else if (access === 'reader') {
+                  <app-read-only-notice
+                    message="Only the project owner can accept or reject this proposal."
+                  />
+                } @else {
+                  <p role="alert" class="inline-message inline-message--error">
+                    Your access to this project could not be checked. Reload the page to try again.
                   </p>
                 }
-                ><label for="severity">Severity when accepted</label
-                ><select id="severity" formControlName="severity">
-                  @for (severity of severities; track severity) {
-                    <option [value]="severity">{{ severity }}</option>
-                  }
-                </select>
-                <div class="decision-actions">
-                  <button
-                    data-testid="accept-proposal"
-                    type="button"
-                    (click)="confirmation = 'ACCEPTED'"
-                    [disabled]="action.state === 'pending'"
-                  >
-                    Accept proposal</button
-                  ><button
-                    data-testid="reject-proposal"
-                    class="danger-button"
-                    type="button"
-                    (click)="confirmation = 'REJECTED'"
-                    [disabled]="action.state === 'pending'"
-                  >
-                    Reject proposal
-                  </button>
-                </div>
-                @if (confirmation) {
-                  <div class="confirm" role="group" aria-label="Confirm immutable decision">
-                    <strong
-                      >Confirm
-                      {{ confirmation === 'ACCEPTED' ? 'acceptance' : 'rejection' }}</strong
-                    >
-                    <p>This decision cannot be reversed.</p>
-                    <button
-                      type="button"
-                      (click)="decide(vm.data.proposal.analysisId)"
-                      [disabled]="form.invalid || action.state === 'pending'"
-                    >
-                      Confirm decision</button
-                    ><button class="secondary-button" type="button" (click)="confirmation = null">
-                      Cancel
-                    </button>
-                  </div>
-                }
-              </form>
+              } @else {
+                <p role="status">Checking your access…</p>
+              }
             } @else {
               <section class="decided">
                 <h3>Final decision</h3>

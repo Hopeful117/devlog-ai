@@ -26,6 +26,8 @@ import { DeliverableService } from './deliverable.service';
 })
 export class ProjectDeliverablesSection {
   @Input({ required: true }) projectId = '';
+  /** Only the project owner may write; hidden unless the page knows the caller is the owner. */
+  @Input() canWrite = false;
   private readonly service = inject(DeliverableService);
   private readonly router = inject(Router);
   private readonly refresh = new Subject<void>();

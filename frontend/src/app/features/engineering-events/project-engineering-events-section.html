@@ -6,20 +6,22 @@
     </div>
     <a [routerLink]="['/projects', projectId, 'events']">View all →</a>
   </div>
-  <form [formGroup]="form" (ngSubmit)="execute()">
-    <p>Analyze one complete commit against its first parent. Nothing runs automatically.</p>
-    <label for="event-source">Git Source</label>
-    <select id="event-source" formControlName="sourceId">
-      @for (source of sources; track source.id) {
-        @if (source.active) {
-          <option [value]="source.id">{{ source.name }}</option>
+  @if (canWrite) {
+    <form [formGroup]="form" (ngSubmit)="execute()">
+      <p>Analyze one complete commit against its first parent. Nothing runs automatically.</p>
+      <label for="event-source">Git Source</label>
+      <select id="event-source" formControlName="sourceId">
+        @for (source of sources; track source.id) {
+          @if (source.active) {
+            <option [value]="source.id">{{ source.name }}</option>
+          }
         }
-      }
-    </select>
-    <label for="event-target">Complete target commit</label>
-    <input id="event-target" formControlName="targetCommit" autocomplete="off" />
-    <button type="submit" [disabled]="form.invalid">Analyze evolution</button>
-  </form>
+      </select>
+      <label for="event-target">Complete target commit</label>
+      <input id="event-target" formControlName="targetCommit" autocomplete="off" />
+      <button type="submit" [disabled]="form.invalid">Analyze evolution</button>
+    </form>
+  }
   @if (execution$ | async; as execution) {
     @if (execution.state === 'pending') {
       <p role="status">Preparing bounded evolution analysis…</p>

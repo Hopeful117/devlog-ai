@@ -5,6 +5,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { AnalysisInsightsSection } from './analysis-insights-section';
 import { InsightProposalService } from './insight-proposal.service';
 import { InsightService } from './insight.service';
+import { ProjectService } from '../projects/project.service';
 import { DeliverableService } from '../deliverables/deliverable.service';
 describe('AnalysisInsightsSection', () => {
   const list = vi.fn();
@@ -18,6 +19,7 @@ describe('AnalysisInsightsSection', () => {
         provideRouter([]),
         { provide: InsightProposalService, useValue: { getProposalsByAnalysis: list } },
         { provide: InsightService, useValue: { getInsightsByAnalysis: getInsights } },
+        { provide: ProjectService, useValue: { getAccess: () => of('owner') } },
         { provide: DeliverableService, useValue: { generate: vi.fn() } },
       ],
     }).compileComponents();

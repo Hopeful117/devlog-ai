@@ -4,7 +4,9 @@ import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angula
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import {
   catchError,
+  distinctUntilChanged,
   exhaustMap,
+  filter,
   map,
   of,
   Observable,
@@ -15,14 +17,16 @@ import {
   tap,
 } from 'rxjs';
 import { toRequestError } from '../../core/http/request-error';
+import { ReadOnlyNotice } from '../../shared/components/read-only-notice';
 import { StatusBadge } from '../../shared/components/status-badge';
+import { ProjectService } from '../projects/project.service';
 import { InsightProposalService } from './insight-proposal.service';
 import { decisionOrigin, InsightSeverity, ProposalReviewItem } from './insight.models';
 
 type Decision = 'ACCEPTED' | 'REJECTED';
 @Component({
   selector: 'app-proposal-review-page',
-  imports: [AsyncPipe, JsonPipe, ReactiveFormsModule, RouterLink, StatusBadge],
+  imports: [AsyncPipe, JsonPipe, ReactiveFormsModule, ReadOnlyNotice, RouterLink, StatusBadge],
   templateUrl: './proposal-review-page.html',
   styleUrl: './proposal-review-page.scss',
 })
@@ -30,6 +34,7 @@ export class ProposalReviewPage {
   private readonly pageSize = 10;
   private readonly route = inject(ActivatedRoute);
   private readonly proposals = inject(InsightProposalService);
+  private readonly projects = inject(ProjectService);
   private readonly refresh = new Subject<void>();
   private readonly decisions = new Subject<{ item: ProposalReviewItem; decision: Decision }>();
   private page = 0;
@@ -56,6 +61,13 @@ export class ProposalReviewPage {
         startWith({ state: 'loading' as const }),
       ),
     ),
+    shareReplay({ bufferSize: 1, refCount: true }),
+  );
+  readonly access$ = this.view$.pipe(
+    filter((view) => view.state === 'loaded'),
+    map((view) => view.data.projectId),
+    distinctUntilChanged(),
+    switchMap((projectId) => this.projects.getAccess(projectId)),
     shareReplay({ bufferSize: 1, refCount: true }),
   );
   readonly action$ = this.decisions.pipe(

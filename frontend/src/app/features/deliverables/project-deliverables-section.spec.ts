@@ -32,6 +32,14 @@ describe('ProjectDeliverablesSection', () => {
     expect(service.getByProject).toHaveBeenCalledTimes(2);
     expect(navigate).toHaveBeenCalledWith(['/deliverables', 'deliverable-id']);
   });
+  it.each([true, false])('shows the generator only with write access: %s', (canWrite) => {
+    const fixture = TestBed.createComponent(ProjectDeliverablesSection);
+    fixture.componentRef.setInput('projectId', 'project-id');
+    fixture.componentRef.setInput('canWrite', canWrite);
+    fixture.detectChanges();
+    expect(!!fixture.nativeElement.querySelector('app-deliverable-form')).toBe(canWrite);
+    expect(fixture.nativeElement.textContent).toContain('No project document');
+  });
   it('contains no manual subscription', () =>
     expect(ProjectDeliverablesSection.toString()).not.toContain('.subscribe('));
 });

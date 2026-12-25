@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.project.dto.response;
 
+import com.hopeful117.devlogai.authorization.ProjectRole;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -27,4 +28,7 @@ public class ProjectResponse {
     private Instant createdAt;
 
     private Instant updatedAt;
+
+    /** Story 0310: role of the calling human on this project; empty when Core resolves the project without one. */
+    private ProjectRole role;
 }

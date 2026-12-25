@@ -24,7 +24,10 @@
             ><button type="button" disabled>Documentation</button
             ><button type="button" disabled>Roadmap</button>
           </div>
-          <app-project-analyses-section [projectId]="view.project.id" />
+          <app-project-analyses-section
+            [canWrite]="canWriteProject(view.project)"
+            [projectId]="view.project.id"
+          />
           <div class="mcp-activity-tabs" role="tablist" aria-label="MCP activity view">
             <button
               role="tab"
@@ -80,10 +83,14 @@
                 <span>◇</span>
                 <h2>No trusted knowledge yet</h2>
                 <p>
-                  Run an analysis, review its results and validate the useful findings. Validated
-                  knowledge will be organized here.
+                  @if (canWriteProject(view.project)) {
+                    Run an analysis, review its results and validate the useful findings.
+                  }
+                  Validated knowledge will be organized here.
                 </p>
-                <a routerLink="../activity">Launch an analysis →</a>
+                @if (canWriteProject(view.project)) {
+                  <a routerLink="../activity">Launch an analysis →</a>
+                }
               </div>
             } @else {
               <ul class="knowledge-grid">
@@ -108,17 +115,26 @@
             <div>
               <p class="eyebrow">Project assets</p>
               <h1>Documentation</h1>
-              <p>Create and maintain durable documentation from validated project knowledge.</p>
+              <p>Durable documentation built from validated project knowledge.</p>
             </div>
           </header>
-          <app-project-deliverables-section [projectId]="view.project.id" />
+          <app-project-deliverables-section
+            [canWrite]="canWriteProject(view.project)"
+            [projectId]="view.project.id"
+          />
         }
         @case ('settings') {
           <header class="page-header">
             <div>
               <p class="eyebrow">Project configuration</p>
               <h1>Settings</h1>
-              <p>Manage the repositories that power this workspace.</p>
+              <p>
+                {{
+                  canWriteProject(view.project)
+                    ? 'Manage the repositories that power this workspace.'
+                    : 'The repositories that power this workspace.'
+                }}
+              </p>
             </div>
           </header>
           <section class="project-metadata panel">
@@ -134,8 +150,14 @@
               <dd>{{ view.project.createdAt | date: 'medium' }}</dd>
             </dl>
           </section>
-          <app-project-context-inputs-section [projectId]="view.project.id" />
-          <app-project-sources-section [projectId]="view.project.id" />
+          <app-project-context-inputs-section
+            [canWrite]="canWriteProject(view.project)"
+            [projectId]="view.project.id"
+          />
+          <app-project-sources-section
+            [canWrite]="canWriteProject(view.project)"
+            [projectId]="view.project.id"
+          />
         }
       }
     </section>

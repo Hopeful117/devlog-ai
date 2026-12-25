@@ -45,6 +45,8 @@ type LaunchState =
 })
 export class ProjectAnalysesSection {
   @Input({ required: true }) projectId = '';
+  /** Only the project owner may write; hidden unless the page knows the caller is the owner. */
+  @Input() canWrite = false;
   private readonly service = inject(AnalysisService);
   private readonly intentCatalog = inject(IntentCatalogService);
   private readonly sourceService = inject(SourceService);

@@ -6,6 +6,7 @@ import { ProjectAnalysesSection } from '../analyses/project-analyses-section';
 import { ProjectDeliverablesSection } from '../deliverables/project-deliverables-section';
 import { ProjectContextInputsSection } from '../project-context-inputs/project-context-inputs-section';
 import { InsightService } from '../insights/insight.service';
+import { canWriteProject } from '../projects/project.models';
 import { ProjectService } from '../projects/project.service';
 import { ProjectSourcesSection } from '../projects/project-sources-section';
 import { McpOperationActivitySection } from '../mcp-activity/mcp-operation-activity-section';
@@ -38,6 +39,7 @@ export class ProjectWorkspaceSectionPage {
   private readonly projectService = inject(ProjectService);
   private readonly insightService = inject(InsightService);
 
+  readonly canWriteProject = canWriteProject;
   readonly section = this.route.snapshot.data['workspaceSection'] as WorkspaceSection;
   activityView: 'operations' | 'sessions' | 'alerts' = (() => {
     const view = this.route.snapshot.queryParamMap.get('view');

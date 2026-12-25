@@ -45,6 +45,27 @@ describe('ProjectService', () => {
     expect(result).toEqual([summary]);
   });
 
+  it.each([
+    [[{ ...summary, role: 'PROJECT_OWNER' }], 'owner'],
+    [[{ ...summary, role: 'PROJECT_READER' }], 'reader'],
+    [[summary], 'reader'],
+    [[], 'unknown'],
+  ])('resolves the access of the signed-in user from %j', (projects, expected) => {
+    let access: string | undefined;
+    service.getAccess(summary.id).subscribe((value) => (access = value));
+    http.expectOne('http://core.test/api/v1/projects').flush(projects);
+    expect(access).toBe(expected);
+  });
+
+  it('grants nothing when the access cannot be loaded', () => {
+    let access: string | undefined;
+    service.getAccess(summary.id).subscribe((value) => (access = value));
+    http
+      .expectOne('http://core.test/api/v1/projects')
+      .flush(null, { status: 500, statusText: 'Server Error' });
+    expect(access).toBe('unknown');
+  });
+
   it('requests one project by the backend slug identifier', () => {
     let result: ProjectDetail | undefined;
     service.getProject('devlog ai').subscribe((project) => (result = project));

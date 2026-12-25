@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.provisioning;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
+import com.hopeful117.devlogai.authorization.ProjectRole;
 import com.hopeful117.devlogai.project.dto.request.CreateProjectRequest;
 import com.hopeful117.devlogai.project.dto.response.ProjectResponse;
 import com.hopeful117.devlogai.project.service.ProjectService;
@@ -107,6 +108,7 @@ class ProjectOwnershipPostgresIntegrationTest {
     void humanCreationCommitsProjectOwnerAndReceiptTogether() {
         ProjectResponse created = humanOwner("Owned", OWNER_SUBJECT);
 
+        assertThat(created.getRole()).isEqualTo(ProjectRole.PROJECT_OWNER);
         assertThat(ownerCount(created.getId())).isEqualTo(1);
         assertThat(roleOf(created.getId(), OWNER_SUBJECT)).isEqualTo("PROJECT_OWNER");
         assertThat(db.queryForObject("SELECT grant_kind || ':' || actor_kind FROM project_ownership_grants",
@@ -119,6 +121,7 @@ class ProjectOwnershipPostgresIntegrationTest {
     void explicitProvisioningCreationLeavesProjectOwnerlessWithoutOwnershipGrantReceipt() {
         ProjectResponse created = ownerless("Pending");
 
+        assertThat(created.getRole()).isNull();
         assertThat(ownerCount(created.getId())).isZero();
         assertThat(db.queryForObject("SELECT COUNT(*) FROM project_ownership_grants", Integer.class)).isZero();
     }

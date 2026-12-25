@@ -32,8 +32,11 @@
             @case ('loaded') {
               @if (inputsViewModel.inputs.length === 0) {
                 <p class="empty" data-testid="context-inputs-empty">
-                  No Project Note saved yet. Add goals, constraints, assumptions, or known gaps that
-                  future analyses should understand.
+                  No Project Note saved yet.
+                  @if (canWrite) {
+                    Add goals, constraints, assumptions, or known gaps that future analyses should
+                    understand.
+                  }
                 </p>
               } @else {
                 <ul class="input-list">
@@ -55,7 +58,7 @@
                         <markdown [data]="input.contentMarkdown"></markdown>
                         <div class="input-footer">
                           <small>Updated {{ input.updatedAt | date: 'medium' }}</small>
-                          @if (input.status === 'ACTIVE') {
+                          @if (canWrite && input.status === 'ACTIVE') {
                             <button
                               type="button"
                               class="ghost-button"
@@ -76,33 +79,35 @@
         }
       </div>
 
-      <form class="input-form" [formGroup]="form" (ngSubmit)="submit()">
-        <div class="input-form__header">
-          <h3>Add Project Note</h3>
-          <p>Capture context the repository cannot explain on its own.</p>
-        </div>
+      @if (canWrite) {
+        <form class="input-form" [formGroup]="form" (ngSubmit)="submit()">
+          <div class="input-form__header">
+            <h3>Add Project Note</h3>
+            <p>Capture context the repository cannot explain on its own.</p>
+          </div>
 
-        <label>
-          Title
-          <input type="text" formControlName="title" maxlength="255" />
-        </label>
+          <label>
+            Title
+            <input type="text" formControlName="title" maxlength="255" />
+          </label>
 
-        <label>
-          Type
-          <select formControlName="type">
-            @for (type of inputTypes; track type) {
-              <option [value]="type">{{ humanizeType(type) }}</option>
-            }
-          </select>
-        </label>
+          <label>
+            Type
+            <select formControlName="type">
+              @for (type of inputTypes; track type) {
+                <option [value]="type">{{ humanizeType(type) }}</option>
+              }
+            </select>
+          </label>
 
-        <label>
-          Markdown content
-          <textarea formControlName="contentMarkdown" rows="8" maxlength="20000"></textarea>
-        </label>
+          <label>
+            Markdown content
+            <textarea formControlName="contentMarkdown" rows="8" maxlength="20000"></textarea>
+          </label>
 
-        <button type="submit" [disabled]="mutation.state === 'pending'">Save Project Note</button>
-      </form>
+          <button type="submit" [disabled]="mutation.state === 'pending'">Save Project Note</button>
+        </form>
+      }
     </div>
   }
 </section>

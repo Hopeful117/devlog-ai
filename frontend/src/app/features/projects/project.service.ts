@@ -1,10 +1,12 @@
 import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
-import { Observable } from 'rxjs';
+import { catchError, map, Observable, of } from 'rxjs';
 
 import { APP_ENVIRONMENT } from '../../core/config/app-environment';
 import {
+  canWriteProject,
   CreateProjectRequest,
+  ProjectAccess,
   ProjectDetail,
   ProjectSummary,
   UpdateProjectRequest,
@@ -22,6 +24,18 @@ export class ProjectService {
 
   getProject(identifier: string): Observable<ProjectDetail> {
     return this.http.get<ProjectDetail>(`${this.projectsUrl}/${encodeURIComponent(identifier)}`);
+  }
+
+  /** For pages that only know the project identifier, such as an analysis or a proposal. */
+  getAccess(projectId: string): Observable<ProjectAccess> {
+    return this.getProjects().pipe(
+      map((projects): ProjectAccess => {
+        const project = projects.find((candidate) => candidate.id === projectId);
+        if (!project) return 'unknown';
+        return canWriteProject(project) ? 'owner' : 'reader';
+      }),
+      catchError(() => of<ProjectAccess>('unknown')),
+    );
   }
 
   createProject(request: CreateProjectRequest): Observable<ProjectDetail> {
