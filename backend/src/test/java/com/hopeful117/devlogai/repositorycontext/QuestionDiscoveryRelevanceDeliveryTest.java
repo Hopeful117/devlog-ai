@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.repositorycontext;
 
+import java.text.Normalizer;
 import com.hopeful117.devlogai.analysis.context.AnalysisContext;
 import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
 import com.hopeful117.devlogai.analysis.entity.AnalysisType;
@@ -171,5 +172,24 @@ class QuestionDiscoveryRelevanceDeliveryTest {
         Path path = workspace.resolve(relative);
         Files.createDirectories(path.getParent());
         Files.writeString(path, text);
+    }
+
+    @Test
+    void anAccentedQuestionDeliversTheFileUsingItsWordsAndNotAFragment() throws IOException {
+        String fragment = ROOT + "CommitDiff.java";
+        String accented = ROOT + "Yankee.java";
+        write(fragment, "class CommitDiff {\n    int diff;\n}\n");
+        write(accented, "class Yankee {\n    // Le relevé diffère : dépôt, pièce, étape, contrôle, clôture.\n    int kept;\n}\n");
+        String question = "Quel relevé diffère selon dépôt, pièce, étape, contrôle et clôture ?";
+
+        for (Normalizer.Form form : List.of(Normalizer.Form.NFC, Normalizer.Form.NFD)) {
+            List<RepositoryEvidence> selected = deliver(Normalizer.normalize(question, form), List.of());
+
+            assertEquals(1, find(selected, accented).content().allocationRank());
+            assertTrue(find(selected, accented).content().text().contains("Le relevé diffère"));
+            assertEquals(56, find(selected, accented).questionDiscoveryScore());
+            RepositoryEvidence other = find(selected, fragment);
+            assertEquals(0, other == null ? 0 : other.questionDiscoveryScore());
+        }
     }
 }

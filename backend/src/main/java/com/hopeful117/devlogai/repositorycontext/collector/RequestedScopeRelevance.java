@@ -1,7 +1,9 @@
 package com.hopeful117.devlogai.repositorycontext.collector;
 
+import com.hopeful117.devlogai.repositorycontext.intelligence.IntentTerms;
+
+import java.text.Normalizer;
 import java.util.LinkedHashSet;
-import java.util.Locale;
 import java.util.Set;
 
 /**
@@ -63,10 +65,13 @@ final class RequestedScopeRelevance {
     static Set<String> stems(String text, boolean identifiers) {
         Set<String> result = new LinkedHashSet<>();
         if (text == null || text.isEmpty()) return result;
-        String normalized = identifiers
-                ? text.replaceAll("([a-z0-9])([A-Z])", "$1 $2").replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
+        // Composed first, so an accent never hides a case change.
+        String separated = identifiers
+                ? Normalizer.normalize(text, Normalizer.Form.NFC)
+                        .replaceAll("([\\p{Ll}\\p{Nd}])(\\p{Lu})", "$1 $2")
+                        .replaceAll("(\\p{Lu}+)(\\p{Lu}\\p{Ll})", "$1 $2")
                 : text;
-        for (String raw : normalized.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) {
+        for (String raw : IntentTerms.words(separated).toList()) {
             if (raw.length() < 4 || STOP_WORDS.contains(raw) || raw.chars().allMatch(Character::isDigit)) continue;
             result.add(raw.length() > STEM_LENGTH ? raw.substring(0, STEM_LENGTH) : raw);
         }

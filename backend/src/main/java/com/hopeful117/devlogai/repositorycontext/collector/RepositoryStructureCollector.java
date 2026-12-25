@@ -12,6 +12,7 @@ import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
+import com.hopeful117.devlogai.repositorycontext.intelligence.IntentTerms;
 import com.hopeful117.devlogai.source.exception.SourceSelectionException;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
@@ -812,10 +813,9 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
     }
 
     private int queryTermMatches(String path, Set<String> queryTerms) {
-        String normalized = path
+        String normalized = IntentTerms.normalize(path
                 .replaceAll("([a-z0-9])([A-Z])", "$1 $2")
-                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
-                .toLowerCase(java.util.Locale.ROOT);
+                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2"));
         return (int) queryTerms.stream().filter(normalized::contains).count();
     }
 

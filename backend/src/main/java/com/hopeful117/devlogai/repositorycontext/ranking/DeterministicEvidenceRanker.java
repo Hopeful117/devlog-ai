@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.intelligence.EvidenceCriterion;
 import com.hopeful117.devlogai.repositorycontext.intelligence.EvidenceScore;
+import com.hopeful117.devlogai.repositorycontext.intelligence.IntentTerms;
 import org.springframework.stereotype.Component;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -19,7 +20,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.LinkedHashMap;
 
 @Component
@@ -227,19 +227,12 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
         return (int) Math.round((double) weighted / totalWeight);
     }
 
-    private Set<String> normalizedTerms(String value) {
-        return Arrays.stream(value.toLowerCase(Locale.ROOT).split("[^a-z0-9]+"))
-                .filter(term -> term.length() >= 3)
-                .collect(java.util.stream.Collectors.toCollection(
-                        java.util.LinkedHashSet::new));
-    }
-
     private TermModel termModel(
             String query,
             List<RepositoryEvidence> evidence,
             int maximumCommonPercentage
     ) {
-        Set<String> terms = normalizedTerms(query);
+        List<String> terms = IntentTerms.extract(query);
         Map<String, Integer> frequency = new LinkedHashMap<>();
         terms.forEach(term -> frequency.put(term, (int) evidence.stream()
                 .map(this::searchableText).filter(value -> value.contains(term)).count()));
@@ -247,11 +240,10 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
     }
 
     private String searchableText(RepositoryEvidence evidence) {
-        return (evidence.kind() + " " + evidence.summary() + " "
+        return IntentTerms.normalize((evidence.kind() + " " + evidence.summary() + " "
                 + Objects.toString(evidence.provenance().originatingFile(), ""))
                 .replaceAll("([a-z0-9])([A-Z])", "$1 $2")
-                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
-                .toLowerCase(Locale.ROOT);
+                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2"));
     }
 
     private final class TermModel {

@@ -512,12 +512,7 @@ public class KnowledgeSelectionServiceImpl implements KnowledgeSelectionService 
         String terms = String.join(" ", guidance.priorities()) + " "
                 + Objects.toString(guidance.focus(), "") + " "
                 + Objects.toString(guidance.outputContext(), "");
-        String normalizedCandidate = candidate.toLowerCase(Locale.ROOT);
-        return (int) Arrays.stream(terms.toLowerCase(Locale.ROOT).split("[^a-z0-9]+"))
-                .filter(term -> term.length() >= 3)
-                .distinct()
-                .filter(normalizedCandidate::contains)
-                .count() * 5;
+        return IntentTerms.matches(IntentTerms.extract(terms), candidate) * 5;
     }
 
     private <T> java.util.function.Predicate<T> distinctByKey(

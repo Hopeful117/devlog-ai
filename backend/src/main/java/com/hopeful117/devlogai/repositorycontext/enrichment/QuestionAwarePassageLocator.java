@@ -293,6 +293,6 @@ final class QuestionAwarePassageLocator {
     }
 
     private String normalize(String value) {
-        return value.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
+        return IntentTerms.normalize(value).replaceAll("\\s+", " ").trim();
     }
 }

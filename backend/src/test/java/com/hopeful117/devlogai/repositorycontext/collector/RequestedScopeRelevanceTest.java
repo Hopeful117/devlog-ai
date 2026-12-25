@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.repositorycontext.collector;
 
+import java.text.Normalizer;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
@@ -55,5 +56,25 @@ class RequestedScopeRelevanceTest {
 
         assertEquals(RequestedScopeRelevance.score("a/StoryContextCallbackService.java", query, content),
                 RequestedScopeRelevance.score("a/StoryContextCallbackService.java", query, content));
+    }
+
+    @Test
+    void accentedWordsAreNotCutIntoFragments() {
+        Set<String> query = RequestedScopeRelevance.stems("Quel relevé diffère ?", true);
+
+        assertEquals(Set.of("quel", "relev", "diffè"), query);
+        assertEquals(query, RequestedScopeRelevance.stems(
+                Normalizer.normalize("Quel relevé diffère ?", Normalizer.Form.NFD), true));
+        assertEquals(0, RequestedScopeRelevance.score("src/CommitDiff.java", query, "class CommitDiff {}"));
+        assertTrue(RequestedScopeRelevance.score("src/Zulu.java", query, "// un écart qui diffère") > 0);
+    }
+
+    @Test
+    void identifiersSplitOnCaseChangesWithOrWithoutAccents() {
+        assertEquals(Set.of("story", "conte", "http", "clien"),
+                RequestedScopeRelevance.stems("storyContext HTTPClient", true));
+        assertEquals(Set.of("libel", "comma", "étape"),
+                RequestedScopeRelevance.stems(
+                        Normalizer.normalize("libelléCommande XMLÉtape", Normalizer.Form.NFD), true));
     }
 }
