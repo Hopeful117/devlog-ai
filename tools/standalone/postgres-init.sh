@@ -14,6 +14,7 @@ SELECT format('CREATE ROLE devlog LOGIN PASSWORD %L', :'devlog_password') \gexec
 SELECT format('CREATE ROLE keycloak LOGIN PASSWORD %L', :'keycloak_password') \gexec
 CREATE DATABASE devlog_ai OWNER devlog;
 CREATE DATABASE keycloak OWNER keycloak;
+REVOKE CONNECT ON DATABASE keycloak FROM PUBLIC;
 \connect devlog_ai
 CREATE EXTENSION IF NOT EXISTS vector;
 \getenv installation_id DEVLOG_STANDALONE_INSTALLATION_ID

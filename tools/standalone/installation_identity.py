@@ -413,6 +413,15 @@ def classify_roles(fields: dict) -> str:
     owned = set(fields.get("applicationOwnedDatabases") or [])
     if attributes.get("superuser") is True and owned <= set(HISTORICAL_OWNED_DATABASES):
         return HISTORICAL_SUPERUSER
+    # Installations initialized before postgres-init.sh closed the keycloak database: only that access deviates.
+    if fields.get("publicConnectKeycloak") is True \
+            and decide_roles({**fields, "publicConnectKeycloak": False}) == "NOOP":
+        raise IdentityBlocked(
+            "KEYCLOAK_DATABASE_OPEN_TO_PUBLIC: the backup comes from an installation whose keycloak database "
+            "still accepts connections from every role, because harden-roles was never applied to it. Nothing "
+            "was changed. Remedy: run harden-roles on the source installation, then take a new backup and "
+            "restore that one. Backups taken before the hardening, including the one harden-roles takes "
+            "itself, stay refused.")
     raise IdentityBlocked("application role state is neither the compliant model nor the recognized historical "
                           "superuser model; nothing was changed")
 
