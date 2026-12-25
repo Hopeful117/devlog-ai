@@ -129,6 +129,17 @@ class DisposableDatabase(unittest.TestCase):
             raise RuntimeError(completed.stderr.decode("utf-8", "replace")[-600:])
         apply_migrations(self.container)
 
+    def recovery_policy(self):
+        """The real recovery module and a call to its role policy against this container's catalogs."""
+        import recovery
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        patcher = mock.patch.object(recovery, "compose_cli", side_effect=destination_psql_shim(self.container))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        manifest = {"backupSetId": "backup-native", "installationId": INSTALLATION}
+        return recovery, lambda: recovery.prepare_restored_role_model(root, "dlrestore-native", manifest, False)
+
 
 class BootstrapSuperuserDecisionTests(unittest.TestCase):
     def test_the_bootstrap_superuser_application_role_is_refused_even_when_its_attributes_look_hardened(self):
@@ -326,6 +337,29 @@ class NativeInitializationTests(DisposableDatabase):
         migrated_definition = migrated.scalar(
             "SELECT pg_get_functiondef('reserve_standalone_first_project'::regproc)")
         self.assertEqual(native_definition, migrated_definition)
+
+    def test_native_initialization_is_compliant_and_its_backup_state_is_restorable(self):
+        self.native_initialized()
+        # The state exactly as postgres-init.sh left it: no hardening ran.
+        self.assertEqual(identity.classify_roles(identity.assess_roles(self.run_sql())["fields"]),
+                         identity.COMPLIANT)
+        _, restore_policy = self.recovery_policy()
+        self.assertEqual(restore_policy()["action"], "PRESERVED_COMPLIANT")
+        self.assertEqual(self.scalar("SELECT has_database_privilege('devlog', 'keycloak', 'CONNECT')"), "f")
+        psql_as(self.container, "keycloak", "keycloak", "CREATE TABLE realm (id text PRIMARY KEY);\n")
+
+    def test_installation_from_the_previous_init_script_is_refused_until_hardened(self):
+        self.native_initialized()
+        # What the previous postgres-init.sh left behind: PostgreSQL's default CONNECT for PUBLIC.
+        psql_as(self.container, "devlog_bootstrap", "postgres", "GRANT CONNECT ON DATABASE keycloak TO PUBLIC;\n")
+        recovery, restore_policy = self.recovery_policy()
+        with self.assertRaisesRegex(recovery.RecoveryError,
+                                    "KEYCLOAK_DATABASE_OPEN_TO_PUBLIC.*run harden-roles.*take a new backup"):
+            restore_policy()
+        # The refusal changed nothing; the named remedy makes the state restorable.
+        self.assertIs(identity.assess_roles(self.run_sql())["fields"]["publicConnectKeycloak"], True)
+        self.assertEqual(identity.harden_roles(self.run_sql())["result"], "HARDENED")
+        self.assertEqual(restore_policy()["action"], "PRESERVED_COMPLIANT")
 
     def test_init_script_identity_matches_canonical_statements(self):
         # postgres-init.sh keeps its own copy (it cannot import Python); whitespace-insensitive drift check.

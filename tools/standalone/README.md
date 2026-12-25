@@ -325,6 +325,13 @@ restore leaves a
 `RECOVERY-QUARANTINED` marker; do not start or reuse that destination. A retry
 requires another new path.
 
+Restore refuses with `KEYCLOAK_DATABASE_OPEN_TO_PUBLIC` when the backup comes
+from an installation initialized before `postgres-init.sh` closed the Keycloak
+database to other roles, and never hardened since. On the source installation,
+run `deploy.py harden-roles INSTALLATION BACKUP.age IDENTITY`, then take a new
+backup and restore that one. The backup `harden-roles` takes itself precedes the
+hardening and stays refused.
+
 Use retention and recovery-key custody policies independent of the installation
 and backup storage. Schedule a maintenance window appropriate to the full
 shutdown, volume scan, encryption, authentication, and service restart. An old
