@@ -40,6 +40,8 @@ type FreshnessView =
 })
 export class ProjectFreshnessSection implements OnChanges {
   @Input({ required: true }) projectId = '';
+  /** Only the project owner may write; hidden unless the page knows the caller is the owner. */
+  @Input() canWrite = false;
   @Input({ required: true }) sources: readonly SourceSummary[] = [];
   @Output() refreshRequested = new EventEmitter<string>();
 

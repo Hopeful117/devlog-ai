@@ -15,6 +15,8 @@ import { EngineeringEventService } from './engineering-event.service';
 })
 export class ProjectEngineeringEventsSection implements OnChanges {
   @Input({ required: true }) projectId = '';
+  /** Only the project owner may write; hidden unless the page knows the caller is the owner. */
+  @Input() canWrite = false;
   @Input({ required: true }) sources: readonly SourceSummary[] = [];
   private readonly service = inject(EngineeringEventService);
   private readonly reload = new Subject<void>();

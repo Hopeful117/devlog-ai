@@ -69,6 +69,20 @@ describe('ProjectSourcesSection', () => {
     expect(element.textContent).toContain('Active');
   });
 
+  it('lets the owner change Sources', () => {
+    const fixture = render();
+    fixture.componentRef.setInput('canWrite', true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('app-source-form')).toBeTruthy();
+    expect(fixture.nativeElement.textContent).toContain('Deactivate');
+  });
+
+  it('shows Sources to a reader without any action', () => {
+    const element = render().nativeElement as HTMLElement;
+    expect(element.textContent).toContain('Core repository');
+    expect(element.querySelector('button, form')).toBeNull();
+  });
+
   it('displays the empty Sources state', () => {
     const fixture = render(of([]));
     expect(fixture.nativeElement.querySelector('[data-testid="sources-empty"]')).toBeTruthy();

@@ -56,6 +56,8 @@ const initialMutationState: MutationViewState = { state: 'idle', resetToken: 0 }
 })
 export class ProjectSourcesSection {
   @Input({ required: true }) projectId = '';
+  /** Only the project owner may write; hidden unless the page knows the caller is the owner. */
+  @Input() canWrite = false;
 
   private readonly sourceService = inject(SourceService);
   private readonly refreshSources = new Subject<void>();

@@ -37,5 +37,14 @@
       <strong><i></i> DevLog intelligence</strong>
     </div>
   </aside>
-  <main class="workspace-content"><router-outlet /></main>
+  <main class="workspace-content">
+    @if (project$ | async; as view) {
+      @if (view.state === 'loaded' && !canWriteProject(view.project)) {
+        <app-read-only-notice
+          message="You can read this project. Only its owner can change it or start work on it."
+        />
+      }
+    }
+    <router-outlet />
+  </main>
 </div>

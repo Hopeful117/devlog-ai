@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 import { ProposalDetailPage } from './proposal-detail-page';
+import { ProjectService } from '../projects/project.service';
 import { InsightProposalService } from './insight-proposal.service';
 import { InsightService } from './insight.service';
 const proposed = {
@@ -43,7 +44,9 @@ describe('ProposalDetailPage', () => {
   const rejectProposal = vi.fn();
   const getDecision = vi.fn();
   const getInsightsByAnalysis = vi.fn();
+  const getAccess = vi.fn();
   beforeEach(async () => {
+    getAccess.mockReset().mockReturnValue(of('owner'));
     getProposal.mockReset().mockReturnValue(of(proposed));
     acceptProposal.mockReset().mockReturnValue(of(validation));
     rejectProposal.mockReset().mockReturnValue(of({ ...validation, decision: 'REJECTED' }));
@@ -57,6 +60,7 @@ describe('ProposalDetailPage', () => {
           provide: ActivatedRoute,
           useValue: { paramMap: of(convertToParamMap({ id: proposed.id })) },
         },
+        { provide: ProjectService, useValue: { getAccess } },
         {
           provide: InsightProposalService,
           useValue: { getProposal, acceptProposal, rejectProposal, getDecision },
@@ -89,6 +93,18 @@ describe('ProposalDetailPage', () => {
     ).toContain('Reject proposal');
     expect(fixture.nativeElement.querySelector('label[for="comment"]')).toBeTruthy();
     expect(fixture.nativeElement.textContent).toContain('Only the project owner can decide');
+  });
+  it.each([
+    ['reader', 'Only the project owner can accept or reject'],
+    ['unknown', 'could not be checked'],
+  ])('shows the proposal without a decision form with %s access', (access, message) => {
+    getAccess.mockReturnValue(of(access));
+    const fixture = render();
+    expect(getAccess).toHaveBeenCalledWith('project-id');
+    expect(fixture.nativeElement.querySelector('.decision-panel form')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.decision-panel button')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain(message);
+    expect(fixture.nativeElement.textContent).toContain('Summary');
   });
   it('accepts then returns to the source Analysis proposal list', () => {
     getProposal.mockReturnValueOnce(of(proposed)).mockReturnValue(of(accepted));

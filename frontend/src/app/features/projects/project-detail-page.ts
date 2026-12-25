@@ -24,7 +24,7 @@ import { Deliverable } from '../deliverables/deliverable.models';
 import { DeliverableService } from '../deliverables/deliverable.service';
 import { InsightSummary } from '../insights/insight.models';
 import { InsightService } from '../insights/insight.service';
-import { ProjectDetail } from './project.models';
+import { canWriteProject, ProjectDetail } from './project.models';
 import { ProjectAnalysesSection } from '../analyses/project-analyses-section';
 import { ProjectUnderstandingSection } from './project-understanding-section';
 import { ProjectFreshnessSection } from './project-freshness-section';
@@ -85,6 +85,7 @@ export class ProjectDetailPage {
     readonly description: string;
   }>();
   private readonly deletions = new Subject<ProjectDetail>();
+  readonly canWriteProject = canWriteProject;
   showEdit = false;
   showDelete = false;
   preferredUnderstandingSourceId = '';

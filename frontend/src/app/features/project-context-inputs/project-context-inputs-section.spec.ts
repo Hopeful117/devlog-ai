@@ -68,6 +68,16 @@ describe('ProjectContextInputsSection', () => {
     expect(element.textContent).toContain('Active');
   });
 
+  it.each([true, false])('shows add and archive only with write access: %s', (canWrite) => {
+    const fixture = render();
+    fixture.componentRef.setInput('canWrite', canWrite);
+    fixture.detectChanges();
+    const element = fixture.nativeElement as HTMLElement;
+    expect(!!element.querySelector('form')).toBe(canWrite);
+    expect(!!element.querySelector('.ghost-button')).toBe(canWrite);
+    expect(element.textContent).toContain('Medium-term goal');
+  });
+
   it('displays the empty state', () => {
     const fixture = render(of([]));
     expect(

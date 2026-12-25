@@ -53,6 +53,17 @@ describe('ProjectAnalysesSection', () => {
     expect(getAnalysesByProject).toHaveBeenCalledWith('project-id');
     expect(fixture.nativeElement.textContent).toContain('ARCHITECTURE_REVIEW');
   });
+  it.each([
+    { canWrite: true, buttons: 1 },
+    { canWrite: false, buttons: 0 },
+  ])('offers a new Analysis only with write access: $canWrite', ({ canWrite, buttons }) => {
+    const fixture = TestBed.createComponent(ProjectAnalysesSection);
+    fixture.componentRef.setInput('projectId', 'project-id');
+    fixture.componentRef.setInput('canWrite', canWrite);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelectorAll('button')).toHaveLength(buttons);
+    expect(fixture.nativeElement.textContent).toContain('ARCHITECTURE_REVIEW');
+  });
   it('creates, launches, refreshes, and navigates in order', async () => {
     const router = TestBed.inject(Router);
     const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
@@ -156,6 +167,7 @@ describe('ProjectAnalysesSection — objective mapping contract', () => {
   it('RED: maps 4 generic intents to objectives via versioned key', async () => {
     const fixture = TestBed.createComponent(ProjectAnalysesSection);
     fixture.componentInstance.projectId = 'project-id';
+    fixture.componentInstance.canWrite = true;
     fixture.componentInstance.showForm = true;
     fixture.detectChanges();
     await fixture.whenStable();

@@ -82,6 +82,7 @@ public class ProjectServiceImpl implements ProjectService{
             grantRecorder.recordGrant(operation, "CREATION", initialOwnerPrincipalId,
                     initialOwnerPrincipalId, "HUMAN_CREATOR", null);
             grantRecorder.recordChange(operation, project.getId(), owner.getId(), "INSERTED", null);
+            return toResponse(project, ProjectRole.PROJECT_OWNER);
         }
         return projectMapper.toResponse(project);
     }
@@ -106,7 +107,8 @@ public class ProjectServiceImpl implements ProjectService{
         if (!authorization.hasHumanProjectReadAccess(principal, project)) {
             throw notFound(slug);
         }
-        return projectMapper.toResponse(project);
+        return toResponse(project, authorization.isHumanProjectOwner(principal, project)
+                ? ProjectRole.PROJECT_OWNER : ProjectRole.PROJECT_READER);
     }
 
     @Override
@@ -117,8 +119,7 @@ public class ProjectServiceImpl implements ProjectService{
                         principal.principalId(),
                         List.of(ProjectRole.PROJECT_READER, ProjectRole.PROJECT_OWNER))
                 .stream()
-                .map(ProjectMembership::getProject)
-                .map(projectMapper::toResponse)
+                .map(membership -> toResponse(membership.getProject(), membership.getRole()))
                 .toList();
     }
 
@@ -152,7 +153,7 @@ public class ProjectServiceImpl implements ProjectService{
             throw exception;
         }
 
-        return projectMapper.toResponse(project);
+        return toResponse(project, ProjectRole.PROJECT_OWNER);
     }
 
     @Override
@@ -180,6 +181,12 @@ public class ProjectServiceImpl implements ProjectService{
         requireOwner(principal, project, slug);
         projectRepository.delete(project);
         projectRepository.flush();
+    }
+
+    private ProjectResponse toResponse(Project project, ProjectRole callerRole) {
+        ProjectResponse response = projectMapper.toResponse(project);
+        response.setRole(callerRole);
+        return response;
     }
 
     private void requireHumanPrincipal(AuthenticatedPrincipal principal) {

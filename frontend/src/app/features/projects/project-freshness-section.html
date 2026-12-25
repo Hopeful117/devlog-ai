@@ -6,7 +6,13 @@
   </div>
 
   @if (compatibleSources.length === 0) {
-    <p role="status">Connect and activate a Git repository before checking freshness.</p>
+    <p role="status">
+      {{
+        canWrite
+          ? 'Connect and activate a Git repository before checking freshness.'
+          : 'No active Git repository is connected.'
+      }}
+    </p>
   } @else {
     <label for="freshness-source">Repository</label>
     <select id="freshness-source" [ngModel]="selectedSourceId" (ngModelChange)="select($event)">
@@ -61,7 +67,7 @@
               >Open baseline analysis</a
             >
           }
-          @if (view.data.guidance !== 'REFRESH_NOT_NEEDED') {
+          @if (canWrite && view.data.guidance !== 'REFRESH_NOT_NEEDED') {
             <button type="button" class="secondary-button" (click)="requestRefresh()">
               {{
                 view.data.guidance === 'ESTABLISH_BASELINE'
@@ -72,13 +78,15 @@
           }
         </div>
       }
-      <button
-        type="button"
-        (click)="check()"
-        [disabled]="!selectedSourceId || view.state === 'checking'"
-      >
-        {{ view.state === 'checking' ? 'Checking…' : 'Check freshness' }}
-      </button>
+      @if (canWrite) {
+        <button
+          type="button"
+          (click)="check()"
+          [disabled]="!selectedSourceId || view.state === 'checking'"
+        >
+          {{ view.state === 'checking' ? 'Checking…' : 'Check freshness' }}
+        </button>
+      }
     }
   }
 </section>

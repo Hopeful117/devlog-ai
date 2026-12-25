@@ -4,7 +4,9 @@ import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angula
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
   catchError,
+  distinctUntilChanged,
   exhaustMap,
+  filter,
   forkJoin,
   map,
   of,
@@ -15,9 +17,11 @@ import {
   tap,
 } from 'rxjs';
 import { toRequestError } from '../../core/http/request-error';
+import { ProjectService } from '../projects/project.service';
 import { InsightProposalService } from './insight-proposal.service';
 import { InsightService } from './insight.service';
 import { decisionOrigin, InsightSeverity } from './insight.models';
+import { ReadOnlyNotice } from '../../shared/components/read-only-notice';
 import { StatusBadge } from '../../shared/components/status-badge';
 type Action = 'ACCEPTED' | 'REJECTED';
 interface DecisionAction {
@@ -26,7 +30,15 @@ interface DecisionAction {
 }
 @Component({
   selector: 'app-proposal-detail-page',
-  imports: [AsyncPipe, DatePipe, JsonPipe, ReactiveFormsModule, RouterLink, StatusBadge],
+  imports: [
+    AsyncPipe,
+    DatePipe,
+    JsonPipe,
+    ReactiveFormsModule,
+    ReadOnlyNotice,
+    RouterLink,
+    StatusBadge,
+  ],
   templateUrl: './proposal-detail-page.html',
   styleUrl: './proposal-detail-page.scss',
 })
@@ -35,6 +47,7 @@ export class ProposalDetailPage {
   private readonly router = inject(Router);
   private readonly proposals = inject(InsightProposalService);
   private readonly insights = inject(InsightService);
+  private readonly projects = inject(ProjectService);
   private readonly refresh = new Subject<void>();
   private readonly actions = new Subject<DecisionAction>();
   confirmation: Action | null = null;
@@ -77,6 +90,13 @@ export class ProposalDetailPage {
         ),
       ),
     ),
+    shareReplay({ bufferSize: 1, refCount: true }),
+  );
+  readonly access$ = this.view$.pipe(
+    filter((view) => view.state === 'loaded'),
+    map((view) => view.data.proposal.projectId),
+    distinctUntilChanged(),
+    switchMap((projectId) => this.projects.getAccess(projectId)),
     shareReplay({ bufferSize: 1, refCount: true }),
   );
   readonly action$ = this.id$.pipe(

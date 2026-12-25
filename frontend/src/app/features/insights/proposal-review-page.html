@@ -1,3 +1,4 @@
+@let access = access$ | async;
 <section class="review-page">
   <a class="back-link" [routerLink]="['/analyses', analysisId]">← Back to Analysis</a>
   <header class="review-page__header">
@@ -161,45 +162,64 @@
             </main>
             <aside class="panel decision-panel">
               @if (item.status === 'PROPOSED') {
-                <form [formGroup]="form">
-                  <h2>Human decision</h2>
-                  <p class="section-note">
-                    Only the project owner can decide. DevLog records the account you are signed in
-                    with.
-                  </p>
-                  <label for="comment">Decision note</label
-                  ><textarea id="comment" formControlName="comment"></textarea>
-                  @if (item.type === 'INSIGHT') {
-                    <label for="severity">Severity when accepted</label
-                    ><select id="severity" formControlName="severity">
-                      @for (severity of severities; track severity) {
-                        <option [value]="severity">{{ severity }}</option>
+                <h2>Human decision</h2>
+                @if (access) {
+                  @if (access === 'owner') {
+                    <form [formGroup]="form">
+                      <p class="section-note">
+                        Only the project owner can decide. DevLog records the account you are signed
+                        in with.
+                      </p>
+                      <label for="comment">Decision note</label
+                      ><textarea id="comment" formControlName="comment"></textarea>
+                      @if (item.type === 'INSIGHT') {
+                        <label for="severity">Severity when accepted</label
+                        ><select id="severity" formControlName="severity">
+                          @for (severity of severities; track severity) {
+                            <option [value]="severity">{{ severity }}</option>
+                          }
+                        </select>
                       }
-                    </select>
+                      <div>
+                        <button type="button" (click)="confirmation = 'ACCEPTED'">Accept</button
+                        ><button
+                          type="button"
+                          class="danger-button"
+                          (click)="confirmation = 'REJECTED'"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                      @if (confirmation) {
+                        <div
+                          class="confirm-panel"
+                          role="group"
+                          aria-label="Confirm immutable decision"
+                        >
+                          <p>Confirm {{ confirmation.toLowerCase() }}. This cannot be reversed.</p>
+                          <button
+                            type="button"
+                            (click)="decide(item)"
+                            [disabled]="form.invalid || action.state === 'pending'"
+                          >
+                            Confirm decision</button
+                          ><button type="button" (click)="confirmation = null">Cancel</button>
+                        </div>
+                      }
+                    </form>
+                  } @else if (access === 'reader') {
+                    <app-read-only-notice
+                      message="Only the project owner can accept or reject this proposal."
+                    />
+                  } @else {
+                    <p role="alert" class="inline-message inline-message--error">
+                      Your access to this project could not be checked. Reload the page to try
+                      again.
+                    </p>
                   }
-                  <div>
-                    <button type="button" (click)="confirmation = 'ACCEPTED'">Accept</button
-                    ><button
-                      type="button"
-                      class="danger-button"
-                      (click)="confirmation = 'REJECTED'"
-                    >
-                      Reject
-                    </button>
-                  </div>
-                  @if (confirmation) {
-                    <div class="confirm-panel" role="group" aria-label="Confirm immutable decision">
-                      <p>Confirm {{ confirmation.toLowerCase() }}. This cannot be reversed.</p>
-                      <button
-                        type="button"
-                        (click)="decide(item)"
-                        [disabled]="form.invalid || action.state === 'pending'"
-                      >
-                        Confirm decision</button
-                      ><button type="button" (click)="confirmation = null">Cancel</button>
-                    </div>
-                  }
-                </form>
+                } @else {
+                  <p role="status">Checking your access…</p>
+                }
               } @else {
                 <h2>Final decision</h2>
                 <p class="decision-panel__final">

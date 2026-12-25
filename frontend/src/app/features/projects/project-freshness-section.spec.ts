@@ -46,7 +46,7 @@ describe('ProjectFreshnessSection', () => {
   const latest = vi.fn();
   const check = vi.fn();
 
-  async function render() {
+  async function render(canWrite = true) {
     await TestBed.configureTestingModule({
       imports: [ProjectFreshnessSection],
       providers: [
@@ -57,6 +57,7 @@ describe('ProjectFreshnessSection', () => {
     const fixture = TestBed.createComponent(ProjectFreshnessSection);
     fixture.componentRef.setInput('projectId', 'project-1');
     fixture.componentRef.setInput('sources', [source]);
+    fixture.componentRef.setInput('canWrite', canWrite);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -74,6 +75,20 @@ describe('ProjectFreshnessSection', () => {
     expect(latest).toHaveBeenCalledWith('project-1', 'source-1');
     expect(check).not.toHaveBeenCalled();
     expect(fixture.nativeElement.textContent).toContain('Freshness has not been checked');
+  });
+
+  it('shows the last result to a reader without check or refresh', async () => {
+    latest.mockReturnValue(of(stale));
+    const element = (await render(false)).nativeElement as HTMLElement;
+    expect(element.textContent).toContain('STALE');
+    expect(element.querySelector('button')).toBeNull();
+  });
+
+  it('offers check and refresh to the owner', async () => {
+    latest.mockReturnValue(of(stale));
+    const element = (await render()).nativeElement as HTMLElement;
+    expect(element.textContent).toContain('Check freshness');
+    expect(element.textContent).toContain('Refresh understanding');
   });
 
   it('suppresses duplicate checks and displays stale review state', async () => {

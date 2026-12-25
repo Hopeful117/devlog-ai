@@ -54,13 +54,15 @@
                         }}
                       </dd>
                     </dl>
-                    <button
-                      type="button"
-                      [disabled]="mutation.state === 'pending'"
-                      (click)="setActive(source, !source.active)"
-                    >
-                      {{ source.active ? 'Deactivate' : 'Activate' }}
-                    </button>
+                    @if (canWrite) {
+                      <button
+                        type="button"
+                        [disabled]="mutation.state === 'pending'"
+                        (click)="setActive(source, !source.active)"
+                      >
+                        {{ source.active ? 'Deactivate' : 'Activate' }}
+                      </button>
+                    }
                   </article>
                 </li>
               }
@@ -70,11 +72,13 @@
       }
     }
 
-    <app-source-form
-      [projectId]="projectId"
-      [submitting]="mutation.state === 'pending'"
-      [resetToken]="mutation.resetToken"
-      (createSource)="createSource($event)"
-    />
+    @if (canWrite) {
+      <app-source-form
+        [projectId]="projectId"
+        [submitting]="mutation.state === 'pending'"
+        [resetToken]="mutation.resetToken"
+        (createSource)="createSource($event)"
+      />
+    }
   }
 </section>

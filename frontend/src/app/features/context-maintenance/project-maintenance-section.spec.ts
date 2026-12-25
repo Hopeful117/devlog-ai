@@ -76,7 +76,7 @@ describe('ProjectMaintenanceSection', () => {
   const resolveSemanticDuplicate = vi.fn();
   const resolveOverlapReview = vi.fn();
 
-  async function render() {
+  async function render(canWrite = true) {
     await TestBed.configureTestingModule({
       imports: [ProjectMaintenanceSection],
       providers: [
@@ -100,6 +100,7 @@ describe('ProjectMaintenanceSection', () => {
     }).compileComponents();
     const fixture = TestBed.createComponent(ProjectMaintenanceSection);
     fixture.componentRef.setInput('projectId', 'project-1');
+    fixture.componentRef.setInput('canWrite', canWrite);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -120,9 +121,18 @@ describe('ProjectMaintenanceSection', () => {
     const fixture = await render();
 
     expect(getByProject).toHaveBeenCalledWith('project-1');
-    expect(fixture.nativeElement.textContent).toContain(
+    expect(fixture.nativeElement.textContent.replace(/\s+/g, ' ')).toContain(
       'No active maintenance findings. Run an evaluation to check context health.',
     );
+  });
+
+  it('shows findings to a reader without any action', async () => {
+    getByProject.mockReturnValue(of([finding, staleUnderstandingFinding]));
+    const element = (await render(false)).nativeElement as HTMLElement;
+
+    expect(element.textContent).toContain(finding.summary);
+    expect(element.textContent).toContain(staleUnderstandingFinding.summary);
+    expect(element.querySelector('button, textarea')).toBeNull();
   });
 
   it('renders review-needed findings with bounded details', async () => {

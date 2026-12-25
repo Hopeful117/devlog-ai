@@ -3,6 +3,7 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { of, Subject, throwError } from 'rxjs';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ProposalReviewPage } from './proposal-review-page';
+import { ProjectService } from '../projects/project.service';
 import { InsightProposalService } from './insight-proposal.service';
 
 describe('ProposalReviewPage', () => {
@@ -37,7 +38,9 @@ describe('ProposalReviewPage', () => {
   const getReview = vi.fn();
   const accept = vi.fn();
   const reject = vi.fn();
+  const getAccess = vi.fn();
   beforeEach(async () => {
+    getAccess.mockReset().mockReturnValue(of('owner'));
     getReview.mockReset().mockReturnValue(of(review));
     accept.mockReset().mockReturnValue(of({ id: 'v', proposalId: item.id, decision: 'ACCEPTED' }));
     reject.mockReset().mockReturnValue(of({ id: 'v', proposalId: item.id, decision: 'REJECTED' }));
@@ -49,6 +52,7 @@ describe('ProposalReviewPage', () => {
           provide: ActivatedRoute,
           useValue: { snapshot: { paramMap: convertToParamMap({ id: 'analysis-id' }) } },
         },
+        { provide: ProjectService, useValue: { getAccess } },
         {
           provide: InsightProposalService,
           useValue: {
@@ -72,6 +76,18 @@ describe('ProposalReviewPage', () => {
     expect(fixture.nativeElement.textContent).toContain('1 pending');
     expect(fixture.nativeElement.textContent).toContain('Architecture');
     expect(fixture.nativeElement.textContent).toContain('Only the project owner can decide');
+  });
+  it.each([
+    ['reader', 'Only the project owner can accept or reject'],
+    ['unknown', 'could not be checked'],
+  ])('shows the proposal without a decision form with %s access', (access, message) => {
+    getAccess.mockReturnValue(of(access));
+    const fixture = render();
+    expect(getAccess).toHaveBeenCalledWith('project-id');
+    expect(fixture.nativeElement.querySelector('.decision-panel form')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.decision-panel button')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain(message);
+    expect(fixture.nativeElement.textContent).toContain('Summary');
   });
   it('prevents duplicate acceptance while pending', () => {
     const pending = new Subject();
