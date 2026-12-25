@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.knowledge.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.knowledge.dto.response.KnowledgeEventResponse;
 import com.hopeful117.devlogai.knowledge.entity.KnowledgeEventType;
 import com.hopeful117.devlogai.knowledge.service.KnowledgeEventService;
@@ -25,7 +26,7 @@ class KnowledgeEventControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldSerializeBodiesDespiteControllerStereotype() throws Exception {
         KnowledgeEventService service = mock(KnowledgeEventService.class);
-        MockMvc mvc = mockMvc(new KnowledgeEventController(service));
+        MockMvc mvc = mockMvc(new KnowledgeEventController(service, mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         KnowledgeEventResponse response = new KnowledgeEventResponse(id, projectId,

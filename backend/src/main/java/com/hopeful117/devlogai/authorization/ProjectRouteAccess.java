@@ -21,9 +21,14 @@ public class ProjectRouteAccess {
     private final AuthenticatedPrincipalResolver principalResolver;
     private final CoreProjectAuthorizationService authorization;
 
+    /** Same rule as {@link #requireRead}, for a list that must be filtered or an error with its own contract. */
+    public boolean canRead(HttpServletRequest request, UUID projectId) {
+        return authorization.canReadProposals(principal(request), projectId);
+    }
+
     /** Analyses and promoted knowledge follow the read rule of the proposals they come from (Story 0305). */
     public void requireRead(HttpServletRequest request, UUID projectId, String entity, UUID id) {
-        if (!authorization.canReadProposals(principal(request), projectId)) {
+        if (!canRead(request, projectId)) {
             throw new EntityNotFoundException(entity, id);
         }
     }

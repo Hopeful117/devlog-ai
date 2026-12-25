@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.timeline.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.timeline.dto.TimelineEntry;
@@ -24,7 +25,7 @@ class TimelineControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldReturnTimelineSuccessfully() throws Exception {
         TimelineProjectionService service = mock(TimelineProjectionService.class);
-        MockMvc mvc = mockMvc(new TimelineController(service));
+        MockMvc mvc = mockMvc(new TimelineController(service, mock(ProjectRouteAccess.class)));
 
         UUID projectId = UUID.randomUUID();
         TimelineResponse response = new TimelineResponse(
@@ -53,7 +54,7 @@ class TimelineControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldReturn404WhenProjectNotFound() throws Exception {
         TimelineProjectionService service = mock(TimelineProjectionService.class);
-        MockMvc mvc = mockMvc(new TimelineController(service));
+        MockMvc mvc = mockMvc(new TimelineController(service, mock(ProjectRouteAccess.class)));
 
         UUID projectId = UUID.randomUUID();
         when(service.getTimeline(projectId))

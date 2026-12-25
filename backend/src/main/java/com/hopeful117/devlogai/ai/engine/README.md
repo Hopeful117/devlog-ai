@@ -37,6 +37,10 @@ Result callbacks are accepted by the Core at:
 POST /api/v1/ai/tasks/{correlationId}/result
 ```
 
+This route requires the human project owner (Story 0307). The AI Engine does not
+use it: it sends its results to the signed
+`/api/v1/story-context-agent/tasks/{aiTaskId}/callback`.
+
 The callback creates only `ValidatableProposal` records and atomically moves
 the task to a terminal state. Automatic retries, cancellation, real AI
 processing and knowledge promotion remain outside this increment. The AI

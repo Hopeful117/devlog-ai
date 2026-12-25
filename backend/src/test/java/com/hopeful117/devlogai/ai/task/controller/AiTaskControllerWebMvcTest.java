@@ -1,5 +1,10 @@
 package com.hopeful117.devlogai.ai.task.controller;
 
+import com.hopeful117.devlogai.analysis.entity.AnalysisType;
+import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
+import com.hopeful117.devlogai.analysis.dto.response.AnalysisResponse;
+import com.hopeful117.devlogai.analysis.service.AnalysisService;
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.ai.task.dto.response.AiTaskResponse;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskType;
@@ -33,9 +38,12 @@ class AiTaskControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @BeforeEach
     void setUp() {
         service = mock(AiTaskService.class);
-        mvc = mockMvc(new AiTaskController(service));
+        AnalysisService analyses = mock(AnalysisService.class);
+        mvc = mockMvc(new AiTaskController(service, analyses, mock(ProjectRouteAccess.class)));
         id = UUID.randomUUID();
         analysisId = UUID.randomUUID();
+        when(analyses.getById(analysisId)).thenReturn(new AnalysisResponse(analysisId, UUID.randomUUID(),
+                AnalysisType.ARCHITECTURE_REVIEW, AnalysisStatus.COMPLETED, null, null, null, null));
         correlationId = UUID.randomUUID();
         response = new AiTaskResponse(id, analysisId, correlationId,
                 AiTaskType.INSIGHT_GENERATION, AiTaskStatus.CREATED, null,

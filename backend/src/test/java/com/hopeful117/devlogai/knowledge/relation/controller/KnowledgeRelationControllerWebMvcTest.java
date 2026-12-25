@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.knowledge.relation.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.knowledge.relation.dto.response.KnowledgeRelationResponse;
 import com.hopeful117.devlogai.knowledge.relation.entity.EntityType;
 import com.hopeful117.devlogai.knowledge.relation.entity.KnowledgeRelationType;
@@ -23,8 +24,10 @@ class KnowledgeRelationControllerWebMvcTest extends ControllerWebMvcTestSupport 
     void shouldExposeAllKnowledgeRelationRoutes() throws Exception {
         KnowledgeRelationService service =
                 mock(KnowledgeRelationService.class);
+        ProjectRouteAccess access = mock(ProjectRouteAccess.class);
+        when(access.canRead(any(), any())).thenReturn(true);
         MockMvc mvc = mockMvc(
-                new KnowledgeRelationController(service));
+                new KnowledgeRelationController(service, access));
 
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
