@@ -142,7 +142,8 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
                 // Malformed metadata never raises relevance.
             }
         }
-        return score;
+        // Discovery read the file's content, which the term model above never sees.
+        return Math.max(score, evidence.questionDiscoveryScore());
     }
 
     private boolean hasAdrHybridScore(RepositoryEvidence evidence) {

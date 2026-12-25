@@ -9,6 +9,9 @@ approved the [repository analysis](repository-analysis.md),
   or optional generic bodies. Reuse existing relevance, then break ties by
   canonical identity; report the limiting resource and exclusion reason,
   returning unused reservations. No new scores or full-delivery guarantee.
+  *Amended 2026-12-25 for discovered files, with step 3 of section 2: ranking and
+  allocation use the score discovery already computes. See the
+  [corrective Story](../bugfix-discovery-relevance-delivery/story.md).*
 - **D2 — Compatibility.** No new wire contract is authorized. Stop affected
   work and seek human approval for versioning if historical compatibility
   cannot be preserved.

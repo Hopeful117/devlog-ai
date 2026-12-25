@@ -564,7 +564,11 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
                 boolean requested = !objectiveTerms.isEmpty() && requestedScores.containsKey(path);
                 if (!matched && !requested) return item;
                 Map<String, String> metadata = new LinkedHashMap<>(item.extractionMetadata());
-                if (matched) metadata.put("questionDiscovery", "LEXICAL_MATCH");
+                if (matched) {
+                    // A named file already has its own priority and relevance.
+                    metadata.put("questionDiscovery", priorities.contains(path)
+                            ? "LEXICAL" : "LEXICAL:" + matches.get(path));
+                }
                 if (requested) metadata.put(REQUESTED_SCOPE_RELEVANCE, requestedScores.get(path).toString());
                 return item.withExtractionMetadata(metadata);
             });

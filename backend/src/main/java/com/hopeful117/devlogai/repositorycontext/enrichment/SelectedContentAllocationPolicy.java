@@ -116,6 +116,9 @@ public class SelectedContentAllocationPolicy {
             QueryCandidate next = remaining.stream()
                     .max(Comparator.comparing((QueryCandidate candidate) ->
                                     matchesRequestedFile(candidate.evidence(), requestedFiles))
+                            // Measured on content, unlike the path and symbol terms below.
+                            .thenComparingInt(candidate ->
+                                    candidate.evidence().questionDiscoveryScore())
                             .thenComparingInt(candidate ->
                                     marginalTerms(candidate, coveredTerms).size())
                             .thenComparingInt(candidate -> layerPreference(
