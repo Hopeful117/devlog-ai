@@ -2,8 +2,9 @@
 
 ## Status
 
-Merged into `main` as `40a9ac48` ([PR 487](https://github.com/Hopeful117/devlog-ai/pull/487)), published as ops-39 and
-installed on 2026-12-26, each at the human's request. Formal acceptance of the Story is left to the human.
+Accepted by the human on 2026-12-26. Merged into `main` as `40a9ac48`
+([PR 487](https://github.com/Hopeful117/devlog-ai/pull/487)), published as ops-39 and installed. The known limitations
+were part of the accepted result.
 
 This corrective Story has no Story number and no DevLog registry entry; allocating one is a human decision. It changes
 no decision of [ADR-093](../../decisions/ADR-093.md).
