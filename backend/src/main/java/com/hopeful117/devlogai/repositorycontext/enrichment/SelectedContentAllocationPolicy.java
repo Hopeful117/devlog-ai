@@ -12,7 +12,6 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
@@ -229,9 +228,8 @@ public class SelectedContentAllocationPolicy {
                                 .append(parameter.type()).append(' '));
             });
         }
-        return text.toString().replaceAll("([a-z0-9])([A-Z])", "$1 $2")
-                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2")
-                .toLowerCase(Locale.ROOT);
+        return IntentTerms.normalize(text.toString().replaceAll("([a-z0-9])([A-Z])", "$1 $2")
+                .replaceAll("([A-Z]+)([A-Z][a-z])", "$1 $2"));
     }
 
     private boolean matchesRequestedFile(RepositoryEvidence evidence,

@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.repositorycontext.ranking;
 
+import java.text.Normalizer;
 import com.hopeful117.devlogai.analysis.context.AnalysisContext;
 import com.hopeful117.devlogai.intent.model.IntentDefinition;
 import com.hopeful117.devlogai.repositorycontext.ContextProfile;
@@ -354,5 +355,33 @@ class DeterministicEvidenceRankerTest {
                 .filter(item -> item.reference().equals(reference))
                 .findFirst().orElseThrow()
                 .score().criteria().get(EvidenceCriterion.SEMANTIC_RELEVANCE);
+    }
+
+    @Test
+    void anAccentedQuestionWordMatchesItsOwnFormAndNotAnAsciiFragment() {
+        String question = "Quel relevé diffère ?";
+        List<RepositoryEvidence> candidates = List.of(
+                evidence("fragment", "TEST_FILE", "CommitDiffTest", "src/CommitDiffTest.java"),
+                evidence("composed", "DOCUMENT", "le relevé diffère", "docs/a.md"),
+                evidence("decomposed", "DOCUMENT",
+                        Normalizer.normalize("le relevé diffère", Normalizer.Form.NFD), "docs/b.md"),
+                evidence("other", "SOURCE_FILE", "unrelated", "src/Other.java"),
+                evidence("another", "SOURCE_FILE", "unrelated", "src/Another.java"),
+                evidence("third", "SOURCE_FILE", "unrelated", "src/Third.java"),
+                evidence("fourth", "SOURCE_FILE", "unrelated", "src/Fourth.java"));
+
+        for (Normalizer.Form form : List.of(Normalizer.Form.NFC, Normalizer.Form.NFD)) {
+            List<RepositoryEvidence> ranked = ranker.rank(candidates, request("Verify",
+                    precision(), null, Normalizer.normalize(question, form)));
+
+            assertEquals(0, matchStrength(ranked, "fragment"));
+            assertTrue(matchStrength(ranked, "composed") > 0);
+            assertEquals(matchStrength(ranked, "composed"), matchStrength(ranked, "decomposed"));
+        }
+    }
+
+    private int matchStrength(List<RepositoryEvidence> evidence, String reference) {
+        return evidence.stream().filter(item -> item.reference().equals(reference))
+                .findFirst().orElseThrow().score().matchStrength().semantic();
     }
 }

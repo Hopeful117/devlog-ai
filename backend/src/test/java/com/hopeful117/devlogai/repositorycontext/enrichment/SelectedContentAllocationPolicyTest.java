@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.repositorycontext.enrichment;
 
+import java.text.Normalizer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceSymbols;
@@ -226,5 +227,22 @@ class SelectedContentAllocationPolicyTest {
                 List.of(), plan,
                 new com.hopeful117.devlogai.repositorycontext.RepositoryContext.ContextBudget(
                         60, 500, 20, 12_000));
+    }
+
+    @Test
+    void anAccentedWordGivesNoCoverageToAFileSharingOnlyAFragment() {
+        RepositoryEvidence fragment = evidence(
+                "file:src/CommitDiffTest.java", "TEST_FILE", "CommitDiffTest", 10, 0, 0);
+        RepositoryEvidence decomposed = evidence("file:docs/releves.md", "DOCUMENT",
+                Normalizer.normalize("Quand un relevé diffère", Normalizer.Form.NFD), 5, 0, 0);
+        RepositoryEvidence stronger = evidence(
+                "file:src/Other.java", "SOURCE_FILE", "Other", 50, 0, 0);
+
+        List<SelectedContentAllocationPolicy.Allocation> result = policy.allocate(
+                List.of(fragment, stronger, decomposed), request("Quel relevé diffère ?", 75));
+
+        assertEquals(List.of(decomposed.reference(), stronger.reference(), fragment.reference()),
+                result.stream().map(value -> value.evidence().reference()).toList());
+        assertTrue(result.getFirst().reasons().contains("MARGINAL_QUERY_TERMS=diffère,relevé"));
     }
 }

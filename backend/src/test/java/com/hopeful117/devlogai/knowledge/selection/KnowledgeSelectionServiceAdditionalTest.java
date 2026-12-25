@@ -415,4 +415,24 @@ class KnowledgeSelectionServiceAdditionalTest {
         assertThrows(IllegalStateException.class,
                 () -> service.select(context, intent, null));
     }
+
+    @Test
+    void accentedGuidanceBoostsItsOwnWordAndNotAnAsciiFragment() throws Exception {
+        var service = createService();
+        var facts = List.of(
+                new AnalysisContext.FactSnapshot(UUID.randomUUID(), FactType.README_PRESENT,
+                        "a commit diff", "a", List.of(), Instant.now()),
+                new AnalysisContext.FactSnapshot(UUID.randomUUID(), FactType.README_PRESENT,
+                        "le relevé diffère", "b", List.of(), Instant.now()));
+        var context = new AnalysisContext(
+                new AnalysisContext.ProjectSnapshot(UUID.randomUUID(), "Test", "test", "desc", ProjectStatus.ACTIVE),
+                testAnalysis(), testProfile(),
+                facts, List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), List.of());
+        mockRepositories(context);
+
+        SelectedKnowledge result = service.select(context, architectureIntent(),
+                new UserGuidance("diffère", null, null, null, null, List.of()));
+
+        assertEquals("le relevé diffère", result.selectedFacts().getFirst().content());
+    }
 }
