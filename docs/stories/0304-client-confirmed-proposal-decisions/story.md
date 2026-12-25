@@ -1,6 +1,6 @@
 # Story 0304 — Client-confirmed proposal decisions
 
-**Status:** Implemented on its branch; awaiting human acceptance.
+**Status:** Accepted by the human project owner and merged on 2026-12-25 (PR 471).
 **Type:** Feature with a security boundary (rest of step 2, and step 3, of [ADR-094](../../decisions/ADR-094.md)).
 **Authorization:** direct human authorization of this scope on 2026-12-24. This Story is not registered in DevLog yet.
 
@@ -43,8 +43,13 @@ the MCP server's statement that the confirmation took place. No person is record
 
 ## Still to be observed in the desktop app
 
-A refusal, a dismissal, a confirmation after more than 20 seconds, and a dialog opened by the Companion module. They
-need an installed version, and ADR-094 requires them before the module's decision controls are accepted.
+A refusal, a dismissal, a confirmation after more than 20 seconds, and a dialog opened by the Companion module. ADR-094
+requires them before the module's decision controls are accepted.
+
+Observed on 2026-12-25 with the installed version: two confirmed batches were recorded, and a project that is not enabled
+was refused before any dialog. The connection that the desktop app itself provides declares no elicitation support, so it
+cannot be used to decide; Claude Code's own connection can. Details:
+[rollout record](../../investigations/mise-a-jour-installation-decisions-claude-plan.md).
 
 ## Out of scope
 
