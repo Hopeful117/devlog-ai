@@ -802,6 +802,9 @@ OPERATIONS_WORKFLOW = ".github/workflows/operations-release.yml"
 OPERATIONS_PREDICATE = f"https://github.com/{REPOSITORY}/attestations/operations-release/v1"
 OPERATIONS_TRANSITION_HISTORY = ".operations-transition-history"
 OPERATIONS_RETROSPECTIVE_HISTORY = ".operations-transition-reconciliation"
+# Every installed Operations version adds one transition, back to the original activation. This only bounds the
+# walk; it is unrelated to operations.MAX_DECLARATIONS, which bounds the lists inside one manifest.
+MAX_OPERATIONS_TRANSITIONS = 64
 
 # One narrowly authorized compatibility bridge for HD-IL-13. ops-15 is the
 # exact activation manager and predates transition journaling; ops-16 is the
@@ -1737,7 +1740,7 @@ def verify_operations_successor_continuity(root: Path, activation_record: dict,
     seen = set()
     boundary_digest = through_digest or historical_digest
     while cursor != boundary_digest:
-        if cursor in seen or len(chain) >= operations.MAX_DECLARATIONS:
+        if cursor in seen or len(chain) >= MAX_OPERATIONS_TRANSITIONS:
             raise DeploymentBlocked("Operations successor continuity is cyclic or exceeds its bound")
         seen.add(cursor)
         directory, archive, bundle = _operations_transition_paths(root, cursor)

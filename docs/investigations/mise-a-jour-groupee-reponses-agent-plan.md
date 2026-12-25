@@ -1,7 +1,28 @@
 # Plan : installer les corrections de sélection des preuves
 
-Rédigé le 2026-12-25. **Rien n'est publié ni installé.** Chaque étape marquée « accord » attend votre feu vert.
+Rédigé et exécuté le 2026-12-25. **L'application est installée et vérifiée ; il reste à raccorder Claude avec ops-39.**
 La procédure est celle de la [mise à jour précédente](mise-a-jour-installation-decisions-claude-plan.md).
+
+## Résultat
+
+| Élément | Valeur |
+|---|---|
+| Application installée | `v0.0.0-dev.51850635057`, source `44e75c3d` |
+| Candidate | `647603c2767de3c7c3351637d47579926fcc2d20f85b326de6edf716a08e9f1c` |
+| Manifeste de version | `4edd990363434074beb6d60f3ba366d3bf06b3e506e5dad3351337e398331caa` |
+| Gestionnaire | ops-38, `b2030b12a83dc7bfdefbfac018cc2046999072ed12922812ca3df2c46c878acf` |
+| Mise à jour | Réussie en 11 min 24 s ; schéma et données identiques avant et après |
+
+L'étape 6 a échoué : le lanceur de Claude refuse ops-38, car l'historique des versions dépasse une limite du code.
+La correction est décrite dans
+[sa Story](../stories/bugfix-operations-succession-bound/story.md). Elle demande un ops-39, sans changer l'application :
+
+1. Fusionner la correction (accord).
+2. Publier ops-39 avec ops-38 comme prédécesseur et les cinq applications déjà déclarées par ops-38 (accord).
+3. Refaire `continuity_check.py` avec l'archive publiée et sa signature, puis `install-operations` (accord).
+4. Remplacer l'empreinte dans les deux configurations de Claude et tester une vraie connexion.
+
+La suite de ce document est le plan d'origine.
 
 ## Ce que la mise à jour apporte
 
