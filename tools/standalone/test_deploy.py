@@ -1820,6 +1820,50 @@ class OperationsSuccessorContinuityTest(Fixture):
                 through_digest=self.old,
             )
 
+    def install_chain(self, length):
+        """Record `length` successive versions, each with its own manifest and transition."""
+        manifests, raws, predecessor = {self.old: {"applicationTargets": [self.target]}}, {}, self.old
+        for number in range(length):
+            raw = f"manifest {number}".encode()
+            archive_bytes = f"archive {number}".encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            manifests[digest] = dict(self.manifest, operationsVersion=f"ops-{number + 16}", predecessors=[
+                {"kind": "operations", "operationsManifestSha256": predecessor}])
+            raws[archive_bytes], manifests[raw] = raw, manifests[digest]
+            directory, archive, bundle = deploy._operations_transition_paths(self.root, digest)
+            directory.mkdir(parents=True, mode=0o700)
+            archive.write_bytes(archive_bytes)
+            bundle.write_bytes(b"bundle")
+            (directory / "transition.json").write_text(json.dumps(dict(
+                self.record, predecessorManifestSha256=predecessor, successorManifestSha256=digest,
+                operationsVersion=f"ops-{number + 16}", archiveSha256=hashlib.sha256(archive_bytes).hexdigest(),
+                attestationBundleSha256=hashlib.sha256(b"bundle").hexdigest())))
+            for path in directory.iterdir():
+                path.chmod(0o600)
+            predecessor = digest
+        deploy.operations.verify_directory.side_effect = lambda _, digest: (b"", manifests[digest])
+        deploy.operations.extract_archive.side_effect = lambda archive, _: raws[archive.read_bytes()]
+        deploy.operations.read_manifest_bytes.side_effect = manifests.__getitem__
+        return {"state": "SELECTED", "operationsManifestSha256": predecessor}
+
+    def test_a_history_longer_than_one_manifest_list_is_verified_entirely(self):
+        length = deploy.operations.MAX_DECLARATIONS + 2
+        chain = deploy.verify_operations_successor_continuity(
+            self.root, self.activation, self.install_chain(length))
+        self.assertEqual(len(chain), length)
+        self.assertEqual(deploy.verify_operations_provenance.call_count, length)
+
+    def test_a_history_beyond_its_own_bound_is_refused(self):
+        with patch.object(deploy, "MAX_OPERATIONS_TRANSITIONS", 3):
+            selected = self.install_chain(4)
+            with self.assertRaisesRegex(deploy.DeploymentBlocked, "cyclic or exceeds its bound"):
+                deploy.verify_operations_successor_continuity(self.root, self.activation, selected)
+            boundary = json.loads((self.root / deploy.OPERATIONS_TRANSITION_HISTORY
+                                   / selected["operationsManifestSha256"] / "transition.json").read_text())
+            chain = deploy.verify_operations_successor_continuity(self.root, self.activation, {
+                "state": "SELECTED", "operationsManifestSha256": boundary["predecessorManifestSha256"]})
+            self.assertEqual(len(chain), 3)
+
     def test_missing_transition_evidence_refuses_version_only_successor(self):
         path = self.root / deploy.OPERATIONS_TRANSITION_HISTORY / self.successor / "transition.json"
         path.unlink()
