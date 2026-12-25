@@ -2,9 +2,10 @@
 
 ## Status
 
-Implemented; awaiting human acceptance. The human authorized the complete
-correction on 2026-12-25, including its deviation from the Story 0283 plan
-described below.
+Accepted by the human on 2026-12-25 and merged into `main` as `753264bd`
+([PR 483](https://github.com/Hopeful117/devlog-ai/pull/483)). The human had
+authorized the complete correction, including its deviation from the Story 0283
+plan described below. The known limitations were part of the accepted result.
 
 This is a corrective Story of the
 [Agent Response Reliability Epic](../../epics/agent-response-reliability/epic.md).
