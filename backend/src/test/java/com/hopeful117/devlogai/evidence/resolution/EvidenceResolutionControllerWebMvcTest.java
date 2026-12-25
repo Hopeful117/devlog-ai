@@ -1,13 +1,18 @@
 package com.hopeful117.devlogai.evidence.resolution;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -22,7 +27,16 @@ class EvidenceResolutionControllerWebMvcTest extends ControllerWebMvcTestSupport
             UUID.fromString("dddd1111-2222-3333-4444-555555555555");
 
     private final EvidenceResolutionFacade facade = mock(EvidenceResolutionFacade.class);
-    private final MockMvc mvc = mockMvc(new EvidenceResolutionController(facade));
+    private final EvidenceProjectLookup projects = mock(EvidenceProjectLookup.class);
+    private final ProjectRouteAccess access = mock(ProjectRouteAccess.class);
+    private final MockMvc mvc = mockMvc(new EvidenceResolutionController(facade, projects, access));
+
+    @BeforeEach
+    void readableProject() {
+        UUID projectId = UUID.randomUUID();
+        when(projects.projectOf(REFERENCE)).thenReturn(Optional.of(projectId));
+        when(access.canRead(any(), eq(projectId))).thenReturn(true);
+    }
 
     @Test
     void shouldProjectCoreResultWithoutReinterpretingReference() throws Exception {

@@ -1,5 +1,10 @@
 package com.hopeful117.devlogai.ai.engine.controller;
 
+import com.hopeful117.devlogai.storycontextanalysis.service.StoryContextAgentCallbackFacade;
+import com.hopeful117.devlogai.ai.task.repository.AiTaskRepository;
+import com.hopeful117.devlogai.ai.task.entity.AiTaskType;
+import com.hopeful117.devlogai.ai.task.entity.AiTask;
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskResultAcknowledgement;
 import com.hopeful117.devlogai.ai.engine.service.AiTaskResultService;
 import com.hopeful117.devlogai.ai.task.entity.AiTaskStatus;
@@ -11,6 +16,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.*;
@@ -27,8 +33,12 @@ class AiTaskResultControllerTest {
     @BeforeEach
     void setUp() {
         service = mock(AiTaskResultService.class);
+        AiTaskRepository tasks = mock(AiTaskRepository.class);
+        when(tasks.findByCorrelationId(any())).thenReturn(Optional.of(
+                AiTask.builder().taskType(AiTaskType.INSIGHT_GENERATION).build()));
         mockMvc = MockMvcBuilders.standaloneSetup(
-                new AiTaskResultController(service)
+                new AiTaskResultController(service, tasks, mock(StoryContextAgentCallbackFacade.class),
+                        mock(ProjectRouteAccess.class))
         ).setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 

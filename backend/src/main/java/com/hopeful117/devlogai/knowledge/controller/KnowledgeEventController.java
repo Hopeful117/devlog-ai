@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.knowledge.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.knowledge.dto.request.CreateKnowledgeEventRequest;
 import com.hopeful117.devlogai.knowledge.dto.response.KnowledgeEventResponse;
 import com.hopeful117.devlogai.knowledge.service.KnowledgeEventService;
@@ -18,11 +20,14 @@ import java.util.UUID;
 @RequestMapping("/api/v1/knowledge-events")
 public class KnowledgeEventController {
     private final KnowledgeEventService knowledgeEventService;
+    private final ProjectRouteAccess access;
 
 
     @PostMapping
     public ResponseEntity<KnowledgeEventResponse> create(
-            @Valid @RequestBody CreateKnowledgeEventRequest request) {
+            @Valid @RequestBody CreateKnowledgeEventRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, request::getProjectId, "Project", request.getProjectId());
 
         KnowledgeEventResponse response =
                 knowledgeEventService.create(request);
@@ -39,17 +44,19 @@ public class KnowledgeEventController {
 
     @GetMapping("/{id}")
     public ResponseEntity<KnowledgeEventResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                knowledgeEventService.getById(id)
-        );
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        KnowledgeEventResponse response = knowledgeEventService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "knowledge event", id);
+        return ResponseEntity.ok(response);
     }
 
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<KnowledgeEventResponse>> getByProject(
-            @PathVariable UUID projectId) {
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 knowledgeEventService.getByProject(projectId)

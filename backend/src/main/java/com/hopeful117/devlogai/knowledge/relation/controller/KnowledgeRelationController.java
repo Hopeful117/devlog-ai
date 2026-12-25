@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.knowledge.relation.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.knowledge.relation.dto.request.CreateKnowledgeRelationRequest;
 import com.hopeful117.devlogai.knowledge.relation.dto.response.KnowledgeRelationResponse;
 import com.hopeful117.devlogai.knowledge.relation.entity.EntityType;
@@ -19,10 +21,13 @@ import java.util.UUID;
 public class KnowledgeRelationController {
 
     private final KnowledgeRelationService knowledgeRelationService;
+    private final ProjectRouteAccess access;
 
     @PostMapping
     public ResponseEntity<KnowledgeRelationResponse> create(
-            @Valid @RequestBody CreateKnowledgeRelationRequest request) {
+            @Valid @RequestBody CreateKnowledgeRelationRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, request::getProjectId, "Project", request.getProjectId());
 
         KnowledgeRelationResponse response =
                 knowledgeRelationService.create(request);
@@ -38,16 +43,18 @@ public class KnowledgeRelationController {
 
     @GetMapping("/{id}")
     public ResponseEntity<KnowledgeRelationResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                knowledgeRelationService.getById(id)
-        );
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest) {
+        KnowledgeRelationResponse response = knowledgeRelationService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "KnowledgeRelation", id);
+        return ResponseEntity.ok(response);
     }
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<KnowledgeRelationResponse>> getByProject(
-            @PathVariable UUID projectId) {
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 knowledgeRelationService.getByProject(projectId)
@@ -57,27 +64,37 @@ public class KnowledgeRelationController {
     @GetMapping("/source/{entityType}/{entityId}")
     public ResponseEntity<List<KnowledgeRelationResponse>> getBySource(
             @PathVariable EntityType entityType,
-            @PathVariable UUID entityId) {
+            @PathVariable UUID entityId,
+            HttpServletRequest httpRequest) {
 
-        return ResponseEntity.ok(
-                knowledgeRelationService.getBySource(entityType, entityId)
-        );
+        return ResponseEntity.ok(readable(httpRequest,
+                knowledgeRelationService.getBySource(entityType, entityId)));
     }
 
     @GetMapping("/target/{entityType}/{entityId}")
     public ResponseEntity<List<KnowledgeRelationResponse>> getByTarget(
             @PathVariable EntityType entityType,
-            @PathVariable UUID entityId) {
+            @PathVariable UUID entityId,
+            HttpServletRequest httpRequest) {
 
-        return ResponseEntity.ok(
-                knowledgeRelationService.getByTarget(entityType, entityId)
-        );
+        return ResponseEntity.ok(readable(httpRequest,
+                knowledgeRelationService.getByTarget(entityType, entityId)));
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> delete(@PathVariable UUID id) {
+    public ResponseEntity<Void> delete(@PathVariable UUID id, HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, () -> knowledgeRelationService.getById(id).projectId(),
+                "KnowledgeRelation", id);
         knowledgeRelationService.delete(id);
 
         return ResponseEntity.noContent().build();
+    }
+
+    /** A relation may name an entity of another project, so only its own project decides who reads it. */
+    private List<KnowledgeRelationResponse> readable(
+            HttpServletRequest httpRequest, List<KnowledgeRelationResponse> relations) {
+        return relations.stream()
+                .filter(relation -> access.canRead(httpRequest, relation.projectId()))
+                .toList();
     }
 }

@@ -20,6 +20,9 @@ public interface AiTaskRepository extends JpaRepository<AiTask, UUID> {
 
     Optional<AiTask> findByCorrelationId(UUID correlationId);
 
+    @Query("select task.analysis.project.id from AiTask task where task.correlationId = :correlationId")
+    Optional<UUID> findProjectIdByCorrelationId(@Param("correlationId") UUID correlationId);
+
     Optional<AiTask> findBySubmissionDigest(String submissionDigest);
 
     Optional<AiTask> findByIdempotencyKeyHashAndIdempotencyScopeHash(
