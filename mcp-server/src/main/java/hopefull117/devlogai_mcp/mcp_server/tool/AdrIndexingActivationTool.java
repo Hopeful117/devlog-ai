@@ -146,7 +146,7 @@ public class AdrIndexingActivationTool {
             String operation, Function<Target, String> backendCall) {
         String token = requireToken(requestContext);
         UUID projectId = support.requireProjectId(projectSlug, requestContext);
-        UUID repositoryId = resolveSource(projectId, projectSlug, sourceId);
+        UUID repositoryId = resolveSource(projectId, projectSlug, sourceId, requestContext);
         try {
             return backendCall.apply(new Target(token, projectId, repositoryId));
         } catch (McpError error) {
@@ -157,9 +157,10 @@ public class AdrIndexingActivationTool {
         }
     }
 
-    private UUID resolveSource(UUID projectId, String projectSlug, @Nullable String sourceId) {
+    private UUID resolveSource(UUID projectId, String projectSlug, @Nullable String sourceId,
+            McpSyncRequestContext requestContext) {
         if (sourceId == null || sourceId.isBlank()) {
-            return support.requireActiveSourceId(projectId, projectSlug);
+            return support.requireActiveSourceId(projectId, projectSlug, requestContext);
         }
         try {
             return UUID.fromString(sourceId.trim());

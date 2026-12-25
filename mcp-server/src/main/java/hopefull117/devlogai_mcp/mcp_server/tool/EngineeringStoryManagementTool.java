@@ -100,7 +100,8 @@ public class EngineeringStoryManagementTool {
         UUID projectId = support.requireProjectId(projectSlug, requestContext);
         var principal = requirePrincipal(requestContext);
         try {
-            return adminClient.listProjectStoriesAuthenticated(principal.bearerToken(), projectId);
+            return adminClient.listProjectStoriesAuthenticated(
+                    principal.bearerToken(), principal.delegationToken(), projectId);
         } catch (io.modelcontextprotocol.spec.McpError e) {
             throw e;
         } catch (Exception e) {

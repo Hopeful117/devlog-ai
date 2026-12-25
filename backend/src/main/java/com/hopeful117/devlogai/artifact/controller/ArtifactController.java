@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.artifact.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.artifact.dto.request.CreateArtifactRequest;
 import com.hopeful117.devlogai.artifact.dto.response.ArtifactResponse;
 import com.hopeful117.devlogai.artifact.entity.ArtifactType;
@@ -18,10 +20,13 @@ import java.util.UUID;
 @RequestMapping("/api/v1/artifacts")
 public class ArtifactController {
     private final ArtifactService artifactService;
+    private final ProjectRouteAccess access;
 
     @PostMapping
     public ResponseEntity<ArtifactResponse> create(
-            @Valid @RequestBody CreateArtifactRequest request) {
+            @Valid @RequestBody CreateArtifactRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, request::getProjectId, "Project", request.getProjectId());
 
         ArtifactResponse response =
                 artifactService.create(request);
@@ -40,17 +45,17 @@ public class ArtifactController {
 
     @GetMapping("/{id}")
     public ResponseEntity<ArtifactResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                artifactService.getById(id)
-        );
+            @PathVariable UUID id, HttpServletRequest httpRequest) {
+        ArtifactResponse response = artifactService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "Artifact", id);
+        return ResponseEntity.ok(response);
     }
 
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<ArtifactResponse>> getByProject(
-            @PathVariable UUID projectId) {
+            @PathVariable UUID projectId, HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 artifactService.getByProject(projectId)
@@ -61,7 +66,9 @@ public class ArtifactController {
     @GetMapping("/project/{projectId}/type/{type}")
     public ResponseEntity<List<ArtifactResponse>> getByProjectAndType(
             @PathVariable UUID projectId,
-            @PathVariable ArtifactType type) {
+            @PathVariable ArtifactType type,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 artifactService.getByProjectAndType(

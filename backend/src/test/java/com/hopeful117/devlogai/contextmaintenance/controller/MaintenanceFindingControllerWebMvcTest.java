@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.contextmaintenance.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.contextmaintenance.dto.response.MaintenanceFindingResponse;
 import com.hopeful117.devlogai.contextmaintenance.dto.response.MaintenanceEvaluationResponse;
 import com.hopeful117.devlogai.contextmaintenance.dto.request.MaintenanceFindingActionRequest;
@@ -50,7 +51,8 @@ class MaintenanceFindingControllerWebMvcTest extends ControllerWebMvcTestSupport
         evaluationService = mock(MaintenanceEvaluationService.class);
         remediationService = mock(MaintenanceRemediationService.class);
         deduplicationService = mock(KnowledgeDeduplicationService.class);
-        mvc = mockMvc(new MaintenanceFindingController(service, evaluationService, remediationService, deduplicationService));
+        mvc = mockMvc(new MaintenanceFindingController(service, evaluationService, remediationService, deduplicationService,
+                mock(ProjectRouteAccess.class)));
         projectId = UUID.randomUUID();
         response = new MaintenanceFindingResponse(
                 UUID.randomUUID(), projectId,

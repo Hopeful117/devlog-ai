@@ -44,6 +44,19 @@ public class ProjectRouteAccess {
         }
     }
 
+    /**
+     * Story 0309: the Story workflow is also open to the configured agent, on the projects open to it. Everyone else
+     * follows {@link #requireOwner}, including a delegation.
+     */
+    public void requireOwnerOrAgent(HttpServletRequest request, Supplier<UUID> projectId, String entity, UUID id) {
+        var principal = principal(request);
+        if (!authorization.isConfiguredAgent(principal)) {
+            requireOwner(request, projectId, entity, id);
+        } else if (!authorization.isConfiguredAgentFor(principal, projectId.get())) {
+            throw new EntityNotFoundException(entity, id);
+        }
+    }
+
     private AuthenticatedPrincipal principal(HttpServletRequest request) {
         return principalResolver.resolve(request).orElseThrow(UnauthenticatedPrincipalException::new);
     }

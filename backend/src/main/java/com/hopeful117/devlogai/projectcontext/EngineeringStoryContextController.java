@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.projectcontext;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -17,13 +19,15 @@ import java.util.UUID;
 public class EngineeringStoryContextController {
 
     private final EngineeringStoryContextService engineeringStoryContextService;
+    private final ProjectRouteAccess access;
 
     @GetMapping("/api/projects/{projectId}/engineering-story-context")
     public ResponseEntity<Object> getEngineeringStoryContext(
             @PathVariable UUID projectId,
             @RequestParam(required = false) String description,
-            @RequestParam(required = false) String detail) {
-        return buildContext(projectId, description, detail);
+            @RequestParam(required = false) String detail,
+            HttpServletRequest httpRequest) {
+        return buildContext(projectId, description, detail, httpRequest);
     }
 
     @PostMapping(
@@ -32,12 +36,15 @@ public class EngineeringStoryContextController {
     public ResponseEntity<Object> createEngineeringStoryContext(
             @PathVariable UUID projectId,
             @RequestBody EngineeringStoryContextRequest request,
-            @RequestParam(required = false) String detail) {
-        return buildContext(projectId, request.description(), detail);
+            @RequestParam(required = false) String detail,
+            HttpServletRequest httpRequest) {
+        return buildContext(projectId, request.description(), detail, httpRequest);
     }
 
     private ResponseEntity<Object> buildContext(
-            UUID projectId, String description, String detail) {
+            UUID projectId, String description, String detail, HttpServletRequest httpRequest) {
+        // Before the build, which can synchronize the Git source.
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         EngineeringStoryContextDetail mode = EngineeringStoryContextDetail.parse(detail);
         Object response = mode == EngineeringStoryContextDetail.FULL
                 ? engineeringStoryContextService.buildWithRepositoryContext(

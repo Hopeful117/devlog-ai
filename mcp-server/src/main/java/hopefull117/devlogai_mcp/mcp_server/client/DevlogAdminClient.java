@@ -70,6 +70,7 @@ public interface DevlogAdminClient {
     @GetExchange("/projects/{projectId}/freshness-checks/summary")
     String getProjectFreshnessSummaryAuthenticated(
             @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = "X-DevLog-Delegation", required = false) String delegation,
             @PathVariable("projectId") UUID projectId
     );
 
@@ -106,6 +107,7 @@ public interface DevlogAdminClient {
     @GetExchange("/projects/{projectId}/stories")
     String listProjectStoriesAuthenticated(
             @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = "X-DevLog-Delegation", required = false) String delegation,
             @PathVariable("projectId") UUID projectId
     );
 

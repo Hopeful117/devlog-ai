@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.source.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import com.hopeful117.devlogai.source.dto.response.SourceResponse;
 import com.hopeful117.devlogai.source.entity.GitProvider;
@@ -34,7 +35,8 @@ class SourceControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @BeforeEach
     void setUp() {
         service = mock(SourceService.class);
-        mvc = mockMvc(new SourceController(service));
+        mvc = mockMvc(new SourceController(service,
+                mock(ProjectRouteAccess.class)));
         sourceId = UUID.randomUUID();
         projectId = UUID.randomUUID();
         response = new SourceResponse(sourceId, projectId, SourceType.GIT_REPOSITORY,

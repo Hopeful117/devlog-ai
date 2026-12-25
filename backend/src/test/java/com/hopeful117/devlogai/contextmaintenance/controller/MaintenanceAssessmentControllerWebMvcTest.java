@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.contextmaintenance.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.contextmaintenance.dto.request.CreateMaintenanceAssessmentRequest;
 import com.hopeful117.devlogai.contextmaintenance.dto.response.MaintenanceAssessmentResponse;
 import com.hopeful117.devlogai.contextmaintenance.entity.MaintenanceAssessmentConfidenceLevel;
@@ -33,7 +34,8 @@ class MaintenanceAssessmentControllerWebMvcTest extends ControllerWebMvcTestSupp
     @BeforeEach
     void setUp() {
         service = mock(MaintenanceAssessmentService.class);
-        mvc = mockMvc(new MaintenanceAssessmentController(service));
+        mvc = mockMvc(new MaintenanceAssessmentController(service,
+                mock(ProjectRouteAccess.class)));
         projectId = UUID.randomUUID();
         response = new MaintenanceAssessmentResponse(
                 UUID.randomUUID(),

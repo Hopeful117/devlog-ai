@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.milestone.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.milestone.dto.request.CreateMilestoneRequest;
 import com.hopeful117.devlogai.milestone.dto.response.MilestoneResponse;
 import com.hopeful117.devlogai.milestone.entity.MilestoneStatus;
@@ -18,11 +20,14 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class MilestoneController {
     private final MilestoneService milestoneService;
+    private final ProjectRouteAccess access;
 
 
     @PostMapping
     public ResponseEntity<MilestoneResponse> create(
-            @Valid @RequestBody CreateMilestoneRequest request) {
+            @Valid @RequestBody CreateMilestoneRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, request::getProjectId, "Project", request.getProjectId());
 
         MilestoneResponse response =
                 milestoneService.create(request);
@@ -39,17 +44,17 @@ public class MilestoneController {
 
     @GetMapping("/{id}")
     public ResponseEntity<MilestoneResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                milestoneService.getById(id)
-        );
+            @PathVariable UUID id, HttpServletRequest httpRequest) {
+        MilestoneResponse response = milestoneService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "Milestone", id);
+        return ResponseEntity.ok(response);
     }
 
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<MilestoneResponse>> getByProject(
-            @PathVariable UUID projectId) {
+            @PathVariable UUID projectId, HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 milestoneService.getByProject(projectId)
@@ -60,7 +65,9 @@ public class MilestoneController {
     @GetMapping("/project/{projectId}/status/{status}")
     public ResponseEntity<List<MilestoneResponse>> getByProjectAndStatus(
             @PathVariable UUID projectId,
-            @PathVariable MilestoneStatus status) {
+            @PathVariable MilestoneStatus status,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 milestoneService.getByProjectAndStatus(

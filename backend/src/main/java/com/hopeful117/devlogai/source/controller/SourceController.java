@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.source.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.source.dto.request.CreateSourceRequest;
 import com.hopeful117.devlogai.source.dto.request.UpdateSourceActivationRequest;
 import com.hopeful117.devlogai.source.dto.response.SourceResponse;
@@ -25,33 +27,42 @@ import java.util.UUID;
 public class SourceController {
 
     private final SourceService sourceService;
+    private final ProjectRouteAccess access;
 
     @PostMapping
     public ResponseEntity<SourceResponse> create(
-            @Valid @RequestBody CreateSourceRequest request
+            @Valid @RequestBody CreateSourceRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, request::projectId, "Project", request.projectId());
         SourceResponse response = sourceService.create(request);
         return ResponseEntity.created(URI.create("/api/v1/sources/" + response.id()))
                 .body(response);
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<SourceResponse> getById(@PathVariable UUID id) {
-        return ResponseEntity.ok(sourceService.getById(id));
+    public ResponseEntity<SourceResponse> getById(@PathVariable UUID id, HttpServletRequest httpRequest) {
+        SourceResponse response = sourceService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "Source", id);
+        return ResponseEntity.ok(response);
     }
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<SourceResponse>> getByProject(
-            @PathVariable UUID projectId
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest
     ) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(sourceService.getByProject(projectId));
     }
 
     @PatchMapping("/{id}/activation")
     public ResponseEntity<SourceResponse> setActive(
             @PathVariable UUID id,
-            @Valid @RequestBody UpdateSourceActivationRequest request
+            @Valid @RequestBody UpdateSourceActivationRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> sourceService.getById(id).projectId(), "Source", id);
         return ResponseEntity.ok(sourceService.setActive(id, request.active()));
     }
 }

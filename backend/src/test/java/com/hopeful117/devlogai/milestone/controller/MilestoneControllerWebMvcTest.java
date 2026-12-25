@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.milestone.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.milestone.dto.response.MilestoneResponse;
 import com.hopeful117.devlogai.milestone.entity.MilestoneStatus;
 import com.hopeful117.devlogai.milestone.service.MilestoneService;
@@ -25,7 +26,8 @@ class MilestoneControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldExposeAllMilestoneRoutes() throws Exception {
         MilestoneService service = mock(MilestoneService.class);
-        MockMvc mvc = mockMvc(new MilestoneController(service));
+        MockMvc mvc = mockMvc(new MilestoneController(service,
+                mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         MilestoneResponse response = new MilestoneResponse(id, projectId, "V1", null,

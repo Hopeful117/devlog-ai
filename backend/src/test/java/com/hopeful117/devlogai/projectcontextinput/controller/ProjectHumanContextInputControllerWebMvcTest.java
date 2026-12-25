@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.projectcontextinput.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.projectcontextinput.dto.response.ProjectHumanContextInputResponse;
 import com.hopeful117.devlogai.projectcontextinput.entity.ProjectHumanContextInputStatus;
 import com.hopeful117.devlogai.projectcontextinput.entity.ProjectHumanContextInputType;
@@ -35,7 +36,8 @@ class ProjectHumanContextInputControllerWebMvcTest extends ControllerWebMvcTestS
     @BeforeEach
     void setUp() {
         service = mock(ProjectHumanContextInputService.class);
-        mvc = mockMvc(new ProjectHumanContextInputController(service));
+        mvc = mockMvc(new ProjectHumanContextInputController(service,
+                mock(ProjectRouteAccess.class)));
         projectId = UUID.randomUUID();
         inputId = UUID.randomUUID();
         response = new ProjectHumanContextInputResponse(

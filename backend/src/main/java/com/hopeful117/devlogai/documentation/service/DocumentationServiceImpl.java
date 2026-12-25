@@ -11,6 +11,7 @@ import com.hopeful117.devlogai.project.repository.ProjectRepository;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
 import java.util.UUID;
@@ -55,7 +56,9 @@ public class DocumentationServiceImpl implements DocumentationService {
 
     }
 
+    /** Read in a transaction: PostgreSQL refuses to read the content, a large object, outside of one. */
     @Override
+    @Transactional(readOnly = true)
     public DocumentationResponse getById(UUID id) {
         Documentation documentation =
                 documentationRepository.findById(id)
@@ -71,6 +74,7 @@ public class DocumentationServiceImpl implements DocumentationService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<DocumentationResponse> getByProject(UUID projectId) {
 
         return documentationRepository
@@ -81,6 +85,7 @@ public class DocumentationServiceImpl implements DocumentationService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public List<DocumentationResponse> getByProjectAndType(UUID projectId, DocumentationType type) {
             return documentationRepository
                 .findByProjectIdAndTypeOrderByVersionDesc(

@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.documentation.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.documentation.dto.response.DocumentationResponse;
 import com.hopeful117.devlogai.documentation.entity.DocumentationType;
 import com.hopeful117.devlogai.documentation.service.DocumentationService;
@@ -24,7 +25,8 @@ class DocumentationControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldExposeAllDocumentationRoutes() throws Exception {
         DocumentationService service = mock(DocumentationService.class);
-        MockMvc mvc = mockMvc(new DocumentationController(service));
+        MockMvc mvc = mockMvc(new DocumentationController(service,
+                mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         DocumentationResponse response = new DocumentationResponse(id, projectId, "Architecture",

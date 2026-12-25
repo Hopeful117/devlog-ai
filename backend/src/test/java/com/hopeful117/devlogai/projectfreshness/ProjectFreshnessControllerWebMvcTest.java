@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.projectfreshness;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -19,7 +20,8 @@ class ProjectFreshnessControllerWebMvcTest extends ControllerWebMvcTestSupport {
         ProjectFreshnessResponse response = response(projectId, sourceId);
         when(service.check(projectId, sourceId)).thenReturn(response);
         when(service.latest(projectId, sourceId)).thenReturn(Optional.of(response));
-        var mvc = mockMvc(new ProjectFreshnessController(service));
+        var mvc = mockMvc(new ProjectFreshnessController(service,
+                mock(ProjectRouteAccess.class)));
 
         mvc.perform(post("/api/v1/projects/{id}/freshness-checks", projectId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -38,7 +40,8 @@ class ProjectFreshnessControllerWebMvcTest extends ControllerWebMvcTestSupport {
         UUID projectId = UUID.randomUUID();
         UUID sourceId = UUID.randomUUID();
         when(service.latest(projectId, sourceId)).thenReturn(Optional.empty());
-        var mvc = mockMvc(new ProjectFreshnessController(service));
+        var mvc = mockMvc(new ProjectFreshnessController(service,
+                mock(ProjectRouteAccess.class)));
 
         mvc.perform(get("/api/v1/projects/{id}/freshness-checks/latest", projectId)
                         .param("sourceId", sourceId.toString()))
@@ -56,7 +59,8 @@ class ProjectFreshnessControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 ProjectFreshnessSummary.PROJECTION_VERSION, projectId,
                 java.util.List.of(response(projectId, UUID.randomUUID())), 0, false);
         when(service.summary(projectId)).thenReturn(summary);
-        var mvc = mockMvc(new ProjectFreshnessController(service));
+        var mvc = mockMvc(new ProjectFreshnessController(service,
+                mock(ProjectRouteAccess.class)));
 
         mvc.perform(get("/api/v1/projects/{id}/freshness-checks/summary", projectId))
                 .andExpect(status().isOk())

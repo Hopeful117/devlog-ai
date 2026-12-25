@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.story.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.story.dto.request.CompleteStoryRequest;
 import com.hopeful117.devlogai.story.dto.request.CreateEngineeringStoryRequest;
 import com.hopeful117.devlogai.story.dto.request.StartStoryRequest;
@@ -23,11 +25,14 @@ public class EngineeringStoryController {
 
     private final EngineeringStoryService storyService;
     private final StoryCatalogSynchronizationService storyCatalogSynchronizationService;
+    private final ProjectRouteAccess access;
 
     @PostMapping
     public ResponseEntity<EngineeringStoryResponse> register(
             @PathVariable UUID projectId,
-            @Valid @RequestBody CreateEngineeringStoryRequest request) {
+            @Valid @RequestBody CreateEngineeringStoryRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwnerOrAgent(httpRequest, () -> projectId, "Project", projectId);
 
         request.setProjectId(projectId);
         EngineeringStoryResponse response = storyService.register(request);
@@ -44,7 +49,9 @@ public class EngineeringStoryController {
     public ResponseEntity<EngineeringStoryResponse> startImplementation(
             @PathVariable UUID projectId,
             @PathVariable UUID storyId,
-            @Valid @RequestBody StartStoryRequest request) {
+            @Valid @RequestBody StartStoryRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwnerOrAgent(httpRequest, () -> projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 storyService.startImplementation(storyId, projectId, request));
@@ -54,7 +61,9 @@ public class EngineeringStoryController {
     public ResponseEntity<EngineeringStoryResponse> complete(
             @PathVariable UUID projectId,
             @PathVariable UUID storyId,
-            @Valid @RequestBody CompleteStoryRequest request) {
+            @Valid @RequestBody CompleteStoryRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwnerOrAgent(httpRequest, () -> projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 storyService.complete(storyId, projectId, request));
@@ -63,7 +72,9 @@ public class EngineeringStoryController {
     @GetMapping("/{storyId}")
     public ResponseEntity<EngineeringStoryResponse> getById(
             @PathVariable UUID projectId,
-            @PathVariable UUID storyId) {
+            @PathVariable UUID storyId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 storyService.getById(storyId, projectId));
@@ -72,7 +83,9 @@ public class EngineeringStoryController {
     @GetMapping("/resolve")
     public ResponseEntity<EngineeringStoryResponse> resolveByNumber(
             @PathVariable UUID projectId,
-            @RequestParam Integer storyNumber) {
+            @RequestParam Integer storyNumber,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 storyService.resolveByNumber(projectId, storyNumber));
@@ -81,7 +94,9 @@ public class EngineeringStoryController {
     @PostMapping("/synchronize")
     public ResponseEntity<StoryCatalogSynchronizationResult> synchronize(
             @PathVariable UUID projectId,
-            @RequestParam(required = false) String revision) {
+            @RequestParam(required = false) String revision,
+            HttpServletRequest httpRequest) {
+        access.requireOwnerOrAgent(httpRequest, () -> projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 storyCatalogSynchronizationService.synchronize(projectId, revision));
@@ -89,7 +104,9 @@ public class EngineeringStoryController {
 
     @GetMapping
     public ResponseEntity<List<EngineeringStoryResponse>> getByProject(
-            @PathVariable UUID projectId) {
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 storyService.getByProject(projectId));

@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.history.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.contracts.projecthistory.ProjectHistoryCommitMatch;
 import com.hopeful117.devlogai.contracts.projecthistory.ProjectHistoryMatch;
 import com.hopeful117.devlogai.contracts.projecthistory.ProjectHistoryMatchedOn;
@@ -35,7 +37,7 @@ class ProjectHistorySearchControllerWebMvcTest extends ControllerWebMvcTestSuppo
         searchService = mock(ProjectHistorySearchService.class);
         mvc = mockMvc(new ProjectHistoryController(
                 mock(com.hopeful117.devlogai.history.service.ProjectHistoryService.class),
-                searchService));
+                searchService, mock(SourceRepository.class), mock(ProjectRouteAccess.class)));
     }
 
     @Test

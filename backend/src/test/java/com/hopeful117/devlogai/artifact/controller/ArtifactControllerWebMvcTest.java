@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.artifact.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.artifact.dto.response.ArtifactResponse;
 import com.hopeful117.devlogai.artifact.entity.ArtifactType;
 import com.hopeful117.devlogai.artifact.service.ArtifactService;
@@ -25,7 +26,8 @@ class ArtifactControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldExposeAllArtifactRoutes() throws Exception {
         ArtifactService service = mock(ArtifactService.class);
-        MockMvc mvc = mockMvc(new ArtifactController(service));
+        MockMvc mvc = mockMvc(new ArtifactController(service,
+                mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         ArtifactResponse response = new ArtifactResponse(id, projectId, "Dockerfile",
