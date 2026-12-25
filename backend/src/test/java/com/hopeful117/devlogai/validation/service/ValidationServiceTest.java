@@ -300,7 +300,7 @@ class ValidationServiceTest {
                 .thenReturn(Optional.empty());
 
         assertThatThrownBy(() ->
-                service.getById(validationId)
+                service.getById(validationId, OWNER)
         )
                 .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining(validationId.toString());
@@ -319,7 +319,7 @@ class ValidationServiceTest {
                 .thenReturn(Optional.empty());
 
         assertThatThrownBy(() ->
-                service.getByProposalId(proposalId)
+                service.getByProposalId(proposalId, OWNER)
         )
                 .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining(proposalId.toString());

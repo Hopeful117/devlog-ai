@@ -49,20 +49,25 @@ public class ValidationServiceImpl implements ValidationService {
     }
 
     @Override
-    public ValidationResponse getById(UUID id) {
+    public ValidationResponse getById(UUID id, AuthenticatedPrincipal principal) {
 
         return validationRepository.findById(id)
+                .filter(validation -> authorization.canReadProposals(
+                        principal, validation.getProposal().getProject()))
                 .map(validationMapper::toResponse)
                         .orElseThrow(() -> new EntityNotFoundException("Validation", id));
     }
 
     @Override
     public ValidationResponse getByProposalId(
-            UUID proposalId
+            UUID proposalId,
+            AuthenticatedPrincipal principal
     ) {
 
         return validationRepository
                 .findByProposalId(proposalId)
+                .filter(validation -> authorization.canReadProposals(
+                        principal, validation.getProposal().getProject()))
                 .map(validationMapper::toResponse)
                 .orElseThrow(() -> new EntityNotFoundException(
                         "Validation for proposal", proposalId));

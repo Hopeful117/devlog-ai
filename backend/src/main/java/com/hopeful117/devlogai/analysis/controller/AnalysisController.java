@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.analysis.controller;
 
+import jakarta.servlet.http.HttpServletRequest;
+import com.hopeful117.devlogai.authorization.UnauthenticatedPrincipalException;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
 import com.hopeful117.devlogai.analysis.communication.AnalysisCommunicationResponse;
 import com.hopeful117.devlogai.analysis.communication.AnalysisCommunicationUseCase;
 import com.hopeful117.devlogai.analysis.dto.request.CreateAnalysisRequest;
@@ -36,6 +39,7 @@ public class AnalysisController {
     private final AiTaskSelectedEvidenceService aiTaskSelectedEvidenceService;
     private final AnalysisResultQueryService analysisResultQueryService;
     private final AnalysisCommunicationUseCase analysisCommunicationUseCase;
+    private final AuthenticatedPrincipalResolver principalResolver;
 
     @GetMapping("/{id}/selected-evidence")
     public ResponseEntity<AiTaskSelectedEvidenceResponse> getSelectedEvidence(
@@ -59,8 +63,11 @@ public class AnalysisController {
     }
 
     @GetMapping("/{id}/result")
-    public ResponseEntity<AnalysisResultResponse> getResult(@PathVariable UUID id) {
-        return ResponseEntity.ok(analysisResultQueryService.getResult(id));
+    public ResponseEntity<AnalysisResultResponse> getResult(
+            @PathVariable UUID id, HttpServletRequest httpRequest) {
+        var principal = principalResolver.resolve(httpRequest)
+                .orElseThrow(UnauthenticatedPrincipalException::new);
+        return ResponseEntity.ok(analysisResultQueryService.getResult(id, principal));
     }
 
     @PostMapping("/{id}/communicate")

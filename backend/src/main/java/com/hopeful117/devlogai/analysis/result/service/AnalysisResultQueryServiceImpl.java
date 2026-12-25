@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.analysis.result.service;
 
+import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.analysis.result.dto.AnalysisResultResponse;
 import com.hopeful117.devlogai.analysis.entity.Analysis;
 import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
@@ -53,6 +56,15 @@ public class AnalysisResultQueryServiceImpl implements AnalysisResultQueryServic
     private final AiTaskSelectedEvidenceService selectedEvidenceService;
     private final AnalysisDiagnosticsService diagnosticsService;
     private final IntentCatalog intentCatalog;
+    private final CoreProjectAuthorizationService authorization;
+
+    @Override
+    public AnalysisResultResponse getResult(UUID analysisId, AuthenticatedPrincipal principal) {
+        analysisRepository.findById(analysisId)
+                .filter(analysis -> authorization.canReadProposals(principal, analysis.getProject()))
+                .orElseThrow(() -> new EntityNotFoundException("Analysis", analysisId));
+        return getResult(analysisId);
+    }
 
     @Override
     public AnalysisResultResponse getResult(UUID analysisId) {

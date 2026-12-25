@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.proposal.review;
 
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.analysis.repository.AnalysisRepository;
 import com.hopeful117.devlogai.fact.entity.Fact;
 import com.hopeful117.devlogai.fact.repository.FactRepository;
@@ -37,11 +39,14 @@ public class ProposalReviewService {
     private final InsightRepository insights;
     private final EngineeringEventRepository engineeringEvents;
     private final ProposalReviewPolicy policy;
+    private final CoreProjectAuthorizationService authorization;
 
-    public ProposalReviewResponse get(UUID analysisId, int pageNumber, Integer requestedSize) {
+    public ProposalReviewResponse get(UUID analysisId, int pageNumber, Integer requestedSize,
+            AuthenticatedPrincipal principal) {
         if (pageNumber < 0) throw new InvalidParameterException("page", pageNumber);
         int size = policy.effectiveSize(requestedSize);
         var analysis = analyses.findWithProjectById(analysisId)
+                .filter(value -> authorization.canReadProposals(principal, value.getProject()))
                 .orElseThrow(() -> new EntityNotFoundException("Analysis", analysisId));
         var proposalPage = proposals.findReviewPage(analysisId, PageRequest.of(pageNumber, size));
         List<ValidatableProposal> values = proposalPage.getContent();
