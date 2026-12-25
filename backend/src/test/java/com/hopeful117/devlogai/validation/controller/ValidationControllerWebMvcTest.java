@@ -102,8 +102,8 @@ class ValidationControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldExposeReadRoutes() throws Exception {
         UUID id = UUID.randomUUID();
-        when(service.getById(id)).thenReturn(response());
-        when(service.getByProposalId(proposalId)).thenReturn(response());
+        when(service.getById(id, HUMAN)).thenReturn(response());
+        when(service.getByProposalId(proposalId, HUMAN)).thenReturn(response());
 
         mvc(HUMAN).perform(get("/api/v1/validations/{id}", id)).andExpect(status().isOk());
         mvc(HUMAN).perform(get("/api/v1/validations/proposal/{id}", proposalId))

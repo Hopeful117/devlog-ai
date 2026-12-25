@@ -1,5 +1,10 @@
 package com.hopeful117.devlogai.proposal.service;
 
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
+import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.analysis.entity.Analysis;
 import com.hopeful117.devlogai.analysis.repository.AnalysisRepository;
 import com.hopeful117.devlogai.project.entity.Project;
@@ -26,32 +31,26 @@ public class ValidatableProposalServiceImpl implements ValidatableProposalServic
 
     private final ProjectRepository projectRepository;
     private final AnalysisRepository analysisRepository;
+    private final CoreProjectAuthorizationService authorization;
 
     @Override
     @Transactional
     public ValidatableProposalResponse create(
-            CreateValidatableProposalRequest request
+            CreateValidatableProposalRequest request,
+            AuthenticatedPrincipal principal
     ) {
 
-        Project project = projectRepository.findById(request.projectId())
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Project not found: " + request.projectId()
-                        )
-                );
-
-        Analysis analysis = analysisRepository.findById(request.analysisId())
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Analysis not found: " + request.analysisId()
-                        )
-                );
-
-        if (!analysis.getProject().getId().equals(project.getId())) {
-            throw new IllegalArgumentException(
-                    "Analysis does not belong to the specified project"
-            );
+        if (!authorization.isHumanCrudPrincipal(principal) && !authorization.isConfiguredAgent(principal)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This caller cannot create proposals.");
         }
+        Project project = projectRepository.findById(request.projectId())
+                .filter(value -> authorization.canCreateProposals(principal, value))
+                .orElseThrow(() -> new EntityNotFoundException("Project", request.projectId()));
+
+        // An analysis of another project is reported like an unknown one.
+        Analysis analysis = analysisRepository.findById(request.analysisId())
+                .filter(value -> value.getProject().getId().equals(project.getId()))
+                .orElseThrow(() -> new EntityNotFoundException("Analysis", request.analysisId()));
 
         ValidatableProposal proposal =
                 proposalMapper.toEntity(request);
@@ -66,15 +65,12 @@ public class ValidatableProposalServiceImpl implements ValidatableProposalServic
     }
 
     @Override
-    public ValidatableProposalResponse getById(UUID id) {
+    public ValidatableProposalResponse getById(UUID id, AuthenticatedPrincipal principal) {
 
         return proposalRepository.findById(id)
+                .filter(proposal -> authorization.canReadProposals(principal, proposal.getProject()))
                 .map(proposalMapper::toResponse)
-                .orElseThrow(() ->
-                        new IllegalArgumentException(
-                                "Proposal not found: " + id
-                        )
-                );
+                .orElseThrow(() -> new EntityNotFoundException("Proposal", id));
     }
 
 
@@ -94,14 +90,21 @@ public class ValidatableProposalServiceImpl implements ValidatableProposalServic
     }
 
     @Override
-    public List<ValidatableProposalResponse> getByProjectId(UUID projectId) {
+    public List<ValidatableProposalResponse> getByProjectId(UUID projectId, AuthenticatedPrincipal principal) {
+        if (!authorization.canReadProposals(principal, projectId)) {
+            throw new EntityNotFoundException("Project", projectId);
+        }
         return proposalRepository.findByProjectId(projectId).stream().map(proposalMapper::toResponse).toList();
     }
 
     @Override
     public List<ValidatableProposalResponse> getByAnalysisId(
-            UUID analysisId
+            UUID analysisId,
+            AuthenticatedPrincipal principal
     ) {
+        analysisRepository.findById(analysisId)
+                .filter(analysis -> authorization.canReadProposals(principal, analysis.getProject()))
+                .orElseThrow(() -> new EntityNotFoundException("Analysis", analysisId));
 
         return proposalRepository.findByAnalysisId(analysisId)
                 .stream()

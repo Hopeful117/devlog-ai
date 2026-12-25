@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.validation.controller;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
 import com.hopeful117.devlogai.authorization.ProjectOwnershipEligibility;
 import com.hopeful117.devlogai.authorization.UnauthenticatedPrincipalException;
@@ -32,8 +33,7 @@ public class ValidationController {
             Authentication authentication,
             HttpServletRequest httpRequest
     ) {
-        var principal = principalResolver.resolve(httpRequest)
-                .orElseThrow(UnauthenticatedPrincipalException::new);
+        var principal = principal(httpRequest);
         if (!ProjectOwnershipEligibility.isSignedInHuman(principal,
                 authentication instanceof JwtAuthenticationToken jwt ? jwt.getToken() : null)) {
             throw new ProposalDecisionForbiddenException();
@@ -43,15 +43,21 @@ public class ValidationController {
 
     @GetMapping("/{id}")
     public ValidationResponse getById(
-            @PathVariable UUID id
+            @PathVariable UUID id,
+            HttpServletRequest httpRequest
     ) {
-        return validationService.getById(id);
+        return validationService.getById(id, principal(httpRequest));
     }
 
     @GetMapping("/proposal/{proposalId}")
     public ValidationResponse getByProposalId(
-            @PathVariable UUID proposalId
+            @PathVariable UUID proposalId,
+            HttpServletRequest httpRequest
     ) {
-        return validationService.getByProposalId(proposalId);
+        return validationService.getByProposalId(proposalId, principal(httpRequest));
+    }
+
+    private AuthenticatedPrincipal principal(HttpServletRequest request) {
+        return principalResolver.resolve(request).orElseThrow(UnauthenticatedPrincipalException::new);
     }
 }

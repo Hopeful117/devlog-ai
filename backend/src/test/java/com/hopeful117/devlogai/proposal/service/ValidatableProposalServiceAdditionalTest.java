@@ -1,5 +1,10 @@
 package com.hopeful117.devlogai.proposal.service;
 
+import org.junit.jupiter.api.BeforeEach;
+import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.analysis.entity.Analysis;
 import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
 import com.hopeful117.devlogai.analysis.entity.AnalysisType;
@@ -28,12 +33,23 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class ValidatableProposalServiceAdditionalTest {
+    private static final AuthenticatedPrincipal OWNER =
+            new AuthenticatedPrincipal("owner", PrincipalKind.HUMAN, "issuer");
 
     @Mock private ValidatableProposalRepository proposalRepository;
     @Mock private ValidatableProposalMapper proposalMapper;
     @Mock private ProjectRepository projectRepository;
     @Mock private AnalysisRepository analysisRepository;
+    @Mock private CoreProjectAuthorizationService authorization;
     @InjectMocks private ValidatableProposalServiceImpl service;
+
+    @BeforeEach
+    void allowTheOwner() {
+        lenient().when(authorization.isHumanCrudPrincipal(OWNER)).thenReturn(true);
+        lenient().when(authorization.canCreateProposals(eq(OWNER), any())).thenReturn(true);
+        lenient().when(authorization.canReadProposals(eq(OWNER), nullable(Project.class))).thenReturn(true);
+        lenient().when(authorization.canReadProposals(eq(OWNER), any(UUID.class))).thenReturn(true);
+    }
 
     private CreateValidatableProposalRequest createRequest(UUID projectId, UUID analysisId) {
         return new CreateValidatableProposalRequest(projectId, analysisId, ProposalType.INSIGHT, Map.of());
@@ -57,7 +73,7 @@ class ValidatableProposalServiceAdditionalTest {
         when(proposalMapper.toEntity(any())).thenReturn(ValidatableProposal.builder().build());
         when(proposalMapper.toResponse(any())).thenReturn(createResponse(UUID.randomUUID(), projectId, analysisId));
 
-        ValidatableProposalResponse result = service.create(createRequest(projectId, analysisId));
+        ValidatableProposalResponse result = service.create(createRequest(projectId, analysisId), OWNER);
 
         assertNotNull(result);
         verify(proposalRepository).save(any());
@@ -70,8 +86,8 @@ class ValidatableProposalServiceAdditionalTest {
         CreateValidatableProposalRequest request = createRequest(
                 projectId, UUID.randomUUID());
 
-        assertThrows(IllegalArgumentException.class,
-                () -> service.create(request));
+        assertThrows(EntityNotFoundException.class,
+                () -> service.create(request, OWNER));
     }
 
     @Test
@@ -82,8 +98,8 @@ class ValidatableProposalServiceAdditionalTest {
         when(analysisRepository.findById(analysisId)).thenReturn(Optional.empty());
         CreateValidatableProposalRequest request = createRequest(projectId, analysisId);
 
-        assertThrows(IllegalArgumentException.class,
-                () -> service.create(request));
+        assertThrows(EntityNotFoundException.class,
+                () -> service.create(request, OWNER));
     }
 
     @Test
@@ -99,8 +115,8 @@ class ValidatableProposalServiceAdditionalTest {
         when(analysisRepository.findById(analysisId)).thenReturn(Optional.of(analysis));
         CreateValidatableProposalRequest request = createRequest(projectId, analysisId);
 
-        assertThrows(IllegalArgumentException.class,
-                () -> service.create(request));
+        assertThrows(EntityNotFoundException.class,
+                () -> service.create(request, OWNER));
     }
 
     @Test
@@ -110,7 +126,7 @@ class ValidatableProposalServiceAdditionalTest {
         when(proposalRepository.findById(id)).thenReturn(Optional.of(proposal));
         when(proposalMapper.toResponse(proposal)).thenReturn(createResponse(id, UUID.randomUUID(), UUID.randomUUID()));
 
-        ValidatableProposalResponse result = service.getById(id);
+        ValidatableProposalResponse result = service.getById(id, OWNER);
         assertNotNull(result);
         assertEquals(id, result.id());
     }
@@ -119,7 +135,7 @@ class ValidatableProposalServiceAdditionalTest {
     void shouldThrowWhenGetByIdNotFound() {
         when(proposalRepository.findById(any(UUID.class))).thenReturn(Optional.empty());
         UUID proposalId = UUID.randomUUID();
-        assertThrows(IllegalArgumentException.class, () -> service.getById(proposalId));
+        assertThrows(EntityNotFoundException.class, () -> service.getById(proposalId, OWNER));
     }
 
     @Test
@@ -133,13 +149,14 @@ class ValidatableProposalServiceAdditionalTest {
     void shouldGetByProjectId() {
         UUID projectId = UUID.randomUUID();
         when(proposalRepository.findByProjectId(projectId)).thenReturn(List.of());
-        assertTrue(service.getByProjectId(projectId).isEmpty());
+        assertTrue(service.getByProjectId(projectId, OWNER).isEmpty());
     }
 
     @Test
     void shouldGetByAnalysisId() {
         UUID analysisId = UUID.randomUUID();
+        when(analysisRepository.findById(analysisId)).thenReturn(Optional.of(Analysis.builder().id(analysisId).build()));
         when(proposalRepository.findByAnalysisId(analysisId)).thenReturn(List.of());
-        assertTrue(service.getByAnalysisId(analysisId).isEmpty());
+        assertTrue(service.getByAnalysisId(analysisId, OWNER).isEmpty());
     }
 }

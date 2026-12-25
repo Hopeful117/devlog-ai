@@ -51,7 +51,8 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisResultQueryService resultQuery = mock(AnalysisResultQueryService.class);
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
-                service, workflow, diagnostics, selectedEvidence, resultQuery, communication));
+                service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
+                request -> java.util.Optional.empty()));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         UUID taskId = UUID.randomUUID();
@@ -128,7 +129,8 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisResultQueryService resultQuery = mock(AnalysisResultQueryService.class);
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
-                service, workflow, diagnostics, selectedEvidence, resultQuery, communication));
+                service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
+                request -> java.util.Optional.empty()));
 
         UUID projectId = UUID.randomUUID();
         UUID sourceId = UUID.randomUUID();
@@ -158,7 +160,8 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisResultQueryService resultQuery = mock(AnalysisResultQueryService.class);
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
-                service, workflow, diagnostics, selectedEvidence, resultQuery, communication));
+                service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
+                request -> java.util.Optional.empty()));
 
         UUID projectId = UUID.randomUUID();
         when(service.create(any()))
@@ -180,7 +183,8 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisResultQueryService resultQuery = mock(AnalysisResultQueryService.class);
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
-                service, workflow, diagnostics, selectedEvidence, resultQuery, communication));
+                service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
+                request -> java.util.Optional.empty()));
         UUID id = UUID.randomUUID();
 
         LinkedHashMap<String, Object> context = new LinkedHashMap<>();
@@ -206,7 +210,8 @@ class AnalysisControllerWebMvcTest extends ControllerWebMvcTestSupport {
         AnalysisResultQueryService resultQuery = mock(AnalysisResultQueryService.class);
         AnalysisCommunicationUseCase communication = mock(AnalysisCommunicationUseCase.class);
         MockMvc mvc = mockMvc(new AnalysisController(
-                service, workflow, diagnostics, selectedEvidence, resultQuery, communication));
+                service, workflow, diagnostics, selectedEvidence, resultQuery, communication,
+                request -> java.util.Optional.empty()));
         UUID id = UUID.randomUUID();
         when(selectedEvidence.getSelectedEvidence(id))
                 .thenThrow(new EntityNotFoundException("Analysis", id));

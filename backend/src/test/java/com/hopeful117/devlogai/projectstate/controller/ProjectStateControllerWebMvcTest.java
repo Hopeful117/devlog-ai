@@ -1,5 +1,10 @@
 package com.hopeful117.devlogai.projectstate.controller;
 
+import java.util.Optional;
+import org.junit.jupiter.api.BeforeEach;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.projectstate.dto.response.ActiveWorkSection;
 import com.hopeful117.devlogai.projectstate.dto.response.ObjectiveSection;
 import com.hopeful117.devlogai.projectstate.dto.response.PendingActionsSection;
@@ -17,6 +22,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.util.Collections;
 import java.util.UUID;
 
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -24,11 +31,19 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ProjectStateControllerWebMvcTest extends ControllerWebMvcTestSupport {
+    private static final AuthenticatedPrincipal OWNER =
+            new AuthenticatedPrincipal("owner", PrincipalKind.HUMAN, "issuer");
+    private final CoreProjectAuthorizationService authorization = mock(CoreProjectAuthorizationService.class);
+
+    @BeforeEach
+    void allowTheOwner() {
+        when(authorization.canReadProposals(eq(OWNER), any(UUID.class))).thenReturn(true);
+    }
 
     @Test
     void shouldReturnProjectStateSuccessfully() throws Exception {
         ProjectStateProjectionService service = mock(ProjectStateProjectionService.class);
-        MockMvc mvc = mockMvc(new ProjectStateController(service));
+        MockMvc mvc = mockMvc(new ProjectStateController(service, request -> Optional.of(OWNER), authorization));
 
         UUID projectId = UUID.randomUUID();
         ProjectStateResponse response = new ProjectStateResponse(
@@ -58,7 +73,7 @@ class ProjectStateControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldReturn404WhenProjectNotFound() throws Exception {
         ProjectStateProjectionService service = mock(ProjectStateProjectionService.class);
-        MockMvc mvc = mockMvc(new ProjectStateController(service));
+        MockMvc mvc = mockMvc(new ProjectStateController(service, request -> Optional.of(OWNER), authorization));
 
         UUID projectId = UUID.randomUUID();
         when(service.getProjectState(projectId))

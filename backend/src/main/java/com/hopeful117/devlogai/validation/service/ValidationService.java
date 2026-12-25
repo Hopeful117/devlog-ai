@@ -12,11 +12,7 @@ public interface ValidationService {
             AuthenticatedPrincipal principal
     );
 
-    ValidationResponse getById(
-            UUID id
-    );
+    ValidationResponse getById(UUID id, AuthenticatedPrincipal principal);
 
-    ValidationResponse getByProposalId(
-            UUID proposalId
-    );
+    ValidationResponse getByProposalId(UUID proposalId, AuthenticatedPrincipal principal);
 }

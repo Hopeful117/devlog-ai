@@ -1,5 +1,10 @@
 package com.hopeful117.devlogai.proposal.service;
 
+import org.junit.jupiter.api.BeforeEach;
+import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
+import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.analysis.entity.Analysis;
 import com.hopeful117.devlogai.analysis.repository.AnalysisRepository;
 import com.hopeful117.devlogai.project.entity.Project;
@@ -26,6 +31,12 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class ValidatableProposalServiceTest {
+    private static final AuthenticatedPrincipal OWNER =
+            new AuthenticatedPrincipal("owner", PrincipalKind.HUMAN, "issuer");
+
+    @Mock
+    private CoreProjectAuthorizationService authorization;
+
     @Mock
     private ValidatableProposalRepository proposalRepository;
 
@@ -40,6 +51,14 @@ class ValidatableProposalServiceTest {
 
     @InjectMocks
     private ValidatableProposalServiceImpl service;
+
+    @BeforeEach
+    void allowTheOwner() {
+        lenient().when(authorization.isHumanCrudPrincipal(OWNER)).thenReturn(true);
+        lenient().when(authorization.canCreateProposals(eq(OWNER), any())).thenReturn(true);
+        lenient().when(authorization.canReadProposals(eq(OWNER), nullable(Project.class))).thenReturn(true);
+        lenient().when(authorization.canReadProposals(eq(OWNER), any(UUID.class))).thenReturn(true);
+    }
 
     @Test
     void shouldCreateProposal() {
@@ -94,7 +113,7 @@ class ValidatableProposalServiceTest {
                 .thenReturn(response);
 
         ValidatableProposalResponse result =
-                service.create(request);
+                service.create(request, OWNER);
 
         assertThat(result).isSameAs(response);
 
@@ -122,9 +141,9 @@ class ValidatableProposalServiceTest {
                 .thenReturn(Optional.empty());
 
         assertThatThrownBy(() ->
-                service.create(request)
+                service.create(request, OWNER)
         )
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining("Project not found");
 
         verifyNoInteractions(analysisRepository);
@@ -157,9 +176,9 @@ class ValidatableProposalServiceTest {
                 .thenReturn(Optional.empty());
 
         assertThatThrownBy(() ->
-                service.create(request)
+                service.create(request, OWNER)
         )
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining("Analysis not found");
 
         verifyNoInteractions(proposalRepository);
@@ -197,11 +216,11 @@ class ValidatableProposalServiceTest {
                 .thenReturn(Optional.of(analysis));
 
         assertThatThrownBy(() ->
-                service.create(request)
+                service.create(request, OWNER)
         )
-                .isInstanceOf(IllegalArgumentException.class)
+                .isInstanceOf(EntityNotFoundException.class)
                 .hasMessageContaining(
-                        "Analysis does not belong to the specified project"
+                        "Analysis not found"
                 );
 
         verifyNoInteractions(proposalRepository);

@@ -15,6 +15,8 @@ import java.util.stream.Collectors;
 /** Core-owned project authorization for human, delegated, and autonomous callers. */
 @Service
 public class CoreProjectAuthorizationService {
+    private static final String PROPOSAL_READ_SCOPE = "MCP_ENGINEERING_CONTEXT_READ";
+
     private final ProjectRepository projectRepository;
     private final ProjectMembershipRepository membershipRepository;
     private final String agentPrincipalId;
@@ -65,6 +67,24 @@ public class CoreProjectAuthorizationService {
         return projectRepository.findById(projectId)
                 .map(project -> isAuthorized(principal, project, requiredScope))
                 .orElse(false);
+    }
+
+    /**
+     * Story 0305: proposals, their evidence and their decisions are project context, so reading them
+     * requires what reading the engineering context requires, including for a delegation.
+     */
+    public boolean canReadProposals(AuthenticatedPrincipal principal, Project project) {
+        return isAuthorized(principal, project, PROPOSAL_READ_SCOPE);
+    }
+
+    public boolean canReadProposals(AuthenticatedPrincipal principal, UUID projectId) {
+        return isAuthorized(principal, projectId, PROPOSAL_READ_SCOPE);
+    }
+
+    /** Story 0305: the human owner, or the configured agent on the projects open to it; never a delegation. */
+    public boolean canCreateProposals(AuthenticatedPrincipal principal, Project project) {
+        return isHumanProjectOwner(principal, project)
+                || (isConfiguredAgent(principal) && canReadProposals(principal, project));
     }
 
     public boolean isProjectOwner(AuthenticatedPrincipal principal, UUID projectId) {
