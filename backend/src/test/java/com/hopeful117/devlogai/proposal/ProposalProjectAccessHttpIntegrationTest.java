@@ -146,16 +146,19 @@ class ProposalProjectAccessHttpIntegrationTest {
     }
 
     @Test
-    void createsAProposalForTheProjectOwnerOnly() {
+    void createsAProposalForTheOwnerAndTheAgentOnItsProjects() {
         assertThat(create(secret.project, secret.analysis, human("bob"), null).statusCode()).isEqualTo(404);
         assertThat(create(secret.project, secret.analysis, human("reader"), null).statusCode()).isEqualTo(404);
-        assertThat(create(agentProject.project, agentProject.analysis, agent(), null).statusCode()).isEqualTo(403);
+        // A project enabled for the agent's decisions, but not open to the agent.
+        assertThat(create(secret.project, secret.analysis, agent(), null).statusCode()).isEqualTo(404);
+        assertThat(create(agentProject.project, secret.analysis, agent(), null).statusCode()).isEqualTo(404);
         assertThat(create(secret.project, secret.analysis, agent(), delegation("secret", CONTEXT_READ))
                 .statusCode()).isEqualTo(403);
         assertThat(count()).isEqualTo(3);
 
         assertThat(create(secret.project, secret.analysis, human("alice"), null).statusCode()).isEqualTo(201);
-        assertThat(count()).isEqualTo(4);
+        assertThat(create(agentProject.project, agentProject.analysis, agent(), null).statusCode()).isEqualTo(201);
+        assertThat(count()).isEqualTo(5);
     }
 
     @Test

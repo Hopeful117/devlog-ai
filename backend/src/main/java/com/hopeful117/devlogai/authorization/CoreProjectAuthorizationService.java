@@ -81,6 +81,12 @@ public class CoreProjectAuthorizationService {
         return isAuthorized(principal, projectId, PROPOSAL_READ_SCOPE);
     }
 
+    /** Story 0305: the human owner, or the configured agent on the projects open to it; never a delegation. */
+    public boolean canCreateProposals(AuthenticatedPrincipal principal, Project project) {
+        return isHumanProjectOwner(principal, project)
+                || (isConfiguredAgent(principal) && canReadProposals(principal, project));
+    }
+
     public boolean isProjectOwner(AuthenticatedPrincipal principal, UUID projectId) {
         return principal != null
                 && principal.kind() == PrincipalKind.HUMAN

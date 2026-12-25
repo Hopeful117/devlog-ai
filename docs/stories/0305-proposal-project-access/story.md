@@ -20,7 +20,7 @@ add a proposal to it. This was reproduced over HTTP with signed tokens before th
 | User outside the project | 404 | 404 | refused (ADR-094) |
 | Project reader | allowed | 404 | refused (ADR-094) |
 | Project owner | allowed | allowed | ADR-094, unchanged |
-| Configured agent | projects in `KEYCLOAK_MCP_AGENT_PROJECTS`, otherwise 404 | 403 | ADR-094, unchanged |
+| Configured agent | projects in `KEYCLOAK_MCP_AGENT_PROJECTS`, otherwise 404 | same projects, otherwise 404 | ADR-094, unchanged |
 | Delegation | its own project with `MCP_ENGINEERING_CONTEXT_READ`, otherwise 404 | 403 | refused (ADR-094) |
 | Core itself (AI callback) | internal | internal | not applicable |
 
@@ -31,11 +31,13 @@ add a proposal to it. This was reproduced over HTTP with signed tokens before th
   unknown project or analysis answers 404 instead of an empty list.
 - An analysis of another project is refused at creation like an unknown analysis (404 instead of 500).
 
-### Creation: rule to confirm at acceptance
+### Creation: decided by the human project owner on 2026-12-25
 
-No document says who may call `POST /api/v1/proposals`, and no DevLog client calls it: AI results are saved by Core
-without this route. The strictest existing rule was applied, the one for project changes: the human project owner only.
-Opening it to an agent needs a separate decision.
+No document said who may call `POST /api/v1/proposals`. It is open to the human project owner and to the configured
+agent, on the projects listed in `KEYCLOAK_MCP_AGENT_PROJECTS` only. A delegation cannot create proposals.
+
+No DevLog client calls this route today: AI results are saved by Core without it, and this Story adds no MCP tool.
+A created proposal stays pending until a human decision (ADR-006, ADR-094). It does not record who created it.
 
 ## Routes covered
 

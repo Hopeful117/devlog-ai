@@ -40,11 +40,11 @@ public class ValidatableProposalServiceImpl implements ValidatableProposalServic
             AuthenticatedPrincipal principal
     ) {
 
-        if (!authorization.isHumanCrudPrincipal(principal)) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Human project authority is required.");
+        if (!authorization.isHumanCrudPrincipal(principal) && !authorization.isConfiguredAgent(principal)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "This caller cannot create proposals.");
         }
         Project project = projectRepository.findById(request.projectId())
-                .filter(value -> authorization.isHumanProjectOwner(principal, value))
+                .filter(value -> authorization.canCreateProposals(principal, value))
                 .orElseThrow(() -> new EntityNotFoundException("Project", request.projectId()));
 
         // An analysis of another project is reported like an unknown one.

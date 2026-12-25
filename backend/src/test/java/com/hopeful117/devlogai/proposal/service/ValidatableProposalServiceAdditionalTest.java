@@ -46,7 +46,7 @@ class ValidatableProposalServiceAdditionalTest {
     @BeforeEach
     void allowTheOwner() {
         lenient().when(authorization.isHumanCrudPrincipal(OWNER)).thenReturn(true);
-        lenient().when(authorization.isHumanProjectOwner(eq(OWNER), any())).thenReturn(true);
+        lenient().when(authorization.canCreateProposals(eq(OWNER), any())).thenReturn(true);
         lenient().when(authorization.canReadProposals(eq(OWNER), nullable(Project.class))).thenReturn(true);
         lenient().when(authorization.canReadProposals(eq(OWNER), any(UUID.class))).thenReturn(true);
     }
