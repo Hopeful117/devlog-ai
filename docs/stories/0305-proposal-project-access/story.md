@@ -1,6 +1,6 @@
 # Story 0305 — Project access control on proposals
 
-**Status:** Implemented, awaiting human acceptance.
+**Status:** Accepted by the human project owner on 2026-12-25. Merged in PR 474 (`34fcabd6`).
 **Type:** Security correction. It closes the gap that Stories [0303](../0303-proposal-decision-authority/story.md) and
 [0304](../0304-client-confirmed-proposal-decisions/story.md) listed as out of scope.
 **Authorization:** direct human authorization of this scope on 2026-12-25. This Story is not registered in DevLog yet.
