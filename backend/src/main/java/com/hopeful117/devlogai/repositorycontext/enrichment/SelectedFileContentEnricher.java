@@ -149,6 +149,9 @@ public class SelectedFileContentEnricher {
             replaceContent(evidence, updated, request, state, enriched, warnings);
         }
 
+        if (questionAware && exact.isEmpty()) {
+            retryDiscoveredFiles(other, enriched, state, request, workspaces, warnings);
+        }
         restoreOptionalBodies(List.copyOf(postponed.values()), enriched, state, request, warnings);
         if (questionAware) {
             reallocatePreloadedContent(selection.selected(), enriched,
@@ -291,6 +294,51 @@ public class SelectedFileContentEnricher {
         enriched.put(original.reference(), updated);
         state.accountFor(original, updated, admitted(updated));
         if (updated.content() != null) addWarning(updated.content(), warnings);
+    }
+
+    /**
+     * Preloaded document bodies can fill the character ceiling until their own,
+     * lower-ranked turn shortens them. Discovered files refused before that point
+     * get one more opportunity, in the same order and under the same ceilings:
+     * one unit each first, then complementary units.
+     */
+    private void retryDiscoveredFiles(
+            List<SelectedContentAllocationPolicy.Allocation> allocations,
+            Map<String, RepositoryEvidence> enriched, BudgetState state, ContextRequest request,
+            Map<String, Optional<SynchronizedWorkspace>> workspaces, LinkedHashSet<String> warnings
+    ) {
+        List<SelectedContentAllocationPolicy.Allocation> refused = allocations.stream()
+                .filter(value -> value.evidence().extractionMetadata().containsKey("questionDiscovery"))
+                .filter(value -> enriched.containsKey(value.evidence().reference()))
+                .filter(value -> {
+                    RepositoryEvidence current = enriched.get(value.evidence().reference());
+                    return !hasBody(current) && isBudgetLoss(current);
+                })
+                .toList();
+        if (refused.isEmpty()) return;
+        Map<String, SecureRepositoryContentReader.ReadResult> reads = new HashMap<>();
+        for (int index = 0; index < refused.size(); index++) {
+            var allocation = refused.get(index);
+            RepositoryEvidence current = enriched.get(allocation.evidence().reference());
+            replaceContent(current, enrichEvidence(withEvidence(allocation, current), request, state,
+                    workspaces, refused.size() - index, reads, true), request, state, enriched, warnings);
+        }
+        for (var allocation : refused) {
+            RepositoryEvidence current = enriched.get(allocation.evidence().reference());
+            if (!admitted(current)) continue;
+            RepositoryEvidence complementary = enrichEvidence(withEvidence(allocation, current), request,
+                    state, workspaces, 1, reads, false);
+            if (admitted(complementary) && preservesRanges(current, complementary)) {
+                replaceContent(current, complementary, request, state, enriched, warnings);
+            }
+        }
+        // Losses recovered above must not remain reported.
+        warnings.remove(LIMIT_WARNING);
+        warnings.remove("CONTENT_ENRICHMENT_SKIPPED");
+        for (var allocation : allocations) {
+            RepositoryEvidence current = enriched.get(allocation.evidence().reference());
+            if (current != null && current.content() != null) addWarning(current.content(), warnings);
+        }
     }
 
     private void recordUnstoredTargetOutcome(
