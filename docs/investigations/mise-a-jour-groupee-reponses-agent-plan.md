@@ -1,6 +1,6 @@
 # Plan : installer les corrections de sélection des preuves
 
-Rédigé et exécuté le 2026-12-25. **L'application est installée et vérifiée ; il reste à raccorder Claude avec ops-39.**
+Rédigé le 2026-12-25, exécuté les 25 et 26. **L'application et ops-39 sont installés ; Claude est raccordé.**
 La procédure est celle de la [mise à jour précédente](mise-a-jour-installation-decisions-claude-plan.md).
 
 ## Résultat
@@ -10,17 +10,17 @@ La procédure est celle de la [mise à jour précédente](mise-a-jour-installati
 | Application installée | `v0.0.0-dev.51850635057`, source `44e75c3d` |
 | Candidate | `647603c2767de3c7c3351637d47579926fcc2d20f85b326de6edf716a08e9f1c` |
 | Manifeste de version | `4edd990363434074beb6d60f3ba366d3bf06b3e506e5dad3351337e398331caa` |
-| Gestionnaire | ops-38, `b2030b12a83dc7bfdefbfac018cc2046999072ed12922812ca3df2c46c878acf` |
+| Gestionnaire | ops-39, `ddf47f577b680cdc648bc869ddf3343b30401e06dd6efe043b59174c633f4b3f` |
 | Mise à jour | Réussie en 11 min 24 s ; schéma et données identiques avant et après |
 
-L'étape 6 a échoué : le lanceur de Claude refuse ops-38, car l'historique des versions dépasse une limite du code.
+L'étape 6 a d'abord échoué : le lanceur de Claude refusait ops-38, car l'historique des versions dépassait une limite.
 La correction est décrite dans
-[sa Story](../stories/bugfix-operations-succession-bound/story.md). Elle demande un ops-39, sans changer l'application :
+[sa Story](../stories/bugfix-operations-succession-bound/story.md). ops-39 l'apporte, sans changer l'application :
 
-1. Fusionner la correction (accord).
-2. Publier ops-39 avec ops-38 comme prédécesseur et les cinq applications déjà déclarées par ops-38 (accord).
-3. Refaire `continuity_check.py` avec l'archive publiée et sa signature, puis `install-operations` (accord).
-4. Remplacer l'empreinte dans les deux configurations de Claude et tester une vraie connexion.
+1. Correction fusionnée (PR 487, `40a9ac48`).
+2. ops-39 publié, avec ops-38 comme prédécesseur et les cinq applications déjà déclarées.
+3. `continuity_check.py` réussi avec l'archive publiée et sa signature, puis installation en une minute.
+4. Empreinte remplacée dans les deux configurations de Claude. Vraie connexion réussie pour chacune, en 26 s environ.
 
 La suite de ce document est le plan d'origine.
 
