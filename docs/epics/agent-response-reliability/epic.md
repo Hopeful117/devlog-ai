@@ -366,7 +366,7 @@ See the [corrective Story](../../stories/bugfix-discovery-relevance-delivery/sto
 which records its deviation from the Story 0283 plan. It has no registry number
 and authorizes no further increment.
 
-**Increment awaiting acceptance (2026-12-25):** accented words in a question are no
+**Accepted increment (2026-12-25, merged as `a01b30e2`):** accented words in a question are no
 longer cut into fragments that match unrelated evidence. See the
 [corrective Story](../../stories/bugfix-accented-term-matching/story.md). It has no
 registry number and authorizes no further increment.
