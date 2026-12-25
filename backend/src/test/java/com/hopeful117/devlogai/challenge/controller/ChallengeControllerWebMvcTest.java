@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.challenge.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.challenge.dto.response.ChallengeResponse;
 import com.hopeful117.devlogai.challenge.entity.ChallengeStatus;
 import com.hopeful117.devlogai.challenge.service.ChallengeService;
@@ -22,7 +23,7 @@ class ChallengeControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldExposeAllChallengeRoutes() throws Exception {
         ChallengeService service = mock(ChallengeService.class);
-        MockMvc mvc = mockMvc(new ChallengeController(service));
+        MockMvc mvc = mockMvc(new ChallengeController(service, mock(ProjectRouteAccess.class)));
 
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();

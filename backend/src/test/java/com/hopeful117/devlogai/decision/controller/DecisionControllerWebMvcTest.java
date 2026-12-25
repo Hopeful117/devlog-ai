@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.decision.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.decision.dto.response.DecisionResponse;
 import com.hopeful117.devlogai.decision.service.DecisionService;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
@@ -24,7 +25,7 @@ class DecisionControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldExposeAllDecisionRoutes() throws Exception {
         DecisionService service = mock(DecisionService.class);
-        MockMvc mvc = mockMvc(new DecisionController(service));
+        MockMvc mvc = mockMvc(new DecisionController(service, mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         UUID proposalId = UUID.randomUUID();

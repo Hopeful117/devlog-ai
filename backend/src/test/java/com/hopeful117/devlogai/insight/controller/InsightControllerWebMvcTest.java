@@ -1,5 +1,10 @@
 package com.hopeful117.devlogai.insight.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import com.hopeful117.devlogai.analysis.dto.response.AnalysisResponse;
+import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
+import com.hopeful117.devlogai.analysis.entity.AnalysisType;
+import com.hopeful117.devlogai.analysis.service.AnalysisService;
 import com.hopeful117.devlogai.insight.dto.response.InsightResponse;
 import com.hopeful117.devlogai.insight.dto.response.InsightDuplicateAuditResponse;
 import com.hopeful117.devlogai.insight.entity.InsightSeverity;
@@ -23,7 +28,8 @@ class InsightControllerWebMvcTest extends ControllerWebMvcTestSupport {
     @Test
     void shouldExposeAllInsightRoutes() throws Exception {
         InsightService service = mock(InsightService.class);
-        MockMvc mvc = mockMvc(new InsightController(service));
+        AnalysisService analyses = mock(AnalysisService.class);
+        MockMvc mvc = mockMvc(new InsightController(service, analyses, mock(ProjectRouteAccess.class)));
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
         UUID analysisId = UUID.randomUUID();
@@ -33,6 +39,8 @@ class InsightControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 null, List.of(), "ARCHITECTURE_DESCRIPTION", null, null);
         InsightDuplicateAuditResponse auditResponse = new InsightDuplicateAuditResponse(projectId, 1, 0, List.of());
         List<InsightResponse> responses = List.of(response);
+        when(analyses.getById(analysisId)).thenReturn(new AnalysisResponse(analysisId, projectId,
+                AnalysisType.ARCHITECTURE_REVIEW, AnalysisStatus.COMPLETED, null, null, null, null));
         when(service.getById(id)).thenReturn(response);
         when(service.getByProject(projectId)).thenReturn(responses);
         when(service.getByAnalysis(analysisId)).thenReturn(responses);
