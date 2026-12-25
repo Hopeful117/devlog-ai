@@ -1,6 +1,6 @@
 # Story 0303 — Proposal decision authority
 
-**Status:** Implemented on its branch; awaiting human acceptance.
+**Status:** Accepted by the human project owner on 2026-12-24 and merged (PR 470).
 **Type:** Security change (step 2 of [ADR-094](../../decisions/ADR-094.md)).
 **Authorization:** direct human authorization of this scope on 2026-12-24. This Story is not registered in DevLog yet.
 
