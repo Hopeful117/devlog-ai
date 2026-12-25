@@ -6,6 +6,7 @@ import hopefull117.devlogai_mcp.mcp_server.client.DevlogResourceClient;
 import hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProvider;
 import io.modelcontextprotocol.spec.McpError;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.mcp.annotation.context.McpSyncRequestContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
@@ -69,6 +70,24 @@ class ResourceSupportTest {
 
         assertThat(id).isEqualTo(PROJECT_ID);
         verify(projectContextClient).getProjectContextAuthenticated(SLUG, "Bearer tok", "delegate-token");
+    }
+
+    @Test
+    void requireActiveSourceId_readsTheSourcesWithTheDelegationOfTheRequest() {
+        UUID source = UUID.randomUUID();
+        McpSyncRequestContext request = mock(McpSyncRequestContext.class);
+        McpAuthenticatedPrincipalProvider principalProvider = mock(McpAuthenticatedPrincipalProvider.class);
+        when(principalProvider.currentPrincipal(request)).thenReturn(Optional.of(
+                new McpAuthenticatedPrincipalProvider.McpPrincipal(
+                        "agent-id", McpAuthenticatedPrincipalProvider.PrincipalKind.AI_AGENT,
+                        "http://issuer", "Bearer tok", "delegate-token")));
+        when(resourceClient.listProjectSourcesAuthenticated(PROJECT_ID, "Bearer tok", "delegate-token"))
+                .thenReturn("[{\"id\":\"" + source + "\",\"active\":true}]");
+
+        ResourceSupport support = new ResourceSupport(projectContextClient, resourceClient, objectMapper, principalProvider);
+
+        assertThat(support.requireActiveSourceId(PROJECT_ID, SLUG, request)).isEqualTo(source);
+        verify(resourceClient, never()).listProjectSources(any());
     }
 
     @Test

@@ -91,7 +91,7 @@ class ProjectBaselineToolTest {
                 "{\"id\":\"" + ANALYSIS_ID + "\",\"projectId\":\"" + PROJECT_ID + "\",\"type\":\"PROJECT_UNDERSTANDING\","
                         + "\"status\":\"COMPLETED\",\"userGuidance\":{\"secret\":\"x\"},"
                         + "\"selectedSourceSnapshot\":{\"resolvedRevision\":\"rev-1\"}}");
-        when(adminClient.getProjectFreshnessSummaryAuthenticated("Bearer test", PROJECT_ID))
+        when(adminClient.getProjectFreshnessSummaryAuthenticated("Bearer test", "", PROJECT_ID))
                 .thenReturn("{\"status\":\"CURRENT\",\"checkedSources\":[]}");
 
         JsonNode result = objectMapper.readTree(
@@ -104,13 +104,13 @@ class ProjectBaselineToolTest {
     }
 
     @Test
-    void statusReadsTheAnalysisWithTheDelegationOfTheRequest() {
+    void statusReadsTheAnalysisAndFreshnessWithTheDelegationOfTheRequest() {
         McpAuthenticatedPrincipalProvider delegated = () -> Optional.of(
                 new McpAuthenticatedPrincipalProvider.McpPrincipal("agent",
                         McpAuthenticatedPrincipalProvider.PrincipalKind.AI_AGENT, "test", "Bearer test", "grant"));
         when(adminClient.getAnalysisAuthenticated("Bearer test", "grant", ANALYSIS_ID)).thenReturn(
                 "{\"id\":\"" + ANALYSIS_ID + "\",\"projectId\":\"" + PROJECT_ID + "\",\"status\":\"COMPLETED\"}");
-        when(adminClient.getProjectFreshnessSummaryAuthenticated("Bearer test", PROJECT_ID))
+        when(adminClient.getProjectFreshnessSummaryAuthenticated("Bearer test", "grant", PROJECT_ID))
                 .thenReturn("{\"status\":\"CURRENT\"}");
 
         assertThat(tool(delegated).getProjectBaselineStatus(SLUG, ANALYSIS_ID.toString(), null))
@@ -125,7 +125,7 @@ class ProjectBaselineToolTest {
         assertThatThrownBy(() -> tool(authenticated()).getProjectBaselineStatus(SLUG, ANALYSIS_ID.toString(), null))
                 .isInstanceOf(McpError.class)
                 .hasMessageContaining("not found for project");
-        verify(adminClient, never()).getProjectFreshnessSummaryAuthenticated(any(), any());
+        verify(adminClient, never()).getProjectFreshnessSummaryAuthenticated(any(), any(), any());
     }
 
     @Test

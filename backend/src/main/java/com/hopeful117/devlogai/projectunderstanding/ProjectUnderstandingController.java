@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.projectunderstanding;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.projectunderstanding.dto.ProjectUnderstandingRequest;
 import com.hopeful117.devlogai.projectunderstanding.dto.ProjectUnderstandingResponse;
 import jakarta.servlet.http.HttpServletRequest;
@@ -21,6 +22,7 @@ import java.util.UUID;
 public class ProjectUnderstandingController {
     private final ProjectUnderstandingService service;
     private final AuthenticatedPrincipalResolver principalResolver;
+    private final ProjectRouteAccess access;
 
     @PostMapping
     public ResponseEntity<ProjectUnderstandingResponse> execute(
@@ -28,6 +30,7 @@ public class ProjectUnderstandingController {
             @Valid @RequestBody ProjectUnderstandingRequest request,
             HttpServletRequest servletRequest
     ) {
+        access.requireOwnerOrAgent(servletRequest, () -> projectId, "Project", projectId);
         // Story 0241: the caller's identity selects its provider credential binding.
         return ResponseEntity.ok(service.execute(projectId, request,
                 principalResolver.resolve(servletRequest).orElse(null)));

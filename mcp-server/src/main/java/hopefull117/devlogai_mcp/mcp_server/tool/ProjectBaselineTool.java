@@ -70,7 +70,7 @@ public class ProjectBaselineTool {
     ) {
         String authorization = bearer(requestContext, "refresh the project baseline");
         UUID projectId = support.requireProjectId(projectSlug, requestContext);
-        UUID sourceId = support.requireActiveSourceId(projectId, projectSlug);
+        UUID sourceId = support.requireActiveSourceId(projectId, projectSlug, requestContext);
         Map<String, Object> request = new LinkedHashMap<>();
         request.put("sourceId", sourceId.toString());
         if (targetRevision != null && !targetRevision.isBlank()) {
@@ -129,7 +129,8 @@ public class ProjectBaselineTool {
             projection.put("sourceRevision", textOrNull(snapshot, "resolvedRevision", "currentRevision", "revision"));
             result.put("analysis", projection);
             result.put("freshness", objectMapper.readTree(
-                    adminClient.getProjectFreshnessSummaryAuthenticated(authorization, projectId)));
+                    adminClient.getProjectFreshnessSummaryAuthenticated(
+                            authorization, principal.delegationToken(), projectId)));
             return objectMapper.writeValueAsString(result);
         } catch (McpError error) {
             throw error;

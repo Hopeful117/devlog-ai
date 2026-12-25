@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.story.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import com.hopeful117.devlogai.story.dto.response.EngineeringStoryResponse;
 import com.hopeful117.devlogai.story.entity.StoryStatus;
@@ -34,7 +35,8 @@ class EngineeringStoryControllerWebMvcTest extends ControllerWebMvcTestSupport {
     void shouldExposeAllStoryRoutes() throws Exception {
         EngineeringStoryService service = mock(EngineeringStoryService.class);
         StoryCatalogSynchronizationService catalog = mock(StoryCatalogSynchronizationService.class);
-        MockMvc mvc = mockMvc(new EngineeringStoryController(service, catalog));
+        MockMvc mvc = mockMvc(new EngineeringStoryController(service, catalog,
+                mock(ProjectRouteAccess.class)));
 
         UUID id = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();

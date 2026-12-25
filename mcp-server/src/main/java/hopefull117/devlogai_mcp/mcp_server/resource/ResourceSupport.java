@@ -200,8 +200,14 @@ public class ResourceSupport {
      * Ordering is never used to resolve ambiguity.
      */
     public UUID requireActiveSourceId(UUID projectId, String projectSlug) {
+        return requireActiveSourceId(projectId, projectSlug, null);
+    }
+
+    /** Same as above with the identity and delegation of the request: MCP Tools must use this overload. */
+    public UUID requireActiveSourceId(
+            UUID projectId, String projectSlug, @Nullable McpSyncRequestContext requestContext) {
         String sources = get(
-                () -> resourceClient.listProjectSources(projectId),
+                () -> fetchProjectSources(projectId, requestContext),
                 "Sources of project '%s' not found".formatted(projectSlug));
         JsonNode array = objectMapper.readTree(sources);
         if (!array.isArray()) {
@@ -224,6 +230,17 @@ public class ResourceSupport {
                     .formatted(projectSlug));
         }
         return selected;
+    }
+
+    private String fetchProjectSources(UUID projectId, @Nullable McpSyncRequestContext requestContext) {
+        if (principalProvider != null && requestContext != null) {
+            var principal = principalProvider.currentPrincipal(requestContext).orElse(null);
+            if (principal != null && principal.bearerToken() != null && !principal.bearerToken().isBlank()) {
+                return resourceClient.listProjectSourcesAuthenticated(projectId, principal.bearerToken(),
+                        principal.delegationToken() != null ? principal.delegationToken() : "");
+            }
+        }
+        return resourceClient.listProjectSources(projectId);
     }
 
     private static McpError sourceUnavailable(String message) {

@@ -53,6 +53,12 @@ public interface DevlogResourceClient {
     @GetExchange("/sources/project/{projectId}")
     String listProjectSources(@PathVariable("projectId") UUID projectId);
 
+    @GetExchange("/sources/project/{projectId}")
+    String listProjectSourcesAuthenticated(
+            @PathVariable("projectId") UUID projectId,
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader("X-DevLog-Delegation") String delegation);
+
     @GetExchange("/project-history/repositories/{repositoryId}/commits/{commitHash}/context")
     String getCommitContext(
             @PathVariable("repositoryId") UUID repositoryId,

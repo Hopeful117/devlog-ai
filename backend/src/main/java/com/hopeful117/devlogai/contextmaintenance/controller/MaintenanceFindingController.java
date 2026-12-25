@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.contextmaintenance.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.contextmaintenance.dto.request.MaintenanceFindingActionRequest;
 import com.hopeful117.devlogai.contextmaintenance.dto.response.MaintenanceEvaluationResponse;
 import com.hopeful117.devlogai.contextmaintenance.dto.response.MaintenanceFindingResponse;
@@ -29,18 +31,23 @@ public class MaintenanceFindingController {
     private final MaintenanceEvaluationService evaluationService;
     private final MaintenanceRemediationService remediationService;
     private final KnowledgeDeduplicationService deduplicationService;
+    private final ProjectRouteAccess access;
 
     @GetMapping
     public ResponseEntity<List<MaintenanceFindingResponse>> getByProject(
-            @PathVariable UUID projectId
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest
     ) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(service.getByProject(projectId));
     }
 
     @PostMapping("/evaluations")
     public ResponseEntity<MaintenanceEvaluationResponse> evaluate(
-            @PathVariable UUID projectId
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(evaluationService.evaluate(projectId));
     }
 
@@ -48,8 +55,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> acknowledge(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(service.acknowledge(projectId, findingId, request));
     }
 
@@ -57,8 +66,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> dismiss(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(service.dismiss(projectId, findingId, request));
     }
 
@@ -66,8 +77,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> resolve(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(service.resolve(projectId, findingId, request));
     }
 
@@ -75,8 +88,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> refreshProjection(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(remediationService.refreshProjection(
                 projectId, findingId, request.actedBy(), request.comment()));
     }
@@ -85,8 +100,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> archiveStaleHumanContext(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(remediationService.archiveStaleHumanContext(
                 projectId, findingId, request.actedBy(), request.comment()));
     }
@@ -95,8 +112,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> refreshMissingProjection(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(remediationService.refreshMissingProjection(
                 projectId, findingId, request.actedBy(), request.comment()));
     }
@@ -105,8 +124,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> refreshProjectUnderstanding(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(remediationService.refreshProjectUnderstanding(
                 projectId, findingId, request.actedBy(), request.comment()));
     }
@@ -115,8 +136,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> resolveOverlapReview(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(deduplicationService.resolveOverlapReview(
                 projectId, findingId, request.actedBy(), request.comment()));
     }
@@ -125,8 +148,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> mergeDuplicate(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(deduplicationService.mergeExactDuplicate(
                 projectId, findingId, request.actedBy(), request.comment()));
     }
@@ -135,8 +160,10 @@ public class MaintenanceFindingController {
     public ResponseEntity<MaintenanceFindingResponse> resolveSemanticDuplicate(
             @PathVariable UUID projectId,
             @PathVariable UUID findingId,
-            @Valid @RequestBody MaintenanceFindingActionRequest request
+            @Valid @RequestBody MaintenanceFindingActionRequest request,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwner(httpRequest, () -> projectId, "Project", projectId);
         return ResponseEntity.ok(deduplicationService.resolveSemanticDuplicate(
                 projectId, findingId, request.actedBy(), request.comment()));
     }

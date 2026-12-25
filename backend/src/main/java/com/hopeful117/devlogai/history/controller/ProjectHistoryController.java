@@ -1,5 +1,9 @@
 package com.hopeful117.devlogai.history.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
+import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
+import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.contracts.projecthistory.ProjectHistorySearchResult;
 import com.hopeful117.devlogai.history.context.CommitDiffAnalysisContext;
 import com.hopeful117.devlogai.history.dto.HistoryImportResult;
@@ -22,35 +26,53 @@ import java.util.UUID;
 public class ProjectHistoryController {
     private final ProjectHistoryService historyService;
     private final ProjectHistorySearchService searchService;
+    private final SourceRepository sources;
+    private final ProjectRouteAccess access;
 
     public ProjectHistoryController(
             ProjectHistoryService historyService,
-            ProjectHistorySearchService searchService
+            ProjectHistorySearchService searchService,
+            SourceRepository sources,
+            ProjectRouteAccess access
     ) {
         this.historyService = historyService;
         this.searchService = searchService;
+        this.sources = sources;
+        this.access = access;
     }
 
     @PostMapping("/repositories/{repositoryId}/imports")
     public ResponseEntity<HistoryImportResult> importHistory(
             @PathVariable UUID repositoryId,
-            @RequestParam(required = false) String revision
+            @RequestParam(required = false) String revision,
+            HttpServletRequest httpRequest
     ) {
+        access.requireOwnerOrAgent(httpRequest, () -> sources.findWithProjectById(repositoryId)
+                .orElseThrow(() -> new EntityNotFoundException("Source", repositoryId))
+                .getProject().getId(), "Source", repositoryId);
         return ResponseEntity.ok(historyService.importHistory(repositoryId, revision));
     }
 
     @GetMapping("/projects/{projectId}/commits")
     public ResponseEntity<List<ProjectCommitResponse>> getProjectHistory(
-            @PathVariable UUID projectId
+            @PathVariable UUID projectId,
+            HttpServletRequest httpRequest
     ) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(historyService.getProjectHistory(projectId));
     }
 
     @GetMapping("/repositories/{repositoryId}/commits/{commitHash}/context")
     public ResponseEntity<CommitDiffAnalysisContext> getCommitContext(
             @PathVariable UUID repositoryId,
-            @PathVariable String commitHash
+            @PathVariable String commitHash,
+            HttpServletRequest httpRequest
     ) {
+        boolean readable = sources.findWithProjectById(repositoryId)
+                .filter(source -> access.canRead(httpRequest, source.getProject().getId())).isPresent();
+        if (!readable) {
+            throw new EntityNotFoundException("ProjectCommit", commitHash);
+        }
         return ResponseEntity.ok(historyService.getCommitContext(repositoryId, commitHash));
     }
 
@@ -58,8 +80,10 @@ public class ProjectHistoryController {
     public ResponseEntity<ProjectHistorySearchResult> searchHistory(
             @PathVariable UUID projectId,
             @RequestParam String query,
-            @RequestParam(required = false) Integer limit
+            @RequestParam(required = false) Integer limit,
+            HttpServletRequest httpRequest
     ) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
         return ResponseEntity.ok(searchService.search(projectId, query, limit));
     }
 }

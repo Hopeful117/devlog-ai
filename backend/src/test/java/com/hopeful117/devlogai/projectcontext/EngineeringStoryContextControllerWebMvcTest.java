@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.projectcontext;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,7 +47,8 @@ class EngineeringStoryContextControllerWebMvcTest
     @BeforeEach
     void setUp() {
         service = mock(EngineeringStoryContextService.class);
-        mvc = mockMvc(new EngineeringStoryContextController(service));
+        mvc = mockMvc(new EngineeringStoryContextController(service,
+                mock(ProjectRouteAccess.class)));
     }
 
     @Test

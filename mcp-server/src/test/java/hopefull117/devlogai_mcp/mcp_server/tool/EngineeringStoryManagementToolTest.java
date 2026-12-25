@@ -64,12 +64,23 @@ class EngineeringStoryManagementToolTest {
     @Test
     void listStoriesForwardsToAdminClient() {
         String listJson = "[{\"id\":\"" + STORY_ID + "\",\"storyNumber\":230}]";
-        when(adminClient.listProjectStoriesAuthenticated(TOKEN, PROJECT_ID)).thenReturn(listJson);
+        when(adminClient.listProjectStoriesAuthenticated(TOKEN, "", PROJECT_ID)).thenReturn(listJson);
 
         String result = tool.listProjectStories(SLUG, null);
 
         assertThat(result).contains("storyNumber");
-        verify(adminClient).listProjectStoriesAuthenticated(TOKEN, PROJECT_ID);
+        verify(adminClient).listProjectStoriesAuthenticated(TOKEN, "", PROJECT_ID);
+    }
+
+    @Test
+    void listStoriesForwardsTheDelegationOfTheRequest() {
+        when(adminClient.listProjectStoriesAuthenticated(TOKEN, "grant", PROJECT_ID)).thenReturn("[]");
+        var delegated = new EngineeringStoryManagementTool(adminClient, resourceClient, support,
+                () -> java.util.Optional.of(new McpAuthenticatedPrincipalProvider.McpPrincipal("agent",
+                        McpAuthenticatedPrincipalProvider.PrincipalKind.AI_AGENT, "test", TOKEN, "grant")),
+                objectMapper);
+
+        assertThat(delegated.listProjectStories(SLUG, null)).isEqualTo("[]");
     }
 
     @Test

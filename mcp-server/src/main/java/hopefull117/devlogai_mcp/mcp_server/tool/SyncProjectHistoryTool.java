@@ -76,7 +76,7 @@ public class SyncProjectHistoryTool {
     private String doSync(String projectSlug, @Nullable String revision, String authorization,
             McpSyncRequestContext requestContext) {
         var projectId = support.requireProjectId(projectSlug, requestContext);
-        var repositoryId = support.requireActiveSourceId(projectId, projectSlug);
+        var repositoryId = support.requireActiveSourceId(projectId, projectSlug, requestContext);
         try {
             String result = adminClient.importProjectHistoryAuthenticated(authorization, repositoryId, revision);
             if (result == null || result.isBlank()) throw CoreCallPolicy.outcomeUnknown(OPERATION, RECONCILIATION);

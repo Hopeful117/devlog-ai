@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.documentation.controller;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import jakarta.servlet.http.HttpServletRequest;
 import com.hopeful117.devlogai.documentation.dto.request.CreateDocumentationRequest;
 import com.hopeful117.devlogai.documentation.dto.response.DocumentationResponse;
 import com.hopeful117.devlogai.documentation.entity.DocumentationType;
@@ -18,10 +20,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class DocumentationController {
     private final DocumentationService documentationService;
+    private final ProjectRouteAccess access;
 
     @PostMapping
     public ResponseEntity<DocumentationResponse> create(
-            @Valid @RequestBody CreateDocumentationRequest request) {
+            @Valid @RequestBody CreateDocumentationRequest request,
+            HttpServletRequest httpRequest) {
+        access.requireOwner(httpRequest, request::getProjectId, "Project", request.getProjectId());
 
         DocumentationResponse response =
                 documentationService.create(request);
@@ -40,17 +45,17 @@ public class DocumentationController {
 
     @GetMapping("/{id}")
     public ResponseEntity<DocumentationResponse> getById(
-            @PathVariable UUID id) {
-
-        return ResponseEntity.ok(
-                documentationService.getById(id)
-        );
+            @PathVariable UUID id, HttpServletRequest httpRequest) {
+        DocumentationResponse response = documentationService.getById(id);
+        access.requireRead(httpRequest, response.projectId(), "Documentation", id);
+        return ResponseEntity.ok(response);
     }
 
 
     @GetMapping("/project/{projectId}")
     public ResponseEntity<List<DocumentationResponse>> getByProject(
-            @PathVariable UUID projectId) {
+            @PathVariable UUID projectId, HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 documentationService.getByProject(projectId)
@@ -61,7 +66,9 @@ public class DocumentationController {
     @GetMapping("/project/{projectId}/type/{type}")
     public ResponseEntity<List<DocumentationResponse>> getByProjectAndType(
             @PathVariable UUID projectId,
-            @PathVariable DocumentationType type) {
+            @PathVariable DocumentationType type,
+            HttpServletRequest httpRequest) {
+        access.requireRead(httpRequest, projectId, "Project", projectId);
 
         return ResponseEntity.ok(
                 documentationService.getByProjectAndType(

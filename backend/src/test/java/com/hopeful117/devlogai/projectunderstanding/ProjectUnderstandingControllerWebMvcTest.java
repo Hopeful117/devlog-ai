@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.projectunderstanding;
 
+import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
 import com.hopeful117.devlogai.projectunderstanding.dto.ProjectUnderstandingOutcome;
 import com.hopeful117.devlogai.projectunderstanding.dto.ProjectUnderstandingResponse;
@@ -38,7 +39,7 @@ class ProjectUnderstandingControllerWebMvcTest extends ControllerWebMvcTestSuppo
                 analysisId, AnalysisStatus.IN_PROGRESS, sourceId, "main", "describe-project", "v1",
                 ProjectUnderstandingOutcome.CREATED, Map.of("id", sourceId.toString())));
 
-        mockMvc(new ProjectUnderstandingController(service, PRINCIPALS)).perform(
+        mockMvc(new ProjectUnderstandingController(service, PRINCIPALS, mock(ProjectRouteAccess.class))).perform(
                         post("/api/v1/projects/{id}/understanding-executions", projectId)
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("""
@@ -59,7 +60,7 @@ class ProjectUnderstandingControllerWebMvcTest extends ControllerWebMvcTestSuppo
     void rejectsMissingSourceAndOversizedRevision() throws Exception {
         ProjectUnderstandingService service = mock(ProjectUnderstandingService.class);
         UUID projectId = UUID.randomUUID();
-        mockMvc(new ProjectUnderstandingController(service, PRINCIPALS)).perform(
+        mockMvc(new ProjectUnderstandingController(service, PRINCIPALS, mock(ProjectRouteAccess.class))).perform(
                         post("/api/v1/projects/{id}/understanding-executions", projectId)
                                 .contentType(MediaType.APPLICATION_JSON)
                                 .content("{\"targetRevision\":\"%s\"}".formatted("x".repeat(256))))
