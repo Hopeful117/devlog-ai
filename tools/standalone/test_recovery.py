@@ -1363,6 +1363,26 @@ class RestoredRoleModelTest(unittest.TestCase):
                 self.assertFalse(any("ALTER ROLE" in statement or "REVOKE" in statement
                                      for statement in sent))
 
+    def test_never_hardened_native_backup_is_refused_with_the_remedy_even_when_authorized(self):
+        for normalize in (False, True):
+            with self.subTest(normalize=normalize):
+                state = json.loads(json.dumps(self.COMPLIANT))
+                state.update(publicConnectKeycloak=True, applicationConnectKeycloak=True,
+                             applicationOwnedDatabases=["devlog_ai"])
+                fake, sent = self.database(state)
+                with mock.patch.object(recovery, "compose_cli", side_effect=fake):
+                    with self.assertRaisesRegex(recovery.RecoveryError, "run harden-roles.*take a new backup"):
+                        recovery.prepare_restored_role_model(self.root, "dlrestore-x", self.manifest, normalize)
+                self.assertEqual(sent, [self.identity.ROLE_ASSESS_SQL])
+
+    def test_other_deviations_do_not_receive_the_never_hardened_message(self):
+        for change in ({"postgresDatabaseOwner": "devlog"},
+                       {"applicationRole": dict(self.COMPLIANT["applicationRole"], createdb=True)}):
+            with self.subTest(change=change):
+                state = {**self.COMPLIANT, "publicConnectKeycloak": True, **change}
+                with self.assertRaisesRegex(self.identity.IdentityBlocked, "neither the compliant model"):
+                    self.identity.classify_roles(state)
+
     def test_verification_requires_the_compliant_model(self):
         fake, _ = self.database(self.historical())
         with mock.patch.object(recovery, "compose_cli", side_effect=fake):
