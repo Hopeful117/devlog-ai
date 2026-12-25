@@ -359,3 +359,9 @@ It has no registry number and authorizes no further increment.
 by shortened ADR bodies, instead of being delivered without content. See the
 [corrective Story](../../stories/bugfix-discovered-file-content-delivery/story.md).
 It has no registry number and authorizes no further increment.
+
+**Authorized increment (2026-12-25, awaiting acceptance):** the relevance that
+discovery measures on file contents now counts in ranking and content delivery.
+See the [corrective Story](../../stories/bugfix-discovery-relevance-delivery/story.md),
+which records its deviation from the Story 0283 plan. It has no registry number
+and authorizes no further increment.

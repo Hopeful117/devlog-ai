@@ -72,6 +72,21 @@ class DeterministicEvidenceRankerTest {
     }
 
     @Test
+    void questionDiscoveryScoreIsAFloorForSemanticRelevance() {
+        RepositoryEvidence discovered = evidence("z", "SOURCE_FILE", "pkg/Zeta.java", "pkg/Zeta.java")
+                .withExtractionMetadata(Map.of("questionDiscovery", "LEXICAL:86"));
+        RepositoryEvidence unmeasured = evidence("a", "SOURCE_FILE", "pkg/Alpha.java", "pkg/Alpha.java")
+                .withExtractionMetadata(Map.of("questionDiscovery", "LEXICAL"));
+
+        List<RepositoryEvidence> ranked = ranker.rank(List.of(unmeasured, discovered),
+                request("Explain the request flow", precision()));
+
+        assertEquals("z", ranked.getFirst().reference());
+        assertEquals(86, ranked.getFirst().score().criteria().get(EvidenceCriterion.SEMANTIC_RELEVANCE));
+        assertTrue(ranked.getLast().score().criteria().get(EvidenceCriterion.SEMANTIC_RELEVANCE) < 86);
+    }
+
+    @Test
     void keepsSingleCandidateTermsUsefulAndStable() {
         RepositoryEvidence candidate = evidence(
                 "single", "SOURCE_FILE", "payment gateway", "src/PaymentGateway.java");

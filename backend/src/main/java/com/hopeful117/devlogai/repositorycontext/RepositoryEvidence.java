@@ -20,6 +20,13 @@ public record RepositoryEvidence(
         RepositoryEvidenceContent content,
         RepositoryEvidenceSymbols symbols
 ) {
+    /**
+     * Metadata key for a question-driven discovery match. The value is the reason,
+     * followed by {@code :score} when the match was measured; one key keeps the
+     * serialized request small.
+     */
+    private static final String QUESTION_DISCOVERY = "questionDiscovery";
+
     public RepositoryEvidence {
         relatedReferences = List.copyOf(relatedReferences);
         extractionMetadata = Map.copyOf(extractionMetadata);
@@ -58,6 +65,20 @@ public record RepositoryEvidence(
         return new RepositoryEvidence(layer, kind, reference, summary, occurredAt,
                 score, relatedReferences, provenance, extractionMetadata,
                 estimatedTokens, reasons, content, symbols);
+    }
+
+    /**
+     * Relevance (0-100) measured by question-driven discovery from the file name
+     * and content; 0 when absent or malformed, so it never raises relevance alone.
+     */
+    public int questionDiscoveryScore() {
+        String value = extractionMetadata.get(QUESTION_DISCOVERY);
+        if (value == null) return 0;
+        try {
+            return Math.clamp(Integer.parseInt(value.substring(value.indexOf(':') + 1)), 0, 100);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     public RepositoryEvidence withExtractionMetadata(Map<String, String> metadata) {
