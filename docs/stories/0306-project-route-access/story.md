@@ -34,12 +34,11 @@ projects and two owners, before the correction:
   instead of an empty list.
 - The check sits at the REST entry (`ProjectRouteAccess`), because Core calls the same services without a caller.
 
-### Writes: rule to confirm at acceptance
+### Writes: decided by the human project owner on 2026-12-25
 
-No document says who may write through these routes. The strictest existing rule was applied, the one for project
-changes: the human project owner only. The visible effect is that a **project reader can no longer create or start an
-analysis from the web interface**, which any signed-in user could do before. Allowing readers or the agent to do so
-needs a human decision.
+No document said who may write through these routes. They are reserved for the human project owner. The visible effect
+is that a **project reader can no longer create or start an analysis from the web interface**, which any signed-in
+user could do before. Agents and delegations cannot write through these routes either.
 
 ## Routes covered
 
