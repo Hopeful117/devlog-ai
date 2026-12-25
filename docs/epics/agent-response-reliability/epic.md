@@ -354,3 +354,8 @@ an unknown outcome when no confirmed result was received, instead of an
 unavailable backend. See the
 [corrective Story](../../stories/bugfix-baseline-refresh-unknown-outcome/story.md).
 It has no registry number and authorizes no further increment.
+
+**Accepted increment (2026-12-25, merged as `c6ad993d`):** when a question names no file, files that DevLog discovers itself can use the room freed
+by shortened ADR bodies, instead of being delivered without content. See the
+[corrective Story](../../stories/bugfix-discovered-file-content-delivery/story.md).
+It has no registry number and authorizes no further increment.
