@@ -360,6 +360,21 @@ HD-IL-13. Global Operational Acceptance remains suspended, and the Installation
 & Lifecycle epic is not closed. Product Value Validation remains suspended and
 `NOT_EVALUATED`.
 
+### Agent Response Reliability — technical scope closed, human-approved 2026-12-26
+
+This supersedes D1 of the 2026-12-24 decisions above. The technical development
+of the [epic](epics/agent-response-reliability/epic.md#cloture-du-perimetre-technique--2026-12-26)
+is closed with declared limits, including Project Memory Consolidation.
+
+- The general quality of DevLog answers is **not demonstrated**. Story 0280 remains
+  `INCONCLUSIVE`.
+- The remaining evaluation obligations are transferred to Product Value Validation,
+  which remains suspended and `NOT_EVALUATED`. The 72-observation campaign is
+  deferred and not authorized. The `PRODUCT_ASSISTED` pilot remains suspended.
+- The DevLog registry and the deferred Installation & Lifecycle obligations do not
+  change.
+- The next product development epic is still to be chosen by the human.
+
 ## Future Evolution
 
 Potential future capabilities include:
