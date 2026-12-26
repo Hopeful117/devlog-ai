@@ -168,6 +168,30 @@ class RetrievalCaptureServiceTest {
     }
 
     @Test
+    void storyTraceIsOptionalAndContainsNoText() throws IOException {  // Story 0311
+        RetrievalCaptureService service = buildService(true, tempDir);
+        String path = "docs/stories/0001-a/story.md";
+        var adr = new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace(
+                List.of(), List.of(), List.of(), List.of());
+        var story = new com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace(List.of(path), List.of(path),
+                java.util.Map.of(path, "ADMITTED_EXCERPT"), java.util.Map.of(path, "REGISTERED"),
+                java.util.Map.of(path, List.of(
+                        new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange(0, 300))));
+
+        service.capture("q", "p", "r", minimalContext(List.of()), List.of(), 1L, adr, story);
+        String with = Files.readString(Files.list(tempDir).findFirst().orElseThrow());
+        Files.delete(Files.list(tempDir).findFirst().orElseThrow());
+        service.capture("q", "p", "r", minimalContext(List.of()), List.of(), 1L, adr);
+        String without = Files.readString(Files.list(tempDir).findFirst().orElseThrow());
+
+        var discovery = objectMapper.readTree(with).get("storyDiscovery");
+        assertThat(discovery.get("admissions").get(path).asText()).isEqualTo("ADMITTED_EXCERPT");
+        assertThat(discovery.get("registryStatuses").get(path).asText()).isEqualTo("REGISTERED");
+        assertThat(with).doesNotContain("\"text\"").doesNotContain("\"content\"");
+        assertThat(without).doesNotContain("storyDiscovery");
+    }
+
+    @Test
     void adrFlagOffGivesLexicalControlCondition() throws IOException {
         RetrievalCaptureService service = buildService(true, true, tempDir);  // project-wide flag on
         RepositoryContext ctx = minimalContext(List.of());

@@ -41,7 +41,7 @@ import java.util.regex.Pattern;
 public final class AdrExcerptBuilder {
 
     public static final String REASON_PREFIX = "EXCERPT:chunks=";
-    static final String SEPARATOR = "\n\n[… excerpt: lines omitted …]\n\n";
+    static final String SEPARATOR = com.hopeful117.devlogai.repositorycontext.DeliveredRanges.SEPARATOR;
     static final int MAX_HEADER_CHARACTERS = 800;
     /** Below this many characters for chunk content, a prefix is more useful than an excerpt. */
     static final int MIN_CHUNK_CHARACTERS = 200;

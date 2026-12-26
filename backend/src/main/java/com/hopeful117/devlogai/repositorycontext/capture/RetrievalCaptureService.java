@@ -68,7 +68,19 @@ public class RetrievalCaptureService {
             List<RepositoryEvidence> ranked,
             long latencyMs
     ) {
-        capture(question, projectSlug, revision, ctx, ranked, latencyMs, null);
+        capture(question, projectSlug, revision, ctx, ranked, latencyMs, null, null);
+    }
+
+    public void capture(
+            String question,
+            String projectSlug,
+            String revision,
+            RepositoryContext ctx,
+            List<RepositoryEvidence> ranked,
+            long latencyMs,
+            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery
+    ) {
+        capture(question, projectSlug, revision, ctx, ranked, latencyMs, adrDiscovery, null);
     }
 
     /**
@@ -82,11 +94,12 @@ public class RetrievalCaptureService {
             RepositoryContext ctx,
             List<RepositoryEvidence> ranked,
             long latencyMs,
-            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery
+            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery,
+            com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace storyDiscovery
     ) {
         if (!enabled) return;
         try {
-            doCaptureUnchecked(question, projectSlug, revision, ctx, ranked, latencyMs, adrDiscovery);
+            doCaptureUnchecked(question, projectSlug, revision, ctx, ranked, latencyMs, adrDiscovery, storyDiscovery);
         } catch (Exception e) {
             log.warn("Retrieval capture failed and was suppressed: {}", e.getMessage(), e);
         }
@@ -103,7 +116,8 @@ public class RetrievalCaptureService {
             RepositoryContext ctx,
             List<RepositoryEvidence> ranked,
             long latencyMs,
-            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery
+            com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace adrDiscovery,
+            com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace storyDiscovery
     ) throws IOException {
         String scenarioId = UUID.randomUUID().toString();
 
@@ -165,6 +179,7 @@ public class RetrievalCaptureService {
                     adrSemanticEnabled ? "HYBRID_EXPERIMENT" : "LEXICAL_CONTROL",
                     adrDiscovery,
                     ctx.warnings().stream().filter(value -> value.startsWith("ADR_")).toList(),
+                    storyDiscovery,
                     candidates);
         } else record = new CaptureRecord(
                 PROTOCOL_VERSION,

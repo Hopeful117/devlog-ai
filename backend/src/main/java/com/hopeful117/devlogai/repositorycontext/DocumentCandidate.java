@@ -78,6 +78,12 @@ public record DocumentCandidate(
                 sourceId, relativePath, adrNumber, storyNumber, isMainStory,
                 discoveryRelevance, relationshipDiscovered, questionDiscovered, score);
     }
+
+    /** Story 0311: a Story found by the question only, neither the main Story nor a related one. */
+    public boolean isDiscoveredStory() {
+        return "STORY_DOCUMENT".equals(kind) && questionDiscovered && !relationshipDiscovered && !isMainStory;
+    }
+
     public int parsedAdrNumber() {
         if (adrNumber == null || adrNumber.isBlank()) return Integer.MAX_VALUE;
         try {

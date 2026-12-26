@@ -8,9 +8,11 @@ import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
 import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
+import com.hopeful117.devlogai.repositorycontext.DeliveredRanges;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
 import com.hopeful117.devlogai.repositorycontext.DocumentCandidate;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.repositorycontext.DocumentReference;
 import com.hopeful117.devlogai.repositorycontext.DocumentReferenceExtractor;
 import com.hopeful117.devlogai.repositorycontext.DocumentStatus;
@@ -18,6 +20,7 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
+import com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
 import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
 import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
@@ -69,6 +72,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     static final String ADMISSION_ADMITTED = "ADMITTED";
     static final String ADMISSION_ADMITTED_TRUNCATED = "ADMITTED_TRUNCATED";
     static final String ADMISSION_BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED";
+    /** Story 0311: eligible Story outside the slots of its corpus. */
+    static final String ADMISSION_CORPUS_SLOT_LIMIT = "CORPUS_SLOT_LIMIT";
     /** Story 0276 D3: an oversized semantic ADR admitted as header + matched chunks. */
     static final String ADMISSION_ADMITTED_EXCERPT = "ADMITTED_EXCERPT";
 
@@ -117,6 +122,13 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     private final AdrDocumentDiscoveryIndex adrDiscoveryIndex;
     private final SemanticRetrievalContextCollector semanticRetrievalCollector;
     private final RetrievalFusionService retrievalFusionService;
+    /** Story 0311: optional channel; absent or disabled leaves this collector unchanged. */
+    private StoryLexicalDiscovery storyDiscovery;
+
+    @Autowired(required = false)
+    void setStoryDiscovery(StoryLexicalDiscovery storyDiscovery) {
+        this.storyDiscovery = storyDiscovery;
+    }
 
     @Autowired
     public DocumentBodyCollector(
@@ -173,7 +185,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
     @Override
     public List<RepositoryEvidence> collect(ContextRequest request) {
-        return collect(request, new ArrayList<>(), new java.util.concurrent.atomic.AtomicReference<>());
+        return collect(request, new ArrayList<>(), new java.util.concurrent.atomic.AtomicReference<>(),
+                new java.util.concurrent.atomic.AtomicReference<>());
     }
 
     /** Story 0271 D2: ADR discovery omissions are reported as content-free warnings. */
@@ -181,13 +194,15 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     public CollectionResult collectWithDiagnostics(ContextRequest request) {
         List<String> warnings = new ArrayList<>();
         var trace = new java.util.concurrent.atomic.AtomicReference<AdrDiscoveryTrace>();
-        List<RepositoryEvidence> evidence = collect(request, warnings, trace);
-        return new CollectionResult(evidence, warnings, trace.get());
+        var storyTrace = new java.util.concurrent.atomic.AtomicReference<StoryDiscoveryTrace>();
+        List<RepositoryEvidence> evidence = collect(request, warnings, trace, storyTrace);
+        return new CollectionResult(evidence, warnings, trace.get(), storyTrace.get());
     }
 
     private List<RepositoryEvidence> collect(
             ContextRequest request, List<String> warnings,
-            java.util.concurrent.atomic.AtomicReference<AdrDiscoveryTrace> traceOut) {
+            java.util.concurrent.atomic.AtomicReference<AdrDiscoveryTrace> traceOut,
+            java.util.concurrent.atomic.AtomicReference<StoryDiscoveryTrace> storyTraceOut) {
         RepositoryRevisionScope scope = request.revisionScope();
         if (scope == null) {
             return List.of();
@@ -471,7 +486,14 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
         // Admission uses metadata only; candidate bodies are not read to establish this order.
         docCandidates.sort(priorityComparator);
-        List<DocumentCandidate> admittedCandidates = docCandidates.stream()
+        // Story 0311 / ADR-080 D19: discovered Stories compete by slots, never by score with ADRs.
+        StoryLexicalDiscovery.Discovery discoveredStories = questionDriven && storyDiscovery != null && storyDiscovery.enabled()
+                ? storyDiscovery.discover(scope, resolved.workspace, request.question(), seenReferences, occurredAt, warnings)
+                : null;
+        List<DocumentCandidate> slottedCandidates = discoveredStories == null ? docCandidates
+                : StoryLexicalDiscovery.composeSlots(docCandidates, discoveredStories.candidates(),
+                        storyDiscovery.slots(docCandidates.stream().anyMatch(DocumentCandidate::isMainStory)));
+        List<DocumentCandidate> admittedCandidates = slottedCandidates.stream()
                 .limit(budgetPolicy.maxSelectedDocuments())
                 .toList();
         List<String> fusedAdrPaths = docCandidates.stream()
@@ -486,14 +508,15 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         Map<String, Map<Integer, AdrDiscoveryTrace.CharRange>> admittedChunkRanges = new LinkedHashMap<>();
         List<RepositoryEvidence> selected = admitWithinBudget(admittedCandidates, scope, resolved,
                 storyDiscoveryResult, occurredAt, lexicalRankedAdrReferences, semanticAdrReferences,
-                admissionReasons, semanticChunkHits, admissionShares, admittedExcerpts, admittedChunkRanges);
+                admissionReasons, semanticChunkHits, admissionShares, admittedExcerpts, admittedChunkRanges,
+                discoveredStories);
 
         // Story 0273 D3: a confident top semantic hit replaces the lowest-ranked admitted ADR.
         boolean semanticFloorApplied = false;
         DocumentCandidate floorCandidate = semanticFloorCandidate(
-                docCandidates, semanticAdrReferences, semanticAdrHits, selected);
+                slottedCandidates, semanticAdrReferences, semanticAdrHits, selected);
         if (floorCandidate != null) {
-            List<DocumentCandidate> reordered = floorOrder(docCandidates, selected, floorCandidate);
+            List<DocumentCandidate> reordered = floorOrder(slottedCandidates, selected, floorCandidate);
             Map<String, String> retryReasons = new LinkedHashMap<>();
             Map<String, Integer> retryShares = new LinkedHashMap<>();
             Map<String, List<AdrDiscoveryTrace.CharRange>> retryExcerpts = new LinkedHashMap<>();
@@ -502,7 +525,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                     reordered.stream().limit(budgetPolicy.maxSelectedDocuments()).toList(),
                     scope, resolved, storyDiscoveryResult, occurredAt,
                     lexicalRankedAdrReferences, semanticAdrReferences, retryReasons,
-                    semanticChunkHits, retryShares, retryExcerpts, retryChunkRanges);
+                    semanticChunkHits, retryShares, retryExcerpts, retryChunkRanges, discoveredStories);
             if (retry.stream().anyMatch(evidence -> floorCandidate.evidenceRef().equals(evidence.reference()))) {
                 selected = retry;
                 admissionReasons = retryReasons;
@@ -530,7 +553,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             .toList(),
                     adrOnly(admissionReasons, docCandidates), semanticFloorApplied,
                     lexicalEligiblePaths, lexicalCutoffApplied,
-                    adrOnly(admissionShares, docCandidates), admittedExcerpts));
+                    adrOnly(admissionShares, docCandidates), adrRanges(admittedExcerpts)));
+        }
+        if (discoveredStories != null) {
+            storyTraceOut.set(storyTrace(discoveredStories, admissionReasons, admittedExcerpts));
         }
         return List.copyOf(selected);
     }
@@ -552,7 +578,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             Map<String, List<SemanticRetrievalContextCollector.ChunkHit>> chunkHits,
             Map<String, Integer> shares,
             Map<String, List<AdrDiscoveryTrace.CharRange>> excerpts,
-            Map<String, Map<Integer, AdrDiscoveryTrace.CharRange>> chunkRanges
+            Map<String, Map<Integer, AdrDiscoveryTrace.CharRange>> chunkRanges,
+            StoryLexicalDiscovery.Discovery discoveredStories
     ) {
         int remainingAggregateBudget = budgetPolicy.maxTotalCharacters();
         List<RepositoryEvidence> selected = new ArrayList<>();
@@ -605,7 +632,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             List<SemanticRetrievalContextCollector.ChunkHit> hits = chunkHits.getOrDefault(candidate.path(), List.of());
             if (result.status() == SecureRepositoryContentReader.ReadResult.Status.TRUNCATED
                     && !candidate.isMainStory() && "ADR_DOCUMENT".equals(candidate.kind()) && !hits.isEmpty()) {
-                String whole = wholeAdr(resolved, candidate.path());
+                String whole = wholeDocument(resolved, candidate.path());
                 String adrNumber = adrNumber(candidate.path());
                 if (whole != null && adrNumber != null) {
                     // Story 0277 D3: chunk ranges for the trace, whatever the switch.
@@ -620,6 +647,28 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 contentText = excerpt.text();
                 reason = excerpt.reason();
                 excerpts.put(candidate.path(), excerpt.ranges());
+            }
+
+            // Story 0311: title, stated status and best passages of a Story found by the question.
+            StoryLexicalDiscovery.RegistryLink registryLink = null;
+            boolean fileStatesStatus = false;
+            if (discoveredStories != null && candidate.isDiscoveredStory()) {
+                registryLink = discoveredStories.registry().get(candidate.path());
+                String whole = contentStatus == RepositoryEvidenceContent.Status.TRUNCATED
+                        ? wholeDocument(resolved, candidate.path()) : contentText;
+                fileStatesStatus = StoryExcerptBuilder.statesStatus(whole);
+                StoryExcerptBuilder.Excerpt storyExcerpt = StoryExcerptBuilder.build(whole,
+                        "%04d".formatted(candidate.storyNumber()), discoveredStories.termWeights(),
+                        effectiveMaxPerDoc).orElse(null);
+                if (storyExcerpt != null) {
+                    contentText = storyExcerpt.text();
+                    reason = storyExcerpt.reason();
+                }
+                excerpts.put(candidate.path(), storyExcerpt != null ? storyExcerpt.ranges()
+                        : List.of(new AdrDiscoveryTrace.CharRange(0, contentText.length())));
+                reasons.put(candidate.path(), storyExcerpt != null ? ADMISSION_ADMITTED_EXCERPT
+                        : contentStatus == RepositoryEvidenceContent.Status.TRUNCATED
+                        ? ADMISSION_ADMITTED_TRUNCATED : ADMISSION_ADMITTED);
             }
 
             RepositoryEvidenceContent content = new RepositoryEvidenceContent(
@@ -648,6 +697,14 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 extractionMeta.put("questionDiscoveryRelevance",
                         Integer.toString(candidate.discoveryRelevance()));
             }
+            if (registryLink != null) {
+                extractionMeta.put("discoveryChannels", CHANNEL_QUESTION_LEXICAL);
+                extractionMeta.put("storyDocumentScore", Integer.toString(
+                        storyScore(discoveredStories.candidates().indexOf(candidate))));
+                extractionMeta.put(DeliveredRanges.METADATA_KEY,
+                        DeliveredRanges.format(excerpts.get(candidate.path())));
+                extractionMeta.putAll(StoryLexicalDiscovery.metadata(registryLink, fileStatesStatus));
+            }
             if (candidate.hybridRrfScore() > 0) {
                 extractionMeta.put("adrHybridRrfScore", Integer.toString(candidate.hybridRrfScore()));
             }
@@ -658,7 +715,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             candidate.layer(),
                             candidate.kind(),
                             candidate.evidenceRef(),
-                            candidate.label(),
+                            registryLink == null ? candidate.label()
+                                    : StoryLexicalDiscovery.summary(candidate, registryLink, fileStatesStatus),
                             occurredAt,
                             List.of(),
                             scope.sourceId().toString(),
@@ -670,7 +728,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             evidence = evidence.withExtractionMetadata(extractionMeta);
             selected.add(evidence);
 
-            reasons.put(candidate.path(), excerpt != null ? ADMISSION_ADMITTED_EXCERPT
+            if (registryLink == null) reasons.put(candidate.path(), excerpt != null ? ADMISSION_ADMITTED_EXCERPT
                     : contentStatus == RepositoryEvidenceContent.Status.TRUNCATED
                     ? ADMISSION_ADMITTED_TRUNCATED : ADMISSION_ADMITTED);
 
@@ -681,10 +739,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     }
 
     /**
-     * Story 0276 D2: the whole ADR read at the resolved revision through the secure reader, or
+     * Story 0276 D2: the whole document read at the resolved revision through the secure reader, or
      * {@code null}. The chunk hits only choose which ranges of this text are admitted.
      */
-    private String wholeAdr(ResolvedWorkspace resolved, String path) {
+    private String wholeDocument(ResolvedWorkspace resolved, String path) {
         SecureRepositoryContentReader.ReadResult whole =
                 contentReader.read(resolved.workspace, path, DISCOVERY_MAX_CHARACTERS);
         if (whole == null || whole.status() != SecureRepositoryContentReader.ReadResult.Status.COMPLETE) return null;
@@ -768,6 +826,37 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     private boolean coversEnough(AdrDocumentDiscoveryIndex.Hit hit, int questionTerms) {
         if (hit.matchedTerms() < 0) return true;
         return hit.matchedTerms() >= lexicalMinTermCoverage * questionTerms;
+    }
+
+    /** Single-channel RRF on the 0-100 scale of the ADR score: 100 for the first Story, 98 for the second. */
+    static int storyScore(int position) {
+        return (int) Math.round(100.0 * 61 / (61 + position));
+    }
+
+    private static Map<String, List<AdrDiscoveryTrace.CharRange>> adrRanges(
+            Map<String, List<AdrDiscoveryTrace.CharRange>> ranges) {
+        Map<String, List<AdrDiscoveryTrace.CharRange>> result = new LinkedHashMap<>(ranges);
+        result.keySet().removeIf(path -> DocumentCorpus.ADR.documentNumber(path).isEmpty());
+        return result;
+    }
+
+    private static StoryDiscoveryTrace storyTrace(
+            StoryLexicalDiscovery.Discovery discovery, Map<String, String> reasons,
+            Map<String, List<AdrDiscoveryTrace.CharRange>> ranges) {
+        Map<String, String> admissions = new LinkedHashMap<>();
+        Map<String, String> statuses = new LinkedHashMap<>();
+        Map<String, List<AdrDiscoveryTrace.CharRange>> delivered = new LinkedHashMap<>();
+        for (DocumentCandidate candidate : discovery.candidates()) {
+            String path = candidate.path();
+            admissions.put(path, reasons.getOrDefault(path, ADMISSION_CORPUS_SLOT_LIMIT));
+            if (ranges.containsKey(path)) {
+                delivered.put(path, ranges.get(path));
+                statuses.put(path, discovery.registry().get(path).status());
+            }
+        }
+        return new StoryDiscoveryTrace(discovery.lexicalPaths(),
+                discovery.candidates().stream().map(DocumentCandidate::path).toList(),
+                admissions, statuses, delivered);
     }
 
     private static <V> Map<String, V> adrOnly(Map<String, V> reasons, List<DocumentCandidate> candidates) {
