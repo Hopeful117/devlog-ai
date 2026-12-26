@@ -614,7 +614,7 @@ générale des réponses.
 
 ## 23. Plan d'implémentation
 
-Quatre Stories. S1 porte le numéro 0311 et S2 le numéro 0312 ; les autres numéros seront attribués à leur création.
+Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312 et S3 le numéro 0313 ; S4 sera numérotée à sa création.
 
 ### S1 — Découverte lexicale des Engineering Stories (incrément A)
 
@@ -666,6 +666,8 @@ Quatre Stories. S1 porte le numéro 0311 et S2 le numéro 0312 ; les autres num�
 - **Effort :** L. **Risque :** régression du canal ADR.
 
 ### S3 — Recherche hybride des Engineering Stories (incrément B, code)
+
+> Conception validée par le propriétaire le 2026-12-26, implémentation autorisée le même jour : [Story 0313](../../stories/0313-story-hybrid-retrieval/story.md).
 
 - **Objectif :** ajouter le canal sémantique et sa fusion, désactivés par défaut.
 - **Périmètre :** indexation Story, recherche, vecteur de question partagé, fusion,
