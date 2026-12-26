@@ -4,8 +4,9 @@
 
 **PHASE A DONE — 2026-12-26.** The human project owner validated the
 [12 questions and 40 passages](question-set.md) the same day, with the correction of two Story 0311
-rows described in the Phase A record. **Phase B is not authorized:** the transmission record is **not
-signed**. No provider call, real indexing, deployment or activation is allowed.
+rows described in the Phase A record. **Phase B authorized the same day:** the
+[transmission record](transmission-decision-record.md) is signed for one local measurement of at most
+1,100 calls. No indexing on the installation, deployment or activation is allowed.
 
 Design, acceptance criteria and the five decisions listed at the end validated by the human project
 owner on 2026-12-26; Phase A and local commits authorized the same day. Not registered in DevLog.

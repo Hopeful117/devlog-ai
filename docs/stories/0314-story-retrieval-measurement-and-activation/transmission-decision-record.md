@@ -1,7 +1,8 @@
 # Story 0314 — Autorisation d'envoi des Stories au fournisseur
 
-**Statut : NON SIGNÉ.** Tant que ce document n'est pas signé, aucune Story ne peut être envoyée.
-L'agent transcrit les réponses du propriétaire et n'en déduit aucune.
+**Statut : SIGNÉ le 2026-12-26** par le propriétaire du projet, pour une seule mesure locale (phase B).
+Réponses transcrites par l'agent : Q1 d'après sa vérification, Q2 à Q4, la signature et l'exécution
+d'après sa confirmation explicite (« Je confirme tout »).
 
 L'autorisation donnée pour les ADR (Story 0270) **ne couvre pas les Stories** (ADR-080, D20).
 
@@ -20,7 +21,7 @@ L'autorisation donnée pour les ADR (Story 0270) **ne couvre pas les Stories** (
 ## Conditions du fournisseur
 
 Lues le 2026-12-26 sur la [page publique](https://aistudio.google.com/docs/terms), en vigueur depuis
-le 2026-03-23. À relire le jour de l'envoi.
+le 2026-03-23. Relues le jour de la signature : même version.
 
 - Sur le palier gratuit, Google peut utiliser les contenus pour améliorer ses produits.
 - Des personnes peuvent les lire.
@@ -38,25 +39,25 @@ questions de mesure ne sont pas encore publiées.
 
 **Q1 — Facturation**
 
-- [ ] Aucun compte de facturation n'est lié au projet Google de la clé. Vérifié le : ______
-- [ ] Le projet est toujours sur le palier gratuit.
+- [x] Aucun compte de facturation n'est lié au projet Google de la clé. Vérifié le : 2026-12-26
+- [x] Le projet est toujours sur le palier gratuit.
 
 **Q2 — Contenu**
 
-- [ ] J'accepte l'envoi du texte entier des Stories dans ces conditions.
-- [ ] J'accepte un nouvel envoi des ADR pour cette mesure.
-- [ ] J'accepte l'envoi des questions de mesure.
-- [ ] À ma connaissance, ces textes ne contiennent ni secret, ni donnée personnelle, ni information
+- [x] J'accepte l'envoi du texte entier des Stories dans ces conditions.
+- [x] J'accepte un nouvel envoi des ADR pour cette mesure.
+- [x] J'accepte l'envoi des questions de mesure.
+- [x] À ma connaissance, ces textes ne contiennent ni secret, ni donnée personnelle, ni information
       confidentielle d'un tiers. Le contrôle automatique n'a rien trouvé, mais il ne reconnaît que
       quelques formats.
 
 **Q3 — Clause régionale**
 
-- [ ] L'usage reste interne, comme pour la Story 0270, et j'assume cette interprétation.
+- [x] L'usage reste interne, comme pour la Story 0270, et j'assume cette interprétation.
 
 **Q4 — Quota**
 
-- [ ] La limite journalière est inconnue. J'accepte que la mesure s'étale sur trois jours au plus.
+- [x] La limite journalière est inconnue. J'accepte que la mesure s'étale sur trois jours au plus.
 
 ## Portée
 
@@ -67,10 +68,10 @@ questions de mesure ne sont pas encore publiées.
 
 ## Signature
 
-- Signé par : ______
-- Date : ______
+- Signé par : Ludovic Brot
+- Date : 2026-12-26
 
 ## Autorisation d'exécution
 
-- Donnée par : ______
-- Date : ______
+- Donnée par : Ludovic Brot
+- Date : 2026-12-26
