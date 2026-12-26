@@ -3,6 +3,7 @@ package com.hopeful117.devlogai.repositorycontext.enrichment;
 import com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReader;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
+import com.hopeful117.devlogai.repositorycontext.DeliveredRanges;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
@@ -71,7 +72,8 @@ public class SelectedFileContentEnricher {
                 .toList();
         if (questionAware) eligible = suppressDuplicateFileBodies(eligible, enriched, warnings);
         List<SelectedContentAllocationPolicy.Allocation> allocations =
-                allocationPolicy.allocate(eligible, request);
+                allocationPolicy.allocate(eligible.stream().filter(value -> !locatedStory(value, request)).toList(),
+                        request);
         List<SelectedContentAllocationPolicy.Allocation> exact = questionAware
                 ? allocations.stream().filter(value -> exactTarget(value.evidence(), request))
                         .sorted(Comparator.comparingInt(
@@ -193,7 +195,8 @@ public class SelectedFileContentEnricher {
         state.addAccountingWarnings(warnings);
 
         List<RepositoryEvidence> selected = selection.selected().stream()
-                .map(value -> enriched.getOrDefault(value.reference(), value))
+                .map(value -> DeliveredRanges.reconcile(
+                        enriched.getOrDefault(value.reference(), value), value.content()))
                 .toList();
         Map<String, Integer> estimates = new HashMap<>();
         selected.forEach(value -> estimates.put(value.reference(), value.estimatedTokens()));
@@ -248,6 +251,14 @@ public class SelectedFileContentEnricher {
         String path = evidence.provenance() == null ? null : evidence.provenance().originatingFile();
         return path != null && request.guidance() != null && request.guidance().priorities().stream()
                 .map(value -> value.replace('\\', '/')).anyMatch(path::equals);
+    }
+
+    /**
+     * Story 0311: a discovered Story already carries its stated status and the passages chosen for the
+     * question. A second localization would drop the status; the shared budgets below still apply.
+     */
+    private boolean locatedStory(RepositoryEvidence evidence, ContextRequest request) {
+        return DeliveredRanges.present(evidence) && !exactTarget(evidence, request);
     }
 
     private boolean hasBody(RepositoryEvidence evidence) {

@@ -118,11 +118,12 @@ public class DeterministicEvidenceRanker implements EvidenceRanker {
             TermModel terms,
             Map<String, Integer> compositeScores
     ) {
-        String adrHybridScore = evidence.extractionMetadata() == null
-                ? null : evidence.extractionMetadata().get("adrHybridRrfScore");
-        if (adrHybridScore != null) {
+        String documentScore = evidence.extractionMetadata() == null ? null
+                : evidence.extractionMetadata().getOrDefault("adrHybridRrfScore",
+                        evidence.extractionMetadata().get("storyDocumentScore"));
+        if (documentScore != null) {
             try {
-                return Math.max(0, Math.min(100, Integer.parseInt(adrHybridScore)));
+                return Math.max(0, Math.min(100, Integer.parseInt(documentScore)));
             } catch (NumberFormatException ignored) {
                 // Fall through to the existing deterministic term model.
             }

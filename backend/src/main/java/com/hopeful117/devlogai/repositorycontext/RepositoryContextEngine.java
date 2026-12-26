@@ -115,10 +115,10 @@ public class RepositoryContextEngine implements RepositoryContextService {
 
     /**
      * Story 0271 D2: collector diagnostics are appended to {@code diagnostics}, de-duplicated.
-     * Story 0272 D2: ADR discovery traces are appended to {@code adrTraces} (capture only).
+     * Story 0272 D2, Story 0311: discovery traces are appended to {@code traces} (capture only).
      */
     private List<RepositoryEvidence> collectCandidates(
-            ContextRequest request, List<String> diagnostics, List<AdrDiscoveryTrace> adrTraces) {
+            ContextRequest request, List<String> diagnostics, List<DiscoveryTraces> traces) {
         List<RepositoryEvidence> candidates = new ArrayList<>();
         for (RepositoryContextCollector collector : collectors) {
             if (request.documentaryStrict() && !DOCUMENTARY_COLLECTORS.contains(collector.getClass())) {
@@ -135,7 +135,7 @@ public class RepositoryContextEngine implements RepositoryContextService {
             }
             candidates.addAll(result.evidence());
             if (result.adrDiscovery() != null) {
-                adrTraces.add(result.adrDiscovery());
+                traces.add(new DiscoveryTraces(result.adrDiscovery(), result.storyDiscovery()));
             }
             for (String warning : result.warnings()) {
                 if (!diagnostics.contains(warning) && diagnostics.size() < MAX_COLLECTOR_DIAGNOSTICS) {
@@ -216,13 +216,13 @@ public class RepositoryContextEngine implements RepositoryContextService {
         ContextRequest request = new ContextRequest(
                 context, intent, guidance, validatedInsights, contextPlan, budget, revisionScope, question, checkout);
         List<String> collectorDiagnostics = new ArrayList<>();
-        List<AdrDiscoveryTrace> adrTraces = new ArrayList<>();
+        List<DiscoveryTraces> traces = new ArrayList<>();
         List<RepositoryEvidence> candidates = new ArrayList<>(
-                collectCandidates(request, collectorDiagnostics, adrTraces));
+                collectCandidates(request, collectorDiagnostics, traces));
         candidates.addAll(additionalCandidates);
         List<RepositoryEvidence> ranked = ranker.rank(candidates, request);
         return compose(request, candidates, ranked, collectorDiagnostics,
-                adrTraces.isEmpty() ? null : adrTraces.getFirst());
+                traces.isEmpty() ? DiscoveryTraces.NONE : traces.getFirst());
     }
 
     private RepositoryContext compose(
@@ -230,7 +230,7 @@ public class RepositoryContextEngine implements RepositoryContextService {
             List<RepositoryEvidence> candidates,
             List<RepositoryEvidence> ranked
     ) {
-        return compose(request, candidates, ranked, List.of(), null);
+        return compose(request, candidates, ranked, List.of(), DiscoveryTraces.NONE);
     }
 
     private RepositoryContext compose(
@@ -238,7 +238,7 @@ public class RepositoryContextEngine implements RepositoryContextService {
             List<RepositoryEvidence> candidates,
             List<RepositoryEvidence> ranked,
             List<String> collectorDiagnostics,
-            AdrDiscoveryTrace adrTrace
+            DiscoveryTraces traces
     ) {
         long startNano = System.nanoTime();
         ContextPlan contextPlan = request.contextPlan();
@@ -293,8 +293,13 @@ public class RepositoryContextEngine implements RepositoryContextService {
         String captureQuestion = request.question() != null && !request.question().isBlank()
                 ? request.question() : request.intent().objective();
         if (!request.documentaryStrict()) {
-            captureService.capture(captureQuestion, projectSlug, revision,
-                    repositoryContext, ranked, latencyMs, adrTrace);
+            if (traces.story() == null) {
+                captureService.capture(captureQuestion, projectSlug, revision,
+                        repositoryContext, ranked, latencyMs, traces.adr());
+            } else {
+                captureService.capture(captureQuestion, projectSlug, revision,
+                        repositoryContext, ranked, latencyMs, traces.adr(), traces.story());
+            }
         }
         return repositoryContext;
     }
@@ -317,15 +322,19 @@ public class RepositoryContextEngine implements RepositoryContextService {
                 enrichedContext, enrichedIntent, enrichedGuidance, validatedInsights,
                 contextIntelligence.plan(enrichedContext, enrichedIntent), budget, revisionScope);
         List<String> collectorDiagnostics = new ArrayList<>();
-        List<AdrDiscoveryTrace> adrTraces = new ArrayList<>();
+        List<DiscoveryTraces> traces = new ArrayList<>();
         List<RepositoryEvidence> originalCandidates =
-                lexicalOnly(collectCandidates(originalRequest, collectorDiagnostics, adrTraces));
+                lexicalOnly(collectCandidates(originalRequest, collectorDiagnostics, traces));
         List<RepositoryEvidence> enrichedCandidates = lexicalOnly(collectCandidates(enrichedRequest));
         List<RepositoryEvidence> originalRanked = ranker.rank(originalCandidates, originalRequest);
         List<RepositoryEvidence> enrichedRanked = ranker.rank(enrichedCandidates, enrichedRequest);
         List<RepositoryEvidence> fused = queryUnderstandingFusion.fuse(originalRanked, enrichedRanked);
         return compose(originalRequest, fused, fused, collectorDiagnostics,
-                adrTraces.isEmpty() ? null : adrTraces.getFirst());
+                traces.isEmpty() ? DiscoveryTraces.NONE : traces.getFirst());
+    }
+
+    private record DiscoveryTraces(AdrDiscoveryTrace adr, StoryDiscoveryTrace story) {
+        private static final DiscoveryTraces NONE = new DiscoveryTraces(null, null);
     }
 
     private List<RepositoryEvidence> lexicalOnly(List<RepositoryEvidence> candidates) {

@@ -88,6 +88,21 @@ class DeterministicEvidenceRankerTest {
     }
 
     @Test
+    void storyDocumentScoreIsUsedLikeTheAdrScore() {  // Story 0311
+        RepositoryEvidence story = evidence("s", "STORY_DOCUMENT", "Story 0001", "docs/stories/0001-a/story.md")
+                .withExtractionMetadata(Map.of("storyDocumentScore", "98"));
+        RepositoryEvidence adr = evidence("d", "ADR_DOCUMENT", "ADR-001", "docs/decisions/ADR-001.md")
+                .withExtractionMetadata(Map.of("adrHybridRrfScore", "97", "storyDocumentScore", "1"));
+
+        List<RepositoryEvidence> ranked = ranker.rank(List.of(adr, story), request("Unrelated words", precision()));
+
+        assertEquals(98, ranked.stream().filter(value -> value.reference().equals("s")).findFirst().orElseThrow()
+                .score().criteria().get(EvidenceCriterion.SEMANTIC_RELEVANCE));
+        assertEquals(97, ranked.stream().filter(value -> value.reference().equals("d")).findFirst().orElseThrow()
+                .score().criteria().get(EvidenceCriterion.SEMANTIC_RELEVANCE));
+    }
+
+    @Test
     void keepsSingleCandidateTermsUsefulAndStable() {
         RepositoryEvidence candidate = evidence(
                 "single", "SOURCE_FILE", "payment gateway", "src/PaymentGateway.java");

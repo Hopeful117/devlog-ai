@@ -1,6 +1,8 @@
 package com.hopeful117.devlogai.repositorycontext.capture;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace;
+import com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace;
 
 import java.util.List;
 
@@ -25,6 +27,7 @@ public record CaptureRecordV2(
         String condition,
         AdrDiscoveryTrace adrDiscovery,
         List<String> adrWarnings,
+        @JsonInclude(JsonInclude.Include.NON_NULL) StoryDiscoveryTrace storyDiscovery,
         List<CaptureRecord.CandidateCapture> candidates
 ) {
 }
