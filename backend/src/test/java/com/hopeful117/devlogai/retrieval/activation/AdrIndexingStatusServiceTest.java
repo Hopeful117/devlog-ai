@@ -11,6 +11,7 @@ import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaStatus;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -41,7 +44,9 @@ class AdrIndexingStatusServiceTest {
     private final RetrievalIndexingQueueRepository queue = mock(RetrievalIndexingQueueRepository.class);
     private final EmbeddingQuotaScopeService quota = mock(EmbeddingQuotaScopeService.class);
     private final DocumentChunkRepository chunks = mock(DocumentChunkRepository.class);
-    private final AdrIndexingStatusService service = new AdrIndexingStatusService(admin, coverage, queue, quota, chunks);
+    private final CorpusIndexingRunService runs = mock(CorpusIndexingRunService.class);
+    private final AdrIndexingStatusService service = new AdrIndexingStatusService(admin, coverage, queue, quota, chunks,
+            runs);
 
     private static RetrievalIndexingQueueRepository.StatusCount count(String status, long value) {
         return new RetrievalIndexingQueueRepository.StatusCount() {
@@ -52,7 +57,7 @@ class AdrIndexingStatusServiceTest {
 
     @Test
     void assemblesCoverageQueueAndQuotaForTheOwnedSource() {
-        when(admin.requireOwnedSource(OWNER, PROJECT, SOURCE)).thenReturn(Source.builder().id(SOURCE).build());
+        when(admin.requireOwnedSource(DocumentCorpus.ADR, OWNER, PROJECT, SOURCE)).thenReturn(Source.builder().id(SOURCE).build());
         when(coverage.findCandidate(PROJECT, SOURCE, DocumentCorpus.ADR)).thenReturn(Optional.of(
                 RetrievalCorpusGeneration.builder().projectId(PROJECT).sourceRepositoryId(SOURCE)
                         .generationId(GENERATION).status("IN_PROGRESS").targetRevision("c".repeat(40))
@@ -83,7 +88,7 @@ class AdrIndexingStatusServiceTest {
 
     @Test
     void noCoverageYetReturnsEmptyQueueWithoutQueryingIt() {
-        when(admin.requireOwnedSource(OWNER, PROJECT, SOURCE)).thenReturn(Source.builder().id(SOURCE).build());
+        when(admin.requireOwnedSource(DocumentCorpus.ADR, OWNER, PROJECT, SOURCE)).thenReturn(Source.builder().id(SOURCE).build());
         when(coverage.findCandidate(PROJECT, SOURCE, DocumentCorpus.ADR)).thenReturn(Optional.empty());
 
         var status = service.status(OWNER, PROJECT, SOURCE);
@@ -94,9 +99,23 @@ class AdrIndexingStatusServiceTest {
         verifyNoInteractions(queue);
     }
 
+    /** Story 0313: the hint exists for Stories only, so the ADR JSON keeps its fields. */
+    @Test
+    void onlyStoriesReportThatAnExplicitStartIsRequired() throws Exception {
+        when(admin.requireOwnedSource(any(), eq(OWNER), eq(PROJECT), eq(SOURCE)))
+                .thenReturn(Source.builder().id(SOURCE).build());
+        when(runs.explicitStartRequired(any(), any(), any())).thenReturn(true);
+        var json = new tools.jackson.databind.ObjectMapper();
+
+        assertThat(json.writeValueAsString(service.status(DocumentCorpus.ENGINEERING_STORY, OWNER, PROJECT, SOURCE)))
+                .contains("\"explicitStartRequired\":true");
+        assertThat(json.writeValueAsString(service.status(OWNER, PROJECT, SOURCE)))
+                .doesNotContain("explicitStartRequired");
+    }
+
     @Test
     void nonOwnerIsRejectedBeforeAnyRead() {
-        when(admin.requireOwnedSource(OWNER, PROJECT, SOURCE)).thenThrow(new EntityNotFoundException("Project", PROJECT));
+        when(admin.requireOwnedSource(DocumentCorpus.ADR, OWNER, PROJECT, SOURCE)).thenThrow(new EntityNotFoundException("Project", PROJECT));
 
         assertThatThrownBy(() -> service.status(OWNER, PROJECT, SOURCE)).isInstanceOf(EntityNotFoundException.class);
         verifyNoInteractions(coverage, queue, quota);

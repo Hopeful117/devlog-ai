@@ -176,7 +176,8 @@ class RetrievalCaptureServiceTest {
         var story = new com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace(List.of(path), List.of(path),
                 java.util.Map.of(path, "ADMITTED_EXCERPT"), java.util.Map.of(path, "REGISTERED"),
                 java.util.Map.of(path, List.of(
-                        new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange(0, 300))));
+                        new com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange(0, 300))),
+                null, null);
 
         service.capture("q", "p", "r", minimalContext(List.of()), List.of(), 1L, adr, story);
         String with = Files.readString(Files.list(tempDir).findFirst().orElseThrow());
@@ -189,6 +190,8 @@ class RetrievalCaptureServiceTest {
         assertThat(discovery.get("registryStatuses").get(path).asText()).isEqualTo("REGISTERED");
         assertThat(with).doesNotContain("\"text\"").doesNotContain("\"content\"");
         assertThat(without).doesNotContain("storyDiscovery");
+        assertThat(discovery.has("semantic")).isFalse();  // Story 0313: absent while the channel is off
+        assertThat(discovery.has("semanticFirst")).isFalse();
     }
 
     @Test

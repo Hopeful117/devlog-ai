@@ -57,7 +57,7 @@ class AdrActivationReadinessServiceTest {
         plans = mock(AdrIndexingPlanService.class);
         configuration = mock(EmbeddingConfigurationClient.class);
         quota = mock(EmbeddingQuotaScopeService.class);
-        when(admin.resolveTarget(eq(OWNER), eq(PROJECT), eq(SOURCE), eq(false),
+        when(admin.resolveTarget(any(), eq(OWNER), eq(PROJECT), eq(SOURCE), eq(false),
                 eq(AdrIndexingAdminService.Access.READ))).thenReturn(
                 new AdrIndexingAdminService.Target(Source.builder().id(SOURCE).type(SourceType.GIT_REPOSITORY)
                         .active(true).build(), REVISION));
@@ -81,7 +81,7 @@ class AdrActivationReadinessServiceTest {
         return new AdrActivationReadinessService(admin, plans, configuration,
                 new VectorSpaceIdentityResolver(space),
                 new EmbeddingClientProperties(Duration.ofSeconds(1), model), quota,
-                new CorpusIndexingPolicy(), projectWide, false)
+                new CorpusIndexingPolicy(false), projectWide, false)
                 .check(OWNER, PROJECT, SOURCE);
     }
 
@@ -179,6 +179,28 @@ class AdrActivationReadinessServiceTest {
     void flagsAreReportedButNeverBlock() {
         assertThat(ready().checks()).filteredOn(check -> check.id().equals("ADR_FLAGS"))
                 .allSatisfy(check -> assertThat(check.blocking()).isFalse());
+    }
+
+    /** Story 0313: the plan stays readable while Story indexing is disabled, but nothing is READY. */
+    @Test
+    void storyReadinessReportsItsPlanAndFlagsWhileDisabled() {
+        when(plans.planFor(DocumentCorpus.ENGINEERING_STORY, PROJECT, SOURCE, REVISION))
+                .thenReturn(plan("WITHIN_BUDGET", List.of()));
+
+        for (boolean enabled : List.of(false, true)) {
+            var response = new AdrActivationReadinessService(admin, plans, configuration,
+                    new VectorSpaceIdentityResolver(GEMINI_SPACE),
+                    new EmbeddingClientProperties(Duration.ofSeconds(1), "gemini-embedding-2"), quota,
+                    new CorpusIndexingPolicy(enabled), false, true)
+                    .check(DocumentCorpus.ENGINEERING_STORY, OWNER, PROJECT, SOURCE);
+
+            assertThat(failing(response)).isEqualTo(enabled ? List.of() : List.of("CORPUS_INDEXABLE"));
+            assertThat(response.plan().providerCalls()).isEqualTo(244);
+            assertThat(response.checks()).extracting(Check::id)
+                    .contains("STORY_FLAGS", "TRANSMISSION_AUTHORIZATION").doesNotContain("ADR_FLAGS");
+            assertThat(response.checks()).filteredOn(check -> check.id().equals("STORY_FLAGS"))
+                    .allSatisfy(check -> assertThat(check.detail()).contains("story-indexing.enabled=" + enabled));
+        }
     }
 
     @Test

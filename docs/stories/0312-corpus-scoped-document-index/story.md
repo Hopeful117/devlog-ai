@@ -3,8 +3,8 @@
 ## Status
 
 **DESIGN VALIDATED — 2026-12-26 by the human project owner**, including the acceptance criteria and
-the five decisions listed at the end. **Implemented the same day, not accepted.** Not
-registered in DevLog. See the [implementation report](implementation-report.md).
+the five decisions listed at the end. **Implemented, merged and accepted by the
+owner the same day** ([PR 491](https://github.com/Hopeful117/devlog-ai/pull/491)). Not deployed. Not registered in DevLog. See the [implementation report](implementation-report.md).
 
 - **Epic:** [Hybrid RAG V2](../../epics/hybrid-rag-v2/epic.md), Story S2.
 - **Architecture:** [ADR-080](../../decisions/ADR-080.md) D16, D17, D18, and D20 for the
@@ -283,5 +283,5 @@ Validated by the human project owner on 2026-12-26:
    rows and foreign keys. The first option was chosen because it is smaller.
 5. **Accept restoring a backup as the way back** after the migration.
 
-Implementation was authorized separately on 2026-12-26. Push, pull request, indexing, activation and
-deployment are not.
+Implementation, push, pull request and merge were authorized separately on 2026-12-26. Indexing,
+activation and deployment are not.

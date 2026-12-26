@@ -71,10 +71,11 @@ final class StoryDiscoveryPipeline {
             List.of(), List.of(), Map.of(), "fixture-prompt",
             List.of("engineering-story-v1", "project-state-v1", "history-v1"));
 
-    final UUID projectId = UUID.nameUUIDFromBytes("project".getBytes());
-    final UUID sourceId = UUID.nameUUIDFromBytes("source".getBytes());
+    final UUID projectId;
+    final UUID sourceId;
+    private final String revision;
     final EngineeringStoryRepository registry = mock(EngineeringStoryRepository.class);
-    final SemanticRetrievalContextCollector semantic = mock(SemanticRetrievalContextCollector.class);
+    final SemanticRetrievalContextCollector semantic;
     final DocumentBodyCollector documents;
     private final Path root;
     private final RepositoryContextEngine engine;
@@ -82,7 +83,18 @@ final class StoryDiscoveryPipeline {
 
     /** @param maxDiscovered 0 turns the Story channel off */
     StoryDiscoveryPipeline(Path root, int maxDiscovered) {
+        this(root, maxDiscovered, UUID.nameUUIDFromBytes("project".getBytes()),
+                UUID.nameUUIDFromBytes("source".getBytes()), REVISION, mock(SemanticRetrievalContextCollector.class));
+    }
+
+    /** Story 0313: the same pipeline over an indexed repository and the real semantic collector. */
+    StoryDiscoveryPipeline(Path root, int maxDiscovered, UUID projectId, UUID sourceId, String revision,
+                           SemanticRetrievalContextCollector semantic) {
         this.root = root;
+        this.projectId = projectId;
+        this.sourceId = sourceId;
+        this.revision = revision;
+        this.semantic = semantic;
         CollectorLimits limits = new CollectorLimits();
         SecureRepositoryContentReader reader = new SecureRepositoryContentReader(limits);
         Source source = Source.builder().id(sourceId).active(true).type(SourceType.GIT_REPOSITORY)
@@ -93,7 +105,7 @@ final class StoryDiscoveryPipeline {
         when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId)).thenReturn(Optional.of(source));
         when(sources.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId)).thenReturn(List.of(source));
         when(workspaces.synchronize(any(), any()))
-                .thenReturn(new SynchronizedWorkspace(sourceId, root, REVISION));
+                .thenReturn(new SynchronizedWorkspace(sourceId, root, revision));
 
         documents = new DocumentBodyCollector(reader, sources, workspaces, registry,
                 new DocumentReferenceExtractor(), new AdrStatusParser(), new DocumentBudgetPolicy(5, 4000, 12000),
@@ -157,11 +169,11 @@ final class StoryDiscoveryPipeline {
     /** Strict documentary lookup over the already checked out workspace. */
     RepositoryContext askStrict(String question) {
         return engine.buildDocumentary(analysis(null), INTENT, null, List.of(), scope(null), question,
-                new SynchronizedWorkspace(sourceId, root, REVISION));
+                new SynchronizedWorkspace(sourceId, root, revision));
     }
 
     private RepositoryRevisionScope scope(EngineeringStory main) {
-        return new RepositoryRevisionScope(projectId, sourceId, REVISION, root,
+        return new RepositoryRevisionScope(projectId, sourceId, revision, root,
                 RepositoryRevisionScope.SOURCE_REQUESTED, main == null ? null : main.getId());
     }
 

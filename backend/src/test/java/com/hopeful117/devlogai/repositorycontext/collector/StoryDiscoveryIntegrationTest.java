@@ -245,14 +245,17 @@ class StoryDiscoveryIntegrationTest {
     }
 
     @Test
-    void storiesNeverReachTheSemanticCollectorOnTheirOwn() {
+    void bothCorporaShareOneQuestionVector() {
         StoryDiscoveryPipeline pipeline = pipeline(2);
         pipeline.ask(null);
         verifyNoInteractions(pipeline.semantic);
         pipeline.ask(QUESTION);
-        // Exactly the one existing ADR call: the Story channel adds none.
-        verify(pipeline.semantic, times(1))
-                .discoverAdrCandidatesWithDiagnostics(org.mockito.ArgumentMatchers.any());
+        // Story 0313: one vector for the request, then one search per corpus.
+        verify(pipeline.semantic, times(1)).questionVector(org.mockito.ArgumentMatchers.any());
+        for (var corpus : com.hopeful117.devlogai.repositorycontext.DocumentCorpus.values()) {
+            verify(pipeline.semantic, times(1)).discoverCandidates(org.mockito.ArgumentMatchers.eq(corpus),
+                    org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        }
         org.mockito.Mockito.verifyNoMoreInteractions(pipeline.semantic);
     }
 

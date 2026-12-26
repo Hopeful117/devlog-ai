@@ -1,7 +1,8 @@
 # Implementation Report — Story 0312
 
-**Date:** 2026-12-26. **Implemented, not accepted.** Nothing was deployed, indexed or activated,
-and no provider was called. The project owner authorized the push and the pull request.
+**Date:** 2026-12-26. **Accepted by the human project owner** the same day, after the merge of
+[PR 491](https://github.com/Hopeful117/devlog-ai/pull/491). Nothing was deployed, indexed or
+activated, and no provider was called.
 
 ## Conclusion
 
@@ -16,7 +17,7 @@ nothing here proves that its ADR index works again.
 
 ## Repository state
 
-- Local branch `feat/0312-corpus-document-index`, from `217b8ad7`.
+- Branch `feat/0312-corpus-document-index`, from `217b8ad7`. Merged into `main` as `de22aad2`.
 - Governing decisions: ADR-080 D16, D17, D18, D20.
 - DevLog preflight: `devlog_story_agent` was not called, because it uses an AI provider. Context
   comes from the repository.
@@ -63,7 +64,7 @@ process is killed at the deadline. Equal revisions need no Git read at all, whic
 
 ## Differences from the validated design
 
-These need your attention during the review.
+The owner accepted the Story with these differences.
 
 1. **The scoped search is now exact.** The design assumed `VectorQueryIsolation` was enough for two
    corpora in one approximate index. It is not: when PostgreSQL chose that index, a test with 20
@@ -123,9 +124,9 @@ used the removed coverage class. It was fixed here, but CI would not have report
 
 ## Not done
 
-Merge, deployment, migration of the installation, ADR indexing, Story indexing, S3 and
+Deployment, migration of the installation, ADR indexing, Story indexing, S3 and
 S4. Each needs its own authorization.
 
 ## Readiness
 
-READY_FOR_HUMAN_REVIEW
+ACCEPTED — 2026-12-26, by the human project owner.

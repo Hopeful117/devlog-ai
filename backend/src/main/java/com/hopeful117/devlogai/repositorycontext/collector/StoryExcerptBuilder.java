@@ -5,6 +5,7 @@ import com.hopeful117.devlogai.repositorycontext.StoryDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunk;
 import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.chunking.StoryMarkdownChunker;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.ChunkHit;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -18,9 +19,10 @@ import java.util.regex.Pattern;
 /**
  * Story 0311: bounded excerpt of a Story document found by a question.
  *
- * <p>A pure function of the pinned file, the weighted question terms and the character limit: the
- * title, the stated status, then the passages of the best-matching {@code story-markdown-v1}
- * chunks. A chunk larger than the remaining budget contributes its best window. Ranges are exact
+ * <p>A pure function of the pinned file, the matched chunk hits, the weighted question terms and the
+ * character limit: the title, the stated status, the chunks matched by the semantic channel, best
+ * first (Story 0313), then the passages of the best {@code story-markdown-v1} chunks by question
+ * terms. A hit is used only when its ordinal and hash match the chunk recomputed from the file. A chunk larger than the remaining budget contributes its best window. Ranges are exact
  * character offsets in the line-ending-normalized file, and omitted parts are marked.
  */
 final class StoryExcerptBuilder {
@@ -53,8 +55,9 @@ final class StoryExcerptBuilder {
         return content != null && statusRange(AdrMarkdownChunker.normalize(content)).isPresent();
     }
 
-    static Optional<Excerpt> build(String content, String storyNumber, Map<String, Double> termWeights, int limit) {
-        if (content == null || termWeights.isEmpty()) return Optional.empty();
+    static Optional<Excerpt> build(String content, String storyNumber, List<ChunkHit> hits,
+                                   Map<String, Double> termWeights, int limit) {
+        if (content == null || termWeights.isEmpty() && hits.isEmpty()) return Optional.empty();
         String normalized = AdrMarkdownChunker.normalize(content);
         if (normalized.length() <= limit) return Optional.empty();
         final List<DocumentChunk> chunks;
@@ -76,9 +79,14 @@ final class StoryExcerptBuilder {
             int start = charOffset(bytes, chunk.startByte());
             int end = charOffset(bytes, chunk.endByte());
             double score = score(normalized.substring(start, end), termWeights);
-            if (score > 0) passages.add(new Passage(chunk.ordinal(), start, end, score));
+            int hitRank = hitRank(chunk, hits);
+            if (score > 0 || hitRank < hits.size()) {
+                passages.add(new Passage(chunk.ordinal(), start, end, score, hitRank));
+            }
         }
-        passages.sort(Comparator.comparingDouble(Passage::score).reversed().thenComparingInt(Passage::ordinal));
+        passages.sort(Comparator.comparingInt(Passage::hitRank)
+                .thenComparing(Comparator.comparingDouble(Passage::score).reversed())
+                .thenComparingInt(Passage::ordinal));
 
         List<Integer> ordinals = new ArrayList<>();
         for (Passage passage : passages) {
@@ -96,7 +104,16 @@ final class StoryExcerptBuilder {
         return Optional.of(new Excerpt(text, ordinals, ranges));
     }
 
-    private record Passage(int ordinal, int start, int end, double score) { }
+    private record Passage(int ordinal, int start, int end, double score, int hitRank) { }
+
+    /** Position of the chunk among the verified hits, or the number of hits when it is not one. */
+    private static int hitRank(DocumentChunk chunk, List<ChunkHit> hits) {
+        for (int rank = 0; rank < hits.size(); rank++) {
+            ChunkHit hit = hits.get(rank);
+            if (hit.ordinal() == chunk.ordinal() && hit.chunkHash().equals(chunk.chunkHash())) return rank;
+        }
+        return hits.size();
+    }
 
     /** The whole passage when it fits, else the paragraph-aligned window with the best score. */
     private static CharRange window(String text, Passage passage, Map<String, Double> weights, int available) {

@@ -7,6 +7,12 @@ import com.hopeful117.devlogai.repositorycontext.DocumentReference;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.StoryDocumentDiscoveryIndex;
+import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.AdrCandidate;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.AdrCandidateDiscovery;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.AdrOmission;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.ChunkHit;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
 import org.slf4j.Logger;
@@ -16,21 +22,25 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * Story 0311 (ADR-080 D15, D16, D19): question-driven lexical discovery of Engineering Story
- * documents. It nominates candidates and states what the registry says about them; it never
- * calls a provider and never treats a Story as proof of implementation.
+ * Story 0311 (ADR-080 D15, D16, D19): question-driven discovery of Engineering Story documents. It
+ * nominates candidates and states what the registry says about them; it never calls a provider and
+ * never treats a Story as proof of implementation. Story 0313 fuses the lexical channel with the
+ * semantic results it is given; without them the outcome is that of the lexical channel alone.
  */
 @Component
 public class StoryLexicalDiscovery {
     private static final Logger log = LoggerFactory.getLogger(StoryLexicalDiscovery.class);
 
     static final String WARNING_LEXICAL_OMITTED = "STORY_LEXICAL_DISCOVERY_OMITTED";
+    static final String WARNING_SEMANTIC_OMITTED = "STORY_SEMANTIC_DISCOVERY_OMITTED";
     static final String WARNING_REGISTRY_UNAVAILABLE = "STORY_REGISTRY_UNAVAILABLE";
     static final String REGISTRY_PATH_MISMATCH = "REGISTRY_PATH_MISMATCH";
     static final String NOT_ESTABLISHED = "NOT_ESTABLISHED";
@@ -38,6 +48,19 @@ public class StoryLexicalDiscovery {
     static final int MAX_DISCOVERED_STORIES = 2;
     /** Share of the question's distinct terms a Story must contain (same rule as Story 0275 D1). */
     private static final double MIN_TERM_COVERAGE = 0.5;
+
+    /** Fusion settings validated for ADRs (Stories 0273 and 0278), used unchanged. */
+    private static final int LEXICAL_FUSION_DEPTH = 3;
+    private static final int RRF_K = 60;
+    private static final double LEXICAL_WEIGHT = 1.0;
+    private static final double SEMANTIC_WEIGHT = 1.5;
+    private static final RetrievalFusionService FUSION = new RetrievalFusionService(LEXICAL_WEIGHT, SEMANTIC_WEIGHT);
+
+    /**
+     * Story 0313: the best semantic Story goes first when its distance is at most this (0 = off).
+     * One slot leaves no room for the usual rank fusion to place it second.
+     */
+    private double semanticFirstDistance = 0.40;
 
     private final StoryDocumentDiscoveryIndex index;
     private final EngineeringStoryRepository stories;
@@ -59,6 +82,15 @@ public class StoryLexicalDiscovery {
         this.maxDiscovered = maxDiscovered;
     }
 
+    @Value("${devlog.retrieval.story-fusion.semantic-first-distance:0.40}")
+    void setSemanticFirstDistance(double distance) {
+        if (!(distance >= 0 && distance <= 2)) {
+            throw new IllegalArgumentException(
+                    "devlog.retrieval.story-fusion.semantic-first-distance must be a cosine distance");
+        }
+        this.semanticFirstDistance = distance;
+    }
+
     boolean enabled() {
         return enabled;
     }
@@ -71,36 +103,97 @@ public class StoryLexicalDiscovery {
     /**
      * @param candidates eligible Stories, best first
      * @param registry   registry facts per candidate path
+     * @param lexicallyEligible paths nominated by the lexical channel
+     * @param semanticHits accepted semantic results, best first; null when that channel is off
+     * @param semanticFirst whether the first-place rule changed the first candidate
      */
     record Discovery(List<DocumentCandidate> candidates, List<String> lexicalPaths,
-                     Map<String, Double> termWeights, Map<String, RegistryLink> registry) {
-        static final Discovery NONE = new Discovery(List.of(), List.of(), Map.of(), Map.of());
+                     Map<String, Double> termWeights, Map<String, RegistryLink> registry,
+                     Set<String> lexicallyEligible, List<AdrCandidate> semanticHits, boolean semanticFirst) {
+
+        List<ChunkHit> chunkHits(String path) {
+            return semanticHits == null ? List.of() : semanticHits.stream()
+                    .filter(hit -> hit.path().equals(path)).findFirst().map(AdrCandidate::chunks).orElse(List.of());
+        }
+
+        String channels(String path) {
+            boolean semantic = semanticHits != null && semanticHits.stream().anyMatch(hit -> hit.path().equals(path));
+            if (!semantic) return DocumentBodyCollector.CHANNEL_QUESTION_LEXICAL;
+            return lexicallyEligible.contains(path)
+                    ? DocumentBodyCollector.CHANNEL_QUESTION_LEXICAL + "," + DocumentBodyCollector.CHANNEL_QUESTION_SEMANTIC
+                    : DocumentBodyCollector.CHANNEL_QUESTION_SEMANTIC;
+        }
     }
 
     record RegistryLink(String status, String storyId, boolean pathMismatch) { }
 
+    /** @param semantic outcome of the semantic channel for Stories, or null when it was not consulted */
     Discovery discover(RepositoryRevisionScope scope, SynchronizedWorkspace workspace, String question,
-                       Set<String> excludedReferences, Instant occurredAt, List<String> warnings) {
+                       Set<String> excludedReferences, Instant occurredAt, List<String> warnings,
+                       AdrCandidateDiscovery semantic) {
         StoryDocumentDiscoveryIndex.SearchResult result = index.search(scope, workspace, question);
+        List<String> lexicalPaths = new ArrayList<>();
+        Map<String, DocumentCandidate> candidates = new LinkedHashMap<>();
         if (!result.complete()) {
             warnings.add(WARNING_LEXICAL_OMITTED + ":" + DocumentBodyCollector.warningCode(result.omissionReason()));
-            return Discovery.NONE;
+        } else {
+            for (StoryDocumentDiscoveryIndex.Hit hit : result.hits()) {
+                lexicalPaths.add(hit.path());
+                if (hit.matchedTerms() < MIN_TERM_COVERAGE * result.questionTerms()) continue;
+                DocumentCandidate candidate = candidate(scope, hit.path(), hit.storyNumber(), hit.relevance(), occurredAt);
+                if (!excludedReferences.contains(candidate.evidenceRef())) candidates.put(hit.path(), candidate);
+            }
         }
-        List<String> lexicalPaths = new ArrayList<>();
-        List<DocumentCandidate> candidates = new ArrayList<>();
-        for (StoryDocumentDiscoveryIndex.Hit hit : result.hits()) {
-            lexicalPaths.add(hit.path());
-            if (hit.matchedTerms() < MIN_TERM_COVERAGE * result.questionTerms()) continue;
-            String reference = new DocumentReference(scope.sourceId(), hit.path(), scope.resolvedRevision())
-                    .toEvidenceReference();
-            if (excludedReferences.contains(reference)) continue;
-            candidates.add(new DocumentCandidate(DocumentCorpus.ENGINEERING_STORY.evidenceKind(), hit.path(),
-                    "Story " + hit.storyNumber(), RepositoryContextLayer.PROJECT_DOCUMENTATION, reference,
-                    occurredAt, scope.sourceId().toString(), hit.path(), null,
-                    Integer.parseInt(hit.storyNumber()), false, hit.relevance(), false, true));
+        List<String> lexical = List.copyOf(candidates.keySet());
+
+        String semanticWarning = DocumentBodyCollector.semanticOmissionWarning(WARNING_SEMANTIC_OMITTED, semantic);
+        if (semanticWarning != null) warnings.add(semanticWarning);
+        List<AdrCandidate> semanticHits = new ArrayList<>();
+        for (AdrCandidate hit : semantic == null ? List.<AdrCandidate>of() : semantic.candidates()) {
+            var number = DocumentCorpus.ENGINEERING_STORY.documentNumber(hit.path());
+            if (number.isEmpty() || !RepositoryDocumentInventory.canonicalSourceId(
+                    scope.projectId(), scope.sourceId(), hit.path()).equals(hit.sourceId())) continue;
+            DocumentCandidate candidate = candidate(scope, hit.path(), number.get(), 0, occurredAt);
+            if (excludedReferences.contains(candidate.evidenceRef())) continue;
+            candidates.putIfAbsent(hit.path(), candidate);
+            semanticHits.add(hit);
         }
-        return new Discovery(List.copyOf(candidates), List.copyOf(lexicalPaths), result.termWeights(),
-                candidates.isEmpty() ? Map.of() : registryLinks(scope, candidates, warnings));
+
+        List<String> fused = fuse(lexical, semanticHits.stream().map(AdrCandidate::path).toList());
+        boolean semanticFirst = false;
+        if (semanticFirstDistance > 0 && !semanticHits.isEmpty()
+                && semanticHits.getFirst().distance() <= semanticFirstDistance) {
+            String best = semanticHits.getFirst().path();
+            semanticFirst = !best.equals(fused.getFirst());
+            fused.remove(best);
+            fused.addFirst(best);
+        }
+        List<DocumentCandidate> ordered = fused.stream().map(candidates::get).toList();
+        boolean semanticOff = semantic == null || semantic.omission() == AdrOmission.DISABLED;
+        return new Discovery(ordered, List.copyOf(lexicalPaths), result.complete() ? result.termWeights() : Map.of(),
+                ordered.isEmpty() ? Map.of() : registryLinks(scope, ordered, warnings),
+                new HashSet<>(lexical), semanticOff ? null : List.copyOf(semanticHits), semanticFirst);
+    }
+
+    private static DocumentCandidate candidate(
+            RepositoryRevisionScope scope, String path, String number, int relevance, Instant occurredAt) {
+        String reference = new DocumentReference(scope.sourceId(), path, scope.resolvedRevision()).toEvidenceReference();
+        return new DocumentCandidate(DocumentCorpus.ENGINEERING_STORY.evidenceKind(), path,
+                "Story " + number, RepositoryContextLayer.PROJECT_DOCUMENTATION, reference,
+                occurredAt, scope.sourceId().toString(), path, null,
+                Integer.parseInt(number), false, relevance, false, true);
+    }
+
+    /** RRF order; ties go to the better semantic rank, then to the lexical order. Lexical order without semantic results. */
+    static List<String> fuse(List<String> lexical, List<String> semantic) {
+        List<String> all = new ArrayList<>(semantic);
+        lexical.stream().filter(path -> !semantic.contains(path)).forEach(all::add);
+        if (semantic.isEmpty()) return all;
+        Map<String, Integer> scores = FUSION.fuseReferences(
+                lexical.subList(0, Math.min(LEXICAL_FUSION_DEPTH, lexical.size())), semantic,
+                RRF_K, LEXICAL_WEIGHT, SEMANTIC_WEIGHT);
+        all.sort(Comparator.comparingInt((String path) -> scores.getOrDefault(path, 0)).reversed());
+        return all;
     }
 
     private Map<String, RegistryLink> registryLinks(

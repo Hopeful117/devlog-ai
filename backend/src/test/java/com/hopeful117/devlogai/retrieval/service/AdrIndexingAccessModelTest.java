@@ -10,6 +10,7 @@ import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.config.AdrIndexingTriggerProperties;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
@@ -139,6 +140,53 @@ class AdrIndexingAccessModelTest {
                 "grant", devlog.getId().toString(), AdrIndexingAdminService.READ_SCOPE);
         assertThatThrownBy(() -> service(true).schedule(delegated, devlog.getId(), devlogSource))
                 .isInstanceOf(EntityNotFoundException.class);
+    }
+
+    // --- Story 0313 AC-13 ---
+
+    @Test
+    void storyIndexingIsRefusedWhileDisabledAndNeverFollowsTheAdrFlags() {
+        assertThatThrownBy(() -> service(true).schedule(
+                DocumentCorpus.ENGINEERING_STORY, OWNER, devlog.getId(), devlogSource))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("Story indexing is disabled");
+
+        when(runs.indexable(DocumentCorpus.ENGINEERING_STORY)).thenReturn(true);
+        when(runs.schedule(DocumentCorpus.ENGINEERING_STORY, devlog.getId(), devlogSource, REVISION, true))
+                .thenReturn(GENERATION);
+        for (AuthenticatedPrincipal principal : List.of(OWNER, AGENT)) {
+            assertThat(service(false).schedule(DocumentCorpus.ENGINEERING_STORY, principal, devlog.getId(),
+                    devlogSource).generationId()).isEqualTo(GENERATION);
+        }
+        for (AuthenticatedPrincipal principal : List.of(READER, STRANGER, UNKNOWN_AGENT)) {
+            assertThatThrownBy(() -> service(true).schedule(
+                    DocumentCorpus.ENGINEERING_STORY, principal, devlog.getId(), devlogSource))
+                    .isInstanceOf(EntityNotFoundException.class);
+        }
+        assertThatThrownBy(() -> service(true).schedule(
+                DocumentCorpus.ENGINEERING_STORY, AGENT, other.getId(), otherSource))
+                .isInstanceOf(EntityNotFoundException.class);
+    }
+
+    @Test
+    void aDelegationForOneCorpusDoesNotReadOrStartTheOther() {
+        when(runs.indexable(DocumentCorpus.ENGINEERING_STORY)).thenReturn(true);
+        var service = service(true);
+        for (DocumentCorpus granted : DocumentCorpus.values()) {
+            var delegated = new AuthenticatedPrincipal("reader-1", PrincipalKind.HUMAN, "kc", AGENT_ID, "grant",
+                    devlog.getId().toString(), granted == DocumentCorpus.ADR
+                    ? AdrIndexingAdminService.READ_SCOPE : AdrIndexingAdminService.STORY_READ_SCOPE);
+            for (DocumentCorpus read : DocumentCorpus.values()) {
+                if (read == granted) {
+                    assertThat(service.requireOwnedSource(read, delegated, devlog.getId(), devlogSource).getId())
+                            .isEqualTo(devlogSource);
+                } else {
+                    assertThatThrownBy(() -> service.requireOwnedSource(read, delegated, devlog.getId(), devlogSource))
+                            .isInstanceOf(EntityNotFoundException.class);
+                }
+                assertThatThrownBy(() -> service.schedule(read, delegated, devlog.getId(), devlogSource))
+                        .isInstanceOf(EntityNotFoundException.class);
+            }
+        }
     }
 
     @Test

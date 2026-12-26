@@ -10,6 +10,9 @@ import com.hopeful117.devlogai.repositorycontext.StoryDocumentDiscoveryIndex.Hit
 import com.hopeful117.devlogai.repositorycontext.StoryDocumentDiscoveryIndex.SearchResult;
 import com.hopeful117.devlogai.story.entity.StoryStatus;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.AdrCandidate;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.AdrCandidateDiscovery;
+import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.AdrOmission;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -111,9 +114,110 @@ class StoryLexicalDiscoveryTest {
                 .extracting(DocumentCandidate::path).containsExactly(expected.split(" "));
     }
 
+    // --- Story 0313: fusion with the semantic channel ---
+
+    @Test
+    void bestSemanticStoryGoesFirstWithinTheThreshold() {
+        // 1 is found by both channels, 7 by meaning only: rank fusion alone prefers 1.
+        hits(hit(1, 6), hit(2, 5), hit(3, 4), hit(4, 4));
+        var semantic = semantic(semanticHit(7, 0.31), semanticHit(1, 0.35));
+
+        var discovery = discover(0.40, semantic, Set.of(), new ArrayList<>());
+        assertThat(discovery.candidates()).extracting(DocumentCandidate::path)
+                .containsExactly(path(7), path(1), path(2), path(3), path(4));
+        assertThat(discovery.semanticFirst()).isTrue();
+        assertThat(discovery.channels(path(7))).isEqualTo("QUESTION_SEMANTIC");
+        assertThat(discovery.channels(path(1))).isEqualTo("QUESTION_LEXICAL,QUESTION_SEMANTIC");
+        assertThat(discovery.channels(path(2))).isEqualTo("QUESTION_LEXICAL");
+        assertThat(discovery.chunkHits(path(7))).hasSize(1);
+        assertThat(discovery.chunkHits(path(2))).isEmpty();
+
+        for (double distance : new double[] {0, 0.30}) {
+            var fused = discover(distance, semantic, Set.of(), new ArrayList<>());
+            assertThat(fused.candidates()).extracting(DocumentCandidate::path)
+                    .containsExactly(path(1), path(7), path(2), path(3), path(4));
+            assertThat(fused.semanticFirst()).isFalse();
+        }
+    }
+
+    @Test
+    void excludedAndForeignSemanticResultsAreIgnored() {
+        hits(hit(1, 6));
+        String main = new com.hopeful117.devlogai.repositorycontext.DocumentReference(
+                sourceId, path(7), scope.resolvedRevision()).toEvidenceReference();
+        var semantic = semantic(semanticHit(7, 0.10),
+                new AdrCandidate(UUID.randomUUID(), path(8), 0.11),
+                new AdrCandidate(id("docs/decisions/ADR-001.md"), "docs/decisions/ADR-001.md", 0.12),
+                semanticHit(9, 0.20));
+
+        assertThat(discover(0.40, semantic, Set.of(main), new ArrayList<>()).candidates())
+                .extracting(DocumentCandidate::path).containsExactly(path(9), path(1));
+    }
+
+    /** AC-3: whatever stops the semantic channel, the lexical outcome is untouched and the reason is typed. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(AdrOmission.class)
+    void omittedSemanticChannelLeavesTheLexicalResult(AdrOmission reason) {
+        hits(hit(3, 6), hit(1, 5), hit(2, 3), hit(5, 1));
+        List<String> reference = new ArrayList<>();
+        var lexicalOnly = discover(Set.of(), reference);
+        List<String> warnings = new ArrayList<>();
+        var omitted = discover(0.40, new AdrCandidateDiscovery(List.of(), reason, null, null), Set.of(), warnings);
+
+        assertThat(omitted.candidates()).isEqualTo(lexicalOnly.candidates());
+        assertThat(omitted.termWeights()).isEqualTo(lexicalOnly.termWeights());
+        assertThat(omitted.registry()).isEqualTo(lexicalOnly.registry());
+        if (reason == AdrOmission.DISABLED) {
+            assertThat(warnings).isEqualTo(reference);
+            assertThat(omitted.semanticHits()).isNull();
+        } else {
+            assertThat(warnings).anyMatch(warning -> warning.startsWith("STORY_SEMANTIC_DISCOVERY_OMITTED:" + reason));
+        }
+    }
+
+    @Test
+    void semanticChannelWorksWhenTheLexicalIndexIsOmitted() {
+        when(index.search(any(), any(), any())).thenReturn(
+                new SearchResult(List.of(), false, "STORY_INDEX_BUILD_TIMEOUT", true, 0, Map.of()));
+        List<String> warnings = new ArrayList<>();
+        assertThat(discover(0.40, semantic(semanticHit(7, 0.2)), Set.of(), warnings).candidates())
+                .extracting(DocumentCandidate::path).containsExactly(path(7));
+        assertThat(warnings).contains("STORY_LEXICAL_DISCOVERY_OMITTED:STORY_INDEX_BUILD_TIMEOUT");
+    }
+
+    @Test
+    void equalFusedScoresPreferTheBetterSemanticRank() {
+        assertThat(StoryLexicalDiscovery.fuse(List.of("a", "b"), List.of())).containsExactly("a", "b");
+        // Lexical ranks beyond three do not count, so "d" scores as a semantic-only result.
+        assertThat(StoryLexicalDiscovery.fuse(List.of("a", "b", "c", "d"), List.of("s", "d")))
+                .containsExactly("s", "d", "a", "b", "c");
+    }
+
     private StoryLexicalDiscovery.Discovery discover(Set<String> excluded, List<String> warnings) {
-        return new StoryLexicalDiscovery(index, registry, true, 2).discover(scope,
-                new SynchronizedWorkspace(sourceId, Path.of("/w"), "rev"), "question", excluded, Instant.EPOCH, warnings);
+        return discover(0.40, null, excluded, warnings);
+    }
+
+    private StoryLexicalDiscovery.Discovery discover(double semanticFirstDistance, AdrCandidateDiscovery semantic,
+            Set<String> excluded, List<String> warnings) {
+        var discovery = new StoryLexicalDiscovery(index, registry, true, 2);
+        discovery.setSemanticFirstDistance(semanticFirstDistance);
+        return discovery.discover(scope, new SynchronizedWorkspace(sourceId, Path.of("/w"), "rev"),
+                "question", excluded, Instant.EPOCH, warnings, semantic);
+    }
+
+    private static AdrCandidateDiscovery semantic(AdrCandidate... hits) {
+        return new AdrCandidateDiscovery(List.of(hits), null, null, null);
+    }
+
+    private AdrCandidate semanticHit(int number, double distance) {
+        return new AdrCandidate(id(path(number)), path(number), distance,
+                List.of(new com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.ChunkHit(
+                        0, "h", distance)));
+    }
+
+    private UUID id(String path) {
+        return com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory.canonicalSourceId(
+                scope.projectId(), sourceId, path);
     }
 
     private void hits(Hit... hits) {

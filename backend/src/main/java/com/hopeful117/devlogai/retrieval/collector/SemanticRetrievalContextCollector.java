@@ -51,6 +51,10 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     @Value("${devlog.retrieval.adr-semantic.enabled:false}")
     private boolean adrSemanticEnabled;
 
+    /** Story 0313: only used by Story discovery, whose master switch is story-lexical.enabled. */
+    @Value("${devlog.retrieval.story-semantic.enabled:false}")
+    private boolean storySemanticEnabled;
+
     @Value("${devlog.retrieval.semantic.max-results:10}")
     private int maxResults;
 
@@ -181,12 +185,19 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         return discoverAdrCandidatesWithDiagnostics(request).candidates();
     }
 
-    /**
-     * Story 0271 D1: same channel, with a typed omission reason when it yields nothing.
-     * Reasons carry codes and revision SHAs only, never question or document text.
-     */
+    /** ADR channel with a question vector of its own. */
     public AdrCandidateDiscovery discoverAdrCandidatesWithDiagnostics(ContextRequest request) {
-        if (request.documentaryStrict() || !adrSemanticEnabled) {
+        return discoverCandidates(DocumentCorpus.ADR, request, questionVector(request));
+    }
+
+    /**
+     * Story 0271 D1: candidates of one corpus, with a typed omission reason when it yields nothing.
+     * Reasons carry codes and revision SHAs only, never question or document text. The provider is
+     * reached only through {@code vector}, and only when the index of the corpus is usable.
+     */
+    public AdrCandidateDiscovery discoverCandidates(
+            DocumentCorpus corpus, ContextRequest request, QuestionVector vector) {
+        if (request.documentaryStrict() || !semanticEnabled(corpus)) {
             return AdrCandidateDiscovery.omitted(AdrOmission.DISABLED);
         }
         if (request.question() == null || request.question().isBlank()) {
@@ -200,49 +211,85 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         }
         var scope = request.revisionScope();
         String model = embeddingClientProperties.defaultModel();
-        Usability usable = usableGeneration(scope, model);
+        Usability usable = usableGeneration(corpus, scope, model);
         if (usable.omission() != null) return usable.omission();
 
-        if (guardBlocks(request.question(), scope.projectId())) {
-            return AdrCandidateDiscovery.omitted(AdrOmission.CONTENT_GUARD_BLOCKED);
-        }
-
-        final float[] vector;
-        try {
-            var response = embeddingClient.embed(List.of(request.question()), model, EmbeddingRole.QUERY);
-            if (response.isEmpty() || response.get().embeddings().size() != 1
-                    || response.get().dimensions() != 1536
-                    || response.get().embeddings().getFirst().length != 1536
-                    || !model.equals(response.get().requestedModel())
-                    || !vectorSpaceResolver.compatible(response.get())) {
-                log.warn("[{}] ADR query embedding unavailable or incompatible for project {}",
-                        collectorId(), scope.projectId());
-                return AdrCandidateDiscovery.omitted(AdrOmission.QUERY_EMBEDDING_UNAVAILABLE);
-            }
-            vector = response.get().embeddings().getFirst();
-        } catch (Exception failure) {
-            log.warn("[{}] ADR query embedding failed for project {}: {}",
-                    collectorId(), scope.projectId(), failure.getMessage());
-            return AdrCandidateDiscovery.omitted(AdrOmission.QUERY_EMBEDDING_UNAVAILABLE);
-        }
+        vector.resolve();
+        if (vector.omission != null) return AdrCandidateDiscovery.omitted(vector.omission);
 
         try {
-            String queryVector = toVectorLiteral(vector);
-            var candidates = searchGeneration(usable.generation(), queryVector);
+            var candidates = searchGeneration(usable.generation(), vector.literal);
             if (!candidates.isEmpty() || stillActive(usable.generation())) {
                 return AdrCandidateDiscovery.found(candidates);
             }
             // Story 0312: the generation was replaced after the check; search the new one once.
-            usable = usableGeneration(scope, model);
+            usable = usableGeneration(corpus, scope, model);
             if (usable.omission() != null) return usable.omission();
-            candidates = searchGeneration(usable.generation(), queryVector);
+            candidates = searchGeneration(usable.generation(), vector.literal);
             return !candidates.isEmpty() || stillActive(usable.generation())
                     ? AdrCandidateDiscovery.found(candidates)
                     : AdrCandidateDiscovery.omitted(AdrOmission.ACTIVE_GENERATION_CHANGED);
         } catch (Exception failure) {
-            log.warn("[{}] ADR vector query failed for project {}: {}",
-                    collectorId(), scope.projectId(), failure.getMessage());
+            log.warn("[{}] {} vector query failed for project {}: {}",
+                    collectorId(), corpus, scope.projectId(), failure.getMessage());
             return AdrCandidateDiscovery.omitted(AdrOmission.VECTOR_QUERY_FAILED);
+        }
+    }
+
+    private boolean semanticEnabled(DocumentCorpus corpus) {
+        return switch (corpus) {
+            case ADR -> adrSemanticEnabled;
+            case ENGINEERING_STORY -> storySemanticEnabled;
+        };
+    }
+
+    /** The vector of a request's question, to be shared by every corpus searched for that request. */
+    public QuestionVector questionVector(ContextRequest request) {
+        return new QuestionVector(request);
+    }
+
+    /**
+     * Story 0313: obtained from the provider on first use and at most once, whatever the outcome. A
+     * refusal or a failure is kept too, so a second corpus never repeats the call. Confined to the
+     * thread that handles the request.
+     */
+    public final class QuestionVector {
+        private final ContextRequest request;
+        private boolean resolved;
+        private String literal;
+        private AdrOmission omission;
+
+        private QuestionVector(ContextRequest request) {
+            this.request = request;
+        }
+
+        private void resolve() {
+            if (resolved) return;
+            resolved = true;
+            UUID projectId = request.revisionScope().projectId();
+            if (guardBlocks(request.question(), projectId)) {
+                omission = AdrOmission.CONTENT_GUARD_BLOCKED;
+                return;
+            }
+            omission = AdrOmission.QUERY_EMBEDDING_UNAVAILABLE;
+            String model = embeddingClientProperties.defaultModel();
+            try {
+                var response = embeddingClient.embed(List.of(request.question()), model, EmbeddingRole.QUERY);
+                if (response.isEmpty() || response.get().embeddings().size() != 1
+                        || response.get().dimensions() != 1536
+                        || response.get().embeddings().getFirst().length != 1536
+                        || !model.equals(response.get().requestedModel())
+                        || !vectorSpaceResolver.compatible(response.get())) {
+                    log.warn("[{}] question embedding unavailable or incompatible for project {}",
+                            collectorId(), projectId);
+                    return;
+                }
+                literal = toVectorLiteral(response.get().embeddings().getFirst());
+                omission = null;
+            } catch (Exception failure) {
+                log.warn("[{}] question embedding failed for project {}: {}",
+                        collectorId(), projectId, failure.getMessage());
+            }
         }
     }
 
@@ -253,12 +300,12 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         }
     }
 
-    private Usability usableGeneration(RepositoryRevisionScope scope, String model) {
+    private Usability usableGeneration(DocumentCorpus corpus, RepositoryRevisionScope scope, String model) {
         var active = generationRepository.findActive(
-                scope.projectId(), scope.sourceId(), DocumentCorpus.ADR).orElse(null);
+                scope.projectId(), scope.sourceId(), corpus).orElse(null);
         if (active == null) {
             boolean building = generationRepository.findCandidate(
-                    scope.projectId(), scope.sourceId(), DocumentCorpus.ADR).isPresent();
+                    scope.projectId(), scope.sourceId(), corpus).isPresent();
             return Usability.omitted(building ? AdrOmission.COVERAGE_NOT_COMPLETE : AdrOmission.COVERAGE_ABSENT);
         }
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
@@ -358,7 +405,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         return new EvidenceFactory.ContextRequestMetadata(collectorId(), collectorVersion(), "SEMANTIC_RETRIEVAL");
     }
 
-    /** Story 0276 D2 (Q2): at most this many matched chunks per ADR guide the excerpt. */
+    /** Story 0276 D2 (Q2): at most this many matched chunks per document guide the excerpt. */
     public static final int MAX_CHUNK_HITS_PER_ADR = 2;
 
     /**
@@ -385,7 +432,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         return List.copyOf(hits);
     }
 
-    /** Story 0276 D1: one matched ADR chunk, identified by its ordinal and hash; never its text. */
+    /** Story 0276 D1: one matched chunk, identified by its ordinal and hash; never its text. */
     public record ChunkHit(int ordinal, String chunkHash, double distance) {}
 
     public record AdrCandidate(UUID sourceId, String path, double distance, List<ChunkHit> chunks) {
@@ -398,7 +445,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         }
     }
 
-    /** Story 0271 D1: why the ADR semantic channel produced no candidates. */
+    /** Story 0271 D1: why the semantic channel of a corpus produced no candidates. */
     public enum AdrOmission {
         /** The channel is switched off; a configured state, never surfaced as a warning (P2). */
         DISABLED,

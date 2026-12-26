@@ -8,6 +8,7 @@ import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
@@ -26,16 +27,19 @@ public class AdrIndexingStatusService {
     private final RetrievalIndexingQueueRepository queueRepository;
     private final EmbeddingQuotaScopeService quotaService;
     private final DocumentChunkRepository chunkRepository;
+    private final CorpusIndexingRunService runService;
 
     public AdrIndexingStatusService(AdrIndexingAdminService adminService,
             RetrievalCorpusGenerationRepository generationRepository,
             RetrievalIndexingQueueRepository queueRepository,
-            EmbeddingQuotaScopeService quotaService, DocumentChunkRepository chunkRepository) {
+            EmbeddingQuotaScopeService quotaService, DocumentChunkRepository chunkRepository,
+            CorpusIndexingRunService runService) {
         this.adminService = adminService;
         this.generationRepository = generationRepository;
         this.queueRepository = queueRepository;
         this.quotaService = quotaService;
         this.chunkRepository = chunkRepository;
+        this.runService = runService;
     }
 
     public AdrIndexingStatusResponse status(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
@@ -44,7 +48,7 @@ public class AdrIndexingStatusService {
 
     public AdrIndexingStatusResponse status(DocumentCorpus corpus, AuthenticatedPrincipal principal,
             UUID projectId, UUID sourceId) {
-        UUID repositoryId = adminService.requireOwnedSource(principal, projectId, sourceId).getId();
+        UUID repositoryId = adminService.requireOwnedSource(corpus, principal, projectId, sourceId).getId();
 
         var active = generationRepository.findActive(projectId, repositoryId, corpus)
                 .map(AdrIndexingStatusService::coverage).orElse(null);
@@ -65,7 +69,9 @@ public class AdrIndexingStatusService {
                 quotaStatus.manualResumeRequired(), quotaStatus.lastErrorCategory());
 
         return new AdrIndexingStatusResponse(repositoryId, coverage, Map.copyOf(queue), quota, active,
-                chunkRepository.countSuperseded(corpus, projectId, repositoryId));
+                chunkRepository.countSuperseded(corpus, projectId, repositoryId),
+                corpus == DocumentCorpus.ADR ? null
+                        : runService.explicitStartRequired(corpus, projectId, repositoryId));
     }
 
     private static AdrIndexingStatusResponse.Coverage coverage(RetrievalCorpusGeneration row) {

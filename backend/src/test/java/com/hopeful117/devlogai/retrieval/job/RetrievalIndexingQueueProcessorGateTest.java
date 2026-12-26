@@ -31,7 +31,7 @@ class RetrievalIndexingQueueProcessorGateTest {
         when(queue.findTop10ByStatusAndSourceTypeInOrderByQueuedAtAsc(anyString(), any())).thenReturn(List.of());
 
         new RetrievalIndexingQueueProcessor(queue, mock(RetrievalIndexingQueueProcessorDelegate.class),
-                ProjectWideIndexingPolicy.of(false), new CorpusIndexingPolicy()).process();
+                ProjectWideIndexingPolicy.of(false), new CorpusIndexingPolicy(false)).process();
 
         verify(queue).findTop10ByStatusAndSourceTypeInOrderByQueuedAtAsc(
                 eq("PENDING"), eq(List.of("ADR_INVENTORY", "ADR_DOCUMENT")));
@@ -43,7 +43,7 @@ class RetrievalIndexingQueueProcessorGateTest {
         var queue = mock(RetrievalIndexingQueueRepository.class);
 
         new RetrievalIndexingQueueProcessor(queue, mock(RetrievalIndexingQueueProcessorDelegate.class),
-                ProjectWideIndexingPolicy.of(true), new CorpusIndexingPolicy()).process();
+                ProjectWideIndexingPolicy.of(true), new CorpusIndexingPolicy(false)).process();
 
         verify(queue).findTop10ByStatusAndSourceTypeInOrderByQueuedAtAsc(
                 eq("PENDING"), eq(List.of("ADR_INVENTORY", "ADR_DOCUMENT")));

@@ -43,6 +43,12 @@ public class AdrActivationReadinessService {
     private final boolean projectWideSemanticEnabled;
     private final boolean adrSemanticEnabled;
 
+    @Value("${devlog.retrieval.story-lexical.enabled:false}")
+    private boolean storyLexicalEnabled;
+
+    @Value("${devlog.retrieval.story-semantic.enabled:false}")
+    private boolean storySemanticEnabled;
+
     public AdrActivationReadinessService(
             AdrIndexingAdminService adminService,
             AdrIndexingPlanService planService,
@@ -71,7 +77,7 @@ public class AdrActivationReadinessService {
     /** Story 0312: the ADR checks are unchanged; a corpus that is not indexable is never READY. */
     public AdrActivationReadinessResponse check(DocumentCorpus corpus, AuthenticatedPrincipal principal,
             UUID projectId, UUID sourceId) {
-        var target = adminService.resolveTarget(principal, projectId, sourceId, false,
+        var target = adminService.resolveTarget(corpus, principal, projectId, sourceId, false,
                 AdrIndexingAdminService.Access.READ);
         List<Check> checks = new ArrayList<>();
 
@@ -126,11 +132,22 @@ public class AdrActivationReadinessService {
             checks.add(new Check("CORPUS_INDEXABLE", corpusPolicy.indexable().contains(corpus), true,
                     "corpus=" + corpus.name()));
         }
-        var trigger = adminService.triggerProperties();
-        checks.add(new Check("ADR_FLAGS", true, false,
-                "adr-indexing.enabled=" + trigger.enabled()
-                        + " admin-trigger-enabled=" + trigger.adminTriggerEnabled()
-                        + " adr-semantic.enabled=" + adrSemanticEnabled));
+        if (corpus == DocumentCorpus.ADR) {
+            var trigger = adminService.triggerProperties();
+            checks.add(new Check("ADR_FLAGS", true, false,
+                    "adr-indexing.enabled=" + trigger.enabled()
+                            + " admin-trigger-enabled=" + trigger.adminTriggerEnabled()
+                            + " adr-semantic.enabled=" + adrSemanticEnabled));
+        } else {
+            checks.add(new Check("STORY_FLAGS", true, false,
+                    "story-indexing.enabled=" + corpusPolicy.indexable().contains(corpus)
+                            + " story-lexical.enabled=" + storyLexicalEnabled
+                            + " story-semantic.enabled=" + storySemanticEnabled
+                            + " (semantic search needs both)"));
+            checks.add(new Check("TRANSMISSION_AUTHORIZATION", true, false,
+                    "not verifiable by software: ADR-080 D20 requires a recorded human authorization before "
+                            + "Stories are sent to a provider; the ADR authorization does not cover them"));
+        }
 
         boolean ready = checks.stream().filter(Check::blocking).allMatch(Check::passed);
         return new AdrActivationReadinessResponse(
