@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.repository;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -41,12 +42,14 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                AND source_repository_id IS NOT DISTINCT FROM :sourceRepositoryId
                AND source_type = :sourceType
                AND source_id = :sourceId
+               AND index_generation_id IS NOT DISTINCT FROM :generationId
             """, nativeQuery = true)
     Optional<ExistingIndexState> findExistingIndexState(
             @Param("projectId") UUID projectId,
             @Param("sourceRepositoryId") UUID sourceRepositoryId,
             @Param("sourceType") String sourceType,
-            @Param("sourceId") UUID sourceId);
+            @Param("sourceId") UUID sourceId,
+            @Param("generationId") UUID generationId);
 
     /**
      * Upserts a retrieval document with its embedding vector using native SQL.
@@ -65,10 +68,9 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                  :trustTier, :status, :title, :content, :contentHash,
                  CAST(:embedding AS vector), :embeddingModel, :vectorSpaceId, :indexedAt,
                  CAST(:metadata AS jsonb))
-            ON CONFLICT (project_id, source_repository_id, source_type, source_id)
+            ON CONFLICT (project_id, source_repository_id, index_generation_id, source_type, source_id)
             DO UPDATE SET
                 source_revision = EXCLUDED.source_revision,
-                index_generation_id = EXCLUDED.index_generation_id,
                 trust_tier    = EXCLUDED.trust_tier,
                 status        = EXCLUDED.status,
                 title         = EXCLUDED.title,
@@ -104,7 +106,6 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
     @Query(value = """
             UPDATE retrieval_documents
                SET source_revision = :sourceRevision,
-                   index_generation_id = :generationId,
                    trust_tier = :trustTier,
                    status = :status,
                    title = :title,
@@ -117,6 +118,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                AND source_repository_id IS NOT DISTINCT FROM :sourceRepositoryId
                AND source_type = :sourceType
                AND source_id = :sourceId
+               AND index_generation_id IS NOT DISTINCT FROM :generationId
                AND embedding IS NOT NULL
                AND vector_space_id = :vectorSpaceId
             """, nativeQuery = true)
@@ -141,6 +143,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             SELECT * FROM retrieval_documents
             WHERE project_id = :projectId
               AND source_type <> 'ADR_DOCUMENT'
+              AND source_type <> 'STORY_DOCUMENT'
               AND status = 'CURRENT'
               AND embedding IS NOT NULL
               AND vector_space_id = :vectorSpaceId
@@ -168,31 +171,35 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
     }
 
     /**
-     * Story 0269 D5: ADR candidates come from deterministic chunks of a COMPLETE
-     * generation in the expected vector space and chunker version. Nearest chunks
-     * are pre-fetched (bounded), grouped per ADR by best distance, and LIMIT
-     * applies to ADRs, so one long ADR can never fill every slot.
+     * Story 0269 D5: candidates come from deterministic chunks of the ACTIVE
+     * generation of a corpus, in the expected vector space and chunker version. Nearest
+     * chunks are pre-fetched (bounded), grouped per document by best distance, and LIMIT
+     * applies to documents, so one long document can never fill every slot.
+     *
+     * <p>The scoped chunks are ranked exactly, never through the shared HNSW index: a larger
+     * corpus can make a small one unreachable in its graph (Story 0312). A generation holds at
+     * most a few hundred chunks, so the exact scan stays cheap.
+     *
+     * <p>{@code indexedRevision} is the target revision of the generation, not the analyzed
+     * one: the caller has already established that both hold the same content (Story 0312).
      */
     @Query(value = """
-            WITH nearest AS (
+            WITH scoped AS MATERIALIZED (
                 SELECT ch.source_id AS source_id,
                        ch.ordinal AS ordinal,
                        ch.chunk_hash AS chunk_hash,
                        ch.embedding <=> CAST(:queryEmbedding AS vector) AS distance
                   FROM retrieval_document_chunks ch
-                  JOIN retrieval_adr_index_coverage c
+                  JOIN retrieval_corpus_generations c
                     ON c.project_id = ch.project_id
                    AND c.source_repository_id = ch.source_repository_id
                    AND c.generation_id = ch.generation_id
                    AND c.vector_space_id = ch.vector_space_id
                    AND c.chunker_version = ch.chunker_version
                    AND c.embedding_model = :embeddingModel
-                   AND c.target_revision = :revision
-                   AND c.status = 'COMPLETE'
-                  JOIN project_source_freshness f
-                    ON f.project_id = c.project_id
-                   AND f.source_id = c.source_repository_id
-                   AND f.ingested_revision = c.target_revision
+                   AND c.target_revision = :indexedRevision
+                   AND c.corpus = ch.corpus
+                   AND c.role = 'ACTIVE'
                   JOIN sources s
                     ON s.id = c.source_repository_id
                    AND s.project_id = c.project_id
@@ -202,7 +209,11 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
                    AND ch.generation_id = :generationId
                    AND ch.vector_space_id = :vectorSpaceId
                    AND ch.chunker_version = :chunkerVersion
-                 ORDER BY ch.embedding <=> CAST(:queryEmbedding AS vector), ch.source_id, ch.ordinal
+                   AND ch.corpus = :#{#corpus.name()}
+            ),
+            nearest AS (
+                SELECT * FROM scoped
+                 ORDER BY distance, source_id, ordinal
                  LIMIT :prefetch
             )
             SELECT n.source_id AS sourceId,
@@ -214,9 +225,9 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
               JOIN retrieval_documents d
                 ON d.project_id = :projectId
                AND d.source_repository_id = :sourceRepositoryId
-               AND d.source_type = 'ADR_DOCUMENT'
+               AND d.source_type = :#{#corpus.documentJobType()}
                AND d.source_id = n.source_id
-               AND d.source_revision = :revision
+               AND d.source_revision = :indexedRevision
                AND d.index_generation_id = :generationId
                AND d.status = 'CURRENT'
              WHERE n.distance <= :maxDistance
@@ -224,10 +235,11 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
              ORDER BY min(n.distance), n.source_id
              LIMIT :limit
             """, nativeQuery = true)
-    List<AdrVectorHit> findAdrCandidates(
+    List<AdrVectorHit> findCorpusCandidates(
+            @Param("corpus") DocumentCorpus corpus,
             @Param("projectId") UUID projectId,
             @Param("sourceRepositoryId") UUID sourceRepositoryId,
-            @Param("revision") String revision,
+            @Param("indexedRevision") String indexedRevision,
             @Param("generationId") UUID generationId,
             @Param("embeddingModel") String embeddingModel,
             @Param("vectorSpaceId") String vectorSpaceId,
@@ -245,30 +257,6 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
     boolean existsByProjectIdAndSourceRepositoryIdAndSourceTypeAndSourceIdAndSourceRevisionAndIndexGenerationIdAndEmbeddingModelAndContentHash(
             UUID projectId, UUID sourceRepositoryId, String sourceType, UUID sourceId,
             String sourceRevision, UUID indexGenerationId, String embeddingModel, String contentHash);
-
-    @Modifying
-    @Query(value = """
-            DELETE FROM retrieval_documents
-             WHERE project_id = :projectId
-               AND source_repository_id = :sourceRepositoryId
-               AND source_type = 'ADR_DOCUMENT'
-               AND source_id NOT IN (:retainedSourceIds)
-            """, nativeQuery = true)
-    int deleteAdrDocumentsNotIn(
-            @Param("projectId") UUID projectId,
-            @Param("sourceRepositoryId") UUID sourceRepositoryId,
-            @Param("retainedSourceIds") List<UUID> retainedSourceIds);
-
-    @Modifying
-    @Query(value = """
-            DELETE FROM retrieval_documents
-             WHERE project_id = :projectId
-               AND source_repository_id = :sourceRepositoryId
-               AND source_type = 'ADR_DOCUMENT'
-            """, nativeQuery = true)
-    int deleteAllAdrDocumentsForSource(
-            @Param("projectId") UUID projectId,
-            @Param("sourceRepositoryId") UUID sourceRepositoryId);
 
     /**
      * Story 0268 D4: the vector-space filter is applied in SQL before distance

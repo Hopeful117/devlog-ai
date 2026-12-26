@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlanner;
 import com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingBudgetProperties;
@@ -89,10 +90,10 @@ class AdrIndexingPlanControllerWebMvcTest extends ControllerWebMvcTestSupport {
         String path = "docs/decisions/ADR-001.md";
         UUID adr = AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, path);
         var chunks = AdrMarkdownChunker.chunk("001", "# One\n\n## A\n\n" + "a".repeat(4000) + "\n\n## B\n\n" + "b".repeat(4000));
-        when(inventory.inventory(PROJECT_ID, SOURCE_ID, REVISION)).thenReturn(new AdrRepositoryDocumentInventory.Inventory(
+        when(inventory.inventory(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION)).thenReturn(new AdrRepositoryDocumentInventory.Inventory(
                 commit, List.of(new AdrRepositoryDocumentInventory.AdrFile(path, "001", "c".repeat(64), adr)),
                 "d".repeat(64), 8000, Map.of(adr, chunks)));
-        when(chunkRepository.reusableHashes(any(), any(), any(), any(), anyCollection()))
+        when(chunkRepository.reusableHashes(any(), any(), any(), any(), any(), anyCollection()))
                 .thenReturn(Set.of(chunks.getFirst().chunkHash()));
     }
 
@@ -117,7 +118,7 @@ class AdrIndexingPlanControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(jsonPath("$.budgetVerdict").value("WITHIN_BUDGET"));
 
         verifyNoInteractions(runs);
-        verify(chunkRepository, never()).insert(any(), any(), any(), any(), any(), any(), any(), any());
+        verify(chunkRepository, never()).insert(any(), any(), any(), any(), any(), any(), any(), any(), any());
     }
 
     @Test

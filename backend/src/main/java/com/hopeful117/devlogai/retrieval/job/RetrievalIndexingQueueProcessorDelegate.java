@@ -3,6 +3,7 @@ package com.hopeful117.devlogai.retrieval.job;
 import com.hopeful117.devlogai.decision.repository.DecisionRepository;
 import com.hopeful117.devlogai.insight.entity.InsightStatus;
 import com.hopeful117.devlogai.insight.repository.InsightRepository;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.contract.IndexableDocument;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.factory.IndexableDocumentFactory;
@@ -45,12 +46,17 @@ public class RetrievalIndexingQueueProcessorDelegate {
         entry.setStatus("PROCESSING");
         entry.setClaimedAt(Instant.now());
         try {
-            if ("ADR_INVENTORY".equals(entry.getSourceType())) {
+            if (inventoryJob(entry)) {
                 adrWorker.processInventory(entry);
                 return;
             }
-            if ("ADR_DOCUMENT".equals(entry.getSourceType())) {
+            if (documentJob(entry)) {
                 IndexingResult result = adrWorker.processDocument(entry);
+                if (result == IndexingResult.DISABLED) {
+                    entry.setStatus("PENDING");
+                    entry.setClaimedAt(null);
+                    return;
+                }
                 if (result == IndexingResult.DEFERRED) {
                     entry.setStatus("PENDING");
                     entry.setLastError("EMBEDDING_PROVIDER_NOT_CONFIGURED");
@@ -58,7 +64,7 @@ public class RetrievalIndexingQueueProcessorDelegate {
                     return;
                 }
                 if (result == IndexingResult.EMBEDDING_FAILED) {
-                    throw new IllegalStateException("ADR embedding failed or was incompatible");
+                    throw new IllegalStateException("Document embedding failed or was incompatible");
                 }
                 entry.setStatus(result == IndexingResult.STALE ? "STALE" : "DONE");
                 entry.setClaimedAt(null);
@@ -111,9 +117,12 @@ public class RetrievalIndexingQueueProcessorDelegate {
                 entry.setStatus("FAILED");
                 log.warn("Queue entry marked FAILED after {} attempts sourceType={} sourceId={}",
                         MAX_ATTEMPTS, entry.getSourceType(), entry.getSourceId());
-                if ("ADR_INVENTORY".equals(entry.getSourceType())) {
+                if (inventoryJob(entry)) {
                     adrRunService.markInventoryFailure(entry, entry.getLastError());
-                } else if ("ADR_DOCUMENT".equals(entry.getSourceType())) {
+                } else if (documentJob(entry)) {
+                    // Saved first: finalization reads the jobs, and would otherwise leave the
+                    // generation IN_PROGRESS for ever when its last document fails.
+                    queueRepository.save(entry);
                     adrRunService.finalizeCoverage(
                             entry.getProjectId(), entry.getSourceRepositoryId(), entry.getGenerationId());
                 }
@@ -126,6 +135,16 @@ public class RetrievalIndexingQueueProcessorDelegate {
                 queueRepository.save(entry);
             }
         }
+    }
+
+    private static boolean inventoryJob(RetrievalIndexingQueueEntry entry) {
+        return DocumentCorpus.ofJobType(entry.getSourceType())
+                .filter(corpus -> corpus.inventoryJobType().equals(entry.getSourceType())).isPresent();
+    }
+
+    private static boolean documentJob(RetrievalIndexingQueueEntry entry) {
+        return DocumentCorpus.ofJobType(entry.getSourceType())
+                .filter(corpus -> corpus.documentJobType().equals(entry.getSourceType())).isPresent();
     }
 
     private Optional<IndexableDocument> buildDocument(RetrievalIndexingQueueEntry entry) {

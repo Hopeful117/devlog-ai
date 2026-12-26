@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.chunking;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -32,10 +33,10 @@ class AdrChunkPlannerTest {
     @Test
     void withinBudgetCountsReusableChunksAsNoProviderCall() {
         AdrChunkRepository repository = mock(AdrChunkRepository.class);
-        when(repository.reusableHashes(any(), any(), any(), any(), anyCollection())).thenReturn(Set.of("a0", "a1"));
+        when(repository.reusableHashes(any(), any(), any(), any(), any(), anyCollection())).thenReturn(Set.of("a0", "a1"));
         var planner = new AdrChunkPlanner(repository, new AdrIndexingBudgetProperties(32, 400, 400));
 
-        AdrChunkPlan plan = planner.plan(PROJECT, REPOSITORY, SPACE,
+        AdrChunkPlan plan = planner.plan(DocumentCorpus.ADR, PROJECT, REPOSITORY, SPACE,
                 Map.of(UUID.randomUUID(), chunks("a", 3), UUID.randomUUID(), chunks("b", 2)));
 
         assertThat(plan.withinBudget()).isTrue();
@@ -50,15 +51,15 @@ class AdrChunkPlannerTest {
     @Test
     void eachBudgetIsEnforced() {
         AdrChunkRepository repository = mock(AdrChunkRepository.class);
-        when(repository.reusableHashes(any(), any(), any(), any(), anyCollection())).thenReturn(Set.of());
+        when(repository.reusableHashes(any(), any(), any(), any(), any(), anyCollection())).thenReturn(Set.of());
         Map<UUID, List<AdrChunk>> plan = Map.of(UUID.randomUUID(), chunks("a", 4), UUID.randomUUID(), chunks("b", 4));
 
         assertThat(new AdrChunkPlanner(repository, new AdrIndexingBudgetProperties(3, 400, 400))
-                .plan(PROJECT, REPOSITORY, SPACE, plan).verdictReason()).startsWith("max-chunks-per-document");
+                .plan(DocumentCorpus.ADR, PROJECT, REPOSITORY, SPACE, plan).verdictReason()).startsWith("max-chunks-per-document");
         assertThat(new AdrChunkPlanner(repository, new AdrIndexingBudgetProperties(32, 7, 400))
-                .plan(PROJECT, REPOSITORY, SPACE, plan).verdictReason()).startsWith("max-chunks-per-generation");
+                .plan(DocumentCorpus.ADR, PROJECT, REPOSITORY, SPACE, plan).verdictReason()).startsWith("max-chunks-per-generation");
         var calls = new AdrChunkPlanner(repository, new AdrIndexingBudgetProperties(32, 400, 7))
-                .plan(PROJECT, REPOSITORY, SPACE, plan);
+                .plan(DocumentCorpus.ADR, PROJECT, REPOSITORY, SPACE, plan);
         assertThat(calls.verdict()).isEqualTo(AdrChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED);
         assertThat(calls.verdictReason()).startsWith("max-provider-calls-per-generation");
     }
@@ -67,7 +68,7 @@ class AdrChunkPlannerTest {
     void withoutVectorSpaceNothingIsReusableAndNoLookupHappens() {
         AdrChunkRepository repository = mock(AdrChunkRepository.class);
         var plan = new AdrChunkPlanner(repository, new AdrIndexingBudgetProperties(32, 400, 400))
-                .plan(PROJECT, REPOSITORY, null, Map.of(UUID.randomUUID(), chunks("a", 2)));
+                .plan(DocumentCorpus.ADR, PROJECT, REPOSITORY, null, Map.of(UUID.randomUUID(), chunks("a", 2)));
 
         assertThat(plan.reusableChunks()).isZero();
         assertThat(plan.providerCalls()).isEqualTo(2);
@@ -85,19 +86,19 @@ class AdrChunkPlannerTest {
         backward.put(second, chunks("b", 1));
         backward.put(first, chunks("a", 1));
 
-        assertThat(AdrChunkPlan.digest(forward)).isEqualTo(AdrChunkPlan.digest(backward));
-        assertThat(AdrChunkPlan.digest(forward)).isNotEqualTo(AdrChunkPlan.digest(Map.of(first, chunks("c", 1))));
+        assertThat(AdrChunkPlan.digest(AdrMarkdownChunker.VERSION, forward)).isEqualTo(AdrChunkPlan.digest(AdrMarkdownChunker.VERSION, backward));
+        assertThat(AdrChunkPlan.digest(AdrMarkdownChunker.VERSION, forward)).isNotEqualTo(AdrChunkPlan.digest(AdrMarkdownChunker.VERSION, Map.of(first, chunks("c", 1))));
     }
 
     /** Story 0270 D6: the guard wins over budgets and reports only safe labels. */
     @Test
     void contentGuardBlocksThePlanWithSafeDescriptorsOnly() {
         AdrChunkRepository repository = mock(AdrChunkRepository.class);
-        when(repository.reusableHashes(any(), any(), any(), any(), anyCollection())).thenReturn(Set.of());
+        when(repository.reusableHashes(any(), any(), any(), any(), any(), anyCollection())).thenReturn(Set.of());
         var leaking = new AdrChunk(0, 0, 10, "ADR-042 — Title", "ADR-042 — Title\n\nmail jane.doe@example.org", "h0");
 
         AdrChunkPlan plan = new AdrChunkPlanner(repository, new AdrIndexingBudgetProperties(32, 400, 400))
-                .plan(PROJECT, REPOSITORY, SPACE, Map.of(UUID.randomUUID(), List.of(leaking)));
+                .plan(DocumentCorpus.ADR, PROJECT, REPOSITORY, SPACE, Map.of(UUID.randomUUID(), List.of(leaking)));
 
         assertThat(plan.verdict()).isEqualTo(AdrChunkPlan.Verdict.CONTENT_GUARD_BLOCKED);
         assertThat(plan.contentGuardFindings()).containsExactly("ADR-042#0 EMAIL");

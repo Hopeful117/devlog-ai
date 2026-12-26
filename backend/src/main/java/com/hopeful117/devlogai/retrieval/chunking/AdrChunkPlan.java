@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Deterministic chunk plan of one ADR inventory (Story 0269 D6). Computed from
+ * Deterministic chunk plan of one corpus inventory (Story 0269 D6). Computed from
  * already-read content; building it never calls a provider.
  */
 public record AdrChunkPlan(
@@ -32,8 +32,8 @@ public record AdrChunkPlan(
     }
 
     /** Digest of the ordered (sourceId, ordinal, chunkHash) triples. */
-    public static String digest(Map<UUID, List<AdrChunk>> chunksBySource) {
-        StringBuilder input = new StringBuilder(AdrMarkdownChunker.VERSION).append('\n');
+    public static String digest(String chunkerVersion, Map<UUID, List<AdrChunk>> chunksBySource) {
+        StringBuilder input = new StringBuilder(chunkerVersion).append('\n');
         chunksBySource.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())
                 .forEach(entry -> entry.getValue().forEach(chunk -> input

@@ -7,12 +7,19 @@ import java.util.UUID;
 /**
  * Story 0270 A3-D3: read-only ADR indexing status for agent-drivable monitoring.
  * Carries no secret and no indexed content.
+ *
+ * <p>{@code coverage} is the latest generation: the candidate when there is one, otherwise the
+ * active one. {@code activeCoverage} is the generation used by searches, or null (Story 0312).
+ * {@code supersededChunks} are kept only so that their vectors can be reused; the next activation
+ * deletes them.
  */
 public record AdrIndexingStatusResponse(
         UUID sourceRepositoryId,
         Coverage coverage,
         Map<String, Long> queueByStatus,
-        Quota quota) {
+        Quota quota,
+        Coverage activeCoverage,
+        long supersededChunks) {
 
     public record Coverage(
             UUID generationId,

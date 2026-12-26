@@ -3,8 +3,6 @@ package com.hopeful117.devlogai.retrieval.config;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.util.List;
-
 /**
  * Story 0270 Phase A2: one switch for the whole project-wide semantic channel.
  *
@@ -15,9 +13,6 @@ import java.util.List;
  */
 @Component
 public class ProjectWideIndexingPolicy {
-
-    /** Queue source types that belong to the ADR channel and are never gated by this policy. */
-    public static final List<String> ADR_SOURCE_TYPES = List.of("ADR_INVENTORY", "ADR_DOCUMENT");
 
     private final boolean enabled;
 

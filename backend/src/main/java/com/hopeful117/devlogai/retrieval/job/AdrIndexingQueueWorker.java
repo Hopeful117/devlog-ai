@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.job;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.chunking.ChunkedAdrIndexingService;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
@@ -17,7 +18,7 @@ public class AdrIndexingQueueWorker {
     private final ChunkedAdrIndexingService chunkedIndexingService;
 
     public void processInventory(RetrievalIndexingQueueEntry job) {
-        var result = inventory.inventory(
+        var result = inventory.inventory(corpus(job),
                 job.getProjectId(), job.getSourceRepositoryId(), job.getTargetRevision());
         boolean accepted = runService.acceptInventory(job.getProjectId(), job.getSourceRepositoryId(),
                 job.getTargetRevision(), job.getGenerationId(), result, job);
@@ -26,12 +27,13 @@ public class AdrIndexingQueueWorker {
         }
     }
 
-    /** Story 0269: an ADR document is indexed as deterministic chunks, one embedding call per chunk. */
+    /** Story 0269: a corpus document is indexed as deterministic chunks, one embedding call per chunk. */
     public IndexingResult processDocument(RetrievalIndexingQueueEntry job) {
+        DocumentCorpus corpus = corpus(job);
         var file = new AdrRepositoryDocumentInventory.AdrFile(
-                job.getSourcePath(), adrNumber(job.getSourcePath()),
+                job.getSourcePath(), corpus.documentNumber(job.getSourcePath()).orElse(null),
                 job.getContentHash(), job.getSourceId());
-        var content = inventory.readDocument(
+        var content = inventory.readDocument(corpus,
                 job.getProjectId(), job.getSourceRepositoryId(), job.getTargetRevision(), file);
         IndexingResult result = chunkedIndexingService.index(job, content);
         if (result == IndexingResult.INDEXED || result == IndexingResult.SKIPPED) {
@@ -40,8 +42,7 @@ public class AdrIndexingQueueWorker {
         return result;
     }
 
-    private String adrNumber(String path) {
-        String file = path.substring(path.lastIndexOf('/') + 1);
-        return file.substring("ADR-".length(), file.length() - ".md".length());
+    private static DocumentCorpus corpus(RetrievalIndexingQueueEntry job) {
+        return DocumentCorpus.ofJobType(job.getSourceType()).orElseThrow();
     }
 }

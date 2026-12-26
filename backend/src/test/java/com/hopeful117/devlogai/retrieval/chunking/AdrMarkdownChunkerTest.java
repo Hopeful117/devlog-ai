@@ -58,7 +58,7 @@ class AdrMarkdownChunkerTest {
                 "ADR-901 — Golden title › Oversized");
         assertThat(chunks).extracting(AdrChunk::startByte).containsExactly(0, 4612, 9200, 13988);
         assertThat(chunks.getLast().endByte()).isEqualTo(17478);
-        assertThat(AdrChunkPlan.digest(java.util.Map.of(new java.util.UUID(0, 1), chunks)))
+        assertThat(AdrChunkPlan.digest(AdrMarkdownChunker.VERSION, java.util.Map.of(new java.util.UUID(0, 1), chunks)))
                 .isEqualTo(GOLDEN_DIGEST);
     }
 

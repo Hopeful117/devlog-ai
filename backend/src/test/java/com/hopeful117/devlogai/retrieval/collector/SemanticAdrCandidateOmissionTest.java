@@ -7,6 +7,7 @@ import com.hopeful117.devlogai.intent.model.InsightType;
 import com.hopeful117.devlogai.intent.model.IntentDefinition;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.collector.EvidenceFactory;
@@ -16,9 +17,10 @@ import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.AdrOmission;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
-import com.hopeful117.devlogai.retrieval.entity.RetrievalAdrIndexCoverage;
-import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
+import com.hopeful117.devlogai.retrieval.service.CorpusDigestService;
 import com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceProperties;
@@ -51,17 +53,24 @@ class SemanticAdrCandidateOmissionTest {
 
     private EmbeddingClient embeddingClient;
     private RetrievalDocumentRepository documents;
-    private RetrievalAdrIndexCoverageRepository coverages;
+    private RetrievalCorpusGenerationRepository coverages;
+    private CorpusDigestService digests;
     private SemanticRetrievalContextCollector collector;
 
     @BeforeEach
     void setUp() {
         embeddingClient = mock(EmbeddingClient.class);
         documents = mock(RetrievalDocumentRepository.class);
-        coverages = mock(RetrievalAdrIndexCoverageRepository.class);
+        coverages = mock(RetrievalCorpusGenerationRepository.class);
+        digests = mock(CorpusDigestService.class);
+        when(digests.compare(any(), any())).thenAnswer(call -> {
+            RetrievalCorpusGeneration generation = call.getArgument(0);
+            return SCOPE_REVISION.equals(generation.getTargetRevision())
+                    ? CorpusDigestService.Match.IDENTICAL : CorpusDigestService.Match.DIFFERENT;
+        });
         collector = new SemanticRetrievalContextCollector(
                 embeddingClient, new EmbeddingClientProperties(Duration.ofSeconds(30), MODEL), documents,
-                new EvidenceFactory(), coverages, new VectorSpaceIdentityResolver(SPACE),
+                new EvidenceFactory(), coverages, digests, new VectorSpaceIdentityResolver(SPACE),
                 VectorQueryIsolation.direct());
         ReflectionTestUtils.setField(collector, "adrSemanticEnabled", true);
         ReflectionTestUtils.setField(collector, "maxResults", 10);
@@ -84,10 +93,12 @@ class SemanticAdrCandidateOmissionTest {
 
     @Test
     void missingOrIncompleteCoverageIsReported() {
-        when(coverages.findByProjectIdAndSourceRepositoryId(PROJECT_ID, SOURCE_ID)).thenReturn(Optional.empty());
+        when(coverages.findActive(PROJECT_ID, SOURCE_ID, DocumentCorpus.ADR)).thenReturn(Optional.empty());
+        when(coverages.findCandidate(PROJECT_ID, SOURCE_ID, DocumentCorpus.ADR)).thenReturn(Optional.empty());
         assertOmission(request(QUESTION, scope(SCOPE_REVISION)), AdrOmission.COVERAGE_ABSENT);
 
-        stubCoverage(coverage("IN_PROGRESS", SCOPE_REVISION, MODEL, SPACE_KEY, AdrMarkdownChunker.VERSION));
+        when(coverages.findCandidate(PROJECT_ID, SOURCE_ID, DocumentCorpus.ADR)).thenReturn(Optional.of(
+                coverage("IN_PROGRESS", SCOPE_REVISION, MODEL, SPACE_KEY, AdrMarkdownChunker.VERSION)));
         assertOmission(request(QUESTION, scope(SCOPE_REVISION)), AdrOmission.COVERAGE_NOT_COMPLETE);
         verifyNoInteractions(embeddingClient);
     }
@@ -105,9 +116,56 @@ class SemanticAdrCandidateOmissionTest {
         verifyNoInteractions(embeddingClient, documents);
     }
 
+    /** Story 0312 AC-7: an index that cannot be compared is not trusted. */
+    @Test
+    void unavailableDigestIsReportedWithBothRevisionsAndMakesNoProviderCall() {
+        stubCoverage(coverage("COMPLETE", COVERAGE_REVISION, MODEL, SPACE_KEY, AdrMarkdownChunker.VERSION));
+        doReturn(CorpusDigestService.Match.UNAVAILABLE).when(digests).compare(any(), any());
+
+        var discovery = collector.discoverAdrCandidatesWithDiagnostics(request(QUESTION, scope(SCOPE_REVISION)));
+
+        assertThat(discovery.omission()).isEqualTo(AdrOmission.CORPUS_DIGEST_UNAVAILABLE);
+        assertThat(discovery.coverageRevision()).isEqualTo(COVERAGE_REVISION);
+        verifyNoInteractions(embeddingClient, documents);
+    }
+
+    /** Story 0312: an activation during the request is searched once more with the same vector. */
+    @Test
+    void replacedGenerationIsSearchedOnceMoreWithoutASecondProviderCall() {
+        var first = coverage("COMPLETE", SCOPE_REVISION, MODEL, SPACE_KEY, AdrMarkdownChunker.VERSION);
+        var second = coverage("COMPLETE", SCOPE_REVISION, MODEL, SPACE_KEY, AdrMarkdownChunker.VERSION);
+        when(coverages.findActive(PROJECT_ID, SOURCE_ID, DocumentCorpus.ADR))
+                .thenReturn(Optional.of(first), Optional.of(second));
+        stubEmbedding();
+        var hit = mock(RetrievalDocumentRepository.AdrVectorHit.class);
+        when(hit.getSourceId()).thenReturn(UUID.randomUUID());
+        when(hit.getSourcePath()).thenReturn("docs/decisions/ADR-080.md");
+        when(documents.findCorpusCandidates(any(), any(), any(), any(), eq(second.getGenerationId()), any(), any(),
+                any(), any(), anyInt(), anyInt(), anyDouble())).thenReturn(List.of(hit));
+
+        var discovery = collector.discoverAdrCandidatesWithDiagnostics(request(QUESTION, scope(SCOPE_REVISION)));
+
+        assertThat(discovery.omission()).isNull();
+        assertThat(discovery.candidates()).hasSize(1);
+        verify(embeddingClient, times(1)).embed(anyList(), anyString(), any());
+    }
+
+    @Test
+    void emptyResultIsNoCandidateOnlyWhileTheGenerationIsActive() {
+        stubCompleteCoverage();
+        stubEmbedding();
+        var stable = collector.discoverAdrCandidatesWithDiagnostics(request(QUESTION, scope(SCOPE_REVISION)));
+        assertThat(stable.omission()).isNull();
+        assertThat(stable.candidates()).isEmpty();
+
+        when(coverages.findActive(PROJECT_ID, SOURCE_ID, DocumentCorpus.ADR)).thenAnswer(call -> Optional.of(
+                coverage("COMPLETE", SCOPE_REVISION, MODEL, SPACE_KEY, AdrMarkdownChunker.VERSION)));
+        assertOmission(request(QUESTION, scope(SCOPE_REVISION)), AdrOmission.ACTIVE_GENERATION_CHANGED);
+    }
+
     @Test
     void modelSpaceOrChunkerMismatchIsReportedAsVectorSpaceMismatch() {
-        for (RetrievalAdrIndexCoverage mismatch : List.of(
+        for (RetrievalCorpusGeneration mismatch : List.of(
                 coverage("COMPLETE", SCOPE_REVISION, "other-model", SPACE_KEY, AdrMarkdownChunker.VERSION),
                 coverage("COMPLETE", SCOPE_REVISION, MODEL, "vs1:other", AdrMarkdownChunker.VERSION),
                 coverage("COMPLETE", SCOPE_REVISION, MODEL, SPACE_KEY, "other-chunker"))) {
@@ -141,7 +199,7 @@ class SemanticAdrCandidateOmissionTest {
     void vectorQueryFailureIsReported() {
         stubCompleteCoverage();
         stubEmbedding();
-        when(documents.findAdrCandidates(any(), any(), any(), any(), any(), any(), any(), any(),
+        when(documents.findCorpusCandidates(any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyInt(), anyDouble())).thenThrow(new IllegalStateException("pgvector"));
         assertOmission(request(QUESTION, scope(SCOPE_REVISION)), AdrOmission.VECTOR_QUERY_FAILED);
     }
@@ -155,7 +213,7 @@ class SemanticAdrCandidateOmissionTest {
         when(hit.getSourceId()).thenReturn(adrId);
         when(hit.getSourcePath()).thenReturn("docs/decisions/ADR-080.md");
         when(hit.getDistance()).thenReturn(0.12);
-        when(documents.findAdrCandidates(any(), any(), any(), any(), any(), any(), any(), any(),
+        when(documents.findCorpusCandidates(any(), any(), any(), any(), any(), any(), any(), any(), any(),
                 anyInt(), anyInt(), anyDouble())).thenReturn(List.of(hit));
 
         var discovery = collector.discoverAdrCandidatesWithDiagnostics(request(QUESTION, scope(SCOPE_REVISION)));
@@ -177,8 +235,8 @@ class SemanticAdrCandidateOmissionTest {
         stubCoverage(coverage("COMPLETE", SCOPE_REVISION, MODEL, SPACE_KEY, AdrMarkdownChunker.VERSION));
     }
 
-    private void stubCoverage(RetrievalAdrIndexCoverage coverage) {
-        when(coverages.findByProjectIdAndSourceRepositoryId(PROJECT_ID, SOURCE_ID)).thenReturn(Optional.of(coverage));
+    private void stubCoverage(RetrievalCorpusGeneration coverage) {
+        when(coverages.findActive(PROJECT_ID, SOURCE_ID, DocumentCorpus.ADR)).thenReturn(Optional.of(coverage));
     }
 
     private void stubEmbedding() {
@@ -187,10 +245,10 @@ class SemanticAdrCandidateOmissionTest {
                         MODEL, MODEL, null, "REQUEST_TARGET", "diagnostic-only", "default-v1")));
     }
 
-    private static RetrievalAdrIndexCoverage coverage(
+    private static RetrievalCorpusGeneration coverage(
             String status, String revision, String model, String space, String chunker) {
-        return RetrievalAdrIndexCoverage.builder()
-                .projectId(PROJECT_ID).sourceRepositoryId(SOURCE_ID).generationId(UUID.randomUUID())
+        return RetrievalCorpusGeneration.builder()
+                .projectId(PROJECT_ID).sourceRepositoryId(SOURCE_ID).corpus(DocumentCorpus.ADR).generationId(UUID.randomUUID())
                 .targetRevision(revision).embeddingModel(model).vectorSpaceId(space).chunkerVersion(chunker)
                 .status(status).build();
     }

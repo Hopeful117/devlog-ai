@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.retrieval.chunking;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
 import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
@@ -33,15 +34,15 @@ public class AdrIndexingPlanService {
         // Story 0270 A3b: the dry run is read access, but still requires the admin trigger gate.
         var target = adminService.resolveTarget(principal, projectId, sourceId, true,
                 AdrIndexingAdminService.Access.READ);
-        return planFor(projectId, target.source().getId(), target.revision());
+        return planFor(DocumentCorpus.ADR, projectId, target.source().getId(), target.revision());
     }
 
     /** Unguarded plan computation; callers must have authorized the target first. */
-    public AdrIndexingPlanResponse planFor(UUID projectId, UUID repositoryId, String revision) {
-        var result = inventory.inventory(projectId, repositoryId, revision);
+    public AdrIndexingPlanResponse planFor(DocumentCorpus corpus, UUID projectId, UUID repositoryId, String revision) {
+        var result = inventory.inventory(corpus, projectId, repositoryId, revision);
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
-        AdrChunkPlan plan = planner.plan(projectId, repositoryId, vectorSpaceId, result.chunksBySource());
-        var budgets = planner.budgets();
+        AdrChunkPlan plan = planner.plan(corpus, projectId, repositoryId, vectorSpaceId, result.chunksBySource());
+        var budgets = planner.budgets(corpus);
         return new AdrIndexingPlanResponse(repositoryId, revision, plan.chunkerVersion(),
                 plan.documents(), plan.totalChunks(), plan.maxChunksPerDocument(), plan.reusableChunks(),
                 plan.providerCalls(), vectorSpaceId != null,

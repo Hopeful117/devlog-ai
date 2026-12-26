@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -64,12 +65,12 @@ class AdrRepositoryDocumentInventoryTest {
         git("checkout", "--detach", revisionA);
         String before = workspaceState();
 
-        var result = inventory.inventory(projectId, sourceId, revisionB);
+        var result = inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revisionB);
 
         assertThat(result.commit().objectId()).isEqualTo(revisionB);
         assertThat(result.documents()).extracting(AdrRepositoryDocumentInventory.AdrFile::path)
                 .containsExactly("docs/decisions/ADR-123.md", "docs/decisions/ADR-124.md");
-        assertThat(inventory.readDocument(
+        assertThat(inventory.readDocument(DocumentCorpus.ADR,
                 projectId, sourceId, revisionB, result.documents().getFirst()).content())
                 .isEqualTo("version B");
         assertThat(workspaceState()).isEqualTo(before);
@@ -82,7 +83,7 @@ class AdrRepositoryDocumentInventoryTest {
         commit("present");
         String before = workspaceState();
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, "f".repeat(40)))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, "f".repeat(40)))
                 .isInstanceOf(IllegalStateException.class);
 
         assertThat(workspaceState()).isEqualTo(before);
@@ -98,7 +99,7 @@ class AdrRepositoryDocumentInventoryTest {
         String revision = commit("symlink");
         String before = workspaceState();
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unsafe Git entry");
         assertThat(workspaceState()).isEqualTo(before);
@@ -126,7 +127,7 @@ class AdrRepositoryDocumentInventoryTest {
         String revision = git("rev-parse", "HEAD");
         String before = workspaceState();
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unsafe Git entry");
         assertThat(workspaceState()).isEqualTo(before);
@@ -140,7 +141,7 @@ class AdrRepositoryDocumentInventoryTest {
         AdrRepositoryDocumentInventory bounded = new AdrRepositoryDocumentInventory(
                 sources, new AdrGitObjectReader(root, Duration.ofSeconds(10), 1));
 
-        assertThatThrownBy(() -> bounded.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> bounded.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("output limit");
         assertThat(workspaceState()).isEqualTo(before);
@@ -153,7 +154,7 @@ class AdrRepositoryDocumentInventoryTest {
         }
         String revision = commit("many ADRs");
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("document limit");
     }
@@ -163,7 +164,7 @@ class AdrRepositoryDocumentInventoryTest {
         Files.createDirectories(repository.resolve("docs/decisions"));
         String revision = commit("empty ADR directory");
 
-        var result = inventory.inventory(projectId, sourceId, revision);
+        var result = inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision);
 
         assertThat(result.documents()).isEmpty();
         assertThat(result.digest()).hasSize(64);
@@ -176,7 +177,7 @@ class AdrRepositoryDocumentInventoryTest {
                 AdrRepositoryDocumentInventory.canonicalSourceId(
                         projectId, sourceId, "docs/decisions/../ADR-123.md"));
 
-        assertThatThrownBy(() -> inventory.readDocument(projectId, sourceId, "a".repeat(40), invalid))
+        assertThatThrownBy(() -> inventory.readDocument(DocumentCorpus.ADR, projectId, sourceId, "a".repeat(40), invalid))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("identity");
     }

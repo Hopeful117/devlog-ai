@@ -101,7 +101,9 @@ public class AdrIndexingActivationTool {
             description = "Read-only ADR indexing status for a project's repository source: coverage (status, "
                     + "generation, revision, chunker, vector space, expected/indexed documents and chunks, "
                     + "planned provider calls, last error), queue totals by status for the current generation, "
-                    + "and the embedding quota scope state. Never calls an embedding provider.")
+                    + "and the embedding quota scope state. coverage is the latest generation, possibly a failed "
+                    + "candidate; activeCoverage is the generation used by searches, or null when the index cannot be "
+                    + "used. Never calls an embedding provider.")
     public String getAdrIndexingStatus(
             @McpToolParam(description = "Slug identifying the DevLog project", required = true)
             String projectSlug,

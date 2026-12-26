@@ -1,19 +1,22 @@
 package com.hopeful117.devlogai.retrieval.collector;
 
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
+import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.collector.EvidenceFactory;
 import com.hopeful117.devlogai.repositorycontext.collector.RepositoryContextCollector;
-import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import com.hopeful117.devlogai.retrieval.guard.OutboundEmbeddingContentGuard;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
-import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
+import com.hopeful117.devlogai.retrieval.service.CorpusDigestService;
 import com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import org.slf4j.Logger;
@@ -37,7 +40,8 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     private final EmbeddingClientProperties embeddingClientProperties;
     private final RetrievalDocumentRepository retrievalDocumentRepository;
     private final EvidenceFactory evidenceFactory;
-    private final RetrievalAdrIndexCoverageRepository adrCoverageRepository;
+    private final RetrievalCorpusGenerationRepository generationRepository;
+    private final CorpusDigestService digestService;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
     private final VectorQueryIsolation vectorQueryIsolation;
 
@@ -59,14 +63,16 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
             EmbeddingClientProperties embeddingClientProperties,
             RetrievalDocumentRepository retrievalDocumentRepository,
             EvidenceFactory evidenceFactory,
-            RetrievalAdrIndexCoverageRepository adrCoverageRepository,
+            RetrievalCorpusGenerationRepository generationRepository,
+            CorpusDigestService digestService,
             VectorSpaceIdentityResolver vectorSpaceResolver,
             VectorQueryIsolation vectorQueryIsolation) {
         this.embeddingClient = embeddingClient;
         this.embeddingClientProperties = embeddingClientProperties;
         this.retrievalDocumentRepository = retrievalDocumentRepository;
         this.evidenceFactory = evidenceFactory;
-        this.adrCoverageRepository = adrCoverageRepository;
+        this.generationRepository = generationRepository;
+        this.digestService = digestService;
         this.vectorSpaceResolver = vectorSpaceResolver;
         this.vectorQueryIsolation = vectorQueryIsolation;
     }
@@ -78,7 +84,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
             EvidenceFactory evidenceFactory,
             VectorSpaceIdentityResolver vectorSpaceResolver) {
         this(embeddingClient, embeddingClientProperties, retrievalDocumentRepository,
-                evidenceFactory, null, vectorSpaceResolver, VectorQueryIsolation.direct());
+                evidenceFactory, null, null, vectorSpaceResolver, VectorQueryIsolation.direct());
     }
 
     @Override
@@ -189,31 +195,13 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         if (request.revisionScope() == null) {
             return AdrCandidateDiscovery.omitted(AdrOmission.REVISION_SCOPE_ABSENT);
         }
-        if (adrCoverageRepository == null) {
+        if (generationRepository == null) {
             return AdrCandidateDiscovery.omitted(AdrOmission.COVERAGE_ABSENT);
         }
         var scope = request.revisionScope();
-        var coverage = adrCoverageRepository.findByProjectIdAndSourceRepositoryId(
-                scope.projectId(), scope.sourceId()).orElse(null);
         String model = embeddingClientProperties.defaultModel();
-        String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
-        if (coverage == null) {
-            return AdrCandidateDiscovery.omitted(AdrOmission.COVERAGE_ABSENT);
-        }
-        if (!"COMPLETE".equals(coverage.getStatus())) {
-            return AdrCandidateDiscovery.omitted(AdrOmission.COVERAGE_NOT_COMPLETE);
-        }
-        if (coverage.getTargetRevision() == null
-                || !scope.resolvedRevision().equalsIgnoreCase(coverage.getTargetRevision())) {
-            return new AdrCandidateDiscovery(List.of(), AdrOmission.COVERAGE_REVISION_MISMATCH,
-                    scope.resolvedRevision(), coverage.getTargetRevision());
-        }
-        if (vectorSpaceId == null
-                || !model.equals(coverage.getEmbeddingModel())
-                || !vectorSpaceId.equals(coverage.getVectorSpaceId())
-                || !AdrMarkdownChunker.VERSION.equals(coverage.getChunkerVersion())) {
-            return AdrCandidateDiscovery.omitted(AdrOmission.VECTOR_SPACE_MISMATCH);
-        }
+        Usability usable = usableGeneration(scope, model);
+        if (usable.omission() != null) return usable.omission();
 
         if (guardBlocks(request.question(), scope.projectId())) {
             return AdrCandidateDiscovery.omitted(AdrOmission.CONTENT_GUARD_BLOCKED);
@@ -239,21 +227,74 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         }
 
         try {
-            var hits = vectorQueryIsolation.query(() -> retrievalDocumentRepository.findAdrCandidates(
-                            scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
-                            coverage.getGenerationId(), model, vectorSpaceId, AdrMarkdownChunker.VERSION,
-                            toVectorLiteral(vector), RetrievalDocumentRepository.adrChunkPrefetch(maxResults),
-                            maxResults, maxDistance));
-            return AdrCandidateDiscovery.found(hits.stream()
-                    .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
-                    .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance(),
-                            parseChunkHits(hit.getChunks())))
-                    .toList());
+            String queryVector = toVectorLiteral(vector);
+            var candidates = searchGeneration(usable.generation(), queryVector);
+            if (!candidates.isEmpty() || stillActive(usable.generation())) {
+                return AdrCandidateDiscovery.found(candidates);
+            }
+            // Story 0312: the generation was replaced after the check; search the new one once.
+            usable = usableGeneration(scope, model);
+            if (usable.omission() != null) return usable.omission();
+            candidates = searchGeneration(usable.generation(), queryVector);
+            return !candidates.isEmpty() || stillActive(usable.generation())
+                    ? AdrCandidateDiscovery.found(candidates)
+                    : AdrCandidateDiscovery.omitted(AdrOmission.ACTIVE_GENERATION_CHANGED);
         } catch (Exception failure) {
             log.warn("[{}] ADR vector query failed for project {}: {}",
                     collectorId(), scope.projectId(), failure.getMessage());
             return AdrCandidateDiscovery.omitted(AdrOmission.VECTOR_QUERY_FAILED);
         }
+    }
+
+    /** The active generation if it covers the analyzed content, otherwise the reason it does not. */
+    private record Usability(RetrievalCorpusGeneration generation, AdrCandidateDiscovery omission) {
+        static Usability omitted(AdrOmission reason) {
+            return new Usability(null, AdrCandidateDiscovery.omitted(reason));
+        }
+    }
+
+    private Usability usableGeneration(RepositoryRevisionScope scope, String model) {
+        var active = generationRepository.findActive(
+                scope.projectId(), scope.sourceId(), DocumentCorpus.ADR).orElse(null);
+        if (active == null) {
+            boolean building = generationRepository.findCandidate(
+                    scope.projectId(), scope.sourceId(), DocumentCorpus.ADR).isPresent();
+            return Usability.omitted(building ? AdrOmission.COVERAGE_NOT_COMPLETE : AdrOmission.COVERAGE_ABSENT);
+        }
+        String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
+        if (vectorSpaceId == null
+                || !model.equals(active.getEmbeddingModel())
+                || !vectorSpaceId.equals(active.getVectorSpaceId())
+                || !active.getCorpus().chunkerVersion().equals(active.getChunkerVersion())) {
+            return Usability.omitted(AdrOmission.VECTOR_SPACE_MISMATCH);
+        }
+        return switch (digestService.compare(active, scope.resolvedRevision())) {
+            case IDENTICAL -> new Usability(active, null);
+            case DIFFERENT -> new Usability(null, new AdrCandidateDiscovery(List.of(),
+                    AdrOmission.COVERAGE_REVISION_MISMATCH, scope.resolvedRevision(), active.getTargetRevision()));
+            case UNAVAILABLE -> new Usability(null, new AdrCandidateDiscovery(List.of(),
+                    AdrOmission.CORPUS_DIGEST_UNAVAILABLE, scope.resolvedRevision(), active.getTargetRevision()));
+        };
+    }
+
+    private List<AdrCandidate> searchGeneration(RetrievalCorpusGeneration generation, String queryVector) {
+        return vectorQueryIsolation.query(() -> retrievalDocumentRepository.findCorpusCandidates(
+                        generation.getCorpus(), generation.getProjectId(), generation.getSourceRepositoryId(),
+                        generation.getTargetRevision(), generation.getGenerationId(),
+                        generation.getEmbeddingModel(), generation.getVectorSpaceId(),
+                        generation.getChunkerVersion(), queryVector,
+                        RetrievalDocumentRepository.adrChunkPrefetch(maxResults), maxResults, maxDistance)).stream()
+                .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
+                .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance(),
+                        parseChunkHits(hit.getChunks())))
+                .toList();
+    }
+
+    private boolean stillActive(RetrievalCorpusGeneration generation) {
+        return generationRepository.findActive(generation.getProjectId(), generation.getSourceRepositoryId(),
+                        generation.getCorpus())
+                .filter(active -> active.getGenerationId().equals(generation.getGenerationId()))
+                .isPresent();
     }
 
     /** Story 0270 D6: never sends a query that trips the guard; logs pattern names only. */
@@ -365,7 +406,12 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         REVISION_SCOPE_ABSENT,
         COVERAGE_ABSENT,
         COVERAGE_NOT_COMPLETE,
+        /** The indexed documents differ from those of the analyzed revision (Story 0312). */
         COVERAGE_REVISION_MISMATCH,
+        /** The two revisions could not be compared, so the index is not trusted (Story 0312). */
+        CORPUS_DIGEST_UNAVAILABLE,
+        /** The generation was replaced twice during one request (Story 0312). */
+        ACTIVE_GENERATION_CHANGED,
         VECTOR_SPACE_MISMATCH,
         CONTENT_GUARD_BLOCKED,
         QUERY_EMBEDDING_UNAVAILABLE,
@@ -373,8 +419,8 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     }
 
     /**
-     * Candidates, or the omission reason. For {@code COVERAGE_REVISION_MISMATCH} the scope and
-     * coverage revisions are carried so an agent can pin the indexed revision.
+     * Candidates, or the omission reason. For {@code COVERAGE_REVISION_MISMATCH} and
+     * {@code CORPUS_DIGEST_UNAVAILABLE} the scope and coverage revisions are carried so an agent can pin the indexed revision.
      */
     public record AdrCandidateDiscovery(
             List<AdrCandidate> candidates, AdrOmission omission, String scopeRevision, String coverageRevision) {

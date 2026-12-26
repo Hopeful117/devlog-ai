@@ -94,12 +94,14 @@ class ChunkedAdrIndexingPostgresIntegrationTest {
     private UUID startGeneration(Scope scope) {
         UUID generation = UUID.randomUUID();
         jdbc.update("""
-                INSERT INTO retrieval_adr_index_coverage
-                    (project_id, source_repository_id, generation_id, target_revision, embedding_model,
-                     vector_space_id, chunker_version, status, started_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', now())
-                ON CONFLICT (project_id, source_repository_id)
-                DO UPDATE SET generation_id = EXCLUDED.generation_id, status = 'IN_PROGRESS'
+                UPDATE retrieval_corpus_generations SET role = 'SUPERSEDED'
+                 WHERE project_id = ? AND source_repository_id = ? AND role = 'CANDIDATE'
+                """, scope.projectId(), scope.repositoryId());
+        jdbc.update("""
+                INSERT INTO retrieval_corpus_generations
+                    (corpus, role, project_id, source_repository_id, generation_id, target_revision,
+                     embedding_model, vector_space_id, chunker_version, status, started_at)
+                VALUES ('ADR', 'CANDIDATE', ?, ?, ?, ?, ?, ?, ?, 'IN_PROGRESS', now())
                 """, scope.projectId(), scope.repositoryId(), generation, scope.revision(), MODEL, SPACE,
                 AdrMarkdownChunker.VERSION);
         return generation;
