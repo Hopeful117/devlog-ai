@@ -3,8 +3,9 @@
 ## Status
 
 **DESIGN VALIDATED — 2026-12-26 by the human project owner**, including the acceptance criteria and
-the five decisions listed at the end. **Implementation
-authorized the same day.** Not registered in DevLog.
+the five decisions listed at the end. **Implementation authorized the same day and done on a local
+branch; not accepted yet.** See the [implementation report](implementation-report.md). Not registered
+in DevLog.
 
 - **Epic:** [Hybrid RAG V2](../../epics/hybrid-rag-v2/epic.md), Story S3 (increment B, code only).
 - **Architecture:** [ADR-080](../../decisions/ADR-080.md) D15 to D20, accepted on 2026-12-26.
@@ -256,5 +257,5 @@ Validated by the human project owner on 2026-12-26:
 4. **Add three separate Story tools** instead of a `corpus` option on the ADR tools.
 5. **Leave the standalone installation out**, as a prerequisite of S4.
 
-Local commits and implementation were authorized separately the same day. This does not authorize push, indexing, transmission of
-Stories to a provider, activation or deployment.
+Local commits and implementation were authorized separately the same day. This does not authorize
+push, indexing, transmission of Stories to a provider, activation or deployment.
