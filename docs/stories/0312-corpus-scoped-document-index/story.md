@@ -3,8 +3,8 @@
 ## Status
 
 **DESIGN VALIDATED — 2026-12-26 by the human project owner**, including the acceptance criteria and
-the five decisions listed at the end. **Implementation authorized the same day.** Not registered in
-DevLog.
+the five decisions listed at the end. **Implemented the same day, not accepted.** Not
+registered in DevLog. See the [implementation report](implementation-report.md).
 
 - **Epic:** [Hybrid RAG V2](../../epics/hybrid-rag-v2/epic.md), Story S2.
 - **Architecture:** [ADR-080](../../decisions/ADR-080.md) D16, D17, D18, and D20 for the
