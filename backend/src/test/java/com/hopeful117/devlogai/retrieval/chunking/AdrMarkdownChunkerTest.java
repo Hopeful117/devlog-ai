@@ -24,10 +24,10 @@ class AdrMarkdownChunkerTest {
 
     @Test
     void smallAdrIsOneChunkWithTitleBreadcrumbAndFullContent() {
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", SMALL);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", SMALL);
 
         assertThat(chunks).hasSize(1);
-        AdrChunk chunk = chunks.getFirst();
+        DocumentChunk chunk = chunks.getFirst();
         assertThat(chunk.breadcrumb()).isEqualTo("ADR-900 — ADR-900 — Retrieval boundary");
         assertThat(chunk.embeddedText()).isEqualTo(chunk.breadcrumb() + "\n\n" + SMALL);
         assertThat(chunk.startByte()).isZero();
@@ -48,17 +48,17 @@ class AdrMarkdownChunkerTest {
         for (int paragraph = 0; paragraph < 12; paragraph++) {
             adr.append(("Long sentence " + paragraph + ". ").repeat(40)).append("\n\n");
         }
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("901", adr.toString());
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("901", adr.toString());
 
         assertThat(AdrMarkdownChunker.VERSION).isEqualTo("adr-markdown-v1");
-        assertThat(chunks).extracting(AdrChunk::breadcrumb).containsExactly(
+        assertThat(chunks).extracting(DocumentChunk::breadcrumb).containsExactly(
                 "ADR-901 — Golden title",
                 "ADR-901 — Golden title › Section 3",
                 "ADR-901 — Golden title › Oversized",
                 "ADR-901 — Golden title › Oversized");
-        assertThat(chunks).extracting(AdrChunk::startByte).containsExactly(0, 4612, 9200, 13988);
+        assertThat(chunks).extracting(DocumentChunk::startByte).containsExactly(0, 4612, 9200, 13988);
         assertThat(chunks.getLast().endByte()).isEqualTo(17478);
-        assertThat(AdrChunkPlan.digest(AdrMarkdownChunker.VERSION, java.util.Map.of(new java.util.UUID(0, 1), chunks)))
+        assertThat(DocumentChunkPlan.digest(AdrMarkdownChunker.VERSION, java.util.Map.of(new java.util.UUID(0, 1), chunks)))
                 .isEqualTo(GOLDEN_DIGEST);
     }
 
@@ -75,7 +75,7 @@ class AdrMarkdownChunkerTest {
     @Test
     void headingsInsideFencedCodeDoNotSplitSections() {
         String adr = "# T\n\n## Real\n\n```markdown\n## Not a heading\n```\n\n" + "x ".repeat(10);
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("902", adr);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("902", adr);
 
         assertThat(chunks).hasSize(1);
         assertThat(chunks.getFirst().embeddedText()).contains("## Not a heading");
@@ -84,7 +84,7 @@ class AdrMarkdownChunkerTest {
     @Test
     void levelFourHeadingsDoNotStartSections() {
         String adr = "# T\n\n" + ("## A\n\n" + "a".repeat(3000) + "\n\n#### deep\n\n" + "b".repeat(3000) + "\n\n");
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("903", adr);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("903", adr);
 
         assertThat(chunks).allSatisfy(chunk -> assertThat(chunk.breadcrumb()).doesNotContain("deep"));
     }
@@ -99,11 +99,11 @@ class AdrMarkdownChunkerTest {
                 "#" + "#".repeat(2) + " " + "h".repeat(9_000) + "\n\nbody",   // giant heading line
                 "no heading at all\n\n" + "z".repeat(12_000));
         for (String input : inputs) {
-            List<AdrChunk> chunks = AdrMarkdownChunker.chunk("904", input);
+            List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("904", input);
             byte[] normalized = AdrMarkdownChunker.normalize(input).getBytes(StandardCharsets.UTF_8);
             StringBuilder rebuilt = new StringBuilder();
             int expectedStart = 0;
-            for (AdrChunk chunk : chunks) {
+            for (DocumentChunk chunk : chunks) {
                 assertThat(chunk.embeddedText().getBytes(StandardCharsets.UTF_8).length)
                         .isLessThanOrEqualTo(AdrMarkdownChunker.TARGET_CHUNK_BYTES)
                         .isLessThanOrEqualTo(AdrMarkdownChunker.MAX_TEXT_BYTES);
@@ -120,7 +120,7 @@ class AdrMarkdownChunkerTest {
     @Test
     void geminiDocumentPrefixStillFitsTheHardBound() {
         String geminiDocumentPrefix = "title: none | text: ";
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("905", "# T\n\n" + "é".repeat(50_000));
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("905", "# T\n\n" + "é".repeat(50_000));
 
         assertThat(chunks).allSatisfy(chunk -> assertThat(
                 (geminiDocumentPrefix + chunk.embeddedText()).getBytes(StandardCharsets.UTF_8).length)
@@ -137,8 +137,8 @@ class AdrMarkdownChunkerTest {
 
     @Test
     void chunkHashChangesWithContentAndBindsTheVersion() {
-        AdrChunk original = AdrMarkdownChunker.chunk("907", "# T\n\nA").getFirst();
-        AdrChunk edited = AdrMarkdownChunker.chunk("907", "# T\n\nB").getFirst();
+        DocumentChunk original = AdrMarkdownChunker.chunk("907", "# T\n\nA").getFirst();
+        DocumentChunk edited = AdrMarkdownChunker.chunk("907", "# T\n\nB").getFirst();
 
         assertThat(original.chunkHash()).isNotEqualTo(edited.chunkHash());
         assertThat(original.chunkHash()).isEqualTo(

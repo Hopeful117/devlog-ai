@@ -33,7 +33,7 @@ public class CorpusDigestService {
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
     private static final int CACHE_LIMIT = 64;
 
-    private final AdrGitObjectReader gitReader;
+    private final DocumentGitObjectReader gitReader;
     private final Map<Key, String> cache = new LinkedHashMap<>(16, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<Key, String> eldest) {
@@ -41,7 +41,7 @@ public class CorpusDigestService {
         }
     };
 
-    public CorpusDigestService(AdrGitObjectReader gitReader) {
+    public CorpusDigestService(DocumentGitObjectReader gitReader) {
         this.gitReader = gitReader;
     }
 
@@ -83,9 +83,9 @@ public class CorpusDigestService {
     }
 
     /** SHA-256 of the ordered eligible paths and their Git object identifiers. */
-    static String digestOf(List<AdrGitObjectReader.TreeEntry> entries) {
+    static String digestOf(List<DocumentGitObjectReader.TreeEntry> entries) {
         StringBuilder input = new StringBuilder();
-        entries.stream().sorted(Comparator.comparing(AdrGitObjectReader.TreeEntry::path))
+        entries.stream().sorted(Comparator.comparing(DocumentGitObjectReader.TreeEntry::path))
                 .forEach(entry -> input.append(entry.path()).append('\0').append(entry.objectId()).append('\n'));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")

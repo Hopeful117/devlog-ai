@@ -5,7 +5,7 @@ import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,7 +43,7 @@ import static org.mockito.Mockito.when;
         "devlog.retrieval.embedding.space.profile=default-v1"
 })
 @Testcontainers
-class ChunkedAdrIndexingPostgresIntegrationTest {
+class ChunkedDocumentIndexingPostgresIntegrationTest {
 
     @Container
     @ServiceConnection
@@ -53,7 +53,7 @@ class ChunkedAdrIndexingPostgresIntegrationTest {
     private static final String SPACE = "vs1:legacy:text-embedding-3-small:1536:cosine:default-v1";
     private static final String PATH = "docs/decisions/ADR-500.md";
 
-    @Autowired private ChunkedAdrIndexingService service;
+    @Autowired private ChunkedDocumentIndexingService service;
     @Autowired private JdbcTemplate jdbc;
     @MockitoBean private EmbeddingClient embeddingClient;
 
@@ -88,7 +88,7 @@ class ChunkedAdrIndexingPostgresIntegrationTest {
                 VALUES (?, ?, ?, 'CURRENT', 'REFRESH_NOT_NEEDED', 'origin/main', ?, now(), ?)
                 """, UUID.randomUUID(), projectId, repositoryId, revision, revision);
         return new Scope(projectId, repositoryId,
-                AdrRepositoryDocumentInventory.canonicalSourceId(projectId, repositoryId, PATH), revision);
+                RepositoryDocumentInventory.canonicalSourceId(projectId, repositoryId, PATH), revision);
     }
 
     private UUID startGeneration(Scope scope) {
@@ -114,8 +114,8 @@ class ChunkedAdrIndexingPostgresIntegrationTest {
                 .targetRevision(scope.revision()).generationId(generation)
                 .contentHash(AdrMarkdownChunker.sha256(content)).queuedAt(Instant.now()).status("PROCESSING")
                 .build();
-        var file = new AdrRepositoryDocumentInventory.AdrFile(PATH, "500", job.getContentHash(), scope.sourceId());
-        return service.index(job, new AdrRepositoryDocumentInventory.AdrFileContent(file, content));
+        var file = new RepositoryDocumentInventory.DocumentFile(PATH, "500", job.getContentHash(), scope.sourceId());
+        return service.index(job, new RepositoryDocumentInventory.DocumentFileContent(file, content));
     }
 
     private int chunks(UUID generation) {

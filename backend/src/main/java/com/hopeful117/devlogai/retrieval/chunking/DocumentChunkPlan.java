@@ -8,7 +8,7 @@ import java.util.UUID;
  * Deterministic chunk plan of one corpus inventory (Story 0269 D6). Computed from
  * already-read content; building it never calls a provider.
  */
-public record AdrChunkPlan(
+public record DocumentChunkPlan(
         String chunkerVersion,
         int documents,
         int totalChunks,
@@ -23,7 +23,7 @@ public record AdrChunkPlan(
     /** Story 0270 D6 adds CONTENT_GUARD_BLOCKED, evaluated before the budgets. */
     public enum Verdict { WITHIN_BUDGET, CHUNK_BUDGET_EXCEEDED, CONTENT_GUARD_BLOCKED }
 
-    public AdrChunkPlan {
+    public DocumentChunkPlan {
         contentGuardFindings = List.copyOf(contentGuardFindings == null ? List.of() : contentGuardFindings);
     }
 
@@ -32,7 +32,7 @@ public record AdrChunkPlan(
     }
 
     /** Digest of the ordered (sourceId, ordinal, chunkHash) triples. */
-    public static String digest(String chunkerVersion, Map<UUID, List<AdrChunk>> chunksBySource) {
+    public static String digest(String chunkerVersion, Map<UUID, List<DocumentChunk>> chunksBySource) {
         StringBuilder input = new StringBuilder(chunkerVersion).append('\n');
         chunksBySource.entrySet().stream()
                 .sorted(Map.Entry.comparingByKey())

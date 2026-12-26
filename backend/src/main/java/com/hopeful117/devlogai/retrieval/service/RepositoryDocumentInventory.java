@@ -1,7 +1,7 @@
 package com.hopeful117.devlogai.retrieval.service;
 
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunk;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunk;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -18,25 +18,25 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
-public class AdrRepositoryDocumentInventory {
+public class RepositoryDocumentInventory {
 
     private static final long MAX_TOTAL_BYTES = 8L * 1024 * 1024;
     private static final long MAX_ELAPSED_NANOS = Duration.ofSeconds(60).toNanos();
 
     private final SourceRepository sources;
-    private final AdrGitObjectReader gitReader;
+    private final DocumentGitObjectReader gitReader;
 
     public Inventory inventory(DocumentCorpus corpus, UUID projectId, UUID repositoryId, String revision) {
         long started = System.nanoTime();
         requireEligibleSource(projectId, repositoryId);
-        AdrGitObjectReader.Commit commit = gitReader.resolve(repositoryId, revision, remaining(started));
-        List<AdrGitObjectReader.TreeEntry> entries =
+        DocumentGitObjectReader.Commit commit = gitReader.resolve(repositoryId, revision, remaining(started));
+        List<DocumentGitObjectReader.TreeEntry> entries =
                 gitReader.listEntries(commit, corpus, remaining(started));
 
-        List<AdrFile> documents = new java.util.ArrayList<>(entries.size());
-        java.util.Map<UUID, List<AdrChunk>> chunks = new java.util.LinkedHashMap<>();
+        List<DocumentFile> documents = new java.util.ArrayList<>(entries.size());
+        java.util.Map<UUID, List<DocumentChunk>> chunks = new java.util.LinkedHashMap<>();
         long totalBytes = 0;
-        for (AdrGitObjectReader.TreeEntry entry : entries) {
+        for (DocumentGitObjectReader.TreeEntry entry : entries) {
             byte[] contentBytes = gitReader.readBlob(commit, corpus, entry, remaining(started));
             totalBytes += contentBytes.length;
             if (totalBytes > MAX_TOTAL_BYTES) {
@@ -46,7 +46,7 @@ public class AdrRepositoryDocumentInventory {
             String number = corpus.documentNumber(entry.path()).orElseThrow(
                     () -> new IllegalStateException(corpus.reasonPrefix() + " Git entry name is invalid"));
             UUID sourceId = canonicalSourceId(projectId, repositoryId, entry.path());
-            documents.add(new AdrFile(entry.path(), number, sha256(content), sourceId));
+            documents.add(new DocumentFile(entry.path(), number, sha256(content), sourceId));
             // Story 0269: the plan is computed from content already read; no extra I/O.
             chunks.put(sourceId, corpus.chunk(number, content));
         }
@@ -58,8 +58,8 @@ public class AdrRepositoryDocumentInventory {
                 CorpusDigestService.digestOf(entries));
     }
 
-    public AdrFileContent readDocument(DocumentCorpus corpus, UUID projectId, UUID repositoryId,
-            String revision, AdrFile file) {
+    public DocumentFileContent readDocument(DocumentCorpus corpus, UUID projectId, UUID repositoryId,
+            String revision, DocumentFile file) {
         if (file == null
                 || file.path() == null
                 || !corpus.documentNumber(file.path()).equals(java.util.Optional.ofNullable(file.number()))
@@ -71,8 +71,8 @@ public class AdrRepositoryDocumentInventory {
         }
         requireEligibleSource(projectId, repositoryId);
         long started = System.nanoTime();
-        AdrGitObjectReader.Commit commit = gitReader.resolve(repositoryId, revision, remaining(started));
-        AdrGitObjectReader.TreeEntry entry = gitReader.listEntries(commit, corpus, remaining(started)).stream()
+        DocumentGitObjectReader.Commit commit = gitReader.resolve(repositoryId, revision, remaining(started));
+        DocumentGitObjectReader.TreeEntry entry = gitReader.listEntries(commit, corpus, remaining(started)).stream()
                 .filter(candidate -> candidate.path().equals(file.path()))
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException(
@@ -82,7 +82,7 @@ public class AdrRepositoryDocumentInventory {
             throw new IllegalStateException(
                     corpus.reasonPrefix() + " document changed or could not be read at its pinned revision");
         }
-        return new AdrFileContent(file, content);
+        return new DocumentFileContent(file, content);
     }
 
     private void requireEligibleSource(UUID projectId, UUID repositoryId) {
@@ -122,10 +122,10 @@ public class AdrRepositoryDocumentInventory {
         }
     }
 
-    public record AdrFile(String path, String number, String contentHash, UUID sourceId) {}
-    public record AdrFileContent(AdrFile file, String content) {}
-    public record Inventory(AdrGitObjectReader.Commit commit, List<AdrFile> documents,
-            String digest, long totalBytes, java.util.Map<UUID, List<AdrChunk>> chunksBySource,
+    public record DocumentFile(String path, String number, String contentHash, UUID sourceId) {}
+    public record DocumentFileContent(DocumentFile file, String content) {}
+    public record Inventory(DocumentGitObjectReader.Commit commit, List<DocumentFile> documents,
+            String digest, long totalBytes, java.util.Map<UUID, List<DocumentChunk>> chunksBySource,
             String corpusDigest) {
         public Inventory {
             documents = List.copyOf(documents);
@@ -133,12 +133,12 @@ public class AdrRepositoryDocumentInventory {
                     new java.util.LinkedHashMap<>(chunksBySource == null ? java.util.Map.of() : chunksBySource));
         }
 
-        public Inventory(AdrGitObjectReader.Commit commit, List<AdrFile> documents,
-                String digest, long totalBytes, java.util.Map<UUID, List<AdrChunk>> chunksBySource) {
+        public Inventory(DocumentGitObjectReader.Commit commit, List<DocumentFile> documents,
+                String digest, long totalBytes, java.util.Map<UUID, List<DocumentChunk>> chunksBySource) {
             this(commit, documents, digest, totalBytes, chunksBySource, null);
         }
 
-        public Inventory(AdrGitObjectReader.Commit commit, List<AdrFile> documents,
+        public Inventory(DocumentGitObjectReader.Commit commit, List<DocumentFile> documents,
                 String digest, long totalBytes) {
             this(commit, documents, digest, totalBytes, java.util.Map.of());
         }

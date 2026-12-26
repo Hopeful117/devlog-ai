@@ -3,7 +3,7 @@ package com.hopeful117.devlogai.retrieval.activation;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaScopeService;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaState;
@@ -40,7 +40,7 @@ class AdrIndexingStatusServiceTest {
     private final RetrievalCorpusGenerationRepository coverage = mock(RetrievalCorpusGenerationRepository.class);
     private final RetrievalIndexingQueueRepository queue = mock(RetrievalIndexingQueueRepository.class);
     private final EmbeddingQuotaScopeService quota = mock(EmbeddingQuotaScopeService.class);
-    private final AdrChunkRepository chunks = mock(AdrChunkRepository.class);
+    private final DocumentChunkRepository chunks = mock(DocumentChunkRepository.class);
     private final AdrIndexingStatusService service = new AdrIndexingStatusService(admin, coverage, queue, quota, chunks);
 
     private static RetrievalIndexingQueueRepository.StatusCount count(String status, long value) {

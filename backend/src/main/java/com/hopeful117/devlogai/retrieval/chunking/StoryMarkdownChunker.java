@@ -13,7 +13,7 @@ public final class StoryMarkdownChunker {
     private StoryMarkdownChunker() {
     }
 
-    public static List<AdrChunk> chunk(String storyNumber, String content) {
+    public static List<DocumentChunk> chunk(String storyNumber, String content) {
         if (storyNumber == null || !storyNumber.matches("\\d{4,}")) {
             throw new IllegalArgumentException("Story number is invalid");
         }

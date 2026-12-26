@@ -2,7 +2,7 @@ package com.hopeful117.devlogai.repositorycontext.collector;
 
 import com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange;
 import com.hopeful117.devlogai.repositorycontext.StoryDocumentDiscoveryIndex;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunk;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunk;
 import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.chunking.StoryMarkdownChunker;
 
@@ -57,7 +57,7 @@ final class StoryExcerptBuilder {
         if (content == null || termWeights.isEmpty()) return Optional.empty();
         String normalized = AdrMarkdownChunker.normalize(content);
         if (normalized.length() <= limit) return Optional.empty();
-        final List<AdrChunk> chunks;
+        final List<DocumentChunk> chunks;
         try {
             chunks = StoryMarkdownChunker.chunk(storyNumber, normalized);
         } catch (RuntimeException invalid) {
@@ -72,7 +72,7 @@ final class StoryExcerptBuilder {
 
         byte[] bytes = normalized.getBytes(StandardCharsets.UTF_8);
         List<Passage> passages = new ArrayList<>();
-        for (AdrChunk chunk : chunks) {
+        for (DocumentChunk chunk : chunks) {
             int start = charOffset(bytes, chunk.startByte());
             int end = charOffset(bytes, chunk.endByte());
             double score = score(normalized.substring(start, end), termWeights);

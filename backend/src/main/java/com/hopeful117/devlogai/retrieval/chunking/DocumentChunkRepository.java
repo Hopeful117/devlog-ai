@@ -20,11 +20,11 @@ import java.util.UUID;
  * bind pgvector values, so vectors are passed as literals with explicit casts.
  */
 @Repository
-public class AdrChunkRepository {
+public class DocumentChunkRepository {
 
     private final JdbcTemplate jdbc;
 
-    public AdrChunkRepository(JdbcTemplate jdbc) {
+    public DocumentChunkRepository(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 
@@ -112,7 +112,7 @@ public class AdrChunkRepository {
     }
 
     public void insert(DocumentCorpus corpus, UUID documentId, UUID projectId, UUID repositoryId, UUID sourceId,
-            UUID generationId, String vectorSpaceId, AdrChunk chunk, String vectorLiteral) {
+            UUID generationId, String vectorSpaceId, DocumentChunk chunk, String vectorLiteral) {
         jdbc.update("""
                 INSERT INTO retrieval_document_chunks
                     (document_id, project_id, source_repository_id, source_id, generation_id,
@@ -184,7 +184,7 @@ public class AdrChunkRepository {
         return literal.append(']').toString();
     }
 
-    static List<String> hashes(Collection<List<AdrChunk>> chunks) {
-        return chunks.stream().flatMap(List::stream).map(AdrChunk::chunkHash).distinct().toList();
+    static List<String> hashes(Collection<List<DocumentChunk>> chunks) {
+        return chunks.stream().flatMap(List::stream).map(DocumentChunk::chunkHash).distinct().toList();
     }
 }

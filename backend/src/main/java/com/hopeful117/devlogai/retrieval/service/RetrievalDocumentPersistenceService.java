@@ -60,7 +60,7 @@ public class RetrievalDocumentPersistenceService {
     }
 
     private boolean isCurrentGeneration(IndexableDocument document, String model, String vectorSpaceId) {
-        // Same lock order as AdrIndexingRunService: the source checkpoint first.
+        // Same lock order as CorpusIndexingRunService: the source checkpoint first.
         jdbc.query("""
                         SELECT 1 FROM project_source_freshness
                          WHERE project_id = ? AND source_id = ?

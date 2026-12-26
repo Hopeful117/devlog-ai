@@ -32,7 +32,7 @@ import org.springframework.stereotype.Component;
  * workspace. This class never fetches or changes the checkout.
  */
 @Component
-public final class AdrGitObjectReader {
+public final class DocumentGitObjectReader {
 
     private static final Pattern OBJECT_ID = Pattern.compile("(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})");
     private static final Pattern BLOB_ID = Pattern.compile("(?:[0-9a-f]{40}|[0-9a-f]{64})");
@@ -46,15 +46,15 @@ public final class AdrGitObjectReader {
     private final int maxTreeOutputBytes;
 
     @Autowired
-    public AdrGitObjectReader(@Value("${collection.workspace-root}") String workspaceRoot) {
+    public DocumentGitObjectReader(@Value("${collection.workspace-root}") String workspaceRoot) {
         this(Path.of(workspaceRoot), DEFAULT_COMMAND_TIMEOUT, 8 * 1024 * 1024);
     }
 
-    AdrGitObjectReader(Path workspaceRoot, Duration commandTimeout) {
+    DocumentGitObjectReader(Path workspaceRoot, Duration commandTimeout) {
         this(workspaceRoot, commandTimeout, 8 * 1024 * 1024);
     }
 
-    AdrGitObjectReader(Path workspaceRoot, Duration commandTimeout, int maxTreeOutputBytes) {
+    DocumentGitObjectReader(Path workspaceRoot, Duration commandTimeout, int maxTreeOutputBytes) {
         this.workspaceRoot = workspaceRoot.toAbsolutePath().normalize();
         this.commandTimeout = commandTimeout;
         this.maxTreeOutputBytes = maxTreeOutputBytes;

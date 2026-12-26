@@ -4,9 +4,9 @@ import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalDocument;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
-import com.hopeful117.devlogai.retrieval.service.AdrGitObjectReader;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.DocumentGitObjectReader;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -46,7 +46,7 @@ class RetrievalDocumentPostgresIntegrationTest {
     private JdbcTemplate jdbc;
 
     @Autowired
-    private AdrIndexingRunService adrIndexingRunService;
+    private CorpusIndexingRunService adrIndexingRunService;
 
     @Autowired
     private com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation vectorQueryIsolation;
@@ -276,8 +276,8 @@ class RetrievalDocumentPostgresIntegrationTest {
                 .queuedAt(java.time.Instant.now())
                 .status("PROCESSING")
                 .build();
-        var inventory = new AdrRepositoryDocumentInventory.Inventory(
-                new AdrGitObjectReader.Commit(repositoryId, java.nio.file.Path.of("/tmp"), revision),
+        var inventory = new RepositoryDocumentInventory.Inventory(
+                new DocumentGitObjectReader.Commit(repositoryId, java.nio.file.Path.of("/tmp"), revision),
                 List.of(), "a".repeat(64), 0);
 
         boolean accepted = adrIndexingRunService.acceptInventory(
@@ -819,7 +819,7 @@ class RetrievalDocumentPostgresIntegrationTest {
 
         assertThat(repository.findCorpusCandidates(DocumentCorpus.ADR, projectId, repositoryId, revision, generationId,
                 model, SPACE, CHUNKER, vector(1.0f), 80, 10, 0.4))
-                .extracting(RetrievalDocumentRepository.AdrVectorHit::getSourceId)
+                .extracting(RetrievalDocumentRepository.DocumentVectorHit::getSourceId)
                 .containsExactly(compatible);
         // Coverage of another space never authorizes these vectors.
         assertThat(repository.findCorpusCandidates(DocumentCorpus.ADR, projectId, repositoryId, revision, generationId,
@@ -938,8 +938,8 @@ class RetrievalDocumentPostgresIntegrationTest {
     private List<UUID> adrHits(AdrScope scope, int limit) {
         return repository.findCorpusCandidates(DocumentCorpus.ADR, scope.projectId(), scope.repositoryId(), scope.revision(),
                         scope.generationId(), "text-embedding-3-small", SPACE, CHUNKER, direction1536(1f, 0f),
-                        RetrievalDocumentRepository.adrChunkPrefetch(limit), limit, 0.4)
-                .stream().map(RetrievalDocumentRepository.AdrVectorHit::getSourceId).toList();
+                        RetrievalDocumentRepository.documentChunkPrefetch(limit), limit, 0.4)
+                .stream().map(RetrievalDocumentRepository.DocumentVectorHit::getSourceId).toList();
     }
 
     @Test
@@ -959,9 +959,9 @@ class RetrievalDocumentPostgresIntegrationTest {
 
         var hits = repository.findCorpusCandidates(DocumentCorpus.ADR, scope.projectId(), scope.repositoryId(), scope.revision(),
                 scope.generationId(), "text-embedding-3-small", SPACE, CHUNKER, direction1536(1f, 0f),
-                RetrievalDocumentRepository.adrChunkPrefetch(10), 10, 0.4);
+                RetrievalDocumentRepository.documentChunkPrefetch(10), 10, 0.4);
 
-        assertThat(hits).extracting(RetrievalDocumentRepository.AdrVectorHit::getSourceId)
+        assertThat(hits).extracting(RetrievalDocumentRepository.DocumentVectorHit::getSourceId)
                 .containsExactly(best, second);
         var chunks = com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector
                 .parseChunkHits(hits.getFirst().getChunks());
@@ -977,7 +977,7 @@ class RetrievalDocumentPostgresIntegrationTest {
         // Chunks beyond the distance bound are not reported.
         var bounded = repository.findCorpusCandidates(DocumentCorpus.ADR, scope.projectId(), scope.repositoryId(), scope.revision(),
                 scope.generationId(), "text-embedding-3-small", SPACE, CHUNKER, direction1536(1f, 0f),
-                RetrievalDocumentRepository.adrChunkPrefetch(10), 10, hits.getFirst().getDistance() + 1e-6);
+                RetrievalDocumentRepository.documentChunkPrefetch(10), 10, hits.getFirst().getDistance() + 1e-6);
         assertThat(com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector
                 .parseChunkHits(bounded.getFirst().getChunks())).extracting(c -> c.ordinal()).containsExactly(1);
     }
@@ -1074,9 +1074,9 @@ class RetrievalDocumentPostgresIntegrationTest {
 
     @Test
     void inventoryOverBudgetQueuesNothingAndMarksCoverageIncomplete() {
-        List<com.hopeful117.devlogai.retrieval.chunking.AdrChunk> tooMany = new java.util.ArrayList<>();
+        List<com.hopeful117.devlogai.retrieval.chunking.DocumentChunk> tooMany = new java.util.ArrayList<>();
         for (int ordinal = 0; ordinal < 33; ordinal++) {
-            tooMany.add(new com.hopeful117.devlogai.retrieval.chunking.AdrChunk(
+            tooMany.add(new com.hopeful117.devlogai.retrieval.chunking.DocumentChunk(
                     ordinal, ordinal, ordinal + 1, "b", "t" + ordinal, "%064d".formatted(ordinal)));
         }
         assertRejectedInventory(tooMany, "CHUNK_BUDGET_EXCEEDED", 33);
@@ -1085,13 +1085,13 @@ class RetrievalDocumentPostgresIntegrationTest {
     /** Story 0270 AC5: a content-guard hit queues nothing and never stores the matched text. */
     @Test
     void inventoryTrippingContentGuardQueuesNothing() {
-        var leaking = List.of(new com.hopeful117.devlogai.retrieval.chunking.AdrChunk(
+        var leaking = List.of(new com.hopeful117.devlogai.retrieval.chunking.DocumentChunk(
                 0, 0, 10, "ADR-341 — T", "ADR-341 — T\n\nkey AKIAIOSFODNN7EXAMPLE", "e".repeat(64)));
         String error = assertRejectedInventory(leaking, "CONTENT_GUARD_BLOCKED", 1);
         assertThat(error).contains("ADR-341#0 AWS_ACCESS_KEY_ID").doesNotContain("AKIAIOSFODNN7EXAMPLE");
     }
 
-    private String assertRejectedInventory(List<com.hopeful117.devlogai.retrieval.chunking.AdrChunk> planned,
+    private String assertRejectedInventory(List<com.hopeful117.devlogai.retrieval.chunking.DocumentChunk> planned,
             String verdict, int expectedChunks) {
         AdrScope scope = completeAdrScope("PENDING", CHUNKER);
         jdbc.update("""
@@ -1113,10 +1113,10 @@ class RetrievalDocumentPostgresIntegrationTest {
                 .targetRevision(scope.revision()).generationId(scope.generationId())
                 .queuedAt(Instant.now()).status("PROCESSING").build();
         String path = "docs/decisions/ADR-340.md";
-        UUID adrId = AdrRepositoryDocumentInventory.canonicalSourceId(scope.projectId(), scope.repositoryId(), path);
-        var inventory = new AdrRepositoryDocumentInventory.Inventory(
-                new AdrGitObjectReader.Commit(scope.repositoryId(), java.nio.file.Path.of("/tmp"), scope.revision()),
-                List.of(new AdrRepositoryDocumentInventory.AdrFile(path, "340", "b".repeat(64), adrId)),
+        UUID adrId = RepositoryDocumentInventory.canonicalSourceId(scope.projectId(), scope.repositoryId(), path);
+        var inventory = new RepositoryDocumentInventory.Inventory(
+                new DocumentGitObjectReader.Commit(scope.repositoryId(), java.nio.file.Path.of("/tmp"), scope.revision()),
+                List.of(new RepositoryDocumentInventory.DocumentFile(path, "340", "b".repeat(64), adrId)),
                 "c".repeat(64), 1, Map.of(adrId, planned));
 
         boolean accepted = adrIndexingRunService.acceptInventory(scope.projectId(), scope.repositoryId(),

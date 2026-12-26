@@ -1,6 +1,6 @@
 package com.hopeful117.devlogai.repositorycontext;
 
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunk;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunk;
 import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.chunking.StoryMarkdownChunker;
 
@@ -29,11 +29,11 @@ public enum DocumentCorpus {
     private final Pattern path;
     private final Pattern claimed;
     private final String chunkerVersion;
-    private final BiFunction<String, String, List<AdrChunk>> chunker;
+    private final BiFunction<String, String, List<DocumentChunk>> chunker;
     private final String titlePrefix;
 
     DocumentCorpus(String root, String reasonPrefix, String evidenceKind, Pattern path, Pattern claimed,
-            String chunkerVersion, BiFunction<String, String, List<AdrChunk>> chunker, String titlePrefix) {
+            String chunkerVersion, BiFunction<String, String, List<DocumentChunk>> chunker, String titlePrefix) {
         this.root = root;
         this.reasonPrefix = reasonPrefix;
         this.evidenceKind = evidenceKind;
@@ -77,7 +77,7 @@ public enum DocumentCorpus {
         return chunkerVersion;
     }
 
-    public List<AdrChunk> chunk(String documentNumber, String content) {
+    public List<DocumentChunk> chunk(String documentNumber, String content) {
         return chunker.apply(documentNumber, content);
     }
 

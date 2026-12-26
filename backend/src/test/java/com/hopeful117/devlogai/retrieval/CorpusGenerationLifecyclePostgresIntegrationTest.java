@@ -11,7 +11,7 @@ import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.job.RetrievalIndexingQueueProcessor;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.retrieval.space.VectorQueryIsolation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -80,7 +80,7 @@ class CorpusGenerationLifecyclePostgresIntegrationTest {
         registry.add("collection.workspace-root", workspace::toString);
     }
 
-    @Autowired private AdrIndexingRunService runService;
+    @Autowired private CorpusIndexingRunService runService;
     @Autowired private RetrievalIndexingQueueProcessor queue;
     @Autowired private SemanticRetrievalContextCollector collector;
     @Autowired private RetrievalCorpusGenerationRepository generations;
@@ -471,7 +471,7 @@ class CorpusGenerationLifecyclePostgresIntegrationTest {
         for (int ordinal = 100; ordinal < 1000; ordinal++) {
             float[] vector = RetrievalTestCorpus.vector(QUESTION);
             for (int noise = 0; noise < 3; noise++) vector[random.nextInt(vector.length)] += 0.4f;
-            rows.add(new Object[] {ordinal, com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository
+            rows.add(new Object[] {ordinal, com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository
                     .vectorLiteral(vector), stories});
         }
         jdbc.batchUpdate("""
@@ -641,11 +641,11 @@ class CorpusGenerationLifecyclePostgresIntegrationTest {
     private List<String> find(DocumentCorpus corpus, Scope scope, UUID generation, String revision, String space) {
         return isolation.query(() -> documents.findCorpusCandidates(corpus, scope.projectId(), scope.sourceId(),
                         revision, generation, MODEL, space, corpus.chunkerVersion(), queryVector(), 80, 10, 0.99))
-                .stream().map(RetrievalDocumentRepository.AdrVectorHit::getSourcePath).toList();
+                .stream().map(RetrievalDocumentRepository.DocumentVectorHit::getSourcePath).toList();
     }
 
     private static String queryVector() {
-        return com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository
+        return com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository
                 .vectorLiteral(RetrievalTestCorpus.vector(QUESTION));
     }
 

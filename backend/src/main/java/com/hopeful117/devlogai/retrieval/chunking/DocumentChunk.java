@@ -5,7 +5,7 @@ package com.hopeful117.devlogai.retrieval.chunking;
  * line-ending-normalized UTF-8 content. {@code embeddedText} is the exact text
  * sent for embedding (breadcrumb + content) and is never exposed as evidence.
  */
-public record AdrChunk(
+public record DocumentChunk(
         int ordinal,
         int startByte,
         int endByte,

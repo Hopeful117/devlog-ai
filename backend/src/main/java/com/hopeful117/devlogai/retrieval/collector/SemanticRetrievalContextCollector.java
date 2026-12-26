@@ -283,7 +283,7 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
                         generation.getTargetRevision(), generation.getGenerationId(),
                         generation.getEmbeddingModel(), generation.getVectorSpaceId(),
                         generation.getChunkerVersion(), queryVector,
-                        RetrievalDocumentRepository.adrChunkPrefetch(maxResults), maxResults, maxDistance)).stream()
+                        RetrievalDocumentRepository.documentChunkPrefetch(maxResults), maxResults, maxDistance)).stream()
                 .filter(hit -> hit.getSourcePath() != null && hit.getSourceId() != null)
                 .map(hit -> new AdrCandidate(hit.getSourceId(), hit.getSourcePath(), hit.getDistance(),
                         parseChunkHits(hit.getChunks())))

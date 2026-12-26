@@ -36,7 +36,7 @@ import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextColle
 import com.hopeful117.devlogai.retrieval.entity.RetrievalAdrIndexCoverage;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingService;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import com.hopeful117.devlogai.source.entity.GitProvider;
@@ -153,7 +153,7 @@ class DocumentaryContextCoreHttpIntegrationTest {
     @MockitoBean private StoryContextInvestigationActionService investigation;
     @MockitoBean private RepositorySyncJobExecutor ingestion;
     @MockitoBean private RetrievalDocumentIndexingService indexing;
-    @MockitoBean private AdrIndexingRunService adrIndexing;
+    @MockitoBean private CorpusIndexingRunService adrIndexing;
 
     @Test
     void strictMcpLookupCrossesHttpAndRealCoreSelectionWithoutExecutingExternalBoundaries() throws Exception {

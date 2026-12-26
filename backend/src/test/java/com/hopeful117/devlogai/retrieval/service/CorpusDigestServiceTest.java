@@ -41,7 +41,7 @@ class CorpusDigestServiceTest {
         write("docs/stories/0001-first/implementation-report.md", "report");
         write("src/Main.java", "class Main {}");
         base = RetrievalTestCorpus.commit(repository);
-        digests = new CorpusDigestService(new AdrGitObjectReader(root, Duration.ofSeconds(10)));
+        digests = new CorpusDigestService(new DocumentGitObjectReader(root, Duration.ofSeconds(10)));
     }
 
     @Test
@@ -106,7 +106,7 @@ class CorpusDigestServiceTest {
         assertThat(compare(ADR, "not-a-commit")).isEqualTo(Match.UNAVAILABLE);
         assertThat(compare(ADR, null)).isEqualTo(Match.UNAVAILABLE);
         assertThat(digests.digest(UUID.randomUUID(), ADR, base)).isEmpty();
-        var expired = new CorpusDigestService(new AdrGitObjectReader(root, Duration.ZERO));
+        var expired = new CorpusDigestService(new DocumentGitObjectReader(root, Duration.ZERO));
         assertThat(expired.digest(sourceId, ADR, base)).isEmpty();
     }
 

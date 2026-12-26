@@ -1,7 +1,7 @@
 package com.hopeful117.devlogai.retrieval.job;
 
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -17,7 +17,7 @@ public class AdrRepositoryBackfillJob {
 
     private final SourceRepository sources;
     private final ProjectFreshnessService freshnessService;
-    private final AdrIndexingRunService runService;
+    private final CorpusIndexingRunService runService;
 
     @Value("${devlog.retrieval.adr-indexing.enabled:false}")
     private boolean indexingEnabled;

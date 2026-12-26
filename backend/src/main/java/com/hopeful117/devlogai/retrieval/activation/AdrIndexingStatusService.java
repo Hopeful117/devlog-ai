@@ -3,7 +3,7 @@ package com.hopeful117.devlogai.retrieval.activation;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaScopeService;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
@@ -25,12 +25,12 @@ public class AdrIndexingStatusService {
     private final RetrievalCorpusGenerationRepository generationRepository;
     private final RetrievalIndexingQueueRepository queueRepository;
     private final EmbeddingQuotaScopeService quotaService;
-    private final AdrChunkRepository chunkRepository;
+    private final DocumentChunkRepository chunkRepository;
 
     public AdrIndexingStatusService(AdrIndexingAdminService adminService,
             RetrievalCorpusGenerationRepository generationRepository,
             RetrievalIndexingQueueRepository queueRepository,
-            EmbeddingQuotaScopeService quotaService, AdrChunkRepository chunkRepository) {
+            EmbeddingQuotaScopeService quotaService, DocumentChunkRepository chunkRepository) {
         this.adminService = adminService;
         this.generationRepository = generationRepository;
         this.queueRepository = queueRepository;

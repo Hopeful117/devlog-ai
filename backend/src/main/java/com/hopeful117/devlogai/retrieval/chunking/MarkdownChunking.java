@@ -39,7 +39,7 @@ final class MarkdownChunking {
      * @param version chunker version, part of every chunk hash
      * @param label   document label opening each breadcrumb, for example {@code ADR-080}
      */
-    static List<AdrChunk> chunk(String version, String label, String content) {
+    static List<DocumentChunk> chunk(String version, String label, String content) {
         String normalized = normalize(content == null ? "" : content);
         if (normalized.isBlank()) {
             throw new IllegalStateException("Document is empty: " + label);
@@ -49,7 +49,7 @@ final class MarkdownChunking {
         String title = sections.stream().filter(section -> section.level() == 1)
                 .map(Section::heading).findFirst().orElse(label);
 
-        List<AdrChunk> chunks = new ArrayList<>();
+        List<DocumentChunk> chunks = new ArrayList<>();
         int index = 0;
         while (index < sections.size()) {
             Section first = sections.get(index);
@@ -149,15 +149,15 @@ final class MarkdownChunking {
         return position;
     }
 
-    private static AdrChunk build(String version, int ordinal, int start, int end, String breadcrumb, byte[] bytes) {
+    private static DocumentChunk build(String version, int ordinal, int start, int end, String breadcrumb, byte[] bytes) {
         String content = new String(bytes, start, end - start, StandardCharsets.UTF_8);
         String embedded = breadcrumb + SEPARATOR + content;
-        return new AdrChunk(ordinal, start, end, breadcrumb, embedded, sha256(version + "\n" + embedded));
+        return new DocumentChunk(ordinal, start, end, breadcrumb, embedded, sha256(version + "\n" + embedded));
     }
 
-    private static void verify(List<AdrChunk> chunks, int totalBytes) {
+    private static void verify(List<DocumentChunk> chunks, int totalBytes) {
         int expectedStart = 0;
-        for (AdrChunk chunk : chunks) {
+        for (DocumentChunk chunk : chunks) {
             if (chunk.startByte() != expectedStart || chunk.endByte() <= chunk.startByte()) {
                 throw new IllegalStateException("Chunks are not contiguous");
             }

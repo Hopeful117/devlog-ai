@@ -1,9 +1,9 @@
 package com.hopeful117.devlogai.retrieval.service;
 
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlan;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlanner;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlan;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlanner;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
 import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration.Role;
@@ -24,15 +24,15 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
-public class AdrIndexingRunService {
+public class CorpusIndexingRunService {
 
     private final JdbcTemplate jdbc;
     private final RetrievalCorpusGenerationRepository generationRepository;
     private final RetrievalIndexingQueueRepository queueRepository;
     private final RetrievalDocumentRepository documentRepository;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
-    private final AdrChunkPlanner chunkPlanner;
-    private final AdrChunkRepository chunkRepository;
+    private final DocumentChunkPlanner chunkPlanner;
+    private final DocumentChunkRepository chunkRepository;
     private final CorpusDigestService digestService;
     private final CorpusIndexingPolicy corpusPolicy;
 
@@ -133,7 +133,7 @@ public class AdrIndexingRunService {
 
     @Transactional
     public boolean acceptInventory(UUID projectId, UUID sourceId, String revision,
-            UUID generation, AdrRepositoryDocumentInventory.Inventory inventory,
+            UUID generation, RepositoryDocumentInventory.Inventory inventory,
             RetrievalIndexingQueueEntry inventoryJob) {
         var coverage = lockCandidate(projectId, sourceId, generation).orElse(null);
         if (coverage == null
@@ -148,12 +148,12 @@ public class AdrIndexingRunService {
         }
 
         var plannedSources = inventory.documents().stream()
-                .map(AdrRepositoryDocumentInventory.AdrFile::sourceId).collect(java.util.stream.Collectors.toSet());
+                .map(RepositoryDocumentInventory.DocumentFile::sourceId).collect(java.util.stream.Collectors.toSet());
         if (!plannedSources.equals(inventory.chunksBySource().keySet())) {
             throw new IllegalStateException("Inventory chunk plan does not match its documents");
         }
         // Story 0269 D6: plan and budgets are settled before any document job exists.
-        AdrChunkPlan plan = chunkPlanner.plan(coverage.getCorpus(), projectId, sourceId, coverage.getVectorSpaceId(),
+        DocumentChunkPlan plan = chunkPlanner.plan(coverage.getCorpus(), projectId, sourceId, coverage.getVectorSpaceId(),
                 inventory.chunksBySource());
         coverage.setInventoryDigest(inventory.digest());
         coverage.setCorpusDigest(inventory.corpusDigest());
@@ -178,7 +178,7 @@ public class AdrIndexingRunService {
         coverage.setLastError(null);
         generationRepository.save(coverage);
 
-        for (AdrRepositoryDocumentInventory.AdrFile file : inventory.documents()) {
+        for (RepositoryDocumentInventory.DocumentFile file : inventory.documents()) {
             queueRepository.save(RetrievalIndexingQueueEntry.builder()
                     .projectId(projectId)
                     .sourceRepositoryId(sourceId)

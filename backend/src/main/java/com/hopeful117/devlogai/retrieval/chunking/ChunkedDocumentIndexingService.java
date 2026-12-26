@@ -7,8 +7,8 @@ import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
 import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import org.slf4j.Logger;
@@ -36,19 +36,19 @@ import java.util.UUID;
  * </ul>
  */
 @Service
-public class ChunkedAdrIndexingService {
+public class ChunkedDocumentIndexingService {
 
-    private static final Logger log = LoggerFactory.getLogger(ChunkedAdrIndexingService.class);
+    private static final Logger log = LoggerFactory.getLogger(ChunkedDocumentIndexingService.class);
 
-    private final AdrChunkRepository chunkRepository;
-    private final AdrIndexingRunService runService;
+    private final DocumentChunkRepository chunkRepository;
+    private final CorpusIndexingRunService runService;
     private final EmbeddingClient embeddingClient;
     private final EmbeddingClientProperties embeddingProperties;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
     private final CorpusIndexingPolicy corpusPolicy;
     private final TransactionTemplate transaction;
 
-    public ChunkedAdrIndexingService(AdrChunkRepository chunkRepository, AdrIndexingRunService runService,
+    public ChunkedDocumentIndexingService(DocumentChunkRepository chunkRepository, CorpusIndexingRunService runService,
             EmbeddingClient embeddingClient, EmbeddingClientProperties embeddingProperties,
             VectorSpaceIdentityResolver vectorSpaceResolver, CorpusIndexingPolicy corpusPolicy,
             PlatformTransactionManager transactionManager) {
@@ -62,7 +62,7 @@ public class ChunkedAdrIndexingService {
     }
 
     public IndexingResult index(RetrievalIndexingQueueEntry job,
-            AdrRepositoryDocumentInventory.AdrFileContent content) {
+            RepositoryDocumentInventory.DocumentFileContent content) {
         DocumentCorpus corpus = DocumentCorpus.ofJobType(job.getSourceType())
                 .orElseThrow(() -> new IllegalStateException("Queue job does not belong to a document corpus"));
         // Story 0312: last check before content can reach the provider.
@@ -72,7 +72,7 @@ public class ChunkedAdrIndexingService {
             log.warn("Embedding vector space is not configured; not indexing {}", job.getSourcePath());
             return IndexingResult.EMBEDDING_FAILED;
         }
-        List<AdrChunk> chunks = corpus.chunk(content.file().number(), content.content());
+        List<DocumentChunk> chunks = corpus.chunk(content.file().number(), content.content());
         String model = embeddingProperties.defaultModel();
 
         Optional<UUID> parentId = transaction.execute(status -> {
@@ -80,7 +80,7 @@ public class ChunkedAdrIndexingService {
             return Optional.of(chunkRepository.upsertParent(corpus, job.getProjectId(), job.getSourceRepositoryId(),
                     job.getGenerationId(), job.getSourceId(), job.getTargetRevision(),
                     corpus.documentTitle(content.file().number()), content.content(), content.file().contentHash(), model,
-                    AdrChunkRepository.metadataJson(Map.of(
+                    DocumentChunkRepository.metadataJson(Map.of(
                             "path", content.file().path(),
                             "sourceRepositoryId", job.getSourceRepositoryId().toString(),
                             "chunkerVersion", corpus.chunkerVersion()))));
@@ -89,7 +89,7 @@ public class ChunkedAdrIndexingService {
 
         int embedded = 0;
         int reused = 0;
-        for (AdrChunk chunk : chunks) {
+        for (DocumentChunk chunk : chunks) {
             if (chunkRepository.existsInGeneration(
                     job.getGenerationId(), job.getSourceId(), chunk.ordinal(), chunk.chunkHash())) {
                 continue;
@@ -124,7 +124,7 @@ public class ChunkedAdrIndexingService {
                 job.getTargetRevision(), job.getGenerationId());
     }
 
-    private Optional<String> embed(AdrChunk chunk, String model) {
+    private Optional<String> embed(DocumentChunk chunk, String model) {
         // Quota suspension propagates so the queue keeps the job pending (Story 0267).
         Optional<EmbeddingResponse> response = embeddingClient.embed(
                 List.of(chunk.embeddedText()), model, EmbeddingRole.DOCUMENT);
@@ -138,6 +138,6 @@ public class ChunkedAdrIndexingService {
             log.warn("Document chunk embedding is incompatible; not persisted");
             return Optional.empty();
         }
-        return Optional.of(AdrChunkRepository.vectorLiteral(embedding.embeddings().getFirst()));
+        return Optional.of(DocumentChunkRepository.vectorLiteral(embedding.embeddings().getFirst()));
     }
 }

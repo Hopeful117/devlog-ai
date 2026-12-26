@@ -6,9 +6,9 @@ import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.retrieval.config.AdrIndexingTriggerProperties;
-import com.hopeful117.devlogai.retrieval.service.AdrGitObjectReader;
+import com.hopeful117.devlogai.retrieval.service.DocumentGitObjectReader;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
@@ -46,8 +46,8 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
     private final CoreProjectAuthorizationService authorization = mock(CoreProjectAuthorizationService.class);
     private final SourceRepository sources = mock(SourceRepository.class);
     private final ProjectFreshnessService freshness = mock(ProjectFreshnessService.class);
-    private final AdrIndexingRunService runs = mock(AdrIndexingRunService.class);
-    private final AdrGitObjectReader gitReader = mock(AdrGitObjectReader.class);
+    private final CorpusIndexingRunService runs = mock(CorpusIndexingRunService.class);
+    private final DocumentGitObjectReader gitReader = mock(DocumentGitObjectReader.class);
     private MockMvc mvc;
 
     @BeforeEach
@@ -68,7 +68,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
                                 SOURCE_ID, "repo", "main", "main", "head", REVISION),
                         null, null, null, null, null)));
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5)))
-                .thenReturn(new AdrGitObjectReader.Commit(
+                .thenReturn(new DocumentGitObjectReader.Commit(
                         SOURCE_ID, java.nio.file.Path.of("/tmp/test-repo"), REVISION));
         when(runs.schedule(PROJECT_ID, SOURCE_ID, REVISION, false)).thenReturn(GENERATION_ID);
     }

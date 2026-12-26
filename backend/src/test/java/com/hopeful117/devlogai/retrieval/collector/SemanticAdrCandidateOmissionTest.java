@@ -137,7 +137,7 @@ class SemanticAdrCandidateOmissionTest {
         when(coverages.findActive(PROJECT_ID, SOURCE_ID, DocumentCorpus.ADR))
                 .thenReturn(Optional.of(first), Optional.of(second));
         stubEmbedding();
-        var hit = mock(RetrievalDocumentRepository.AdrVectorHit.class);
+        var hit = mock(RetrievalDocumentRepository.DocumentVectorHit.class);
         when(hit.getSourceId()).thenReturn(UUID.randomUUID());
         when(hit.getSourcePath()).thenReturn("docs/decisions/ADR-080.md");
         when(documents.findCorpusCandidates(any(), any(), any(), any(), eq(second.getGenerationId()), any(), any(),
@@ -208,7 +208,7 @@ class SemanticAdrCandidateOmissionTest {
     void successfulQueryHasNoOmissionAndTheLegacyMethodReturnsTheSameCandidates() {
         stubCompleteCoverage();
         stubEmbedding();
-        var hit = mock(RetrievalDocumentRepository.AdrVectorHit.class);
+        var hit = mock(RetrievalDocumentRepository.DocumentVectorHit.class);
         UUID adrId = UUID.randomUUID();
         when(hit.getSourceId()).thenReturn(adrId);
         when(hit.getSourcePath()).thenReturn("docs/decisions/ADR-080.md");

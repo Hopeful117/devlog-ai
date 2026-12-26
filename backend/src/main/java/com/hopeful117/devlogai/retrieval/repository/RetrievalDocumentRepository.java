@@ -158,7 +158,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             @Param("limit") int limit,
             @Param("maxDistance") double maxDistance);
 
-    interface AdrVectorHit {
+    interface DocumentVectorHit {
         UUID getSourceId();
         String getSourcePath();
         double getDistance();
@@ -235,7 +235,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
              ORDER BY min(n.distance), n.source_id
              LIMIT :limit
             """, nativeQuery = true)
-    List<AdrVectorHit> findCorpusCandidates(
+    List<DocumentVectorHit> findCorpusCandidates(
             @Param("corpus") DocumentCorpus corpus,
             @Param("projectId") UUID projectId,
             @Param("sourceRepositoryId") UUID sourceRepositoryId,
@@ -250,7 +250,7 @@ public interface RetrievalDocumentRepository extends JpaRepository<RetrievalDocu
             @Param("maxDistance") double maxDistance);
 
     /** Story 0269 D5 / P5: bounded chunk pre-fetch for {@code limit} ADRs. */
-    static int adrChunkPrefetch(int limit) {
+    static int documentChunkPrefetch(int limit) {
         return Math.min(Math.max(limit, 1) * 8, 200);
     }
 

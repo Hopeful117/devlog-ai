@@ -1,7 +1,7 @@
 package com.hopeful117.devlogai.repositorycontext.collector;
 
 import com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunk;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunk;
 import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.ChunkHit;
 
@@ -86,7 +86,7 @@ public final class AdrExcerptBuilder {
         String normalized = AdrMarkdownChunker.normalize(content);
         if (normalized.length() <= limit) return Optional.empty();
 
-        final List<AdrChunk> chunks;
+        final List<DocumentChunk> chunks;
         try {
             chunks = AdrMarkdownChunker.chunk(adrNumber, normalized);
         } catch (RuntimeException invalid) {
@@ -102,7 +102,7 @@ public final class AdrExcerptBuilder {
         List<int[]> matched = new ArrayList<>(); // {ordinal, start, end}
         for (ChunkHit hit : hits) {
             if (hit.ordinal() < 0 || hit.ordinal() >= chunks.size()) continue;
-            AdrChunk chunk = chunks.get(hit.ordinal());
+            DocumentChunk chunk = chunks.get(hit.ordinal());
             if (chunk.ordinal() != hit.ordinal() || !chunk.chunkHash().equals(hit.chunkHash())) continue;
             if (matched.stream().anyMatch(other -> other[0] == hit.ordinal())) continue;
             int end = charOffset(bytes, chunk.endByte());
@@ -253,7 +253,7 @@ public final class AdrExcerptBuilder {
     public static Map<Integer, CharRange> verifiedChunkRanges(String content, String adrNumber, List<ChunkHit> hits) {
         if (content == null || adrNumber == null || hits == null || hits.isEmpty()) return Map.of();
         String normalized = AdrMarkdownChunker.normalize(content);
-        final List<AdrChunk> chunks;
+        final List<DocumentChunk> chunks;
         try {
             chunks = AdrMarkdownChunker.chunk(adrNumber, normalized);
         } catch (RuntimeException invalid) {
@@ -263,7 +263,7 @@ public final class AdrExcerptBuilder {
         Map<Integer, CharRange> ranges = new HashMap<>();
         for (ChunkHit hit : hits) {
             if (hit.ordinal() < 0 || hit.ordinal() >= chunks.size()) continue;
-            AdrChunk chunk = chunks.get(hit.ordinal());
+            DocumentChunk chunk = chunks.get(hit.ordinal());
             if (chunk.ordinal() != hit.ordinal() || !chunk.chunkHash().equals(hit.chunkHash())) continue;
             ranges.put(hit.ordinal(), new CharRange(charOffset(bytes, chunk.startByte()), charOffset(bytes, chunk.endByte())));
         }

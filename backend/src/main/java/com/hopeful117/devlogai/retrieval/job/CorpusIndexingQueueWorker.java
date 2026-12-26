@@ -1,21 +1,21 @@
 package com.hopeful117.devlogai.retrieval.job;
 
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
-import com.hopeful117.devlogai.retrieval.chunking.ChunkedAdrIndexingService;
+import com.hopeful117.devlogai.retrieval.chunking.ChunkedDocumentIndexingService;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 @Component
 @RequiredArgsConstructor
-public class AdrIndexingQueueWorker {
+public class CorpusIndexingQueueWorker {
 
-    private final AdrRepositoryDocumentInventory inventory;
-    private final AdrIndexingRunService runService;
-    private final ChunkedAdrIndexingService chunkedIndexingService;
+    private final RepositoryDocumentInventory inventory;
+    private final CorpusIndexingRunService runService;
+    private final ChunkedDocumentIndexingService chunkedIndexingService;
 
     public void processInventory(RetrievalIndexingQueueEntry job) {
         var result = inventory.inventory(corpus(job),
@@ -30,7 +30,7 @@ public class AdrIndexingQueueWorker {
     /** Story 0269: a corpus document is indexed as deterministic chunks, one embedding call per chunk. */
     public IndexingResult processDocument(RetrievalIndexingQueueEntry job) {
         DocumentCorpus corpus = corpus(job);
-        var file = new AdrRepositoryDocumentInventory.AdrFile(
+        var file = new RepositoryDocumentInventory.DocumentFile(
                 job.getSourcePath(), corpus.documentNumber(job.getSourcePath()).orElse(null),
                 job.getContentHash(), job.getSourceId());
         var content = inventory.readDocument(corpus,

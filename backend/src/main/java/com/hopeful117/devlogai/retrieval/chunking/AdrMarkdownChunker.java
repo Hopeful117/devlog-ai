@@ -39,7 +39,7 @@ public final class AdrMarkdownChunker {
         return MarkdownChunking.normalize(content);
     }
 
-    public static List<AdrChunk> chunk(String adrNumber, String content) {
+    public static List<DocumentChunk> chunk(String adrNumber, String content) {
         if (adrNumber == null || !adrNumber.matches("\\d{3,}")) {
             throw new IllegalArgumentException("ADR number is invalid");
         }

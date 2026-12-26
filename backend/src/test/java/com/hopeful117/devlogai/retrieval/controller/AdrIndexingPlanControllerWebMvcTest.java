@@ -7,16 +7,16 @@ import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlanner;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkRepository;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlanner;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingBudgetProperties;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingPlanService;
 import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.config.AdrIndexingTriggerProperties;
-import com.hopeful117.devlogai.retrieval.service.AdrGitObjectReader;
+import com.hopeful117.devlogai.retrieval.service.DocumentGitObjectReader;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceProperties;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
@@ -61,17 +61,17 @@ class AdrIndexingPlanControllerWebMvcTest extends ControllerWebMvcTestSupport {
     private final CoreProjectAuthorizationService authorization = mock(CoreProjectAuthorizationService.class);
     private final SourceRepository sources = mock(SourceRepository.class);
     private final ProjectFreshnessService freshness = mock(ProjectFreshnessService.class);
-    private final AdrIndexingRunService runs = mock(AdrIndexingRunService.class);
-    private final AdrGitObjectReader gitReader = mock(AdrGitObjectReader.class);
-    private final AdrRepositoryDocumentInventory inventory = mock(AdrRepositoryDocumentInventory.class);
-    private final AdrChunkRepository chunkRepository = mock(AdrChunkRepository.class);
+    private final CorpusIndexingRunService runs = mock(CorpusIndexingRunService.class);
+    private final DocumentGitObjectReader gitReader = mock(DocumentGitObjectReader.class);
+    private final RepositoryDocumentInventory inventory = mock(RepositoryDocumentInventory.class);
+    private final DocumentChunkRepository chunkRepository = mock(DocumentChunkRepository.class);
     private MockMvc mvc;
 
     private MockMvc mvc(boolean adminTrigger) {
         var admin = new AdrIndexingAdminService(authorization, sources, freshness, runs,
                 new AdrIndexingTriggerProperties(true, adminTrigger), gitReader);
         var service = new AdrIndexingPlanService(admin, inventory,
-                new AdrChunkPlanner(chunkRepository, new AdrIndexingBudgetProperties(32, 400, 400)),
+                new DocumentChunkPlanner(chunkRepository, new AdrIndexingBudgetProperties(32, 400, 400)),
                 new VectorSpaceIdentityResolver(new VectorSpaceProperties("legacy", "m", "default-v1")));
         return mockMvc(new AdrIndexingPlanController(principalResolver, service));
     }
@@ -85,13 +85,13 @@ class AdrIndexingPlanControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 ProjectFreshnessResponse.PROJECTION_VERSION, UUID.randomUUID(), PROJECT_ID,
                 new ProjectFreshnessResponse.Source(SOURCE_ID, "repo", "main", "main", "head", REVISION),
                 null, null, null, null, null)));
-        var commit = new AdrGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test-repo"), REVISION);
+        var commit = new DocumentGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test-repo"), REVISION);
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5))).thenReturn(commit);
         String path = "docs/decisions/ADR-001.md";
-        UUID adr = AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, path);
+        UUID adr = RepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, path);
         var chunks = AdrMarkdownChunker.chunk("001", "# One\n\n## A\n\n" + "a".repeat(4000) + "\n\n## B\n\n" + "b".repeat(4000));
-        when(inventory.inventory(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION)).thenReturn(new AdrRepositoryDocumentInventory.Inventory(
-                commit, List.of(new AdrRepositoryDocumentInventory.AdrFile(path, "001", "c".repeat(64), adr)),
+        when(inventory.inventory(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION)).thenReturn(new RepositoryDocumentInventory.Inventory(
+                commit, List.of(new RepositoryDocumentInventory.DocumentFile(path, "001", "c".repeat(64), adr)),
                 "d".repeat(64), 8000, Map.of(adr, chunks)));
         when(chunkRepository.reusableHashes(any(), any(), any(), any(), any(), anyCollection()))
                 .thenReturn(Set.of(chunks.getFirst().chunkHash()));

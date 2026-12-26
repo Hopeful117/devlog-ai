@@ -10,7 +10,7 @@ import com.hopeful117.devlogai.retrieval.factory.IndexableDocumentFactory;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingService;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaSuspendedException;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingCapabilityUnavailableException;
 import java.time.Instant;
@@ -38,8 +38,8 @@ public class RetrievalIndexingQueueProcessorDelegate {
     private final InsightRepository insightRepository;
     private final EngineeringStoryRepository storyRepository;
     private final DecisionRepository decisionRepository;
-    private final AdrIndexingQueueWorker adrWorker;
-    private final AdrIndexingRunService adrRunService;
+    private final CorpusIndexingQueueWorker corpusWorker;
+    private final CorpusIndexingRunService corpusRunService;
 
     public void processEntry(RetrievalIndexingQueueEntry entry) {
         if (queueRepository.claimPending(entry.getId(), Instant.now()) != 1) return;
@@ -47,11 +47,11 @@ public class RetrievalIndexingQueueProcessorDelegate {
         entry.setClaimedAt(Instant.now());
         try {
             if (inventoryJob(entry)) {
-                adrWorker.processInventory(entry);
+                corpusWorker.processInventory(entry);
                 return;
             }
             if (documentJob(entry)) {
-                IndexingResult result = adrWorker.processDocument(entry);
+                IndexingResult result = corpusWorker.processDocument(entry);
                 if (result == IndexingResult.DISABLED) {
                     entry.setStatus("PENDING");
                     entry.setClaimedAt(null);
@@ -69,7 +69,7 @@ public class RetrievalIndexingQueueProcessorDelegate {
                 entry.setStatus(result == IndexingResult.STALE ? "STALE" : "DONE");
                 entry.setClaimedAt(null);
                 queueRepository.save(entry);
-                adrRunService.finalizeCoverage(
+                corpusRunService.finalizeCoverage(
                         entry.getProjectId(), entry.getSourceRepositoryId(), entry.getGenerationId());
                 return;
             }
@@ -118,12 +118,12 @@ public class RetrievalIndexingQueueProcessorDelegate {
                 log.warn("Queue entry marked FAILED after {} attempts sourceType={} sourceId={}",
                         MAX_ATTEMPTS, entry.getSourceType(), entry.getSourceId());
                 if (inventoryJob(entry)) {
-                    adrRunService.markInventoryFailure(entry, entry.getLastError());
+                    corpusRunService.markInventoryFailure(entry, entry.getLastError());
                 } else if (documentJob(entry)) {
                     // Saved first: finalization reads the jobs, and would otherwise leave the
                     // generation IN_PROGRESS for ever when its last document fails.
                     queueRepository.save(entry);
-                    adrRunService.finalizeCoverage(
+                    corpusRunService.finalizeCoverage(
                             entry.getProjectId(), entry.getSourceRepositoryId(), entry.getGenerationId());
                 }
             } else {

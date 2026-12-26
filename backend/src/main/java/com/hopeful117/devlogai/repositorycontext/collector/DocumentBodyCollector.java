@@ -22,7 +22,7 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -441,7 +441,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         || !normalizedPath.endsWith(".md")) {
                     continue;
                 }
-                UUID expectedId = AdrRepositoryDocumentInventory.canonicalSourceId(
+                UUID expectedId = RepositoryDocumentInventory.canonicalSourceId(
                         scope.projectId(), scope.sourceId(), normalizedPath);
                 if (!expectedId.equals(hit.sourceId())) continue;
                 DocumentReference docRef =

@@ -22,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class AdrRepositoryDocumentInventoryTest {
+class RepositoryDocumentInventoryTest {
 
     @TempDir
     Path root;
@@ -31,7 +31,7 @@ class AdrRepositoryDocumentInventoryTest {
     private final UUID sourceId = UUID.randomUUID();
     private Path repository;
     private SourceRepository sources;
-    private AdrRepositoryDocumentInventory inventory;
+    private RepositoryDocumentInventory inventory;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -48,8 +48,8 @@ class AdrRepositoryDocumentInventoryTest {
                 .build();
         when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
                 .thenReturn(Optional.of(source));
-        inventory = new AdrRepositoryDocumentInventory(
-                sources, new AdrGitObjectReader(root, Duration.ofSeconds(10)));
+        inventory = new RepositoryDocumentInventory(
+                sources, new DocumentGitObjectReader(root, Duration.ofSeconds(10)));
     }
 
     @Test
@@ -68,7 +68,7 @@ class AdrRepositoryDocumentInventoryTest {
         var result = inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revisionB);
 
         assertThat(result.commit().objectId()).isEqualTo(revisionB);
-        assertThat(result.documents()).extracting(AdrRepositoryDocumentInventory.AdrFile::path)
+        assertThat(result.documents()).extracting(RepositoryDocumentInventory.DocumentFile::path)
                 .containsExactly("docs/decisions/ADR-123.md", "docs/decisions/ADR-124.md");
         assertThat(inventory.readDocument(DocumentCorpus.ADR,
                 projectId, sourceId, revisionB, result.documents().getFirst()).content())
@@ -138,8 +138,8 @@ class AdrRepositoryDocumentInventoryTest {
         write("docs/decisions/ADR-123.md", "present");
         String revision = commit("present");
         String before = workspaceState();
-        AdrRepositoryDocumentInventory bounded = new AdrRepositoryDocumentInventory(
-                sources, new AdrGitObjectReader(root, Duration.ofSeconds(10), 1));
+        RepositoryDocumentInventory bounded = new RepositoryDocumentInventory(
+                sources, new DocumentGitObjectReader(root, Duration.ofSeconds(10), 1));
 
         assertThatThrownBy(() -> bounded.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
@@ -172,9 +172,9 @@ class AdrRepositoryDocumentInventoryTest {
 
     @Test
     void rejectsInvalidQueuedPathBeforeReadingGit() {
-        var invalid = new AdrRepositoryDocumentInventory.AdrFile(
+        var invalid = new RepositoryDocumentInventory.DocumentFile(
                 "docs/decisions/../ADR-123.md", "123", "a".repeat(64),
-                AdrRepositoryDocumentInventory.canonicalSourceId(
+                RepositoryDocumentInventory.canonicalSourceId(
                         projectId, sourceId, "docs/decisions/../ADR-123.md"));
 
         assertThatThrownBy(() -> inventory.readDocument(DocumentCorpus.ADR, projectId, sourceId, "a".repeat(40), invalid))

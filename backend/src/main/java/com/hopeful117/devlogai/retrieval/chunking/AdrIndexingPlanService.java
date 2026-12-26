@@ -3,7 +3,7 @@ package com.hopeful117.devlogai.retrieval.chunking;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import org.springframework.stereotype.Service;
 
@@ -18,12 +18,12 @@ import java.util.UUID;
 public class AdrIndexingPlanService {
 
     private final AdrIndexingAdminService adminService;
-    private final AdrRepositoryDocumentInventory inventory;
-    private final AdrChunkPlanner planner;
+    private final RepositoryDocumentInventory inventory;
+    private final DocumentChunkPlanner planner;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
 
-    public AdrIndexingPlanService(AdrIndexingAdminService adminService, AdrRepositoryDocumentInventory inventory,
-            AdrChunkPlanner planner, VectorSpaceIdentityResolver vectorSpaceResolver) {
+    public AdrIndexingPlanService(AdrIndexingAdminService adminService, RepositoryDocumentInventory inventory,
+            DocumentChunkPlanner planner, VectorSpaceIdentityResolver vectorSpaceResolver) {
         this.adminService = adminService;
         this.inventory = inventory;
         this.planner = planner;
@@ -41,7 +41,7 @@ public class AdrIndexingPlanService {
     public AdrIndexingPlanResponse planFor(DocumentCorpus corpus, UUID projectId, UUID repositoryId, String revision) {
         var result = inventory.inventory(corpus, projectId, repositoryId, revision);
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
-        AdrChunkPlan plan = planner.plan(corpus, projectId, repositoryId, vectorSpaceId, result.chunksBySource());
+        DocumentChunkPlan plan = planner.plan(corpus, projectId, repositoryId, vectorSpaceId, result.chunksBySource());
         var budgets = planner.budgets(corpus);
         return new AdrIndexingPlanResponse(repositoryId, revision, plan.chunkerVersion(),
                 plan.documents(), plan.totalChunks(), plan.maxChunksPerDocument(), plan.reusableChunks(),

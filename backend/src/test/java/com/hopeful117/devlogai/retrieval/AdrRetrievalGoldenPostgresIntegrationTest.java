@@ -4,7 +4,7 @@ import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
 import com.hopeful117.devlogai.retrieval.job.RetrievalIndexingQueueProcessor;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -74,7 +74,7 @@ class AdrRetrievalGoldenPostgresIntegrationTest {
         registry.add("collection.workspace-root", workspace::toString);
     }
 
-    @Autowired private AdrIndexingRunService runService;
+    @Autowired private CorpusIndexingRunService runService;
     @Autowired private RetrievalIndexingQueueProcessor queue;
     @Autowired private SemanticRetrievalContextCollector collector;
     @Autowired private JdbcTemplate jdbc;

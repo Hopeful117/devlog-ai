@@ -5,13 +5,13 @@ import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
-import com.hopeful117.devlogai.retrieval.job.AdrIndexingQueueWorker;
+import com.hopeful117.devlogai.retrieval.job.CorpusIndexingQueueWorker;
 import com.hopeful117.devlogai.retrieval.job.AdrRepositoryBackfillJob;
 import com.hopeful117.devlogai.retrieval.job.RetrievalDocumentBackfillJob;
 import com.hopeful117.devlogai.retrieval.job.RetrievalIndexingQueueProcessor;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -82,8 +82,8 @@ class StoryCorpusNeverSentPostgresIntegrationTest {
     @Autowired private RetrievalDocumentBackfillJob projectBackfill;
     @Autowired private RetrievalIndexingQueueProcessor queue;
     @Autowired private RetrievalIndexingQueueRepository queueRepository;
-    @Autowired private AdrIndexingRunService runService;
-    @Autowired private AdrIndexingQueueWorker worker;
+    @Autowired private CorpusIndexingRunService runService;
+    @Autowired private CorpusIndexingQueueWorker worker;
     @Autowired private JdbcTemplate jdbc;
     @MockitoBean private EmbeddingClient embeddingClient;
 
@@ -120,7 +120,7 @@ class StoryCorpusNeverSentPostgresIntegrationTest {
         // Even a forged job is neither selected by the queue nor accepted by the indexer.
         var forged = queueRepository.save(RetrievalIndexingQueueEntry.builder()
                 .projectId(projectId).sourceRepositoryId(sourceId).sourceType("STORY_DOCUMENT")
-                .sourceId(AdrRepositoryDocumentInventory.canonicalSourceId(projectId, sourceId, path))
+                .sourceId(RepositoryDocumentInventory.canonicalSourceId(projectId, sourceId, path))
                 .sourcePath(path)
                 .contentHash(com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker
                         .sha256("# Story 0001 " + MARKER + "\n"))

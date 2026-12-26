@@ -3,7 +3,7 @@ package com.hopeful117.devlogai.retrieval.activation;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.retrieval.activation.AdrActivationReadinessResponse.Check;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlan;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlan;
 import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingPlanResponse;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingPlanService;
@@ -117,7 +117,7 @@ public class AdrActivationReadinessService {
                 plan == null ? planFailure : plan.contentGuardFindings().isEmpty() ? "no findings"
                         : String.join(", ", plan.contentGuardFindings())));
         boolean withinBudget = plan != null
-                && !AdrChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED.name().equals(plan.budgetVerdict());
+                && !DocumentChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED.name().equals(plan.budgetVerdict());
         checks.add(new Check("PLAN_WITHIN_BUDGET", withinBudget, true,
                 plan == null ? planFailure : "chunks=" + plan.totalChunks() + " providerCalls="
                         + plan.providerCalls() + " verdict=" + plan.budgetVerdict()));
