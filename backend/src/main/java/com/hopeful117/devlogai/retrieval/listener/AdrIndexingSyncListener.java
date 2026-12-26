@@ -1,7 +1,7 @@
 package com.hopeful117.devlogai.retrieval.listener;
 
 import com.hopeful117.devlogai.projectfreshness.RepositoryRevisionIngestedEvent;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
@@ -12,7 +12,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 @RequiredArgsConstructor
 public class AdrIndexingSyncListener {
 
-    private final AdrIndexingRunService runService;
+    private final CorpusIndexingRunService runService;
 
     @Value("${devlog.retrieval.adr-indexing.enabled:false}")
     private boolean enabled;

@@ -30,13 +30,14 @@ import com.hopeful117.devlogai.repositorycontext.enrichment.SelectedJavaSymbolEn
 import com.hopeful117.devlogai.repositorycontext.selection.BudgetedDiverseEvidenceSelector;
 import com.hopeful117.devlogai.repositorycontext.selection.EvidenceSelector;
 import com.hopeful117.devlogai.repositorysync.RepositorySyncJobExecutor;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
-import com.hopeful117.devlogai.retrieval.entity.RetrievalAdrIndexCoverage;
-import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingService;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import com.hopeful117.devlogai.source.entity.GitProvider;
@@ -134,7 +135,7 @@ class DocumentaryContextCoreHttpIntegrationTest {
     @Autowired private DecisionRepository decisions;
     @Autowired private AiTaskRepository tasks;
     @Autowired private RetrievalIndexingQueueRepository queue;
-    @Autowired private RetrievalAdrIndexCoverageRepository adrCoverage;
+    @Autowired private RetrievalCorpusGenerationRepository adrGenerations;
     @Autowired private VectorSpaceIdentityResolver vectorSpace;
     @Autowired private AnalysisRepository analyses;
     @Autowired private JdbcTemplate jdbc;
@@ -153,7 +154,7 @@ class DocumentaryContextCoreHttpIntegrationTest {
     @MockitoBean private StoryContextInvestigationActionService investigation;
     @MockitoBean private RepositorySyncJobExecutor ingestion;
     @MockitoBean private RetrievalDocumentIndexingService indexing;
-    @MockitoBean private AdrIndexingRunService adrIndexing;
+    @MockitoBean private CorpusIndexingRunService adrIndexing;
 
     @Test
     void strictMcpLookupCrossesHttpAndRealCoreSelectionWithoutExecutingExternalBoundaries() throws Exception {
@@ -180,8 +181,9 @@ class DocumentaryContextCoreHttpIntegrationTest {
                         .context("A second generic candidate overlaps the status question.")
                         .choice("Keep lifecycle evidence scoped").rationale("It is a deliberately competing candidate.")
                         .createdAt(Instant.EPOCH).updatedAt(Instant.EPOCH).build()));
-        adrCoverage.save(RetrievalAdrIndexCoverage.builder().projectId(project.getId())
+        adrGenerations.save(RetrievalCorpusGeneration.builder().projectId(project.getId())
                 .sourceRepositoryId(source.getId()).generationId(UUID.randomUUID()).targetRevision(revision)
+                .corpus(DocumentCorpus.ADR).role(RetrievalCorpusGeneration.Role.ACTIVE)
                 .embeddingModel("documentary-mock").vectorSpaceId(vectorSpace.expectedKey().orElseThrow())
                 .chunkerVersion(AdrMarkdownChunker.VERSION).status("COMPLETE")
                 .startedAt(Instant.EPOCH).completedAt(Instant.EPOCH).build());

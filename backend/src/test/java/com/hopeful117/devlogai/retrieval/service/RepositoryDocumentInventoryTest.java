@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -21,7 +22,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class AdrRepositoryDocumentInventoryTest {
+class RepositoryDocumentInventoryTest {
 
     @TempDir
     Path root;
@@ -30,7 +31,7 @@ class AdrRepositoryDocumentInventoryTest {
     private final UUID sourceId = UUID.randomUUID();
     private Path repository;
     private SourceRepository sources;
-    private AdrRepositoryDocumentInventory inventory;
+    private RepositoryDocumentInventory inventory;
 
     @BeforeEach
     void setUp() throws Exception {
@@ -47,8 +48,8 @@ class AdrRepositoryDocumentInventoryTest {
                 .build();
         when(sources.findByIdAndProject_IdAndActiveTrue(sourceId, projectId))
                 .thenReturn(Optional.of(source));
-        inventory = new AdrRepositoryDocumentInventory(
-                sources, new AdrGitObjectReader(root, Duration.ofSeconds(10)));
+        inventory = new RepositoryDocumentInventory(
+                sources, new DocumentGitObjectReader(root, Duration.ofSeconds(10)));
     }
 
     @Test
@@ -64,12 +65,12 @@ class AdrRepositoryDocumentInventoryTest {
         git("checkout", "--detach", revisionA);
         String before = workspaceState();
 
-        var result = inventory.inventory(projectId, sourceId, revisionB);
+        var result = inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revisionB);
 
         assertThat(result.commit().objectId()).isEqualTo(revisionB);
-        assertThat(result.documents()).extracting(AdrRepositoryDocumentInventory.AdrFile::path)
+        assertThat(result.documents()).extracting(RepositoryDocumentInventory.DocumentFile::path)
                 .containsExactly("docs/decisions/ADR-123.md", "docs/decisions/ADR-124.md");
-        assertThat(inventory.readDocument(
+        assertThat(inventory.readDocument(DocumentCorpus.ADR,
                 projectId, sourceId, revisionB, result.documents().getFirst()).content())
                 .isEqualTo("version B");
         assertThat(workspaceState()).isEqualTo(before);
@@ -82,7 +83,7 @@ class AdrRepositoryDocumentInventoryTest {
         commit("present");
         String before = workspaceState();
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, "f".repeat(40)))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, "f".repeat(40)))
                 .isInstanceOf(IllegalStateException.class);
 
         assertThat(workspaceState()).isEqualTo(before);
@@ -98,7 +99,7 @@ class AdrRepositoryDocumentInventoryTest {
         String revision = commit("symlink");
         String before = workspaceState();
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unsafe Git entry");
         assertThat(workspaceState()).isEqualTo(before);
@@ -126,7 +127,7 @@ class AdrRepositoryDocumentInventoryTest {
         String revision = git("rev-parse", "HEAD");
         String before = workspaceState();
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("unsafe Git entry");
         assertThat(workspaceState()).isEqualTo(before);
@@ -137,10 +138,10 @@ class AdrRepositoryDocumentInventoryTest {
         write("docs/decisions/ADR-123.md", "present");
         String revision = commit("present");
         String before = workspaceState();
-        AdrRepositoryDocumentInventory bounded = new AdrRepositoryDocumentInventory(
-                sources, new AdrGitObjectReader(root, Duration.ofSeconds(10), 1));
+        RepositoryDocumentInventory bounded = new RepositoryDocumentInventory(
+                sources, new DocumentGitObjectReader(root, Duration.ofSeconds(10), 1));
 
-        assertThatThrownBy(() -> bounded.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> bounded.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("output limit");
         assertThat(workspaceState()).isEqualTo(before);
@@ -153,7 +154,7 @@ class AdrRepositoryDocumentInventoryTest {
         }
         String revision = commit("many ADRs");
 
-        assertThatThrownBy(() -> inventory.inventory(projectId, sourceId, revision))
+        assertThatThrownBy(() -> inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("document limit");
     }
@@ -163,7 +164,7 @@ class AdrRepositoryDocumentInventoryTest {
         Files.createDirectories(repository.resolve("docs/decisions"));
         String revision = commit("empty ADR directory");
 
-        var result = inventory.inventory(projectId, sourceId, revision);
+        var result = inventory.inventory(DocumentCorpus.ADR, projectId, sourceId, revision);
 
         assertThat(result.documents()).isEmpty();
         assertThat(result.digest()).hasSize(64);
@@ -171,14 +172,35 @@ class AdrRepositoryDocumentInventoryTest {
 
     @Test
     void rejectsInvalidQueuedPathBeforeReadingGit() {
-        var invalid = new AdrRepositoryDocumentInventory.AdrFile(
+        var invalid = new RepositoryDocumentInventory.DocumentFile(
                 "docs/decisions/../ADR-123.md", "123", "a".repeat(64),
-                AdrRepositoryDocumentInventory.canonicalSourceId(
+                RepositoryDocumentInventory.canonicalSourceId(
                         projectId, sourceId, "docs/decisions/../ADR-123.md"));
 
-        assertThatThrownBy(() -> inventory.readDocument(projectId, sourceId, "a".repeat(40), invalid))
+        assertThatThrownBy(() -> inventory.readDocument(DocumentCorpus.ADR, projectId, sourceId, "a".repeat(40), invalid))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("identity");
+    }
+
+    @Test
+    void hangingGitProcessIsKilledAtTheDeadline() throws Exception {
+        write("docs/decisions/ADR-123.md", "content");
+        String revision = commit("A");
+        Path config = repository.resolve(".git/config");
+        Files.delete(config);
+        // Git blocks when it opens a configuration pipe that nobody writes to.
+        assertThat(new ProcessBuilder("mkfifo", config.toString()).start().waitFor()).isZero();
+        var reader = new DocumentGitObjectReader(root, Duration.ofMillis(500));
+
+        assertThatThrownBy(() -> reader.resolve(sourceId, revision, Duration.ofSeconds(5)))
+                .hasMessage("Git read timed out");
+
+        for (int i = 0; i < 50 && gitProcessAlive(); i++) Thread.sleep(20);
+        assertThat(gitProcessAlive()).isFalse();
+    }
+
+    private boolean gitProcessAlive() {
+        return ProcessHandle.current().descendants().anyMatch(ProcessHandle::isAlive);
     }
 
     private void write(String relativePath, String content) throws IOException {

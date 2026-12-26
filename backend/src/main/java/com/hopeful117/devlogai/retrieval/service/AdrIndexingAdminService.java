@@ -24,9 +24,9 @@ public class AdrIndexingAdminService {
     private final CoreProjectAuthorizationService authorization;
     private final SourceRepository sources;
     private final ProjectFreshnessService freshness;
-    private final AdrIndexingRunService runService;
+    private final CorpusIndexingRunService runService;
     private final AdrIndexingTriggerProperties properties;
-    private final AdrGitObjectReader gitReader;
+    private final DocumentGitObjectReader gitReader;
 
     public AdrIndexingScheduleResponse schedule(
             AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {

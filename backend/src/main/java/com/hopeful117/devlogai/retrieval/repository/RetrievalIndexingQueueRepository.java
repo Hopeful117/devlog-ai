@@ -32,6 +32,20 @@ public interface RetrievalIndexingQueueRepository extends JpaRepository<Retrieva
             """, nativeQuery = true)
     List<StatusCount> countByGeneration(@Param("generationId") UUID generationId);
 
+    /** Pending jobs of every type except the given ones, in queue order. */
+    List<RetrievalIndexingQueueEntry> findTop10ByStatusAndSourceTypeNotInOrderByQueuedAtAsc(
+            String status, java.util.Collection<String> sourceTypes);
+
+    /** Jobs of a superseded generation would only take queue slots. */
+    @Modifying
+    @Transactional
+    @Query(value = """
+            UPDATE retrieval_indexing_queue
+               SET status = 'STALE', last_error = 'Generation was superseded'
+             WHERE generation_id = :generationId AND status = 'PENDING'
+            """, nativeQuery = true)
+    int markPendingStale(@Param("generationId") UUID generationId);
+
     /** Story 0270 A2-D3: pending selection restricted to given source types (ADR-only when gated). */
     List<RetrievalIndexingQueueEntry> findTop10ByStatusAndSourceTypeInOrderByQueuedAtAsc(
             String status, java.util.Collection<String> sourceTypes);

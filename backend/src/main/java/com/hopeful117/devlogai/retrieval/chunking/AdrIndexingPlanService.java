@@ -1,8 +1,9 @@
 package com.hopeful117.devlogai.retrieval.chunking;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import org.springframework.stereotype.Service;
 
@@ -17,12 +18,12 @@ import java.util.UUID;
 public class AdrIndexingPlanService {
 
     private final AdrIndexingAdminService adminService;
-    private final AdrRepositoryDocumentInventory inventory;
-    private final AdrChunkPlanner planner;
+    private final RepositoryDocumentInventory inventory;
+    private final DocumentChunkPlanner planner;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
 
-    public AdrIndexingPlanService(AdrIndexingAdminService adminService, AdrRepositoryDocumentInventory inventory,
-            AdrChunkPlanner planner, VectorSpaceIdentityResolver vectorSpaceResolver) {
+    public AdrIndexingPlanService(AdrIndexingAdminService adminService, RepositoryDocumentInventory inventory,
+            DocumentChunkPlanner planner, VectorSpaceIdentityResolver vectorSpaceResolver) {
         this.adminService = adminService;
         this.inventory = inventory;
         this.planner = planner;
@@ -33,15 +34,15 @@ public class AdrIndexingPlanService {
         // Story 0270 A3b: the dry run is read access, but still requires the admin trigger gate.
         var target = adminService.resolveTarget(principal, projectId, sourceId, true,
                 AdrIndexingAdminService.Access.READ);
-        return planFor(projectId, target.source().getId(), target.revision());
+        return planFor(DocumentCorpus.ADR, projectId, target.source().getId(), target.revision());
     }
 
     /** Unguarded plan computation; callers must have authorized the target first. */
-    public AdrIndexingPlanResponse planFor(UUID projectId, UUID repositoryId, String revision) {
-        var result = inventory.inventory(projectId, repositoryId, revision);
+    public AdrIndexingPlanResponse planFor(DocumentCorpus corpus, UUID projectId, UUID repositoryId, String revision) {
+        var result = inventory.inventory(corpus, projectId, repositoryId, revision);
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
-        AdrChunkPlan plan = planner.plan(projectId, repositoryId, vectorSpaceId, result.chunksBySource());
-        var budgets = planner.budgets();
+        DocumentChunkPlan plan = planner.plan(corpus, projectId, repositoryId, vectorSpaceId, result.chunksBySource());
+        var budgets = planner.budgets(corpus);
         return new AdrIndexingPlanResponse(repositoryId, revision, plan.chunkerVersion(),
                 plan.documents(), plan.totalChunks(), plan.maxChunksPerDocument(), plan.reusableChunks(),
                 plan.providerCalls(), vectorSpaceId != null,

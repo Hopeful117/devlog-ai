@@ -32,7 +32,7 @@ class AdrMarkdownChunkerCorpusTest {
                 Matcher name = NAME.matcher(file.getFileName().toString());
                 if (!name.matches()) continue;
                 String content = Files.readString(file, StandardCharsets.UTF_8);
-                List<AdrChunk> chunks = AdrMarkdownChunker.chunk(name.group(1), content);
+                List<DocumentChunk> chunks = AdrMarkdownChunker.chunk(name.group(1), content);
                 assertThat(AdrMarkdownChunker.chunk(name.group(1), content)).isEqualTo(chunks);
                 assertThat(chunks).isNotEmpty().allSatisfy(chunk -> assertThat(
                         chunk.embeddedText().getBytes(StandardCharsets.UTF_8).length)

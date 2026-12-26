@@ -6,8 +6,9 @@
 criteria, the question set and the rule on the default Story maximum. **Implementation
 authorized the same day.** Not registered in DevLog.
 
-**IMPLEMENTED AND MEASURED LOCALLY — 2026-12-26, awaiting human review.** Disabled by default. The
-measured ADR cost sets the default maximum to one Story. See the
+**ACCEPTED — 2026-12-26 by the human project owner**, after local measurement and the merge of
+[PR 490](https://github.com/Hopeful117/devlog-ai/pull/490). Acceptance does not activate the channel: it stays
+disabled by default and is not deployed. The measured ADR cost sets the default maximum to one Story. See the
 [implementation report](implementation-report.md).
 
 - **Frozen question set:** `question-set.md`, SHA-256

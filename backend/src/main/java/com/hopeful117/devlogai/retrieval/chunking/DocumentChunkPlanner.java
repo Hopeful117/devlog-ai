@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.chunking;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.guard.OutboundEmbeddingContentGuard;
 import org.springframework.stereotype.Component;
 
@@ -14,23 +15,29 @@ import java.util.UUID;
  * vectors; never calls a provider and never writes.
  */
 @Component
-public class AdrChunkPlanner {
+public class DocumentChunkPlanner {
 
-    private final AdrChunkRepository chunks;
-    private final AdrIndexingBudgetProperties budgets;
+    /** Validated with ADR-080 D20: 659 chunks for 290 Stories when it was decided. */
+    private static final AdrIndexingBudgetProperties STORY_BUDGETS =
+            new AdrIndexingBudgetProperties(32, 800, 800);
 
-    public AdrChunkPlanner(AdrChunkRepository chunks, AdrIndexingBudgetProperties budgets) {
+    private final DocumentChunkRepository chunks;
+    private final AdrIndexingBudgetProperties adrBudgets;
+
+    public DocumentChunkPlanner(DocumentChunkRepository chunks, AdrIndexingBudgetProperties adrBudgets) {
         this.chunks = chunks;
-        this.budgets = budgets;
+        this.adrBudgets = adrBudgets;
     }
 
-    public AdrChunkPlan plan(UUID projectId, UUID repositoryId, String vectorSpaceId,
-            Map<UUID, List<AdrChunk>> chunksBySource) {
+    public DocumentChunkPlan plan(DocumentCorpus corpus, UUID projectId, UUID repositoryId, String vectorSpaceId,
+            Map<UUID, List<DocumentChunk>> chunksBySource) {
+        AdrIndexingBudgetProperties budgets = budgets(corpus);
         int total = chunksBySource.values().stream().mapToInt(List::size).sum();
         int maxPerDocument = chunksBySource.values().stream().mapToInt(List::size).max().orElse(0);
         Set<String> reusable = vectorSpaceId == null ? Set.of()
-                : chunks.reusableHashes(projectId, repositoryId, vectorSpaceId, AdrMarkdownChunker.VERSION,
-                        AdrChunkRepository.hashes(chunksBySource.values()));
+                : chunks.reusableHashes(corpus, projectId, repositoryId, vectorSpaceId,
+                        corpus.chunkerVersion(),
+                        DocumentChunkRepository.hashes(chunksBySource.values()));
         int reusableChunks = (int) chunksBySource.values().stream().flatMap(List::stream)
                 .filter(chunk -> reusable.contains(chunk.chunkHash())).count();
         int providerCalls = total - reusableChunks;
@@ -40,13 +47,13 @@ public class AdrChunkPlanner {
                 .sorted(Map.Entry.comparingByKey())
                 .flatMap(entry -> entry.getValue().stream().flatMap(chunk ->
                         OutboundEmbeddingContentGuard.scan(chunk.embeddedText()).stream()
-                                .map(finding -> adrLabel(chunk) + "#" + chunk.ordinal() + " " + finding.pattern())))
+                                .map(finding -> documentLabel(corpus, chunk) + "#" + chunk.ordinal() + " " + finding.pattern())))
                 .toList();
 
         String reason = null;
-        AdrChunkPlan.Verdict verdict = AdrChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED;
+        DocumentChunkPlan.Verdict verdict = DocumentChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED;
         if (!guardFindings.isEmpty()) {
-            verdict = AdrChunkPlan.Verdict.CONTENT_GUARD_BLOCKED;
+            verdict = DocumentChunkPlan.Verdict.CONTENT_GUARD_BLOCKED;
             reason = OutboundEmbeddingContentGuard.VERSION + " " + String.join(", ", guardFindings);
         } else if (maxPerDocument > budgets.maxChunksPerDocument()) {
             reason = "max-chunks-per-document " + maxPerDocument + " > " + budgets.maxChunksPerDocument();
@@ -56,20 +63,21 @@ public class AdrChunkPlanner {
             reason = "max-provider-calls-per-generation " + providerCalls + " > "
                     + budgets.maxProviderCallsPerGeneration();
         }
-        return new AdrChunkPlan(AdrMarkdownChunker.VERSION, chunksBySource.size(), total, maxPerDocument,
-                reusableChunks, providerCalls, AdrChunkPlan.digest(chunksBySource),
-                reason == null ? AdrChunkPlan.Verdict.WITHIN_BUDGET : verdict,
+        return new DocumentChunkPlan(corpus.chunkerVersion(), chunksBySource.size(), total, maxPerDocument,
+                reusableChunks, providerCalls, DocumentChunkPlan.digest(corpus.chunkerVersion(), chunksBySource),
+                reason == null ? DocumentChunkPlan.Verdict.WITHIN_BUDGET : verdict,
                 reason, guardFindings);
     }
 
-    /** Safe label: the ADR identifier from the breadcrumb, never chunk content. */
-    private static String adrLabel(AdrChunk chunk) {
+    /** Safe label: the document identifier from the breadcrumb, never chunk content. */
+    private static String documentLabel(DocumentCorpus corpus, DocumentChunk chunk) {
         String crumb = chunk.breadcrumb();
         int end = crumb.indexOf(" — ");
-        return end > 0 ? crumb.substring(0, end) : "ADR";
+        return end > 0 ? crumb.substring(0, end) : corpus.reasonPrefix();
     }
 
-    public AdrIndexingBudgetProperties budgets() {
-        return budgets;
+    /** Each corpus has its own ceilings (ADR-080 D20). */
+    public AdrIndexingBudgetProperties budgets(DocumentCorpus corpus) {
+        return corpus == DocumentCorpus.ADR ? adrBudgets : STORY_BUDGETS;
     }
 }

@@ -2,7 +2,9 @@ package com.hopeful117.devlogai.retrieval.activation;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.retrieval.activation.AdrActivationReadinessResponse.Check;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunkPlan;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlan;
+import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingPlanResponse;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingPlanService;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
@@ -37,6 +39,7 @@ public class AdrActivationReadinessService {
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
     private final EmbeddingClientProperties embeddingProperties;
     private final EmbeddingQuotaScopeService quotaService;
+    private final CorpusIndexingPolicy corpusPolicy;
     private final boolean projectWideSemanticEnabled;
     private final boolean adrSemanticEnabled;
 
@@ -47,6 +50,7 @@ public class AdrActivationReadinessService {
             VectorSpaceIdentityResolver vectorSpaceResolver,
             EmbeddingClientProperties embeddingProperties,
             EmbeddingQuotaScopeService quotaService,
+            CorpusIndexingPolicy corpusPolicy,
             @Value("${devlog.retrieval.semantic.enabled:false}") boolean projectWideSemanticEnabled,
             @Value("${devlog.retrieval.adr-semantic.enabled:false}") boolean adrSemanticEnabled) {
         this.adminService = adminService;
@@ -55,11 +59,18 @@ public class AdrActivationReadinessService {
         this.vectorSpaceResolver = vectorSpaceResolver;
         this.embeddingProperties = embeddingProperties;
         this.quotaService = quotaService;
+        this.corpusPolicy = corpusPolicy;
         this.projectWideSemanticEnabled = projectWideSemanticEnabled;
         this.adrSemanticEnabled = adrSemanticEnabled;
     }
 
     public AdrActivationReadinessResponse check(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        return check(DocumentCorpus.ADR, principal, projectId, sourceId);
+    }
+
+    /** Story 0312: the ADR checks are unchanged; a corpus that is not indexable is never READY. */
+    public AdrActivationReadinessResponse check(DocumentCorpus corpus, AuthenticatedPrincipal principal,
+            UUID projectId, UUID sourceId) {
         var target = adminService.resolveTarget(principal, projectId, sourceId, false,
                 AdrIndexingAdminService.Access.READ);
         List<Check> checks = new ArrayList<>();
@@ -97,20 +108,24 @@ public class AdrActivationReadinessService {
         AdrIndexingPlanResponse plan = null;
         String planFailure = null;
         try {
-            plan = planService.planFor(projectId, target.source().getId(), target.revision());
+            plan = planService.planFor(corpus, projectId, target.source().getId(), target.revision());
         } catch (RuntimeException failure) {
-            planFailure = "ADR inventory unavailable: " + failure.getClass().getSimpleName();
+            planFailure = corpus.reasonPrefix() + " inventory unavailable: " + failure.getClass().getSimpleName();
         }
         boolean guardClear = plan != null && plan.contentGuardFindings().isEmpty();
         checks.add(new Check("CONTENT_GUARD_CLEAR", guardClear, true,
                 plan == null ? planFailure : plan.contentGuardFindings().isEmpty() ? "no findings"
                         : String.join(", ", plan.contentGuardFindings())));
         boolean withinBudget = plan != null
-                && !AdrChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED.name().equals(plan.budgetVerdict());
+                && !DocumentChunkPlan.Verdict.CHUNK_BUDGET_EXCEEDED.name().equals(plan.budgetVerdict());
         checks.add(new Check("PLAN_WITHIN_BUDGET", withinBudget, true,
                 plan == null ? planFailure : "chunks=" + plan.totalChunks() + " providerCalls="
                         + plan.providerCalls() + " verdict=" + plan.budgetVerdict()));
 
+        if (corpus != DocumentCorpus.ADR) {
+            checks.add(new Check("CORPUS_INDEXABLE", corpusPolicy.indexable().contains(corpus), true,
+                    "corpus=" + corpus.name()));
+        }
         var trigger = adminService.triggerProperties();
         checks.add(new Check("ADR_FLAGS", true, false,
                 "adr-indexing.enabled=" + trigger.enabled()

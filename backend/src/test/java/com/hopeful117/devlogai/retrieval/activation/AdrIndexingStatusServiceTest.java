@@ -2,11 +2,13 @@ package com.hopeful117.devlogai.retrieval.activation;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
-import com.hopeful117.devlogai.retrieval.entity.RetrievalAdrIndexCoverage;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaScopeService;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaState;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaStatus;
-import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
@@ -35,10 +37,11 @@ class AdrIndexingStatusServiceTest {
     private static final AuthenticatedPrincipal OWNER = new AuthenticatedPrincipal("owner", PrincipalKind.HUMAN, "test");
 
     private final AdrIndexingAdminService admin = mock(AdrIndexingAdminService.class);
-    private final RetrievalAdrIndexCoverageRepository coverage = mock(RetrievalAdrIndexCoverageRepository.class);
+    private final RetrievalCorpusGenerationRepository coverage = mock(RetrievalCorpusGenerationRepository.class);
     private final RetrievalIndexingQueueRepository queue = mock(RetrievalIndexingQueueRepository.class);
     private final EmbeddingQuotaScopeService quota = mock(EmbeddingQuotaScopeService.class);
-    private final AdrIndexingStatusService service = new AdrIndexingStatusService(admin, coverage, queue, quota);
+    private final DocumentChunkRepository chunks = mock(DocumentChunkRepository.class);
+    private final AdrIndexingStatusService service = new AdrIndexingStatusService(admin, coverage, queue, quota, chunks);
 
     private static RetrievalIndexingQueueRepository.StatusCount count(String status, long value) {
         return new RetrievalIndexingQueueRepository.StatusCount() {
@@ -50,13 +53,17 @@ class AdrIndexingStatusServiceTest {
     @Test
     void assemblesCoverageQueueAndQuotaForTheOwnedSource() {
         when(admin.requireOwnedSource(OWNER, PROJECT, SOURCE)).thenReturn(Source.builder().id(SOURCE).build());
-        when(coverage.findByProjectIdAndSourceRepositoryId(PROJECT, SOURCE)).thenReturn(Optional.of(
-                RetrievalAdrIndexCoverage.builder().projectId(PROJECT).sourceRepositoryId(SOURCE)
+        when(coverage.findCandidate(PROJECT, SOURCE, DocumentCorpus.ADR)).thenReturn(Optional.of(
+                RetrievalCorpusGeneration.builder().projectId(PROJECT).sourceRepositoryId(SOURCE)
                         .generationId(GENERATION).status("IN_PROGRESS").targetRevision("c".repeat(40))
                         .chunkerVersion("adr-markdown-v1").vectorSpaceId("vs1:gemini:x:1536:cosine:p")
                         .embeddingModel("gemini-embedding-2").expectedDocuments(85).indexedDocuments(10)
                         .expectedChunks(244).indexedChunks(31).plannedProviderCalls(244)
                         .startedAt(Instant.now()).build()));
+        UUID activeGeneration = UUID.randomUUID();
+        when(coverage.findActive(PROJECT, SOURCE, DocumentCorpus.ADR)).thenReturn(Optional.of(
+                RetrievalCorpusGeneration.builder().generationId(activeGeneration).status("COMPLETE").build()));
+        when(chunks.countSuperseded(DocumentCorpus.ADR, PROJECT, SOURCE)).thenReturn(12L);
         when(queue.countByGeneration(GENERATION)).thenReturn(List.of(count("DONE", 10), count("PENDING", 75)));
         when(quota.status()).thenReturn(new EmbeddingQuotaStatus("gemini", "aistudio-free-devlog",
                 EmbeddingQuotaState.SUSPENDED, "QUOTA", Instant.now(), Instant.now().plusSeconds(60), false, false,
@@ -66,6 +73,8 @@ class AdrIndexingStatusServiceTest {
 
         assertThat(status.sourceRepositoryId()).isEqualTo(SOURCE);
         assertThat(status.coverage().indexedChunks()).isEqualTo(31);
+        assertThat(status.activeCoverage().generationId()).isEqualTo(activeGeneration);
+        assertThat(status.supersededChunks()).isEqualTo(12);
         assertThat(status.coverage().plannedProviderCalls()).isEqualTo(244);
         assertThat(status.queueByStatus()).containsEntry("DONE", 10L).containsEntry("PENDING", 75L);
         assertThat(status.quota().state()).isEqualTo("SUSPENDED");
@@ -75,11 +84,12 @@ class AdrIndexingStatusServiceTest {
     @Test
     void noCoverageYetReturnsEmptyQueueWithoutQueryingIt() {
         when(admin.requireOwnedSource(OWNER, PROJECT, SOURCE)).thenReturn(Source.builder().id(SOURCE).build());
-        when(coverage.findByProjectIdAndSourceRepositoryId(PROJECT, SOURCE)).thenReturn(Optional.empty());
+        when(coverage.findCandidate(PROJECT, SOURCE, DocumentCorpus.ADR)).thenReturn(Optional.empty());
 
         var status = service.status(OWNER, PROJECT, SOURCE);
 
         assertThat(status.coverage()).isNull();
+        assertThat(status.activeCoverage()).isNull();
         assertThat(status.queueByStatus()).isEmpty();
         verifyNoInteractions(queue);
     }

@@ -1,12 +1,14 @@
 package com.hopeful117.devlogai.retrieval.chunking;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.client.EmbeddingClient;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingResponse;
 import com.hopeful117.devlogai.retrieval.client.dto.EmbeddingRole;
+import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.config.EmbeddingClientProperties;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
-import com.hopeful117.devlogai.retrieval.service.AdrIndexingRunService;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import org.slf4j.Logger;
@@ -21,7 +23,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * Indexes one ADR document of a generation as deterministic chunks
+ * Indexes one corpus document of a generation as deterministic chunks
  * (Story 0269 D3/D4).
  *
  * <ul>
@@ -34,59 +36,66 @@ import java.util.UUID;
  * </ul>
  */
 @Service
-public class ChunkedAdrIndexingService {
+public class ChunkedDocumentIndexingService {
 
-    private static final Logger log = LoggerFactory.getLogger(ChunkedAdrIndexingService.class);
+    private static final Logger log = LoggerFactory.getLogger(ChunkedDocumentIndexingService.class);
 
-    private final AdrChunkRepository chunkRepository;
-    private final AdrIndexingRunService runService;
+    private final DocumentChunkRepository chunkRepository;
+    private final CorpusIndexingRunService runService;
     private final EmbeddingClient embeddingClient;
     private final EmbeddingClientProperties embeddingProperties;
     private final VectorSpaceIdentityResolver vectorSpaceResolver;
+    private final CorpusIndexingPolicy corpusPolicy;
     private final TransactionTemplate transaction;
 
-    public ChunkedAdrIndexingService(AdrChunkRepository chunkRepository, AdrIndexingRunService runService,
+    public ChunkedDocumentIndexingService(DocumentChunkRepository chunkRepository, CorpusIndexingRunService runService,
             EmbeddingClient embeddingClient, EmbeddingClientProperties embeddingProperties,
-            VectorSpaceIdentityResolver vectorSpaceResolver, PlatformTransactionManager transactionManager) {
+            VectorSpaceIdentityResolver vectorSpaceResolver, CorpusIndexingPolicy corpusPolicy,
+            PlatformTransactionManager transactionManager) {
         this.chunkRepository = chunkRepository;
         this.runService = runService;
         this.embeddingClient = embeddingClient;
         this.embeddingProperties = embeddingProperties;
         this.vectorSpaceResolver = vectorSpaceResolver;
+        this.corpusPolicy = corpusPolicy;
         this.transaction = new TransactionTemplate(transactionManager);
     }
 
     public IndexingResult index(RetrievalIndexingQueueEntry job,
-            AdrRepositoryDocumentInventory.AdrFileContent content) {
+            RepositoryDocumentInventory.DocumentFileContent content) {
+        DocumentCorpus corpus = DocumentCorpus.ofJobType(job.getSourceType())
+                .orElseThrow(() -> new IllegalStateException("Queue job does not belong to a document corpus"));
+        // Story 0312: last check before content can reach the provider.
+        if (!corpusPolicy.indexable().contains(corpus)) return IndexingResult.DISABLED;
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
         if (vectorSpaceId == null) {
-            log.warn("Embedding vector space is not configured; not indexing ADR {}", job.getSourcePath());
+            log.warn("Embedding vector space is not configured; not indexing {}", job.getSourcePath());
             return IndexingResult.EMBEDDING_FAILED;
         }
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk(content.file().adrNumber(), content.content());
+        List<DocumentChunk> chunks = corpus.chunk(content.file().number(), content.content());
         String model = embeddingProperties.defaultModel();
 
         Optional<UUID> parentId = transaction.execute(status -> {
             if (!current(job)) return Optional.<UUID>empty();
-            return Optional.of(chunkRepository.upsertParent(job.getProjectId(), job.getSourceRepositoryId(),
+            return Optional.of(chunkRepository.upsertParent(corpus, job.getProjectId(), job.getSourceRepositoryId(),
                     job.getGenerationId(), job.getSourceId(), job.getTargetRevision(),
-                    "ADR-" + content.file().adrNumber(), content.content(), content.file().contentHash(), model,
-                    AdrChunkRepository.metadataJson(Map.of(
+                    corpus.documentTitle(content.file().number()), content.content(), content.file().contentHash(), model,
+                    DocumentChunkRepository.metadataJson(Map.of(
                             "path", content.file().path(),
                             "sourceRepositoryId", job.getSourceRepositoryId().toString(),
-                            "chunkerVersion", AdrMarkdownChunker.VERSION))));
+                            "chunkerVersion", corpus.chunkerVersion()))));
         });
         if (parentId == null || parentId.isEmpty()) return IndexingResult.STALE;
 
         int embedded = 0;
         int reused = 0;
-        for (AdrChunk chunk : chunks) {
+        for (DocumentChunk chunk : chunks) {
             if (chunkRepository.existsInGeneration(
                     job.getGenerationId(), job.getSourceId(), chunk.ordinal(), chunk.chunkHash())) {
                 continue;
             }
-            Optional<String> reusable = chunkRepository.findReusableVector(job.getProjectId(),
-                    job.getSourceRepositoryId(), vectorSpaceId, AdrMarkdownChunker.VERSION, chunk.chunkHash());
+            Optional<String> reusable = chunkRepository.findReusableVector(corpus, job.getProjectId(),
+                    job.getSourceRepositoryId(), vectorSpaceId, corpus.chunkerVersion(), chunk.chunkHash());
             String vector;
             if (reusable.isPresent()) {
                 vector = reusable.get();
@@ -99,13 +108,13 @@ public class ChunkedAdrIndexingService {
             }
             Boolean written = transaction.execute(status -> {
                 if (!current(job)) return false;
-                chunkRepository.insert(parentId.get(), job.getProjectId(), job.getSourceRepositoryId(),
+                chunkRepository.insert(corpus, parentId.get(), job.getProjectId(), job.getSourceRepositoryId(),
                         job.getSourceId(), job.getGenerationId(), vectorSpaceId, chunk, vector);
                 return true;
             });
             if (!Boolean.TRUE.equals(written)) return IndexingResult.STALE;
         }
-        log.debug("Indexed ADR {} chunks={} embedded={} reused={}",
+        log.debug("Indexed {} chunks={} embedded={} reused={}",
                 job.getSourcePath(), chunks.size(), embedded, reused);
         return IndexingResult.INDEXED;
     }
@@ -115,7 +124,7 @@ public class ChunkedAdrIndexingService {
                 job.getTargetRevision(), job.getGenerationId());
     }
 
-    private Optional<String> embed(AdrChunk chunk, String model) {
+    private Optional<String> embed(DocumentChunk chunk, String model) {
         // Quota suspension propagates so the queue keeps the job pending (Story 0267).
         Optional<EmbeddingResponse> response = embeddingClient.embed(
                 List.of(chunk.embeddedText()), model, EmbeddingRole.DOCUMENT);
@@ -126,9 +135,9 @@ public class ChunkedAdrIndexingService {
                 || embedding.embeddings().getFirst().length != 1536
                 || !model.equals(embedding.requestedModel())
                 || !vectorSpaceResolver.compatible(embedding)) {
-            log.warn("ADR chunk embedding is incompatible; not persisted");
+            log.warn("Document chunk embedding is incompatible; not persisted");
             return Optional.empty();
         }
-        return Optional.of(AdrChunkRepository.vectorLiteral(embedding.embeddings().getFirst()));
+        return Optional.of(DocumentChunkRepository.vectorLiteral(embedding.embeddings().getFirst()));
     }
 }

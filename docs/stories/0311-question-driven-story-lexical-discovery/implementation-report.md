@@ -1,8 +1,8 @@
 # Implementation Report — Story 0311
 
-**Date:** 2026-12-26. **Readiness:** `READY_FOR_HUMAN_REVIEW`. This report does not accept the
-Story. The channel is implemented and **disabled by default**; nothing was pushed, deployed or
-activated, and no provider was called.
+**Date:** 2026-12-26. **Accepted by the human project owner** the same day, after the merge of
+[PR 490](https://github.com/Hopeful117/devlog-ai/pull/490). The channel is implemented and
+**disabled by default**; nothing was deployed or activated, and no provider was called.
 
 ## Conclusion
 
@@ -15,7 +15,7 @@ activated, and no provider was called.
 
 ## Repository state
 
-- Branch `feat/0311-story-lexical-discovery`, from `a53625db`. Local commits only.
+- Branch `feat/0311-story-lexical-discovery`, from `a53625db`. Merged into `main` as `217b8ad7`.
 - Measured code: `c9708dc7`. The only later code change is the default maximum, from 2 to 1.
 - Governing decision: ADR-080 D15, D16, D19.
 
@@ -127,4 +127,5 @@ Data: `ai-engine/evaluations/scenarios/story-0311-story-lexical-v1/`.
 
 ## Commit and push
 
-Local commits: yes. Push, pull request, registry change, deployment, activation: no.
+Merged through [PR 490](https://github.com/Hopeful117/devlog-ai/pull/490) with the owner's authorization.
+Registry change, deployment, activation: no.

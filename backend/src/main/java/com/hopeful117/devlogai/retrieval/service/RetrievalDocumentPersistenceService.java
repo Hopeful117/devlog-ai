@@ -2,8 +2,10 @@ package com.hopeful117.devlogai.retrieval.service;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.contract.IndexableDocument;
-import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -21,7 +23,7 @@ public class RetrievalDocumentPersistenceService {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final JdbcTemplate jdbc;
-    private final RetrievalAdrIndexCoverageRepository coverageRepository;
+    private final RetrievalCorpusGenerationRepository generationRepository;
     private final RetrievalDocumentRepository documentRepository;
 
     /**
@@ -37,8 +39,9 @@ public class RetrievalDocumentPersistenceService {
         Map<String, Object> metadata = new java.util.HashMap<>();
         if (document.metadata() != null) metadata.putAll(document.metadata());
         metadata.put("embeddingIdentity", embeddingIdentity == null ? Map.of() : embeddingIdentity);
-        if ("ADR_DOCUMENT".equals(document.sourceType())) {
-            if (!isCurrentAdrGeneration(document, model, vectorSpaceId)) return false;
+        if (DocumentCorpus.ofJobType(document.sourceType()).isPresent()
+                && !isCurrentGeneration(document, model, vectorSpaceId)) {
+            return false;
         }
         if (vector == null) {
             return documentRepository.updateCompatibleDocumentWithoutEmbedding(
@@ -56,26 +59,25 @@ public class RetrievalDocumentPersistenceService {
         return true;
     }
 
-    private boolean isCurrentAdrGeneration(IndexableDocument document, String model, String vectorSpaceId) {
-        String ingestedRevision = jdbc.query("""
-                        SELECT ingested_revision
-                          FROM project_source_freshness
+    private boolean isCurrentGeneration(IndexableDocument document, String model, String vectorSpaceId) {
+        // Same lock order as CorpusIndexingRunService: the source checkpoint first.
+        jdbc.query("""
+                        SELECT 1 FROM project_source_freshness
                          WHERE project_id = ? AND source_id = ?
                          FOR UPDATE
                         """,
-                result -> result.next() ? result.getString(1) : null,
-                document.projectId(), document.sourceRepositoryId());
-        if (ingestedRevision == null
-                || !ingestedRevision.equalsIgnoreCase(document.sourceRevision())) return false;
-
-        var coverage = coverageRepository.lockByScope(
-                document.projectId(), document.sourceRepositoryId()).orElse(null);
-        return coverage != null
-                && document.generationId().equals(coverage.getGenerationId())
-                && document.sourceRevision().equalsIgnoreCase(coverage.getTargetRevision())
-                && model.equals(coverage.getEmbeddingModel())
-                && vectorSpaceId.equals(coverage.getVectorSpaceId())
-                && "IN_PROGRESS".equals(coverage.getStatus());
+                result -> null, document.projectId(), document.sourceRepositoryId());
+        return document.generationId() != null
+                && generationRepository.findById(document.generationId())
+                .filter(generation -> generation.getRole() == RetrievalCorpusGeneration.Role.CANDIDATE
+                        && "IN_PROGRESS".equals(generation.getStatus())
+                        && document.projectId().equals(generation.getProjectId())
+                        && generation.getSourceRepositoryId().equals(document.sourceRepositoryId())
+                        && generation.getCorpus().documentJobType().equals(document.sourceType())
+                        && generation.getTargetRevision().equalsIgnoreCase(document.sourceRevision())
+                        && model.equals(generation.getEmbeddingModel())
+                        && vectorSpaceId.equals(generation.getVectorSpaceId()))
+                .isPresent();
     }
 
     private static String toJson(Map<String, Object> metadata) {

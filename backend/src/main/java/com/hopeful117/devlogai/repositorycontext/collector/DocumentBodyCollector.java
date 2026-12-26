@@ -22,7 +22,7 @@ import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
 import com.hopeful117.devlogai.repositorycontext.StoryDiscoveryTrace;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -441,7 +441,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         || !normalizedPath.endsWith(".md")) {
                     continue;
                 }
-                UUID expectedId = AdrRepositoryDocumentInventory.canonicalSourceId(
+                UUID expectedId = RepositoryDocumentInventory.canonicalSourceId(
                         scope.projectId(), scope.sourceId(), normalizedPath);
                 if (!expectedId.equals(hit.sourceId())) continue;
                 DocumentReference docRef =
@@ -893,7 +893,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
 
     /**
      * Story 0271 D2: maps a semantic omission to a warning. {@code DISABLED} is configuration and
-     * yields none (P2). A revision mismatch names both SHAs so an agent can pin the indexed revision.
+     * yields none (P2). A revision mismatch or a failed comparison names both SHAs so an agent can pin the indexed revision.
      */
     static String semanticOmissionWarning(SemanticRetrievalContextCollector.AdrCandidateDiscovery discovery) {
         if (discovery == null || discovery.omission() == null
@@ -901,7 +901,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             return null;
         }
         String warning = WARNING_ADR_SEMANTIC_OMITTED + ":" + discovery.omission().name();
-        if (discovery.omission() == SemanticRetrievalContextCollector.AdrOmission.COVERAGE_REVISION_MISMATCH) {
+        if (discovery.omission() == SemanticRetrievalContextCollector.AdrOmission.COVERAGE_REVISION_MISMATCH
+                || discovery.omission()
+                == SemanticRetrievalContextCollector.AdrOmission.CORPUS_DIGEST_UNAVAILABLE) {
             warning += ":scopeRevision=" + warningCode(discovery.scopeRevision())
                     + ":coverageRevision=" + warningCode(discovery.coverageRevision());
         }

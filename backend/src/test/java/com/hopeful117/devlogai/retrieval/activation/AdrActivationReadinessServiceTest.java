@@ -2,6 +2,8 @@ package com.hopeful117.devlogai.retrieval.activation;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.activation.AdrActivationReadinessResponse.Check;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingPlanResponse;
 import com.hopeful117.devlogai.retrieval.chunking.AdrIndexingPlanService;
@@ -62,7 +64,7 @@ class AdrActivationReadinessServiceTest {
         when(admin.triggerProperties()).thenReturn(new AdrIndexingTriggerProperties(false, false));
         when(configuration.describe()).thenReturn(Optional.of(GEMINI_DESCRIPTOR));
         when(quota.status()).thenReturn(quota("gemini", EmbeddingQuotaState.AVAILABLE));
-        when(plans.planFor(PROJECT, SOURCE, REVISION)).thenReturn(plan("WITHIN_BUDGET", List.of()));
+        when(plans.planFor(DocumentCorpus.ADR, PROJECT, SOURCE, REVISION)).thenReturn(plan("WITHIN_BUDGET", List.of()));
     }
 
     private static EmbeddingQuotaStatus quota(String provider, EmbeddingQuotaState state) {
@@ -78,7 +80,8 @@ class AdrActivationReadinessServiceTest {
     private AdrActivationReadinessResponse readiness(VectorSpaceProperties space, String model, boolean projectWide) {
         return new AdrActivationReadinessService(admin, plans, configuration,
                 new VectorSpaceIdentityResolver(space),
-                new EmbeddingClientProperties(Duration.ofSeconds(1), model), quota, projectWide, false)
+                new EmbeddingClientProperties(Duration.ofSeconds(1), model), quota,
+                new CorpusIndexingPolicy(), projectWide, false)
                 .check(OWNER, PROJECT, SOURCE);
     }
 
@@ -148,14 +151,14 @@ class AdrActivationReadinessServiceTest {
 
     @Test
     void overBudgetPlanBlocks() {
-        when(plans.planFor(PROJECT, SOURCE, REVISION)).thenReturn(plan("CHUNK_BUDGET_EXCEEDED", List.of()));
+        when(plans.planFor(DocumentCorpus.ADR, PROJECT, SOURCE, REVISION)).thenReturn(plan("CHUNK_BUDGET_EXCEEDED", List.of()));
 
         assertThat(failing(ready())).containsExactly("PLAN_WITHIN_BUDGET");
     }
 
     @Test
     void contentGuardFindingBlocksWithSafeDetail() {
-        when(plans.planFor(PROJECT, SOURCE, REVISION))
+        when(plans.planFor(DocumentCorpus.ADR, PROJECT, SOURCE, REVISION))
                 .thenReturn(plan("CONTENT_GUARD_BLOCKED", List.of("ADR-042#0 EMAIL")));
 
         var response = ready();
@@ -167,7 +170,7 @@ class AdrActivationReadinessServiceTest {
 
     @Test
     void unavailableInventoryBlocksPlanChecks() {
-        when(plans.planFor(any(), any(), any())).thenThrow(new IllegalStateException("mirror missing"));
+        when(plans.planFor(eq(DocumentCorpus.ADR), any(), any(), any())).thenThrow(new IllegalStateException("mirror missing"));
 
         assertThat(failing(ready())).contains("CONTENT_GUARD_CLEAR", "PLAN_WITHIN_BUDGET");
     }

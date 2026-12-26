@@ -45,8 +45,8 @@ class AdrIndexingAccessModelTest {
     private final ProjectMembershipRepository memberships = mock(ProjectMembershipRepository.class);
     private final SourceRepository sources = mock(SourceRepository.class);
     private final ProjectFreshnessService freshness = mock(ProjectFreshnessService.class);
-    private final AdrIndexingRunService runs = mock(AdrIndexingRunService.class);
-    private final AdrGitObjectReader gitReader = mock(AdrGitObjectReader.class);
+    private final CorpusIndexingRunService runs = mock(CorpusIndexingRunService.class);
+    private final DocumentGitObjectReader gitReader = mock(DocumentGitObjectReader.class);
 
     private final Project devlog = project("devlog-ai");
     private final Project other = project("private-project");
@@ -78,7 +78,7 @@ class AdrIndexingAccessModelTest {
                 new ProjectFreshnessResponse.Source(sourceId, "repo", "main", "main", "head", REVISION),
                 null, null, null, null, null)));
         when(gitReader.resolve(sourceId, REVISION, Duration.ofSeconds(5))).thenReturn(
-                new AdrGitObjectReader.Commit(sourceId, java.nio.file.Path.of("/tmp/repo"), REVISION));
+                new DocumentGitObjectReader.Commit(sourceId, java.nio.file.Path.of("/tmp/repo"), REVISION));
         when(runs.schedule(project.getId(), sourceId, REVISION, false)).thenReturn(GENERATION);
     }
 

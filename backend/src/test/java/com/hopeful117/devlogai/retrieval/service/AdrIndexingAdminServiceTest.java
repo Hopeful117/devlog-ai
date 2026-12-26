@@ -36,8 +36,8 @@ class AdrIndexingAdminServiceTest {
         var authorization = mock(CoreProjectAuthorizationService.class);
         var sources = mock(SourceRepository.class);
         var freshness = mock(com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService.class);
-        var runs = mock(AdrIndexingRunService.class);
-        var gitReader = mock(AdrGitObjectReader.class);
+        var runs = mock(CorpusIndexingRunService.class);
+        var gitReader = mock(DocumentGitObjectReader.class);
         Source source = Source.builder().id(SOURCE_ID).type(SourceType.GIT_REPOSITORY)
                 .active(true).build();
         when(authorization.isProjectOwner(OWNER, PROJECT_ID)).thenReturn(true);
@@ -45,7 +45,7 @@ class AdrIndexingAdminServiceTest {
                 .thenReturn(Optional.of(source));
         when(freshness.latest(PROJECT_ID, SOURCE_ID)).thenReturn(Optional.of(freshness(REVISION)));
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5)))
-                .thenReturn(new AdrGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test"), REVISION));
+                .thenReturn(new DocumentGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test"), REVISION));
         when(runs.schedule(PROJECT_ID, SOURCE_ID, REVISION, false)).thenReturn(GENERATION_ID);
         AdrIndexingAdminService service = new AdrIndexingAdminService(
                 authorization, sources, freshness, runs,
@@ -67,8 +67,8 @@ class AdrIndexingAdminServiceTest {
         var authorization = mock(CoreProjectAuthorizationService.class);
         var sources = mock(SourceRepository.class);
         var freshness = mock(com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService.class);
-        var runs = mock(AdrIndexingRunService.class);
-        var gitReader = mock(AdrGitObjectReader.class);
+        var runs = mock(CorpusIndexingRunService.class);
+        var gitReader = mock(DocumentGitObjectReader.class);
         when(authorization.isProjectOwner(OWNER, PROJECT_ID)).thenReturn(true);
         AdrIndexingAdminService service = new AdrIndexingAdminService(
                 authorization, sources, freshness, runs,
@@ -87,8 +87,8 @@ class AdrIndexingAdminServiceTest {
         var authorization = mock(CoreProjectAuthorizationService.class);
         var sources = mock(SourceRepository.class);
         var freshness = mock(com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService.class);
-        var runs = mock(AdrIndexingRunService.class);
-        var gitReader = mock(AdrGitObjectReader.class);
+        var runs = mock(CorpusIndexingRunService.class);
+        var gitReader = mock(DocumentGitObjectReader.class);
         when(authorization.isProjectOwner(OWNER, PROJECT_ID)).thenReturn(true);
         when(sources.findByIdAndProject_IdAndActiveTrue(SOURCE_ID, PROJECT_ID))
                 .thenReturn(Optional.of(Source.builder().id(SOURCE_ID)
@@ -111,15 +111,15 @@ class AdrIndexingAdminServiceTest {
         var authorization = mock(CoreProjectAuthorizationService.class);
         var sources = mock(SourceRepository.class);
         var freshness = mock(com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService.class);
-        var runs = mock(AdrIndexingRunService.class);
-        var gitReader = mock(AdrGitObjectReader.class);
+        var runs = mock(CorpusIndexingRunService.class);
+        var gitReader = mock(DocumentGitObjectReader.class);
         when(authorization.isProjectOwner(OWNER, PROJECT_ID)).thenReturn(true);
         when(sources.findByIdAndProject_IdAndActiveTrue(SOURCE_ID, PROJECT_ID))
                 .thenReturn(Optional.of(Source.builder().id(SOURCE_ID)
                         .type(SourceType.GIT_REPOSITORY).active(true).build()));
         when(freshness.latest(PROJECT_ID, SOURCE_ID)).thenReturn(Optional.of(freshness(REVISION)));
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5)))
-                .thenReturn(new AdrGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test"), REVISION));
+                .thenReturn(new DocumentGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test"), REVISION));
         when(runs.schedule(PROJECT_ID, SOURCE_ID, REVISION, false)).thenReturn(null);
         when(runs.vectorSpaceConfigured()).thenReturn(true);
         AdrIndexingAdminService service = new AdrIndexingAdminService(
@@ -142,8 +142,8 @@ class AdrIndexingAdminServiceTest {
         var authorization = mock(CoreProjectAuthorizationService.class);
         var sources = mock(SourceRepository.class);
         var freshness = mock(com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService.class);
-        var runs = mock(AdrIndexingRunService.class);
-        var gitReader = mock(AdrGitObjectReader.class);
+        var runs = mock(CorpusIndexingRunService.class);
+        var gitReader = mock(DocumentGitObjectReader.class);
         when(authorization.isProjectOwner(OWNER, PROJECT_ID)).thenReturn(false);
         AdrIndexingAdminService service = new AdrIndexingAdminService(
                 authorization, sources, freshness, runs,

@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,15 +28,16 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
- * Read-only, bounded access to ADR Git objects in an already-present source
+ * Read-only, bounded access to the Git objects of a document corpus in an already-present source
  * workspace. This class never fetches or changes the checkout.
  */
 @Component
-public final class AdrGitObjectReader {
+public final class DocumentGitObjectReader {
 
     private static final Pattern OBJECT_ID = Pattern.compile("(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})");
     private static final Pattern BLOB_ID = Pattern.compile("(?:[0-9a-f]{40}|[0-9a-f]{64})");
     private static final int MAX_SMALL_OUTPUT_BYTES = 256;
+    private static final int MAX_DOCUMENTS = 512;
     private static final int MAX_ERROR_OUTPUT_BYTES = 16 * 1024;
     private static final Duration DEFAULT_COMMAND_TIMEOUT = Duration.ofSeconds(60);
 
@@ -43,15 +46,15 @@ public final class AdrGitObjectReader {
     private final int maxTreeOutputBytes;
 
     @Autowired
-    public AdrGitObjectReader(@Value("${collection.workspace-root}") String workspaceRoot) {
+    public DocumentGitObjectReader(@Value("${collection.workspace-root}") String workspaceRoot) {
         this(Path.of(workspaceRoot), DEFAULT_COMMAND_TIMEOUT, 8 * 1024 * 1024);
     }
 
-    AdrGitObjectReader(Path workspaceRoot, Duration commandTimeout) {
+    DocumentGitObjectReader(Path workspaceRoot, Duration commandTimeout) {
         this(workspaceRoot, commandTimeout, 8 * 1024 * 1024);
     }
 
-    AdrGitObjectReader(Path workspaceRoot, Duration commandTimeout, int maxTreeOutputBytes) {
+    DocumentGitObjectReader(Path workspaceRoot, Duration commandTimeout, int maxTreeOutputBytes) {
         this.workspaceRoot = workspaceRoot.toAbsolutePath().normalize();
         this.commandTimeout = commandTimeout;
         this.maxTreeOutputBytes = maxTreeOutputBytes;
@@ -59,67 +62,69 @@ public final class AdrGitObjectReader {
 
     public Commit resolve(UUID sourceId, String exactRevision, Duration remaining) {
         if (sourceId == null || exactRevision == null || !OBJECT_ID.matcher(exactRevision).matches()) {
-            throw new IllegalStateException("ADR inventory requires an exact commit object identifier");
+            throw new IllegalStateException("Document inventory requires an exact commit object identifier");
         }
         Path repository = repositoryPath(sourceId);
         String resolved = text(execute(repository,
                 List.of("rev-parse", "--verify", exactRevision + "^{commit}"),
                 MAX_SMALL_OUTPUT_BYTES, remaining));
         if (!exactRevision.equalsIgnoreCase(resolved)) {
-            throw new IllegalStateException("ADR revision does not resolve to the exact requested commit");
+            throw new IllegalStateException("Document revision does not resolve to the exact requested commit");
         }
         String type = text(execute(repository, List.of("cat-file", "-t", resolved),
                 MAX_SMALL_OUTPUT_BYTES, remaining));
         if (!"commit".equals(type)) {
-            throw new IllegalStateException("ADR revision object is not a commit");
+            throw new IllegalStateException("Document revision object is not a commit");
         }
         return new Commit(sourceId, repository, resolved.toLowerCase());
     }
 
-    public List<TreeEntry> listAdrEntries(Commit commit, Duration remaining) {
+    /** Eligible documents of a corpus at a commit. Reads the tree only, never a document. */
+    public List<TreeEntry> listEntries(Commit commit, DocumentCorpus corpus, Duration remaining) {
+        long started = System.nanoTime();
         byte[] rootTree = execute(commit.repository(),
-                List.of("ls-tree", "-z", commit.objectId(), "--", "docs/decisions"),
+                List.of("ls-tree", "-z", commit.objectId(), "--", corpus.root()),
                 MAX_SMALL_OUTPUT_BYTES, remaining);
         List<TreeEntry> roots = parseTree(rootTree);
         if (roots.isEmpty()) return List.of();
         if (roots.size() != 1 || !"040000".equals(roots.getFirst().mode())
                 || !"tree".equals(roots.getFirst().type())
-                || !"docs/decisions".equals(roots.getFirst().path())) {
-            throw new IllegalStateException("ADR decisions path is not a regular Git tree");
+                || !corpus.root().equals(roots.getFirst().path())) {
+            throw new IllegalStateException(corpus.reasonPrefix() + " root path is not a regular Git tree");
         }
 
         byte[] output = execute(commit.repository(),
                 List.of("ls-tree", "-r", "-z", "--full-tree", commit.objectId(),
-                        "--", "docs/decisions/"),
-                maxTreeOutputBytes, remaining);
-        List<TreeEntry> entries = parseTree(output);
-        List<TreeEntry> adrEntries = new ArrayList<>();
-        for (TreeEntry entry : entries) {
-            String name = entry.path().substring(entry.path().lastIndexOf('/') + 1);
-            if (!name.matches("ADR-[0-9]{3,}\\.md")) continue;
-            if (!entry.path().matches("docs/decisions/ADR-[0-9]{3,}\\.md")
-                    || !("100644".equals(entry.mode()) || "100755".equals(entry.mode()))
-                    || !"blob".equals(entry.type())
-                    || !BLOB_ID.matcher(entry.objectId()).matches()) {
-                throw new IllegalStateException("ADR inventory contains an unsafe Git entry");
+                        "--", corpus.root() + "/"),
+                maxTreeOutputBytes, remaining.minusNanos(System.nanoTime() - started));
+        List<TreeEntry> eligible = new ArrayList<>();
+        for (TreeEntry entry : parseTree(output)) {
+            if (!corpus.claims(entry.path())) continue;
+            if (!regularDocument(corpus, entry)) {
+                throw new IllegalStateException(
+                        corpus.reasonPrefix() + " inventory contains an unsafe Git entry");
             }
-            adrEntries.add(entry);
-            if (adrEntries.size() > 512) {
-                throw new IllegalStateException("ADR inventory document limit exceeded");
+            eligible.add(entry);
+            if (eligible.size() > MAX_DOCUMENTS) {
+                throw new IllegalStateException(corpus.reasonPrefix() + " inventory document limit exceeded");
             }
         }
-        return List.copyOf(adrEntries);
+        return List.copyOf(eligible);
     }
 
-    public byte[] readBlob(Commit commit, TreeEntry entry, Duration remaining) {
-        if (entry == null || !entry.path().matches("docs/decisions/ADR-[0-9]{3,}\\.md")
-                || !("100644".equals(entry.mode()) || "100755".equals(entry.mode()))
-                || !"blob".equals(entry.type())
-                || !BLOB_ID.matcher(entry.objectId()).matches()) {
-            throw new IllegalStateException("ADR blob reference is invalid");
+    public byte[] readBlob(Commit commit, DocumentCorpus corpus, TreeEntry entry, Duration remaining) {
+        if (entry == null || !regularDocument(corpus, entry)) {
+            throw new IllegalStateException(corpus.reasonPrefix() + " blob reference is invalid");
         }
         return execute(commit.repository(), List.of("cat-file", "blob", entry.objectId()),
                 maxTreeOutputBytes, remaining);
+    }
+
+    private static boolean regularDocument(DocumentCorpus corpus, TreeEntry entry) {
+        return corpus.documentNumber(entry.path()).isPresent()
+                && ("100644".equals(entry.mode()) || "100755".equals(entry.mode()))
+                && "blob".equals(entry.type())
+                && BLOB_ID.matcher(entry.objectId()).matches();
     }
 
     private Path repositoryPath(UUID sourceId) {
@@ -129,28 +134,28 @@ public final class AdrGitObjectReader {
             if (!repository.startsWith(root)
                     || Files.isSymbolicLink(repository)
                     || !Files.isDirectory(repository, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IllegalStateException("Existing ADR repository workspace is unavailable");
+                throw new IllegalStateException("Existing repository workspace is unavailable");
             }
             Path realRepository = repository.toRealPath();
             if (!realRepository.startsWith(root)) {
-                throw new IllegalStateException("ADR repository workspace escapes its configured root");
+                throw new IllegalStateException("Document repository workspace escapes its configured root");
             }
             Path gitMetadata = realRepository.resolve(".git");
             if (Files.isSymbolicLink(gitMetadata)
                     || !Files.isDirectory(gitMetadata, LinkOption.NOFOLLOW_LINKS)
                     || !gitMetadata.toRealPath().startsWith(realRepository)) {
-                throw new IllegalStateException("ADR repository metadata is outside its workspace");
+                throw new IllegalStateException("Document repository metadata is outside its workspace");
             }
             return realRepository;
         } catch (IOException | SecurityException failure) {
-            throw new IllegalStateException("Existing ADR repository workspace is unavailable", failure);
+            throw new IllegalStateException("Existing repository workspace is unavailable", failure);
         }
     }
 
     private byte[] execute(Path repository, List<String> arguments, int outputLimit, Duration remaining) {
         Duration timeout = remaining.compareTo(commandTimeout) < 0 ? remaining : commandTimeout;
         if (timeout.isZero() || timeout.isNegative()) {
-            throw new IllegalStateException("ADR Git read deadline exceeded");
+            throw new IllegalStateException("Git read deadline exceeded");
         }
         Process process = null;
         ExecutorService readers = Executors.newVirtualThreadPerTaskExecutor();
@@ -173,29 +178,32 @@ public final class AdrGitObjectReader {
             stdout = readers.submit(() -> capture(started.getInputStream(), outputLimit));
             stderr = readers.submit(() -> capture(started.getErrorStream(), MAX_ERROR_OUTPUT_BYTES));
             if (!started.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                started.destroyForcibly();
-                throw new IllegalStateException("ADR Git read timed out");
+                // Killed with its descendants in the finally block, while they are still linked to it.
+                throw new IllegalStateException("Git read timed out");
             }
             CapturedOutput output = awaitOutput(stdout, deadline);
             CapturedOutput error = awaitOutput(stderr, deadline);
             if (output.exceededLimit() || error.exceededLimit()) {
-                throw new IllegalStateException("ADR Git output limit exceeded");
+                throw new IllegalStateException("Git output limit exceeded");
             }
             if (started.exitValue() != 0) {
-                throw new IllegalStateException("ADR Git object operation failed");
+                throw new IllegalStateException("Git object operation failed");
             }
             return output.bytes();
         } catch (IOException failure) {
-            throw new IllegalStateException("ADR Git object operation failed", failure);
+            throw new IllegalStateException("Git object operation failed", failure);
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
-            throw new IllegalStateException("ADR Git read was interrupted", failure);
+            throw new IllegalStateException("Git read was interrupted", failure);
         } catch (ExecutionException | TimeoutException failure) {
-            throw new IllegalStateException("ADR Git output could not be read completely", failure);
+            throw new IllegalStateException("Git output could not be read completely", failure);
         } finally {
             if (process != null) {
-                process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
-                if (process.isAlive()) process.destroyForcibly();
+                // Listing descendants scans every process of the machine: only do it for a live one.
+                if (process.isAlive()) {
+                    process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                }
                 try {
                     process.getInputStream().close();
                     process.getErrorStream().close();
@@ -212,7 +220,7 @@ public final class AdrGitObjectReader {
     private static CapturedOutput awaitOutput(Future<CapturedOutput> output, long deadline)
             throws InterruptedException, ExecutionException, TimeoutException {
         long remaining = deadline - System.nanoTime();
-        if (remaining <= 0) throw new TimeoutException("ADR Git read deadline exceeded");
+        if (remaining <= 0) throw new TimeoutException("Git read deadline exceeded");
         return output.get(remaining, TimeUnit.NANOSECONDS);
     }
 
@@ -238,15 +246,15 @@ public final class AdrGitObjectReader {
         int start = 0;
         for (int i = 0; i < bytes.length; i++) {
             if (bytes[i] != 0) continue;
-            if (i == start) throw new IllegalStateException("ADR Git tree output is malformed");
+            if (i == start) throw new IllegalStateException("Git tree output is malformed");
             int tab = start;
             while (tab < i && bytes[tab] != '\t') tab++;
-            if (tab == i) throw new IllegalStateException("ADR Git tree output is malformed");
+            if (tab == i) throw new IllegalStateException("Git tree output is malformed");
             String header = new String(bytes, start, tab - start, StandardCharsets.US_ASCII);
             String[] fields = header.split(" ", -1);
             if (fields.length != 3 || fields[0].isBlank() || fields[1].isBlank()
                     || !OBJECT_ID.matcher(fields[2]).matches()) {
-                throw new IllegalStateException("ADR Git tree entry is malformed");
+                throw new IllegalStateException("Git tree entry is malformed");
             }
             String path;
             try {
@@ -255,13 +263,13 @@ public final class AdrGitObjectReader {
                         .onUnmappableCharacter(CodingErrorAction.REPORT)
                         .decode(ByteBuffer.wrap(bytes, tab + 1, i - tab - 1)).toString();
             } catch (CharacterCodingException failure) {
-                throw new IllegalStateException("ADR Git path is not valid UTF-8", failure);
+                throw new IllegalStateException("Git path is not valid UTF-8", failure);
             }
             entries.add(new TreeEntry(fields[0], fields[1], fields[2], path));
             start = i + 1;
         }
         if (start != bytes.length) {
-            throw new IllegalStateException("ADR Git tree output is truncated");
+            throw new IllegalStateException("Git tree output is truncated");
         }
         return List.copyOf(entries);
     }

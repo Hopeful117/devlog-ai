@@ -1,7 +1,7 @@
 package com.hopeful117.devlogai.repositorycontext.collector;
 
 import com.hopeful117.devlogai.repositorycontext.AdrDiscoveryTrace.CharRange;
-import com.hopeful117.devlogai.retrieval.chunking.AdrChunk;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunk;
 import com.hopeful117.devlogai.retrieval.chunking.AdrMarkdownChunker;
 import com.hopeful117.devlogai.retrieval.collector.SemanticRetrievalContextCollector.ChunkHit;
 import org.junit.jupiter.api.Test;
@@ -30,14 +30,14 @@ class AdrExcerptBuilderTest {
                 java.nio.charset.StandardCharsets.UTF_8).length();
     }
 
-    static ChunkHit hit(List<AdrChunk> chunks, int ordinal, double distance) {
+    static ChunkHit hit(List<DocumentChunk> chunks, int ordinal, double distance) {
         return new ChunkHit(ordinal, chunks.get(ordinal).chunkHash(), distance);
     }
 
     @Test
     void excerptHoldsTheStatusHeaderAndTheMatchedLateChunkWithinTheLimit() {
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
 
         var excerpt = AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), 5000).orElseThrow();
@@ -58,7 +58,7 @@ class AdrExcerptBuilderTest {
     @Test
     void chunksAreEmittedInDocumentOrderAndTheBestOneIsServedFirst() {
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
 
         var excerpt = AdrExcerptBuilder.build(content, "900",
@@ -67,7 +67,7 @@ class AdrExcerptBuilderTest {
         assertThat(excerpt.chunkOrdinals()).containsExactly(1, last);
         assertThat(excerpt.ranges().get(1).start()).isLessThan(excerpt.ranges().get(2).start());
         // The best chunk got its full range before the second one was cut to what remained.
-        AdrChunk best = chunks.get(last);
+        DocumentChunk best = chunks.get(last);
         assertThat(excerpt.ranges().get(2).end() - excerpt.ranges().get(2).start())
                 .isEqualTo(best.endByte() - best.startByte());
         assertThat(excerpt.text().length()).isLessThanOrEqualTo(5000);
@@ -76,7 +76,7 @@ class AdrExcerptBuilderTest {
     @Test
     void hashMismatchOrFirstChunkOrShortDocumentKeepsThePrefix() {
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
 
         assertThat(AdrExcerptBuilder.build(content, "900",
@@ -95,7 +95,7 @@ class AdrExcerptBuilderTest {
     @Test
     void chunkZeroHitServesThePrefixFirstThenTheOtherChunk() {  // Story 0277 D1, AC1
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
         int chunkZeroEnd = chars(content, chunks.getFirst().endByte());
 
@@ -117,7 +117,7 @@ class AdrExcerptBuilderTest {
     @Test
     void chunkZeroWithAnInvalidHashIsIgnoredAndTheStory0276ExcerptApplies() {  // Story 0277 D1, AC2
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
 
         var withBadZero = AdrExcerptBuilder.build(content, "900",
@@ -131,7 +131,7 @@ class AdrExcerptBuilderTest {
     @Test
     void multibyteContentIsCutOnTheChunkerByteOffsets() {
         String content = adr().replace("x".repeat(80), "é".repeat(40) + "→".repeat(40));
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
 
         var excerpt = AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), 5000).orElseThrow();
@@ -148,7 +148,7 @@ class AdrExcerptBuilderTest {
     @Test
     void crlfContentIsNormalizedLikeTheChunker() {
         String content = adr().replace("\n", "\r\n");
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", AdrMarkdownChunker.normalize(content));
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", AdrMarkdownChunker.normalize(content));
         int last = chunks.size() - 1;
 
         var excerpt = AdrExcerptBuilder.build(content, "900", List.of(hit(chunks, last, 0.2)), 5000);
@@ -171,7 +171,7 @@ class AdrExcerptBuilderTest {
     @Test
     void bestChunkIsServedFirstWhenChunkZeroIsSecondAndNotNearTied() {  // Story 0279 AC1
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
         int header = AdrExcerptBuilder.headerEnd(content);
         int chunkZeroEnd = chars(content, chunks.getFirst().endByte());
@@ -201,7 +201,7 @@ class AdrExcerptBuilderTest {
     @Test
     void nearTiedChunkZeroKeepsTheStory0277PrefixFirstExcerpt() {  // Story 0279 AC2
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
         List<ChunkHit> hits = List.of(hit(chunks, last, 0.290), hit(chunks, 0, 0.296));
 
@@ -216,7 +216,7 @@ class AdrExcerptBuilderTest {
     @Test
     void chunkZeroFirstOrAbsentIsUnchanged() {  // Story 0279 AC3
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
         List<ChunkHit> zeroFirst = List.of(hit(chunks, 0, 0.20), hit(chunks, last, 0.40));
         List<ChunkHit> noZero = List.of(hit(chunks, last, 0.20), hit(chunks, 1, 0.40));
@@ -230,7 +230,7 @@ class AdrExcerptBuilderTest {
     @Test
     void negativeThresholdRestoresStory0277() {  // Story 0279 AC4
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
         List<ChunkHit> hits = List.of(hit(chunks, last, 0.20), hit(chunks, 0, 0.40));
 
@@ -241,7 +241,7 @@ class AdrExcerptBuilderTest {
     @Test
     void tightLimitServesTheHeaderAndTheCutBestChunkWithoutPrefixExtension() {
         String content = adr();
-        List<AdrChunk> chunks = AdrMarkdownChunker.chunk("900", content);
+        List<DocumentChunk> chunks = AdrMarkdownChunker.chunk("900", content);
         int last = chunks.size() - 1;
         int header = AdrExcerptBuilder.headerEnd(content);
         int limit = header + 1500;

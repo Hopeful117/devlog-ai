@@ -81,7 +81,7 @@ class AdrActivationReadinessControllerWebMvcTest extends ControllerWebMvcTestSup
         when(principalResolver.resolve(any())).thenReturn(Optional.of(OWNER));
         when(statusService.status(OWNER, PROJECT_ID, SOURCE_ID)).thenReturn(new AdrIndexingStatusResponse(
                 SOURCE_ID, null, java.util.Map.of("PENDING", 3L),
-                new AdrIndexingStatusResponse.Quota("gemini", "scope", "AVAILABLE", null, 0, false, null)));
+                new AdrIndexingStatusResponse.Quota("gemini", "scope", "AVAILABLE", null, 0, false, null), null, 0));
 
         mvc.perform(get(statusPath()))
                 .andExpect(status().isOk())

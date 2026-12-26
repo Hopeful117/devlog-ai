@@ -49,7 +49,7 @@ public class RetrievalDocumentIndexingServiceImpl implements RetrievalDocumentIn
 
         var existing = repository.findExistingIndexState(
                 document.projectId(), document.sourceRepositoryId(),
-                document.sourceType(), document.sourceId()).orElse(null);
+                document.sourceType(), document.sourceId(), document.generationId()).orElse(null);
         String requestedModel = properties.defaultModel();
         if (existing != null
                 && contentHash.equals(existing.getContentHash())

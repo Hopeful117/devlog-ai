@@ -1,0 +1,333 @@
+package com.hopeful117.devlogai.retrieval.service;
+
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlan;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlanner;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
+import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration.Role;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
+import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
+import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.Optional;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+public class CorpusIndexingRunService {
+
+    private final JdbcTemplate jdbc;
+    private final RetrievalCorpusGenerationRepository generationRepository;
+    private final RetrievalIndexingQueueRepository queueRepository;
+    private final RetrievalDocumentRepository documentRepository;
+    private final VectorSpaceIdentityResolver vectorSpaceResolver;
+    private final DocumentChunkPlanner chunkPlanner;
+    private final DocumentChunkRepository chunkRepository;
+    private final CorpusDigestService digestService;
+    private final CorpusIndexingPolicy corpusPolicy;
+
+    @Value("${devlog.retrieval.embedding.default-model:text-embedding-3-small}")
+    private String configuredModel;
+
+    @Transactional
+    public UUID schedule(UUID projectId, UUID sourceId, String targetRevision, boolean retryFailed) {
+        return schedule(DocumentCorpus.ADR, projectId, sourceId, targetRevision, retryFailed);
+    }
+
+    /**
+     * Returns the generation that covers the corpus at the ingested revision, creating a candidate
+     * only when none does (Story 0312). The checkpoint row is locked before any generation row, so
+     * sync, indexing and activation use the same serialization order.
+     */
+    @Transactional
+    public UUID schedule(DocumentCorpus corpus, UUID projectId, UUID sourceId, String targetRevision,
+            boolean retryFailed) {
+        if (!corpusPolicy.indexable().contains(corpus)) {
+            return null;
+        }
+        // Story 0268 D1: without a Core-configured vector space no generation may exist.
+        String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);
+        if (vectorSpaceId == null) {
+            return null;
+        }
+        String ingested = lockScope(projectId, sourceId);
+        if (ingested == null || !ingested.equalsIgnoreCase(targetRevision)) {
+            return null;
+        }
+
+        // A process may have stopped between its last document and the activation.
+        generationRepository.findCandidate(projectId, sourceId, corpus)
+                .ifPresent(unfinished -> finalizeCoverage(projectId, sourceId, unfinished.getGenerationId()));
+        var active = generationRepository.findActive(projectId, sourceId, corpus).orElse(null);
+        var candidate = generationRepository.findCandidate(projectId, sourceId, corpus).orElse(null);
+        if (active != null && currentConfiguration(active) && sameContent(active, targetRevision)) {
+            if (candidate != null) supersede(candidate);
+            return active.getGenerationId();
+        }
+        if (candidate != null && currentConfiguration(candidate) && continues(candidate, targetRevision, retryFailed)) {
+            return candidate.getGenerationId();
+        }
+        if (candidate != null) supersede(candidate);
+
+        UUID generation = UUID.randomUUID();
+        generationRepository.save(RetrievalCorpusGeneration.builder()
+                .generationId(generation)
+                .projectId(projectId)
+                .sourceRepositoryId(sourceId)
+                .corpus(corpus)
+                .role(Role.CANDIDATE)
+                .targetRevision(targetRevision)
+                .embeddingModel(configuredModel)
+                .vectorSpaceId(vectorSpaceId)
+                .chunkerVersion(corpus.chunkerVersion())
+                .status("PENDING")
+                .startedAt(Instant.now())
+                .build());
+
+        queueRepository.save(RetrievalIndexingQueueEntry.builder()
+                .projectId(projectId)
+                .sourceRepositoryId(sourceId)
+                .sourceType(corpus.inventoryJobType())
+                .sourceId(sourceId)
+                .targetRevision(targetRevision)
+                .generationId(generation)
+                .queuedAt(Instant.now())
+                .status("PENDING")
+                .attempts(0)
+                .build());
+        return generation;
+    }
+
+    /**
+     * A failed candidate is kept only for the revision it failed on, without an explicit retry:
+     * a later import starts a new one, as it did before Story 0312.
+     */
+    private boolean continues(RetrievalCorpusGeneration candidate, String targetRevision, boolean retryFailed) {
+        if ("INCOMPLETE".equals(candidate.getStatus())) {
+            return !retryFailed && candidate.getTargetRevision().equalsIgnoreCase(targetRevision);
+        }
+        return sameContent(candidate, targetRevision);
+    }
+
+    /** An unavailable digest counts as different content: indexing again is safe, skipping is not. */
+    private boolean sameContent(RetrievalCorpusGeneration generation, String revision) {
+        return digestService.compare(generation, revision) == CorpusDigestService.Match.IDENTICAL;
+    }
+
+    /** Flushed at once: the partial unique indexes allow one generation per role. */
+    private void supersede(RetrievalCorpusGeneration generation) {
+        generation.setRole(Role.SUPERSEDED);
+        generationRepository.saveAndFlush(generation);
+        queueRepository.markPendingStale(generation.getGenerationId());
+    }
+
+    @Transactional
+    public boolean acceptInventory(UUID projectId, UUID sourceId, String revision,
+            UUID generation, RepositoryDocumentInventory.Inventory inventory,
+            RetrievalIndexingQueueEntry inventoryJob) {
+        var coverage = lockCandidate(projectId, sourceId, generation).orElse(null);
+        if (coverage == null
+                || !revision.equalsIgnoreCase(coverage.getTargetRevision())
+                || !sourceId.equals(inventory.commit().sourceId())
+                || !revision.equalsIgnoreCase(inventory.commit().objectId())) {
+            inventoryJob.setStatus("STALE");
+            inventoryJob.setLastError("Inventory generation or revision is no longer authoritative");
+            inventoryJob.setClaimedAt(null);
+            queueRepository.save(inventoryJob);
+            return false;
+        }
+
+        var plannedSources = inventory.documents().stream()
+                .map(RepositoryDocumentInventory.DocumentFile::sourceId).collect(java.util.stream.Collectors.toSet());
+        if (!plannedSources.equals(inventory.chunksBySource().keySet())) {
+            throw new IllegalStateException("Inventory chunk plan does not match its documents");
+        }
+        // Story 0269 D6: plan and budgets are settled before any document job exists.
+        DocumentChunkPlan plan = chunkPlanner.plan(coverage.getCorpus(), projectId, sourceId, coverage.getVectorSpaceId(),
+                inventory.chunksBySource());
+        coverage.setInventoryDigest(inventory.digest());
+        coverage.setCorpusDigest(inventory.corpusDigest());
+        coverage.setExpectedDocuments(inventory.documents().size());
+        coverage.setIndexedDocuments(0);
+        coverage.setFailedDocuments(0);
+        coverage.setExpectedChunks(plan.totalChunks());
+        coverage.setIndexedChunks(0);
+        coverage.setPlannedProviderCalls(plan.providerCalls());
+        coverage.setChunkPlanDigest(plan.digest());
+        if (!plan.withinBudget()) {
+            coverage.setStatus("INCOMPLETE");
+            coverage.setLastError(plan.verdict().name() + ": " + plan.verdictReason());
+            generationRepository.save(coverage);
+            inventoryJob.setStatus("DONE");
+            inventoryJob.setLastError(plan.verdict().name());
+            inventoryJob.setClaimedAt(null);
+            queueRepository.save(inventoryJob);
+            return false;
+        }
+        coverage.setStatus("IN_PROGRESS");
+        coverage.setLastError(null);
+        generationRepository.save(coverage);
+
+        for (RepositoryDocumentInventory.DocumentFile file : inventory.documents()) {
+            queueRepository.save(RetrievalIndexingQueueEntry.builder()
+                    .projectId(projectId)
+                    .sourceRepositoryId(sourceId)
+                    .sourceType(coverage.getCorpus().documentJobType())
+                    .sourceId(file.sourceId())
+                    .sourcePath(file.path())
+                    .contentHash(file.contentHash())
+                    .targetRevision(revision)
+                    .generationId(generation)
+                    .queuedAt(Instant.now())
+                    .status("PENDING")
+                    .attempts(0)
+                    .lastError(null)
+                    .build());
+        }
+        inventoryJob.setStatus("DONE");
+        inventoryJob.setClaimedAt(null);
+        queueRepository.save(inventoryJob);
+        return true;
+    }
+
+    /**
+     * Activates a candidate whose documents and chunks are all present. Until this transaction
+     * commits, the previous active generation keeps serving searches.
+     */
+    @Transactional
+    public void finalizeCoverage(UUID projectId, UUID sourceId, UUID generation) {
+        var coverage = lockCandidate(projectId, sourceId, generation)
+                .filter(candidate -> "IN_PROGRESS".equals(candidate.getStatus())).orElse(null);
+        if (coverage == null) {
+            return;
+        }
+        DocumentCorpus corpus = coverage.getCorpus();
+
+        var jobs = queueRepository.findByGenerationIdAndSourceType(generation, corpus.documentJobType());
+        long failed = jobs.stream().filter(job -> "FAILED".equals(job.getStatus())).count();
+        long stale = jobs.stream().filter(job -> "STALE".equals(job.getStatus())).count();
+        long done = jobs.stream().filter(job -> "DONE".equals(job.getStatus())).count();
+        if (failed > 0 || stale > 0) {
+            coverage.setFailedDocuments((int) (failed + stale));
+            coverage.setIndexedDocuments((int) done);
+            coverage.setStatus("INCOMPLETE");
+            coverage.setLastError("One or more document indexing jobs failed or became stale");
+            generationRepository.save(coverage);
+            return;
+        }
+        if (done != coverage.getExpectedDocuments() || jobs.size() != coverage.getExpectedDocuments()) {
+            return;
+        }
+
+        for (RetrievalIndexingQueueEntry job : jobs) {
+            if (job.getSourcePath() == null
+                    || !documentRepository
+                    .existsByProjectIdAndSourceRepositoryIdAndSourceTypeAndSourceIdAndSourceRevisionAndIndexGenerationIdAndEmbeddingModelAndContentHash(
+                            projectId, sourceId, corpus.documentJobType(), job.getSourceId(),
+                            coverage.getTargetRevision(), generation, coverage.getEmbeddingModel(),
+                            job.getContentHash())) {
+                coverage.setStatus("INCOMPLETE");
+                coverage.setFailedDocuments(1);
+                coverage.setLastError("Indexed document rows do not match the complete inventory");
+                generationRepository.save(coverage);
+                return;
+            }
+        }
+
+        // Story 0269 D6: COMPLETE only when every planned chunk has a vector in this generation.
+        int indexedChunks = chunkRepository.countInGeneration(projectId, sourceId, generation,
+                coverage.getVectorSpaceId(), coverage.getChunkerVersion());
+        if (indexedChunks != coverage.getExpectedChunks()) {
+            coverage.setStatus("INCOMPLETE");
+            coverage.setIndexedChunks(indexedChunks);
+            coverage.setLastError("Indexed document chunks do not match the generation plan");
+            generationRepository.save(coverage);
+            return;
+        }
+
+        generationRepository.findActive(projectId, sourceId, corpus).ifPresent(this::supersede);
+        coverage.setIndexedDocuments((int) done);
+        coverage.setIndexedChunks(indexedChunks);
+        coverage.setFailedDocuments(0);
+        coverage.setStatus("COMPLETE");
+        coverage.setRole(Role.ACTIVE);
+        coverage.setCompletedAt(Instant.now());
+        coverage.setLastError(null);
+        generationRepository.saveAndFlush(coverage);
+        chunkRepository.deleteOutsideGeneration(corpus, projectId, sourceId, generation);
+    }
+
+    @Transactional
+    public void markInventoryFailure(RetrievalIndexingQueueEntry entry, String message) {
+        if (entry.getGenerationId() == null || entry.getSourceRepositoryId() == null) return;
+        lockScope(entry.getProjectId(), entry.getSourceRepositoryId());
+        var coverage = generationRepository.findById(entry.getGenerationId())
+                .filter(generation -> generation.getRole() == Role.CANDIDATE).orElse(null);
+        if (coverage == null) return;
+        coverage.setStatus("INCOMPLETE");
+        coverage.setFailedDocuments(Math.max(1, coverage.getFailedDocuments()));
+        coverage.setLastError(message);
+        generationRepository.save(coverage);
+    }
+
+    /** Serializes every writer of a project source and returns its last ingested revision. */
+    private String lockScope(UUID projectId, UUID sourceId) {
+        return jdbc.query("""
+                        SELECT ingested_revision
+                        FROM project_source_freshness
+                        WHERE project_id = ? AND source_id = ?
+                        FOR UPDATE
+                        """,
+                result -> result.next() ? result.getString(1) : null,
+                projectId, sourceId);
+    }
+
+    public String configuredModel() {
+        return configuredModel;
+    }
+
+    /**
+     * Locks the scope and tells whether chunk writes for this generation are still authoritative.
+     * It does not depend on the last import: the target commit is immutable (Story 0312).
+     * Must be called inside a transaction.
+     */
+    public boolean lockCurrentChunkGeneration(UUID projectId, UUID sourceId, String revision, UUID generation) {
+        return lockCandidate(projectId, sourceId, generation)
+                .filter(candidate -> "IN_PROGRESS".equals(candidate.getStatus())
+                        && candidate.getTargetRevision().equalsIgnoreCase(revision))
+                .isPresent();
+    }
+
+    /** The candidate of a scope, under lock, if it still matches the current configuration. */
+    private Optional<RetrievalCorpusGeneration> lockCandidate(UUID projectId, UUID sourceId, UUID generation) {
+        lockScope(projectId, sourceId);
+        return generationRepository.findById(generation)
+                .filter(candidate -> candidate.getRole() == Role.CANDIDATE
+                        && projectId.equals(candidate.getProjectId())
+                        && sourceId.equals(candidate.getSourceRepositoryId())
+                        && currentConfiguration(candidate));
+    }
+
+    public boolean vectorSpaceConfigured() {
+        return vectorSpaceResolver.expectedKey().isPresent();
+    }
+
+    /** Story 0268 D3, 0269 D1: another model, vector space or chunker requires a new generation. */
+    private boolean currentConfiguration(RetrievalCorpusGeneration generation) {
+        return configuredModel.equals(generation.getEmbeddingModel())
+                && generation.getCorpus().chunkerVersion().equals(generation.getChunkerVersion())
+                && vectorSpaceResolver.expectedKey()
+                        .map(expected -> expected.equals(generation.getVectorSpaceId()))
+                        .orElse(false);
+    }
+}

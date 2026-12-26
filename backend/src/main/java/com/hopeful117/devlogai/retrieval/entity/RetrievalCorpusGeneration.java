@@ -1,13 +1,14 @@
 package com.hopeful117.devlogai.retrieval.entity;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
-import jakarta.persistence.IdClass;
 import jakarta.persistence.Table;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
-import lombok.Data;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -15,29 +16,46 @@ import lombok.Setter;
 import java.time.Instant;
 import java.util.UUID;
 
+/**
+ * One index generation of a document corpus (Story 0312). A scope is a project, a source and a
+ * corpus; the database allows at most one ACTIVE and one CANDIDATE generation per scope.
+ */
 @Entity
-@Table(name = "retrieval_adr_index_coverage")
-@IdClass(RetrievalAdrIndexCoverage.Key.class)
+@Table(name = "retrieval_corpus_generations")
 @Getter
 @Setter
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
-public class RetrievalAdrIndexCoverage {
+public class RetrievalCorpusGeneration {
+
+    /** ACTIVE serves searches; CANDIDATE is being built or failed; SUPERSEDED is only a source of reusable vectors. */
+    public enum Role { ACTIVE, CANDIDATE, SUPERSEDED }
 
     @Id
-    @Column(name = "project_id", nullable = false)
-    private UUID projectId;
-
-    @Id
-    @Column(name = "source_repository_id", nullable = false)
-    private UUID sourceRepositoryId;
-
     @Column(name = "generation_id", nullable = false)
     private UUID generationId;
 
+    @Column(name = "project_id", nullable = false)
+    private UUID projectId;
+
+    @Column(name = "source_repository_id", nullable = false)
+    private UUID sourceRepositoryId;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "corpus", nullable = false, length = 30)
+    private DocumentCorpus corpus;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "role", nullable = false, length = 20)
+    private Role role;
+
     @Column(name = "target_revision", nullable = false, length = 64)
     private String targetRevision;
+
+    /** Digest of the indexed corpus content; NULL for migrated rows until it is computed. */
+    @Column(name = "corpus_digest", length = 64)
+    private String corpusDigest;
 
     @Column(name = "embedding_model", nullable = false, length = 100)
     private String embeddingModel;
@@ -85,12 +103,4 @@ public class RetrievalAdrIndexCoverage {
 
     @Column(name = "last_error")
     private String lastError;
-
-    @Data
-    @NoArgsConstructor
-    @AllArgsConstructor
-    public static class Key implements java.io.Serializable {
-        private UUID projectId;
-        private UUID sourceRepositoryId;
-    }
 }

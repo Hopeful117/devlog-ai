@@ -2,7 +2,10 @@ package com.hopeful117.devlogai.retrieval.activation;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaScopeService;
-import com.hopeful117.devlogai.retrieval.repository.RetrievalAdrIndexCoverageRepository;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
+import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
 import org.springframework.stereotype.Service;
@@ -19,32 +22,34 @@ import java.util.UUID;
 public class AdrIndexingStatusService {
 
     private final AdrIndexingAdminService adminService;
-    private final RetrievalAdrIndexCoverageRepository coverageRepository;
+    private final RetrievalCorpusGenerationRepository generationRepository;
     private final RetrievalIndexingQueueRepository queueRepository;
     private final EmbeddingQuotaScopeService quotaService;
+    private final DocumentChunkRepository chunkRepository;
 
     public AdrIndexingStatusService(AdrIndexingAdminService adminService,
-            RetrievalAdrIndexCoverageRepository coverageRepository,
+            RetrievalCorpusGenerationRepository generationRepository,
             RetrievalIndexingQueueRepository queueRepository,
-            EmbeddingQuotaScopeService quotaService) {
+            EmbeddingQuotaScopeService quotaService, DocumentChunkRepository chunkRepository) {
         this.adminService = adminService;
-        this.coverageRepository = coverageRepository;
+        this.generationRepository = generationRepository;
         this.queueRepository = queueRepository;
         this.quotaService = quotaService;
+        this.chunkRepository = chunkRepository;
     }
 
     public AdrIndexingStatusResponse status(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        return status(DocumentCorpus.ADR, principal, projectId, sourceId);
+    }
+
+    public AdrIndexingStatusResponse status(DocumentCorpus corpus, AuthenticatedPrincipal principal,
+            UUID projectId, UUID sourceId) {
         UUID repositoryId = adminService.requireOwnedSource(principal, projectId, sourceId).getId();
 
-        AdrIndexingStatusResponse.Coverage coverage = coverageRepository
-                .findByProjectIdAndSourceRepositoryId(projectId, repositoryId)
-                .map(row -> new AdrIndexingStatusResponse.Coverage(
-                        row.getGenerationId(), row.getStatus(), row.getTargetRevision(), row.getChunkerVersion(),
-                        row.getVectorSpaceId(), row.getExpectedDocuments(), row.getIndexedDocuments(),
-                        row.getFailedDocuments(), row.getExpectedChunks(), row.getIndexedChunks(),
-                        row.getPlannedProviderCalls(), row.getStartedAt(), row.getCompletedAt(),
-                        row.getLastError()))
-                .orElse(null);
+        var active = generationRepository.findActive(projectId, repositoryId, corpus)
+                .map(AdrIndexingStatusService::coverage).orElse(null);
+        var coverage = generationRepository.findCandidate(projectId, repositoryId, corpus)
+                .map(AdrIndexingStatusService::coverage).orElse(active);
 
         Map<String, Long> queue = new LinkedHashMap<>();
         if (coverage != null) {
@@ -59,6 +64,16 @@ public class AdrIndexingStatusService {
                 quotaStatus.eligibleAfter(), quotaStatus.automaticProbeAttempts(),
                 quotaStatus.manualResumeRequired(), quotaStatus.lastErrorCategory());
 
-        return new AdrIndexingStatusResponse(repositoryId, coverage, Map.copyOf(queue), quota);
+        return new AdrIndexingStatusResponse(repositoryId, coverage, Map.copyOf(queue), quota, active,
+                chunkRepository.countSuperseded(corpus, projectId, repositoryId));
+    }
+
+    private static AdrIndexingStatusResponse.Coverage coverage(RetrievalCorpusGeneration row) {
+        return new AdrIndexingStatusResponse.Coverage(
+                row.getGenerationId(), row.getStatus(), row.getTargetRevision(), row.getChunkerVersion(),
+                row.getVectorSpaceId(), row.getExpectedDocuments(), row.getIndexedDocuments(),
+                row.getFailedDocuments(), row.getExpectedChunks(), row.getIndexedChunks(),
+                row.getPlannedProviderCalls(), row.getStartedAt(), row.getCompletedAt(),
+                row.getLastError());
     }
 }

@@ -28,7 +28,7 @@ import com.hopeful117.devlogai.retrieval.listener.RetrievalIndexingEventListener
 import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.RetrievalDocumentIndexingServiceImpl;
-import com.hopeful117.devlogai.retrieval.service.AdrRepositoryDocumentInventory;
+import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.repositorycontext.ranking.RetrievalFusionService;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -213,7 +213,7 @@ class DocumentBodyCollectorTest {
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
         String semanticWinnerPath = adrPath(6);
-        UUID semanticWinnerId = AdrRepositoryDocumentInventory.canonicalSourceId(
+        UUID semanticWinnerId = RepositoryDocumentInventory.canonicalSourceId(
                 PROJECT_ID, SOURCE_ID, semanticWinnerPath);
         when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
                 .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(
@@ -258,7 +258,7 @@ class DocumentBodyCollectorTest {
                         List.of(new AdrDocumentDiscoveryIndex.Hit(adrPath(67), "067", 900)), true, null, true, 2));
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
-        UUID adr80 = AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(80));
+        UUID adr80 = RepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(80));
         when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
                 .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(
                         List.of(new SemanticRetrievalContextCollector.AdrCandidate(adr80, adrPath(80), 0.18)),
@@ -465,7 +465,7 @@ class DocumentBodyCollectorTest {
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
         List<SemanticRetrievalContextCollector.AdrCandidate> candidates = semantic
                 ? List.of(new SemanticRetrievalContextCollector.AdrCandidate(
-                        AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(900)),
+                        RepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(900)),
                         adrPath(900), 0.2, hits))
                 : List.of();
         when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semanticFound(candidates));
@@ -594,7 +594,7 @@ class DocumentBodyCollectorTest {
 
     private SemanticRetrievalContextCollector.AdrCandidate semanticHit(int number, double distance) {
         return new SemanticRetrievalContextCollector.AdrCandidate(
-                AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(number)),
+                RepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(number)),
                 adrPath(number), distance);
     }
 
@@ -783,7 +783,7 @@ class DocumentBodyCollectorTest {
     private SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticFound(String path) {
         return new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(
                 new SemanticRetrievalContextCollector.AdrCandidate(
-                        AdrRepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, path), path, 0.2)),
+                        RepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, path), path, 0.2)),
                 null, null, null);
     }
 
