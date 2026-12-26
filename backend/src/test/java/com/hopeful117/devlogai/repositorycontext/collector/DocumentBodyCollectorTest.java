@@ -12,6 +12,7 @@ import com.hopeful117.devlogai.projectcontext.ProjectContextSnapshot.Engineering
 import com.hopeful117.devlogai.repositorycontext.AdrStatusParser;
 import com.hopeful117.devlogai.repositorycontext.AdrDocumentDiscoveryIndex;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
 import com.hopeful117.devlogai.repositorycontext.DocumentReferenceExtractor;
@@ -215,7 +216,7 @@ class DocumentBodyCollectorTest {
         String semanticWinnerPath = adrPath(6);
         UUID semanticWinnerId = RepositoryDocumentInventory.canonicalSourceId(
                 PROJECT_ID, SOURCE_ID, semanticWinnerPath);
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any()))
                 .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(
                         List.of(new SemanticRetrievalContextCollector.AdrCandidate(
                                 semanticWinnerId, semanticWinnerPath, 0.01)), null, null, null));
@@ -259,7 +260,7 @@ class DocumentBodyCollectorTest {
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
         UUID adr80 = RepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(80));
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any()))
                 .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(
                         List.of(new SemanticRetrievalContextCollector.AdrCandidate(adr80, adrPath(80), 0.18)),
                         null, null, null));
@@ -293,7 +294,7 @@ class DocumentBodyCollectorTest {
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
         String coverageRevision = "e".repeat(40);
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any()))
                 .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(),
                         SemanticRetrievalContextCollector.AdrOmission.COVERAGE_REVISION_MISMATCH,
                         REVISION, coverageRevision));
@@ -316,7 +317,7 @@ class DocumentBodyCollectorTest {
                 .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(List.of(), true, null, true, 0));
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any()))
                 .thenReturn(new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(),
                         SemanticRetrievalContextCollector.AdrOmission.DISABLED, null, null));
         collector = withSemantic(semanticCollector);
@@ -342,9 +343,9 @@ class DocumentBodyCollectorTest {
         assertEquals("UNKNOWN", DocumentBodyCollector.warningCode(null));
         assertEquals("a_b_c", DocumentBodyCollector.warningCode("a b/c"));
         assertEquals(64, DocumentBodyCollector.warningCode("x".repeat(200)).length());
-        assertNull(DocumentBodyCollector.semanticOmissionWarning(null));
+        assertNull(DocumentBodyCollector.semanticOmissionWarning("X", null));
         assertEquals("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_NOT_COMPLETE",
-                DocumentBodyCollector.semanticOmissionWarning(
+                DocumentBodyCollector.semanticOmissionWarning("ADR_SEMANTIC_DISCOVERY_OMITTED",
                         new SemanticRetrievalContextCollector.AdrCandidateDiscovery(List.of(),
                                 SemanticRetrievalContextCollector.AdrOmission.COVERAGE_NOT_COMPLETE, null, null)));
     }
@@ -388,7 +389,7 @@ class DocumentBodyCollectorTest {
                 .thenReturn(new AdrDocumentDiscoveryIndex.SearchResult(hits, true, null, true, 4));
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any()))
                 .thenReturn(semanticFound(List.of(semanticHit(4, 0.35))));
 
         DocumentBodyCollector full = withSemantic(semanticCollector);
@@ -425,7 +426,7 @@ class DocumentBodyCollectorTest {
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
         // ADR-009: semantic only, rank 1, distance 0.20 -> fused 50, behind ADR-001/002 (lexical + semantic).
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any()))
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any()))
                 .thenReturn(semanticFound(List.of(semanticHit(9, 0.20), semanticHit(1, 0.30), semanticHit(2, 0.31))));
 
         DocumentBodyCollector floor = withSemantic(semanticCollector);
@@ -468,7 +469,7 @@ class DocumentBodyCollectorTest {
                         RepositoryDocumentInventory.canonicalSourceId(PROJECT_ID, SOURCE_ID, adrPath(900)),
                         adrPath(900), 0.2, hits))
                 : List.of();
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semanticFound(candidates));
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any())).thenReturn(semanticFound(candidates));
         DocumentBodyCollector excerptCollector = withSemantic(semanticCollector);
         excerptCollector.adrExcerptEnabled = !excerptSwitchOff;
         var result = excerptCollector.collectWithDiagnostics(questionRequest(question));
@@ -564,7 +565,7 @@ class DocumentBodyCollectorTest {
                         new AdrDocumentDiscoveryIndex.Hit(adrPath(3), "003", 700)), true, null, true, 3));
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semanticFound(List.of(
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any())).thenReturn(semanticFound(List.of(
                 semanticHit(11, 0.31), semanticHit(12, 0.32), semanticHit(13, 0.33))));
         DocumentBodyCollector weighted = withSemantic(semanticCollector);
         weighted.semanticFloorDistance = 0;
@@ -770,7 +771,7 @@ class DocumentBodyCollectorTest {
             SemanticRetrievalContextCollector.AdrCandidateDiscovery semantic, double coverage) {
         SemanticRetrievalContextCollector semanticCollector =
                 org.mockito.Mockito.mock(SemanticRetrievalContextCollector.class);
-        when(semanticCollector.discoverAdrCandidatesWithDiagnostics(any())).thenReturn(semantic);
+        when(semanticCollector.discoverCandidates(eq(DocumentCorpus.ADR), any(), any())).thenReturn(semantic);
         DocumentBodyCollector built = new DocumentBodyCollector(
                 contentReader, sourceRepository, workspaceManager, storyRepository,
                 referenceExtractor, new AdrStatusParser(), budgetPolicy,

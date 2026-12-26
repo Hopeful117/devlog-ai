@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
 import com.hopeful117.devlogai.authorization.UnauthenticatedPrincipalException;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.config.AdrIndexingTriggerProperties;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
@@ -30,17 +31,25 @@ public class AdrIndexingAdminService {
 
     public AdrIndexingScheduleResponse schedule(
             AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
-        Target target = resolveTarget(principal, projectId, sourceId);
+        return schedule(DocumentCorpus.ADR, principal, projectId, sourceId);
+    }
+
+    /** Story 0313: an explicit start of a Story index also retries a failed one. */
+    public AdrIndexingScheduleResponse schedule(
+            DocumentCorpus corpus, AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        Target target = resolveTarget(corpus, principal, projectId, sourceId, true, Access.TRIGGER);
         Source source = target.source();
         String revision = target.revision();
-        UUID generationId = runService.schedule(projectId, source.getId(), revision, false);
+        UUID generationId = corpus == DocumentCorpus.ADR
+                ? runService.schedule(projectId, source.getId(), revision, false)
+                : runService.schedule(corpus, projectId, source.getId(), revision, true);
         if (generationId == null && !runService.vectorSpaceConfigured()) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Embedding vector space is not configured");
         }
         if (generationId == null) {
             throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Source revision changed before ADR indexing could be scheduled");
+                    HttpStatus.CONFLICT, "Source revision changed before " + label(corpus) + " indexing could be scheduled");
         }
         return new AdrIndexingScheduleResponse(
                 generationId, source.getId(), revision, "ACCEPTED");
@@ -60,6 +69,8 @@ public class AdrIndexingAdminService {
     public enum Access { READ, TRIGGER }
 
     public static final String READ_SCOPE = "ADR_INDEXING_READ";
+    /** Story 0313: a delegation given for ADR indexing does not extend to Stories. */
+    public static final String STORY_READ_SCOPE = "STORY_INDEXING_READ";
 
     public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
         return resolveTarget(principal, projectId, sourceId, true, Access.TRIGGER);
@@ -77,10 +88,17 @@ public class AdrIndexingAdminService {
 
     public Target resolveTarget(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId,
             boolean requireAdminTrigger, Access access) {
-        requireAccess(principal, projectId, access);
-        if (requireAdminTrigger && (!properties.enabled() || !properties.adminTriggerEnabled())) {
+        return resolveTarget(DocumentCorpus.ADR, principal, projectId, sourceId, requireAdminTrigger, access);
+    }
+
+    public Target resolveTarget(DocumentCorpus corpus, AuthenticatedPrincipal principal, UUID projectId,
+            UUID sourceId, boolean requireEnabled, Access access) {
+        requireAccess(corpus, principal, projectId, access);
+        boolean enabled = corpus == DocumentCorpus.ADR
+                ? properties.enabled() && properties.adminTriggerEnabled() : runService.indexable(corpus);
+        if (requireEnabled && !enabled) {
             throw new ResponseStatusException(
-                    HttpStatus.CONFLICT, "Targeted ADR indexing is disabled");
+                    HttpStatus.CONFLICT, "Targeted " + label(corpus) + " indexing is disabled");
         }
 
         Source source = eligibleSource(projectId, sourceId);
@@ -99,14 +117,24 @@ public class AdrIndexingAdminService {
      * without requiring the admin trigger, an ingested revision or a mirror lookup.
      */
     public Source requireOwnedSource(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
-        requireAccess(principal, projectId, Access.READ);
+        return requireOwnedSource(DocumentCorpus.ADR, principal, projectId, sourceId);
+    }
+
+    public Source requireOwnedSource(
+            DocumentCorpus corpus, AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
+        requireAccess(corpus, principal, projectId, Access.READ);
         return eligibleSource(projectId, sourceId);
     }
 
-    private void requireAccess(AuthenticatedPrincipal principal, UUID projectId, Access access) {
+    private static String label(DocumentCorpus corpus) {
+        return corpus == DocumentCorpus.ADR ? "ADR" : "Story";
+    }
+
+    private void requireAccess(DocumentCorpus corpus, AuthenticatedPrincipal principal, UUID projectId, Access access) {
         if (principal == null) throw new UnauthenticatedPrincipalException();
         boolean allowed = authorization.isProjectOwner(principal, projectId) || switch (access) {
-            case READ -> authorization.isAuthorized(principal, projectId, READ_SCOPE);
+            case READ -> authorization.isAuthorized(principal, projectId,
+                    corpus == DocumentCorpus.ADR ? READ_SCOPE : STORY_READ_SCOPE);
             case TRIGGER -> authorization.isConfiguredAgentFor(principal, projectId);
         };
         if (!allowed) {

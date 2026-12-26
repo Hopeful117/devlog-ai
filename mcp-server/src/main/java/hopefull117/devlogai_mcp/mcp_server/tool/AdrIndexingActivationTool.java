@@ -13,8 +13,6 @@ import org.springframework.stereotype.Component;
 
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
-import java.util.function.Function;
 
 /**
  * Story 0270 Phase A3: agent-drivable ADR indexing activation.
@@ -32,14 +30,12 @@ public class AdrIndexingActivationTool {
             Set.of("OPERATOR_REVIEWED", "PROVIDER_STATUS_CONFIRMED", "CREDENTIAL_CONFIGURATION_VERIFIED");
 
     private final DevlogAdminClient adminClient;
-    private final ResourceSupport support;
-    private final McpAuthenticatedPrincipalProvider principalProvider;
+    private final IndexingToolCalls calls;
 
     public AdrIndexingActivationTool(DevlogAdminClient adminClient, ResourceSupport support,
             McpAuthenticatedPrincipalProvider principalProvider) {
         this.adminClient = adminClient;
-        this.support = support;
-        this.principalProvider = principalProvider;
+        this.calls = new IndexingToolCalls(support, principalProvider);
     }
 
     @McpTool(
@@ -55,7 +51,7 @@ public class AdrIndexingActivationTool {
                     required = false)
             @Nullable String sourceId,
             McpSyncRequestContext requestContext) {
-        return call(projectSlug, sourceId, requestContext, "reading ADR indexing readiness",
+        return calls.call(projectSlug, sourceId, requestContext, "reading ADR indexing readiness",
                 target -> adminClient.adrIndexingReadinessAuthenticated(
                         target.token(), target.projectId(), target.sourceId()));
     }
@@ -73,7 +69,7 @@ public class AdrIndexingActivationTool {
                     required = false)
             @Nullable String sourceId,
             McpSyncRequestContext requestContext) {
-        return call(projectSlug, sourceId, requestContext, "planning ADR indexing",
+        return calls.call(projectSlug, sourceId, requestContext, "planning ADR indexing",
                 target -> adminClient.adrIndexingPlanAuthenticated(
                         target.token(), target.projectId(), target.sourceId()));
     }
@@ -91,7 +87,7 @@ public class AdrIndexingActivationTool {
                     required = false)
             @Nullable String sourceId,
             McpSyncRequestContext requestContext) {
-        return call(projectSlug, sourceId, requestContext, "starting ADR indexing",
+        return calls.call(projectSlug, sourceId, requestContext, "starting ADR indexing",
                 target -> adminClient.startAdrIndexingAuthenticated(
                         target.token(), target.projectId(), target.sourceId()));
     }
@@ -111,7 +107,7 @@ public class AdrIndexingActivationTool {
                     required = false)
             @Nullable String sourceId,
             McpSyncRequestContext requestContext) {
-        return call(projectSlug, sourceId, requestContext, "reading ADR indexing status",
+        return calls.call(projectSlug, sourceId, requestContext, "reading ADR indexing status",
                 target -> adminClient.adrIndexingStatusAuthenticated(
                         target.token(), target.projectId(), target.sourceId()));
     }
@@ -130,7 +126,7 @@ public class AdrIndexingActivationTool {
         if (reason == null || !RESUME_REASONS.contains(reason)) {
             throw ResourceSupport.invalidParams("reason must be one of " + RESUME_REASONS);
         }
-        String token = requireToken(requestContext);
+        String token = calls.requireToken(requestContext);
         try {
             return adminClient.resumeEmbeddingQuotaAuthenticated(token, Map.of("reason", reason));
         } catch (McpError error) {
@@ -139,42 +135,5 @@ public class AdrIndexingActivationTool {
             throw CoreCallPolicy.map(exception, "Embedding quota resume was rejected", false,
                     "resuming embedding quota");
         }
-    }
-
-    private record Target(String token, UUID projectId, UUID sourceId) {
-    }
-
-    private String call(String projectSlug, @Nullable String sourceId, McpSyncRequestContext requestContext,
-            String operation, Function<Target, String> backendCall) {
-        String token = requireToken(requestContext);
-        UUID projectId = support.requireProjectId(projectSlug, requestContext);
-        UUID repositoryId = resolveSource(projectId, projectSlug, sourceId, requestContext);
-        try {
-            return backendCall.apply(new Target(token, projectId, repositoryId));
-        } catch (McpError error) {
-            throw error;
-        } catch (Exception exception) {
-            throw CoreCallPolicy.map(exception,
-                    "Project '%s' or source not found, or access denied".formatted(projectSlug), false, operation);
-        }
-    }
-
-    private UUID resolveSource(UUID projectId, String projectSlug, @Nullable String sourceId,
-            McpSyncRequestContext requestContext) {
-        if (sourceId == null || sourceId.isBlank()) {
-            return support.requireActiveSourceId(projectId, projectSlug, requestContext);
-        }
-        try {
-            return UUID.fromString(sourceId.trim());
-        } catch (IllegalArgumentException invalid) {
-            throw ResourceSupport.invalidParams("sourceId must be a UUID");
-        }
-    }
-
-    private String requireToken(McpSyncRequestContext requestContext) {
-        return principalProvider.currentPrincipal(requestContext)
-                .map(McpAuthenticatedPrincipalProvider.McpPrincipal::bearerToken)
-                .filter(token -> token != null && !token.isBlank())
-                .orElseThrow(() -> ResourceSupport.unauthenticated("Authenticated bearer token is required"));
     }
 }

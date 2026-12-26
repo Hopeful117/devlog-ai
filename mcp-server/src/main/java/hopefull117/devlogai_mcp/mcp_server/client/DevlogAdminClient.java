@@ -151,6 +151,26 @@ public interface DevlogAdminClient {
             @PathVariable("projectId") UUID projectId,
             @PathVariable("sourceId") UUID sourceId);
 
+    // --- Story 0313: Engineering Story index (same token forwarding, separate endpoints) ---
+
+    @GetExchange("/projects/{projectId}/sources/{sourceId}/retrieval/stories/readiness")
+    String storyIndexingReadinessAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @PathVariable("sourceId") UUID sourceId);
+
+    @PostExchange("/projects/{projectId}/sources/{sourceId}/retrieval/stories/backfill")
+    String startStoryIndexingAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @PathVariable("sourceId") UUID sourceId);
+
+    @GetExchange("/projects/{projectId}/sources/{sourceId}/retrieval/stories/status")
+    String storyIndexingStatusAuthenticated(
+            @RequestHeader("Authorization") String authorization,
+            @PathVariable("projectId") UUID projectId,
+            @PathVariable("sourceId") UUID sourceId);
+
     @PostExchange("/admin/retrieval/embedding-quota-suspension/resume")
     String resumeEmbeddingQuotaAuthenticated(
             @RequestHeader("Authorization") String authorization,

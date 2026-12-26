@@ -237,6 +237,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         // Story 0276 D1: matched chunks per semantic ADR path, best first.
         Map<String, List<SemanticRetrievalContextCollector.ChunkHit>> semanticChunkHits = new LinkedHashMap<>();
         boolean lexicalCutoffApplied = false;
+        // Story 0313: one question vector serves every corpus of this request.
+        SemanticRetrievalContextCollector.QuestionVector questionVector =
+                questionDriven && !request.documentaryStrict() && semanticRetrievalCollector != null
+                        ? semanticRetrievalCollector.questionVector(request) : null;
 
         // Build main story document candidate and extract references
         String storyPath = currentStory == null ? null : currentStory.storyPath();
@@ -382,7 +386,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             SemanticRetrievalContextCollector.AdrCandidateDiscovery semanticDiscovery =
                     request.documentaryStrict() || semanticRetrievalCollector == null
                             ? null
-                            : semanticRetrievalCollector.discoverAdrCandidatesWithDiagnostics(request);
+                            : semanticRetrievalCollector.discoverCandidates(
+                                    DocumentCorpus.ADR, request, questionVector);
             boolean semanticRan = semanticDiscovery != null && semanticDiscovery.omission() == null;
             AdrDocumentDiscoveryIndex.SearchResult discovery =
                     adrDiscoveryIndex.search(scope, resolved.workspace, request.question());
@@ -428,7 +433,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 }
             }
 
-            String semanticWarning = semanticOmissionWarning(semanticDiscovery);
+            String semanticWarning = semanticOmissionWarning(WARNING_ADR_SEMANTIC_OMITTED, semanticDiscovery);
             if (semanticWarning != null) {
                 warnings.add(semanticWarning);
             }
@@ -488,7 +493,10 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         docCandidates.sort(priorityComparator);
         // Story 0311 / ADR-080 D19: discovered Stories compete by slots, never by score with ADRs.
         StoryLexicalDiscovery.Discovery discoveredStories = questionDriven && storyDiscovery != null && storyDiscovery.enabled()
-                ? storyDiscovery.discover(scope, resolved.workspace, request.question(), seenReferences, occurredAt, warnings)
+                ? storyDiscovery.discover(scope, resolved.workspace, request.question(), seenReferences, occurredAt, warnings,
+                        request.documentaryStrict() || semanticRetrievalCollector == null ? null
+                                : semanticRetrievalCollector.discoverCandidates(
+                                        DocumentCorpus.ENGINEERING_STORY, request, questionVector))
                 : null;
         List<DocumentCandidate> slottedCandidates = discoveredStories == null ? docCandidates
                 : StoryLexicalDiscovery.composeSlots(docCandidates, discoveredStories.candidates(),
@@ -658,8 +666,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         ? wholeDocument(resolved, candidate.path()) : contentText;
                 fileStatesStatus = StoryExcerptBuilder.statesStatus(whole);
                 StoryExcerptBuilder.Excerpt storyExcerpt = StoryExcerptBuilder.build(whole,
-                        "%04d".formatted(candidate.storyNumber()), discoveredStories.termWeights(),
-                        effectiveMaxPerDoc).orElse(null);
+                        "%04d".formatted(candidate.storyNumber()), discoveredStories.chunkHits(candidate.path()),
+                        discoveredStories.termWeights(), effectiveMaxPerDoc).orElse(null);
                 if (storyExcerpt != null) {
                     contentText = storyExcerpt.text();
                     reason = storyExcerpt.reason();
@@ -698,7 +706,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                         Integer.toString(candidate.discoveryRelevance()));
             }
             if (registryLink != null) {
-                extractionMeta.put("discoveryChannels", CHANNEL_QUESTION_LEXICAL);
+                extractionMeta.put("discoveryChannels", discoveredStories.channels(candidate.path()));
                 extractionMeta.put("storyDocumentScore", Integer.toString(
                         storyScore(discoveredStories.candidates().indexOf(candidate))));
                 extractionMeta.put(DeliveredRanges.METADATA_KEY,
@@ -856,7 +864,13 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
         return new StoryDiscoveryTrace(discovery.lexicalPaths(),
                 discovery.candidates().stream().map(DocumentCandidate::path).toList(),
-                admissions, statuses, delivered);
+                admissions, statuses, delivered,
+                discovery.semanticHits() == null ? null : discovery.semanticHits().stream()
+                        .map(hit -> new AdrDiscoveryTrace.SemanticHit(hit.path(), hit.distance(), hit.chunks().stream()
+                                .map(chunk -> new AdrDiscoveryTrace.ChunkTrace(chunk.ordinal(), chunk.distance()))
+                                .toList()))
+                        .toList(),
+                discovery.semanticHits() == null ? null : discovery.semanticFirst());
     }
 
     private static <V> Map<String, V> adrOnly(Map<String, V> reasons, List<DocumentCandidate> candidates) {
@@ -895,12 +909,13 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
      * Story 0271 D2: maps a semantic omission to a warning. {@code DISABLED} is configuration and
      * yields none (P2). A revision mismatch or a failed comparison names both SHAs so an agent can pin the indexed revision.
      */
-    static String semanticOmissionWarning(SemanticRetrievalContextCollector.AdrCandidateDiscovery discovery) {
+    static String semanticOmissionWarning(
+            String code, SemanticRetrievalContextCollector.AdrCandidateDiscovery discovery) {
         if (discovery == null || discovery.omission() == null
                 || discovery.omission() == SemanticRetrievalContextCollector.AdrOmission.DISABLED) {
             return null;
         }
-        String warning = WARNING_ADR_SEMANTIC_OMITTED + ":" + discovery.omission().name();
+        String warning = code + ":" + discovery.omission().name();
         if (discovery.omission() == SemanticRetrievalContextCollector.AdrOmission.COVERAGE_REVISION_MISMATCH
                 || discovery.omission()
                 == SemanticRetrievalContextCollector.AdrOmission.CORPUS_DIGEST_UNAVAILABLE) {

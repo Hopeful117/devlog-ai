@@ -42,7 +42,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
 /**
- * Story 0312 AC-12: with every existing retrieval flag enabled, no production path schedules or
+ * Story 0312 AC-12, Story 0313 AC-9: with every retrieval flag enabled except story-indexing, no production path schedules or
  * sends a repository Story document. Nothing of the production configuration is replaced here.
  */
 @SpringBootTest(properties = {
@@ -57,6 +57,7 @@ import static org.mockito.Mockito.when;
         "devlog.retrieval.adr-indexing.admin-trigger-enabled=true",
         "devlog.retrieval.adr-semantic.enabled=true",
         "devlog.retrieval.story-lexical.enabled=true",
+        "devlog.retrieval.story-semantic.enabled=true",
         "devlog.retrieval.queue.initial-delay-ms=3600000"
 })
 @Testcontainers

@@ -52,7 +52,7 @@ public class CorpusIndexingRunService {
     @Transactional
     public UUID schedule(DocumentCorpus corpus, UUID projectId, UUID sourceId, String targetRevision,
             boolean retryFailed) {
-        if (!corpusPolicy.indexable().contains(corpus)) {
+        if (!indexable(corpus)) {
             return null;
         }
         // Story 0268 D1: without a Core-configured vector space no generation may exist.
@@ -106,6 +106,36 @@ public class CorpusIndexingRunService {
                 .attempts(0)
                 .build());
         return generation;
+    }
+
+    /**
+     * Story 0313: follows an import for a corpus whose first index, and any rebuild after a
+     * configuration change, must be started explicitly. Returns null when nothing may start.
+     */
+    @Transactional
+    public UUID update(DocumentCorpus corpus, UUID projectId, UUID sourceId, String targetRevision) {
+        if (!indexable(corpus)) return null;
+        lockScope(projectId, sourceId);
+        return usableActive(corpus, projectId, sourceId)
+                ? schedule(corpus, projectId, sourceId, targetRevision, false) : null;
+    }
+
+    /** Story 0313: whether no index will appear or be refreshed until someone starts one. */
+    @Transactional(readOnly = true)
+    public boolean explicitStartRequired(DocumentCorpus corpus, UUID projectId, UUID sourceId) {
+        return !usableActive(corpus, projectId, sourceId)
+                && generationRepository.findCandidate(projectId, sourceId, corpus)
+                        .filter(this::currentConfiguration)
+                        .filter(candidate -> !"INCOMPLETE".equals(candidate.getStatus())).isEmpty();
+    }
+
+    private boolean usableActive(DocumentCorpus corpus, UUID projectId, UUID sourceId) {
+        return generationRepository.findActive(projectId, sourceId, corpus)
+                .filter(this::currentConfiguration).isPresent();
+    }
+
+    public boolean indexable(DocumentCorpus corpus) {
+        return corpusPolicy.indexable().contains(corpus);
     }
 
     /**
