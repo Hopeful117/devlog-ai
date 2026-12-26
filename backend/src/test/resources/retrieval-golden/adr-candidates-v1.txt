@@ -1,0 +1,39 @@
+chunks|36
+How is the vector space identity isolated between providers?|docs/decisions/ADR-016.md|[0:abf9e845ac6ccff20a40d1e74242eef2df6ffbb3355108f33dd6b5bbd4b266f3]|0.419666179
+How is the vector space identity isolated between providers?|docs/decisions/ADR-024.md|[0:7a47bf18baefa17639d9632ec338b9182b74513235ac7fc462785e9b8ef62b09]|0.420469369
+How is the vector space identity isolated between providers?|docs/decisions/ADR-017.md|[1:784b7651297d8318b83cf09fe3a4ae4b359ebbca236258f9c8967d5aa9135af2]|0.422799016
+How is the vector space identity isolated between providers?|docs/decisions/ADR-001.md|[0:92c62b5285a78ee1fe1403c8af923dd167282194a185331ecaf965d6d99b6482]|0.447846141
+How is the vector space identity isolated between providers?|docs/decisions/ADR-009.md|[0:e23f387efb1b09d4122ad85e87a548707ea92b764c28f985a5b4927392fb8e99]|0.512208746
+How is the vector space identity isolated between providers?|docs/decisions/ADR-008.md|[0:ea22c43786bbeaa91553454a89fa34ecbe45056044d56fda13e139a702666ace]|0.700379443
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-017.md|[0:e458c87a28454d7d3f730cf82fb99b64b9999df5b0ed204c3e03d22e8c46fdf2]|0.419797080
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-022.md|[1:b2a7d8256735afea48f911ed997b249efe1bb117726e11a08a732351484e78c0]|0.422758835
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-014.md|[1:26e560f308aa508e9c091f22a1b56f316a7523cbeae8021ad73d8f965ee85e87]|0.422816123
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-006.md|[0:49de17d45d52f258a751d94bb0cc531cb0779d37a0c1251f3bf4b7db0788dde7]|0.480752333
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-002.md|[0:97072edfe6d7839173ee88b7ffd71e7c0816a7d837a3a49b9a1781aa80334b9a]|0.658906748
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-013.md|[0:9ea910310c8ca19f89cbb378313c52874570169339015d36c11c88f326fd1e75]|0.681495687
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-021.md|[0:f423c38a20c948e80553dafdded40c152911f0c435c59da34d4e73ec61bf196e]|0.682175806
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-018.md|[1:02ab7d5817e2eca776bcce18593adf6e047ae7a715b19cd75d4291e20613068b]|0.683865240
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-009.md|[0:e23f387efb1b09d4122ad85e87a548707ea92b764c28f985a5b4927392fb8e99]|0.688822817
+Which component validates proposals before trusted knowledge is persisted?|docs/decisions/ADR-010.md|[0:c1a4719c304d0a4dc8ba88091cd6615732f4e75367d807d0ee22ca5af9e85549]|0.744000844
+quota suspension and retry of the indexing queue|docs/decisions/ADR-018.md|[0:20bc6e5975cfde4883db768bdd9f50a040df7721354d65c84d0c326c02fec9e9]|0.224831558
+quota suspension and retry of the indexing queue|docs/decisions/ADR-019.md|[1:0613f3f31cc252828d5f57fa5ee45af33b6b7883c6034a521c3fe7186ce725cc]|0.228662825
+quota suspension and retry of the indexing queue|docs/decisions/ADR-003.md|[0:3ad7117dd998dd81da0c45be7d618d01eb25084b7073658d30f2cb9a022338e2]|0.286628821
+quota suspension and retry of the indexing queue|docs/decisions/ADR-011.md|[0:734a39e5e4522c2d90482074d1d5d22fbf51a81a3d4c5d69106c1646a3c1a8d3]|0.365475717
+quota suspension and retry of the indexing queue|docs/decisions/ADR-010.md|[0:c1a4719c304d0a4dc8ba88091cd6615732f4e75367d807d0ee22ca5af9e85549]|0.543875621
+quota suspension and retry of the indexing queue|docs/decisions/ADR-002.md|[0:97072edfe6d7839173ee88b7ffd71e7c0816a7d837a3a49b9a1781aa80334b9a]|0.714004687
+quota suspension and retry of the indexing queue|docs/decisions/ADR-014.md|[0:334d8af273a2adb27f47901017a0c98cc3e8d2ecf171e985c773dab36e51598a]|0.829813446
+quota suspension and retry of the indexing queue|docs/decisions/ADR-022.md|[0:9e75cf74831a6bc2b56e1b369532ce87e42920f590c8f38c4a4285402b276571]|0.830146710
+quota suspension and retry of the indexing queue|docs/decisions/ADR-023.md|[1:498210b447eca134bc301e10a55b632a4b9bc75ecf228914f699e639aeff6a01]|0.831005702
+quota suspension and retry of the indexing queue|docs/decisions/ADR-015.md|[1:864846ee7d2a8cec67d1ab4f3eaeba2e73ec4186cf8928e80256ebe2a8c2fa70]|0.831024314
+bounded context budget and evidence ranking|docs/decisions/ADR-019.md|[0:a20d695bf2b831e80c68fef8bd5a8bd99b290cdf21d8d39f853a89eb72a1c75c]|0.162482679
+bounded context budget and evidence ranking|docs/decisions/ADR-024.md|[1:e0fafe8862f1e217a3a81b3d752fea3c8c235354f2d70ece815d29315c2c0500]|0.166819071
+bounded context budget and evidence ranking|docs/decisions/ADR-016.md|[1:014c830a3feac53b93697395f22750cd8b3041c2bde3931f346f6b61f7a4d433]|0.166894307
+bounded context budget and evidence ranking|docs/decisions/ADR-008.md|[0:ea22c43786bbeaa91553454a89fa34ecbe45056044d56fda13e139a702666ace]|0.285160780
+bounded context budget and evidence ranking|docs/decisions/ADR-011.md|[0:734a39e5e4522c2d90482074d1d5d22fbf51a81a3d4c5d69106c1646a3c1a8d3]|0.522455634
+bounded context budget and evidence ranking|docs/decisions/ADR-003.md|[0:3ad7117dd998dd81da0c45be7d618d01eb25084b7073658d30f2cb9a022338e2]|0.678387880
+database migration history and rollback|docs/decisions/ADR-020.md|[0:d8dd072031d24d0fc9d22430da9f8d7b4757080f626350458e39e826ae96ee47]|0.266515352
+database migration history and rollback|docs/decisions/ADR-021.md|[1:b3720df1a263421de608f2c5b8d22257759dc8d562fd1a95c659cc1edb7fdfb5]|0.269848027
+database migration history and rollback|docs/decisions/ADR-013.md|[1:86dcf66bfc1df80c560e1ea4e25168558b8e1808c1a1c0c2914724e5510c00bf]|0.269926662
+database migration history and rollback|docs/decisions/ADR-005.md|[0:071e476b29643f4d0b2043aede407b1f15c2ab0f4694cc988454d254c649b217]|0.334275762
+database migration history and rollback|docs/decisions/ADR-012.md|[0:34ef14daf21d4861ce42526b27d3e4380c96770aba041cbe8b60e5645f62aef7]|0.547146811
+database migration history and rollback|docs/decisions/ADR-004.md|[0:e67a5e94315a602a0f366197e495bd97c3f99671bc1af59fad5965fc61efdfa5]|0.671609779
