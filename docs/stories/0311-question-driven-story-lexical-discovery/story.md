@@ -6,6 +6,10 @@
 criteria, the question set and the rule on the default Story maximum. **Implementation
 authorized the same day.** Not registered in DevLog.
 
+**IMPLEMENTED AND MEASURED LOCALLY — 2026-12-26, awaiting human review.** Disabled by default. The
+measured ADR cost sets the default maximum to one Story. See the
+[implementation report](implementation-report.md).
+
 - **Frozen question set:** `question-set.md`, SHA-256
   `55b31c1a172a50ab23d06542148a37dcb019f405427d26f58126566f568d20ea`.
 

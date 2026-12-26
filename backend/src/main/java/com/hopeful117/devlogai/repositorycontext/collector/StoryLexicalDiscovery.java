@@ -34,7 +34,7 @@ public class StoryLexicalDiscovery {
     static final String WARNING_REGISTRY_UNAVAILABLE = "STORY_REGISTRY_UNAVAILABLE";
     static final String REGISTRY_PATH_MISMATCH = "REGISTRY_PATH_MISMATCH";
     static final String NOT_ESTABLISHED = "NOT_ESTABLISHED";
-    /** ADR-080 D19 ceiling; configuration can only lower it. */
+    /** ADR-080 D19 ceiling. The default is one: two cost three ADR questions in the Story 0311 measurement. */
     static final int MAX_DISCOVERED_STORIES = 2;
     /** Share of the question's distinct terms a Story must contain (same rule as Story 0275 D1). */
     private static final double MIN_TERM_COVERAGE = 0.5;
@@ -48,7 +48,7 @@ public class StoryLexicalDiscovery {
             StoryDocumentDiscoveryIndex index,
             EngineeringStoryRepository stories,
             @Value("${devlog.retrieval.story-lexical.enabled:false}") boolean enabled,
-            @Value("${devlog.retrieval.story-lexical.max-discovered:2}") int maxDiscovered
+            @Value("${devlog.retrieval.story-lexical.max-discovered:1}") int maxDiscovered
     ) {
         if (maxDiscovered < 1 || maxDiscovered > MAX_DISCOVERED_STORIES) {
             throw new IllegalArgumentException("devlog.retrieval.story-lexical.max-discovered must be 1 or 2");
