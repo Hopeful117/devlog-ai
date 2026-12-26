@@ -1,0 +1,132 @@
+{
+  "corpusId": "story-0314-paraphrase-information-v1",
+  "version": "v1",
+  "status": "DRAFT_PENDING_OWNER_VALIDATION",
+  "project": "devlog-ai",
+  "corpusRevision": "a53625db44d5e5c6f0b07307429d603323c96dee",
+  "sourceDocument": "docs/stories/0314-story-retrieval-measurement-and-activation/question-set.md",
+  "informationOnly": true,
+  "notes": "Written by reading the Stories, without running any ranked search. Published for information: no threshold applies.",
+  "questions": [
+    {
+      "id": "X01",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "Où le propriétaire peut-il noter ce que le code et l'historique ne disent pas ?",
+      "expectedStoryPaths": [
+        "docs/stories/0050-internal-human-context-inputs/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X02",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "How can an assistant find out when a piece of code first appeared without running version-control commands itself?",
+      "expectedStoryPaths": [
+        "docs/stories/0090-search-project-history/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X03",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "Combien de temps un texte reste-t-il affiché sur le petit écran si personne n'appuie sur rien ?",
+      "expectedStoryPaths": [
+        "docs/stories/0141-first-autonomous-devlog-presence-notification/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X04",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "Can I ask for a clarification about an answer I already received without starting all over again?",
+      "expectedStoryPaths": [
+        "docs/stories/0156-bounded-story-agent-follow-up/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X05",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "How does someone notice that a tool call broke, without going to look for it?",
+      "expectedStoryPaths": [
+        "docs/stories/0189-mcp-activity-actionable-activity-alerts/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X06",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "Why is an oversized reply cut down before it reaches the assistant?",
+      "expectedStoryPaths": [
+        "docs/stories/0235-bound-get-engineering-context-response/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X07",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "Que devient un travail confié à l'IA quand le programme qui l'exécute s'arrête brutalement ?",
+      "expectedStoryPaths": [
+        "docs/stories/0226-durable-ai-task-lifecycle-and-timeout-recovery/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X08",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "Can a newcomer try the product before subscribing to any model vendor?",
+      "expectedStoryPaths": [
+        "docs/stories/0289-provider-independent-bootstrap/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X09",
+      "split": "MAIN",
+      "class": "PARAPHRASE",
+      "question": "D'où l'application sait-elle qu'un conteneur a besoin d'un autre pour fonctionner ?",
+      "expectedStoryPaths": [
+        "docs/stories/0109-produce-deterministic-architectural-relationship-evidence/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X10",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Que se passe-t-il si le passage à une nouvelle version échoue en cours de route ?",
+      "expectedStoryPaths": [
+        "docs/stories/0296-standalone-deployment-management/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X11",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Why did the suggested files used to contain only tests and never the code under test?",
+      "expectedStoryPaths": [
+        "docs/stories/0013-multi-module-file-candidate-diversity/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "X12",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Where does the list of models offered to the user come from?",
+      "expectedStoryPaths": [
+        "docs/stories/0163-provider-model-catalog/story.md"
+      ],
+      "expectedAdrPaths": []
+    }
+  ]
+}

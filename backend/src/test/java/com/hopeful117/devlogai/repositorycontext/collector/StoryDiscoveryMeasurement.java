@@ -80,8 +80,10 @@ class StoryDiscoveryMeasurement {
     private static Map<String, Object> row(
             StoryDiscoveryPipeline pipeline, List<RepositoryEvidence> commits, int max, JsonNode question) {
         String text = question.get("question").asText();
-        RepositoryContext context = pipeline.ask(text, null, List.of(), commits);
-        StoryDiscoveryTrace trace = pipeline.collect(text).storyDiscovery();
+        return row(pipeline.ask(text, null, List.of(), commits), pipeline.collect(text).storyDiscovery(), max, question);
+    }
+
+    static Map<String, Object> row(RepositoryContext context, StoryDiscoveryTrace trace, int max, JsonNode question) {
         Map<String, Object> row = new LinkedHashMap<>();
         row.put("corpusId", question.get("corpusId").asText());
         row.put("id", question.get("id").asText());
@@ -141,17 +143,17 @@ class StoryDiscoveryMeasurement {
         return result;
     }
 
-    private static double millis(StoryDiscoveryPipeline pipeline, String question) {
+    static double millis(StoryDiscoveryPipeline pipeline, String question) {
         long start = System.nanoTime();
         pipeline.collect(question);
         return (System.nanoTime() - start) / 1e6;
     }
 
-    private static double median(List<Double> values) {
+    static double median(List<Double> values) {
         return values.stream().sorted().toList().get(values.size() / 2);
     }
 
-    private static List<RepositoryEvidence> commits(StoryDiscoveryPipeline pipeline, JsonNode fixture) {
+    static List<RepositoryEvidence> commits(StoryDiscoveryPipeline pipeline, JsonNode fixture) {
         List<RepositoryEvidence> result = new ArrayList<>();
         for (JsonNode commit : fixture.get("commits")) {
             String hash = commit.get("commit").asText();

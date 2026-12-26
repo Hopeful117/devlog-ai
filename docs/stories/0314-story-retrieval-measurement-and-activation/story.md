@@ -2,10 +2,12 @@
 
 ## Status
 
-**DESIGN VALIDATED — 2026-12-26 by the human project owner**, including the acceptance criteria and
-the five decisions listed at the end. **Phase A and local commits authorized
-the same day.** Nothing else is authorized: no provider call, real indexing, deployment or activation. The transmission record is **not signed**. Not registered in
-DevLog.
+**PHASE A DONE — 2026-12-26. Waiting for the owner** to validate the
+[questions and passages](question-set.md). Nothing else is authorized: no provider call, real
+indexing, deployment or activation. The transmission record is **not signed**.
+
+Design, acceptance criteria and the five decisions listed at the end validated by the human project
+owner on 2026-12-26; Phase A and local commits authorized the same day. Not registered in DevLog.
 
 - **Epic:** [Hybrid RAG V2](../../epics/hybrid-rag-v2/epic.md), Story S4.
 - **Architecture:** [ADR-080](../../decisions/ADR-080.md) D15 to D20.
@@ -106,6 +108,32 @@ the exact versions. Known steps:
 
 If the verdict is bad, semantic search stays off. The owner can still decide to use word search
 alone, which needs no provider.
+
+## Phase A record
+
+No provider was called and the installation was not touched.
+
+- **Tool:** `ai-engine/evaluations/story_retrieval_run_live.py` drives everything, as described in the
+  [procedure](measurement-procedure.md). It uses the production embedding client, index and search, a
+  throwaway PostgreSQL and the real AI Engine. The engine counts every request before it leaves and
+  refuses the 1,101st. A real run is refused until questions, record and repository are ready.
+- **Rehearsal:** complete in 6 minutes with a simulated provider and no network: two killed processes,
+  four quota refusals including one that needs a manual resume, both indexes complete (93 and 290
+  documents), 1,071 requests as expected, measurement with the engine stopped, database and vectors
+  deleted. Simulated search results mean nothing and are not published.
+- **Questions and passages:** 12 questions and 40 expected passages written before any real semantic
+  result. Every passage was checked word for word against its section.
+- **AC-5, words only against Story 0311:** 349 of 351 published rows are identical. The other two
+  (`0275 V05` and `0277 T06`, without Story search) differ only in the size of the context, not in the
+  delivered documents. Production stops parsing a Java file after 500 ms, and that limit was hit
+  during the Story 0311 measurement: slowing down one file reproduces the published numbers exactly.
+  The comparison uses the corrected values for these two rows and stays strict for everything else.
+  The published file is unchanged. The new tool asks again when the limit is hit.
+- **Known to the agent:** words-only search needs no provider, so the rehearsal already computes its
+  results on the new questions and passages. No question or passage was changed after that.
+
+**Remaining risk:** the plan is 1,065 calls for a ceiling of 1,100. Calls refused for quota count too,
+so at most 35 can be lost. The tool spaces its calls to avoid them.
 
 ## Success thresholds
 
