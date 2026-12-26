@@ -1,7 +1,7 @@
 {
   "corpusId": "story-0314-passages-v1",
   "version": "v1",
-  "status": "DRAFT_PENDING_OWNER_VALIDATION",
+  "status": "OWNER_VALIDATED",
   "project": "devlog-ai",
   "corpusRevision": "a53625db44d5e5c6f0b07307429d603323c96dee",
   "sourceDocument": "docs/stories/0314-story-retrieval-measurement-and-activation/question-set.md",

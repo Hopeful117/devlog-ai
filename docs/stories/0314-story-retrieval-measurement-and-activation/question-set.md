@@ -1,7 +1,7 @@
 # Questions et passages attendus — Story 0314
 
-**Statut : `DRAFT_PENDING_OWNER_VALIDATION` — à valider par le propriétaire du projet avant le
-premier appel réel.**
+**Statut : `OWNER_VALIDATED` — validé par le propriétaire du projet le 2026-12-26, avant tout appel
+réel. Figé.** Toute modification imposera une nouvelle version et une nouvelle validation.
 
 - **Révision des documents :** `a53625db`, comme pour la Story 0311.
 - **Construction :** écrit en lisant les Stories, sans exécuter de recherche classée sur les

@@ -2,9 +2,10 @@
 
 ## Status
 
-**PHASE A DONE — 2026-12-26. Waiting for the owner** to validate the
-[questions and passages](question-set.md). Nothing else is authorized: no provider call, real
-indexing, deployment or activation. The transmission record is **not signed**.
+**PHASE A DONE — 2026-12-26.** The human project owner validated the
+[12 questions and 40 passages](question-set.md) the same day, with the correction of two Story 0311
+rows described in the Phase A record. **Phase B is not authorized:** the transmission record is **not
+signed**. No provider call, real indexing, deployment or activation is allowed.
 
 Design, acceptance criteria and the five decisions listed at the end validated by the human project
 owner on 2026-12-26; Phase A and local commits authorized the same day. Not registered in DevLog.
