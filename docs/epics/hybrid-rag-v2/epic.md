@@ -614,14 +614,14 @@ générale des réponses.
 
 ## 23. Plan d'implémentation
 
-Quatre Stories. S1 porte le numéro 0311 ; les autres numéros seront attribués à leur création.
+Quatre Stories. S1 porte le numéro 0311 et S2 le numéro 0312 ; les autres numéros seront attribués à leur création.
 
 ### S1 — Découverte lexicale des Engineering Stories (incrément A)
 
 > Conception validée et implémentation autorisée le 2026-12-26 : [Story 0311](../../stories/0311-question-driven-story-lexical-discovery/story.md).
 >
-> **Implémentée et mesurée en local le 2026-12-26, en attente de revue humaine, désactivée par
-> défaut.** Vocabulaire proche : 6/6. Paraphrases : 1/8. Maximum par défaut ramené à une Story, car
+> **Acceptée par le propriétaire du projet le 2026-12-26** ([PR 490](https://github.com/Hopeful117/devlog-ai/pull/490)),
+> non déployée et désactivée par défaut. Vocabulaire proche : 6/6. Paraphrases : 1/8. Maximum par défaut ramené à une Story, car
 > deux font perdre trois questions ADR. Détails : [rapport](../../stories/0311-question-driven-story-lexical-discovery/implementation-report.md).
 
 - **Objectif :** retrouver une Story pertinente parmi toutes celles du dépôt, sans
@@ -642,6 +642,9 @@ Quatre Stories. S1 porte le numéro 0311 ; les autres numéros seront attribués
 - **Effort :** M à L. **Risque :** bruit lexical et éviction d'ADR.
 
 ### S2 — Index documentaire par corpus
+
+> Conception validée par le propriétaire le 2026-12-26 : [Story 0312](../../stories/0312-corpus-scoped-document-index/story.md).
+> Implémentation autorisée le même jour.
 
 - **Objectif :** rendre l'index sûr pour plusieurs corpus et plus disponible, à
   comportement ADR égal.
