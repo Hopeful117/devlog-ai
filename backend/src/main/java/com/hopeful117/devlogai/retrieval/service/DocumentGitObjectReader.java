@@ -178,7 +178,7 @@ public final class DocumentGitObjectReader {
             stdout = readers.submit(() -> capture(started.getInputStream(), outputLimit));
             stderr = readers.submit(() -> capture(started.getErrorStream(), MAX_ERROR_OUTPUT_BYTES));
             if (!started.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                started.destroyForcibly();
+                // Killed with its descendants in the finally block, while they are still linked to it.
                 throw new IllegalStateException("Git read timed out");
             }
             CapturedOutput output = awaitOutput(stdout, deadline);
@@ -199,8 +199,11 @@ public final class DocumentGitObjectReader {
             throw new IllegalStateException("Git output could not be read completely", failure);
         } finally {
             if (process != null) {
-                process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
-                if (process.isAlive()) process.destroyForcibly();
+                // Listing descendants scans every process of the machine: only do it for a live one.
+                if (process.isAlive()) {
+                    process.toHandle().descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                }
                 try {
                     process.getInputStream().close();
                     process.getErrorStream().close();

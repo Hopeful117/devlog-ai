@@ -182,6 +182,27 @@ class RepositoryDocumentInventoryTest {
                 .hasMessageContaining("identity");
     }
 
+    @Test
+    void hangingGitProcessIsKilledAtTheDeadline() throws Exception {
+        write("docs/decisions/ADR-123.md", "content");
+        String revision = commit("A");
+        Path config = repository.resolve(".git/config");
+        Files.delete(config);
+        // Git blocks when it opens a configuration pipe that nobody writes to.
+        assertThat(new ProcessBuilder("mkfifo", config.toString()).start().waitFor()).isZero();
+        var reader = new DocumentGitObjectReader(root, Duration.ofMillis(500));
+
+        assertThatThrownBy(() -> reader.resolve(sourceId, revision, Duration.ofSeconds(5)))
+                .hasMessage("Git read timed out");
+
+        for (int i = 0; i < 50 && gitProcessAlive(); i++) Thread.sleep(20);
+        assertThat(gitProcessAlive()).isFalse();
+    }
+
+    private boolean gitProcessAlive() {
+        return ProcessHandle.current().descendants().anyMatch(ProcessHandle::isAlive);
+    }
+
     private void write(String relativePath, String content) throws IOException {
         Path path = repository.resolve(relativePath);
         Files.createDirectories(path.getParent());
