@@ -2,6 +2,21 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated; 24 focused tests passed; ADR-085 accepted.
+- **Limits:** semantic ADR discovery is unavailable on the installation
+  (`COVERAGE_NOT_COMPLETE`), and discovered ADRs can be displaced by code files.
+- **Functional validation:** the product observation required by this Story is not
+  established; deferred to Product Value Validation.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IMPLEMENTATION COMPLETE — PRODUCT OBSERVATION PENDING.**
 
 ADR-085 was accepted on 2026-11-29. The human explicitly authorized this

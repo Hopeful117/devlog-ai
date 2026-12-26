@@ -2,6 +2,21 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`dab3c8c3`, `525c9701`); focused tests passed; scope,
+  freshness and revision fields observed in the real run of 2026-12-26.
+- **Limits:** the full backend suite could not compile when the implementation report
+  was written.
+- **Functional validation:** observed on individual runs only.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 IMPLEMENTATION COMPLETE - AWAITING HUMAN ACCEPTANCE
 
 This Story is the second planned Story of the `agent-response-reliability`

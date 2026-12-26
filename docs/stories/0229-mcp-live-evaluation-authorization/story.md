@@ -4,6 +4,11 @@
 
 ACCEPTED — 2026-11-24.
 
+> **Superseded in part.** [Story 0236](../0236-mcp-agent-approval-live-evaluation/story.md)
+> lets an authorized agent approve a request, including its own. The scope and the
+> criterion below that reserve approval to humans no longer describe the code. That
+> technical approval is not a human approval. The registry status remains `REGISTERED`.
+
 ## Objective
 
 Allow an authenticated human to approve one exact Core-owned bounded live

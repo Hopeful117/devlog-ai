@@ -1,5 +1,23 @@
 # Story 0283 — Question-Driven Evidence Discovery
 
+## Status
+
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated by PR 291 (`1c23cb12`); acceptance verdicts are in the
+  implementation report. The registry status quoted below is outdated.
+- **Limits:** verdicts cover the frozen provider-free scope; later corrections changed
+  ranking and allocation.
+- **Functional validation:** one real question on 2026-12-26; the rest is deferred to
+  Product Value Validation.
+- **DevLog registry:** `COMPLETED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **Design accepted; implementation authorized by the owner.** Base:
 `aef835b6f1aab79ad0abbd4baf6c532dd07a5d05`.
 DevLog Story `9a3b5cbf-8217-481e-8b18-59e8e47cfb83`, `IN_PROGRESS`.

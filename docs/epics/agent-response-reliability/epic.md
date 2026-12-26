@@ -2,9 +2,16 @@
 
 ## Statut
 
-DESIGN MATERIALIZED — selected implementation Stories have been authorized and
-accepted individually. The Epic itself remains open and is not accepted or
-complete; all other work remains governed by its individual Story gates.
+**DEVELOPPEMENT TECHNIQUE CLOS AVEC DES LIMITES DECLAREES — decision humaine du
+2026-12-26.** La qualite generale des reponses n'est pas demontree. Voir la
+[cloture du perimetre technique](#cloture-du-perimetre-technique--2026-12-26).
+
+Les sections suivantes sont conservees comme historique. En cas d'ecart, la
+section de cloture prevaut. Statut precedent :
+
+> DESIGN MATERIALIZED — selected implementation Stories have been authorized and
+> accepted individually. The Epic itself remains open and is not accepted or
+> complete; all other work remains governed by its individual Story gates.
 
 Cette epic est approuvee pour figer son perimetre et ses artefacts de
 planification. Elle n'autorise pas l'implementation, la modification des
@@ -118,7 +125,7 @@ génération observée. Ces résultats ne valident pas la fiabilité globale.
 ### 2. P1 — Question-Driven Evidence Discovery
 
 **[Story 0283 — Question-Driven Evidence Discovery](../../stories/0283-question-driven-evidence-discovery/story.md)
-(`IN_PROGRESS` dans DevLog)** : prolonger la découverte bornée de
+(registre DevLog : `COMPLETED`)** : prolonger la découverte bornée de
 Story 0260 vers le code, les tests et la documentation éligible. Intégrer les
 garanties minimales de livraison : décision explicite pour les fichiers
 ciblés, unités de sens intactes ou omission expliquée, et mesure du volume
@@ -210,6 +217,9 @@ acceptes.
   observations DevLog.
 - **Gouvernance** : Stories de l'epic acceptees ou explicitement classees
   comme prerequis.
+
+Etat au 2026-12-26 : voir le
+[niveau de preuve de chaque critere](#criteres-de-cloture-et-niveau-de-preuve).
 
 Etat au 2026-11-25 : non atteint. Le run live Q1 28 est techniquement complet
 mais invalide comme mesure (voir
@@ -370,3 +380,92 @@ and authorizes no further increment.
 longer cut into fragments that match unrelated evidence. See the
 [corrective Story](../../stories/bugfix-accented-term-matching/story.md). It has no
 registry number and authorizes no further increment.
+
+## Cloture du perimetre technique — 2026-12-26
+
+Le developpement technique de l'epic est clos par decision humaine. Cela ne
+prouve pas que les reponses de DevLog sont fiables en general, ni meilleures
+qu'une exploration directe du depot.
+
+Les decisions D1 a D6 et la disposition de chaque Story sont dans la
+[revue de cloture](../../investigations/revue-cloture-agent-response-reliability.md).
+
+| Element | Etat |
+|---|---|
+| Project Memory Consolidation | Perimetre technique termine, limites conservees |
+| Product Value Validation | `NOT_EVALUATED` |
+| Story 0280 | `INCONCLUSIVE` |
+| Campagne de 72 observations | Differee, non autorisee |
+| Pilote `PRODUCT_ASSISTED` | Suspendu |
+| Registre DevLog | Inchange |
+
+### Criteres de cloture et niveau de preuve
+
+Les criteres et leurs seuils ne changent pas. La campagne prevue pour les mesurer
+n'a jamais ete executee.
+
+| Critere | Resultat historique | Version actuelle |
+|---|---|---|
+| Completude | Non mesuree. Story 0280 : 10 taches terminees sur 10, avec un autre protocole | Non evaluee |
+| Exactitude | **Non atteinte** : Story 0280, 1 reponse satisfaisante sur 8, seuil de 7 | Non evaluee ; une question amelioree le 2026-12-26 |
+| Honnetete | Partiellement demontree : Q7 correcte une fois | Non evaluee ; une abstention partielle justifiee |
+| Calibration | Non mesuree : le run 28, avec un `HIGH` sans investigation, est invalide comme mesure | Non evaluee |
+| Fraicheur | `UNKNOWN` dans le run 28, corrige par la Story 0238 | Satisfaite sur les cas observes |
+| Gouvernance | Non atteinte | Satisfaite dans les documents, sauf 0264 (non acceptee) et 0280 (`INCONCLUSIVE`) ; registre non aligne |
+
+### Limites acceptees
+
+Elles sont acceptees, pas corrigees.
+
+| # | Limite | Consequence |
+|---|---|---|
+| L1 | Des ADR peuvent etre ecartes au profit de fichiers de code moins bien notes | Une question d'architecture peut perdre un ADR utile. A rouvrir si un cas reel se presente |
+| L2 | La recherche semantique d'ADR est indisponible ; la derniere indexation a echoue | Un ADR n'est trouve que par ses mots |
+| L3 | Un contexte peut etre `FRESH` tout en signalant `PROJECT_CONTEXT_STALE` et un ecart de revision | Il faut lire les avertissements, pas seulement l'etat |
+| L4 | La reponse signale ce qui manque sans nommer les fichiers ecartes | Le detail se trouve seulement dans la trace |
+| L5 | Six fichiers au plus recoivent leur contenu | Un fichier utile peut n'etre livre que par son nom |
+
+S'y ajoutent l'ecart de la Story 0234 (quota fixe) et les limites de la
+[Story 0236](../../stories/0236-mcp-agent-approval-live-evaluation/story.md)
+(approbation par un agent).
+
+### Obligations transferees a Product Value Validation
+
+Un transfert ne vaut ni validation, ni annulation, ni autorisation d'executer.
+
+**A mesurer**
+
+- Les criteres de completude, d'exactitude, d'honnetete et de calibration, avec
+  leurs seuils et les 72 observations (8 questions, 3 conditions, 3 repetitions).
+- La fraicheur sur l'ensemble de ces observations.
+- La comparaison avec une exploration directe du depot, qualite et cout compris.
+
+**A valider fonctionnellement**
+
+- Story 0264 : benefice de la reformulation de question. Elle reste desactivee.
+- Story 0265 : acceptation fonctionnelle, et anomalies A et B du 2026-12-01.
+- Story 0260 : observation produit de la decouverte d'ADR.
+- Stories 0230 et 0231 : investigation par l'agent en conditions reelles.
+- Stories 0282, 0283 et 0285 : qualite avec un modele reel ; AC-9 de 0282 reste
+  `PARTIALLY_DEMONSTRATED`.
+
+**Avant toute campagne**
+
+- Reviser le manifeste : il vise la revision `0673d1d3`, anterieure aux
+  corrections, et indique `PROPOSED_DO_NOT_EXECUTE`. Verifier que les oracles
+  acceptes valent encore pour la revision choisie.
+- Faire relire par un humain les perimetres de fichiers de chaque question.
+- Traiter les limites de la Story 0236, pour qu'un accord d'agent ne puisse pas
+  passer pour un accord humain.
+- Decider si la recherche semantique d'ADR doit etre retablie d'abord.
+
+**Conditions de reprise**
+
+- Un accord humain explicite, pour un plan, une revision et un budget precis.
+- Le blocage de `PRODUCT_ASSISTED` leve, pour le pilote.
+- Les plafonds deja approuves : 72 observations et 3 heures pour la campagne ;
+  pour le pilote, 60 minutes de preparation, 30 de verification des prerequis,
+  20 d'execution, 60 d'analyse et 3 heures de travail supplementaire au total.
+- Un resultat `BLOCKED` ou `INCONCLUSIVE` reste acceptable s'il est honnete.
+
+Le prochain epic de developpement produit reste a definir avec l'humain.

@@ -2,6 +2,22 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** evaluation harness and pilot integrated (`b3f8b614`); AI Engine,
+  backend and MCP suites passed.
+- **Limits:** none of the 72 observations was run; the proof gate returns
+  `NOT_PROVEN`.
+- **Functional validation:** deferred to Product Value Validation. The campaign is not
+  authorized.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 IMPLEMENTED - human acceptance pending.
 
 This Story defines the final evaluation and bounded pilot slice of the

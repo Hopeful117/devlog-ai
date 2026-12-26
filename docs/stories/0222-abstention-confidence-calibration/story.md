@@ -2,6 +2,20 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`b3f8b614`); focused tests and independent review passed.
+- **Limits:** evaluation tooling only; no general conclusion on confidence
+  calibration.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 IMPLEMENTED - READY FOR HUMAN REVIEW.
 
 This Story defines an evaluation-only slice for abstention correctness and

@@ -89,6 +89,9 @@ and Core still controls selection and admission.
   observed question, commits fall from 12 to 4. Depending on the question, module
   summaries, diffs and test files were also displaced. No ADR, decision, insight,
   Story or fact was. A purely historical question could lose useful commits.
+  **Correction, 2026-12-26:** this is not always true. In the real run
+  `df35d302-6935-4d96-85ef-0f8e3721c542`, three ADR documents selected before the
+  correction were displaced, and commits fell from 12 to 7.
 - Two of the eight targets are still missed: one is not discovered, the other
   ranks fourth for three places.
 - Words are still split at accents in ranking and allocation.

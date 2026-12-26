@@ -2,6 +2,20 @@
 
 ## Statut
 
+**ACCEPTÉE TECHNIQUEMENT — 2026-12-26, par le propriétaire du projet.**
+
+Consignée selon la décision D3 de la [revue de clôture de
+l'epic](../../investigations/revue-cloture-agent-response-reliability.md), à partir des
+seules preuves existantes.
+
+- **Preuves :** contrat et baseline intégrés (`9cd7db53`) ; tests ciblés réussis, voir
+  le rapport d'implémentation.
+- **Limites :** la qualité des réponses du fournisseur reste `NOT_EVALUATED`.
+- **Validation fonctionnelle :** différée à Product Value Validation.
+- **Registre DevLog :** `REGISTERED`, inchangé par cette décision.
+
+Statut précédent, conservé pour l'historique :
+
 IMPLEMENTATION COMPLETE - AWAITING HUMAN ACCEPTANCE.
 
 Cette Story fige un contrat et une baseline d'evaluation. L'implementation

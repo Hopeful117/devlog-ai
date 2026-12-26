@@ -2,6 +2,21 @@
 
 ## Status
 
+**TECHNICAL ACCEPTANCE CONFIRMED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** technical acceptance was already recorded in the status below. On
+  2026-12-26, one operation created one task, at the requested revision.
+- **Limits:** anomalies A and B of 2026-12-01 were not replayed. A completed run still
+  returned the operation status `TASK_CREATED`.
+- **Functional validation:** pending; deferred to Product Value Validation.
+- **DevLog registry:** `IN_PROGRESS`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IMPLEMENTED — TECHNICAL ACCEPTANCE APPROVED; ONE OPERATIONAL OBSERVATION COMPLETED; FUNCTIONAL ACCEPTANCE PENDING.**
 
 The human project owner approved the Repository Analysis, Implementation Plan,

@@ -25,6 +25,21 @@ revision tests passed.
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`0cddb3ef`); D1 corrections already accepted on
+  2026-11-28.
+- **Limits:** historical Gate 4 records and run 28 keep their recorded validity
+  limits.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IMPLEMENTED - HUMAN ACCEPTANCE PENDING**
 
 This Story is a corrective follow-up to the provider-backed Q1 validation. It

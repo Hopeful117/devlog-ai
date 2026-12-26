@@ -2,6 +2,20 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`b3f8b614`); focused tests passed.
+- **Limits:** no real provider capture was available when the implementation report
+  was written.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 IMPLEMENTED - READY FOR HUMAN REVIEW.
 
 This Story follows Story 0220 and defines the missing bounded live-capture
