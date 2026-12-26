@@ -2,6 +2,20 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`ee587481`); acceptance criteria recorded as verified,
+  with tests.
+- **Limits:** responses above 25,000 characters are truncated, with a warning.
+- **Functional validation:** covered by tests.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 IMPLEMENTATION_DONE
 
 ## Context

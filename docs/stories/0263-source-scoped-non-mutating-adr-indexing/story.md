@@ -2,6 +2,20 @@
 
 ## Workflow record
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** the registry records completion at `3a2e0c54`.
+- **Limits:** on the installation, the last indexing failed (`ADR Git object operation
+  failed`, revision `e51a90cb`), so coverage is `INCOMPLETE`.
+- **Functional validation:** not established on the current installation.
+- **DevLog registry:** `COMPLETED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 Requirements, Repository Analysis, and Implementation Plan were approved by the
 human in the implementation mission. Implementation is explicitly authorized.
 DevLog lifecycle registration and transition are tracked separately; this

@@ -2,6 +2,21 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`8e350310`) with aggregation tests; freshness was known in
+  Story 0280 and in the run of 2026-12-26.
+- **Limits:** a context can be `FRESH` and still report `PROJECT_CONTEXT_STALE` and a
+  revision mismatch.
+- **Functional validation:** observed on individual runs.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IMPLEMENTED - HUMAN ACCEPTANCE PENDING.**
 
 Design approved and implementation authorized by the human on 2026-11-25,

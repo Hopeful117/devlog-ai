@@ -2,6 +2,19 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`b3f8b614`); focused tests passed.
+- **Limits:** evaluation tooling only; its acceptance is not a quality measurement.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 IMPLEMENTED - READY FOR HUMAN REVIEW.
 
 This Story is the third planned Story of the `agent-response-reliability` epic.

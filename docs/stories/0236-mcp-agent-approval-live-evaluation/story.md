@@ -2,7 +2,57 @@
 
 ## Status
 
-DESIGN_APPROVED
+**ACCEPTÉE TECHNIQUEMENT AVEC DES LIMITES — 2026-12-26, par le propriétaire du projet.**
+
+Consignée selon la décision D6 de la
+[revue de clôture de l'epic](../../investigations/revue-cloture-agent-response-reliability.md),
+à partir des seules preuves existantes.
+
+- **Preuves :** intégrée (`ee587481`, `0673d1d3`). Les tests couvrent l'approbation par un
+  agent et l'approbation de sa propre demande.
+- **Validation fonctionnelle :** aucune campagne n'a été lancée pour cette décision ; elle
+  est différée à Product Value Validation.
+- **Registre DevLog :** `REGISTERED`, inchangé par cette décision.
+
+Statut précédent, conservé pour l'historique : `DESIGN_APPROVED`.
+
+### Contrat en vigueur
+
+Un agent autorisé peut approuver sa propre demande d'évaluation. **Cette approbation
+technique n'est pas une approbation humaine.** Elle ne vaut ni pour une décision
+fonctionnelle ou d'architecture, ni pour la validation d'une proposition. Lancer une
+campagne exige toujours l'accord humain prévu par notre méthode de travail.
+
+| Garantie demandée | État dans le code |
+|---|---|
+| Autorisation préalable | Établie. L'agent doit être celui de la configuration, sur un projet déclaré |
+| Projet, plan, digest, expiration, budgets | Établie. Core revérifie le plan et l'expiration ; les plafonds viennent du contrat enregistré |
+| Exécution autorisée séparément | Établie comme étape distincte, à usage unique. Le même agent peut faire les deux étapes |
+| Identité et décisions traçables | Établie : demandeur, approbateur, consommateur et dates sont enregistrés |
+| Aucune assimilation à un accord humain | **Non garantie par le code**, voir ci-dessous |
+| Accord humain avant une campagne | **Non contrôlé par le code** ; il repose sur la méthode de travail |
+
+### Limites acceptées
+
+- L'enregistrement contient l'identifiant de l'approbateur, mais pas s'il s'agit d'un
+  humain ou d'un agent.
+- Deux outils MCP parlent encore d'approbation humaine :
+  `request_bounded_live_evaluation_authorization` (« Request human approval ») et
+  `approve_bounded_live_evaluation_authorization` (« as the human principal »).
+- Le scope `MCP_LIVE_EVALUATION_AUTHORIZE` n'est contrôlé que pour une délégation, et
+  aucune délégation ne peut aujourd'hui le porter. Pour l'agent configuré, c'est la
+  configuration du projet qui autorise. Un membre humain du projet, même simple lecteur,
+  peut aussi approuver.
+- Aucun test ne couvre le refus prévu par le critère 3.
+
+Ces limites sont à traiter avant toute reprise des campagnes.
+
+### Formulations remplacées
+
+La conception ci-dessous a changé en cours de route. Ne s'appliquent plus : la contrainte
+« approbateur différent du demandeur », le schéma à deux agents, le scope
+`MCP_LIVE_EVALUATION_APPROVE` et l'option `allowSelfApprovalForAuthorizedPrincipals`, qui
+n'existent pas dans le code.
 
 ## Context
 

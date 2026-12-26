@@ -2,6 +2,21 @@
 
 ## Status
 
+**NOT ACCEPTED — disposition recorded on 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Integrated:** yes (`668bd09f`); provider-free tests passed.
+- **Why it is not accepted:** the only live run ended in `FALLBACK` after a provider
+  error (HTTP 400), so no benefit is demonstrated.
+- **State:** disabled, and it stays disabled.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `IN_PROGRESS`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IMPLEMENTED — functional acceptance pending**
 
 The human project owner approved the Repository Analysis, Implementation Plan,

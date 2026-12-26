@@ -2,6 +2,23 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED WITH A DEVIATION — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`ee587481`); the run of 2026-12-26 (`df35d302`) admitted
+  exactly 10 items through this floor.
+- **Limits:** **criterion 2 is not met.** The floor is a constant and
+  `devlog.repository-context.min-core-knowledge-items` does not exist. The human
+  explicitly accepted this deviation (decision D5); no setting is added without an
+  established need. The test named by criterion 3 was not found.
+- **Functional validation:** observed on one run without a file scope.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 DESIGN_APPROVED
 
 ## Context

@@ -2,6 +2,20 @@
 
 ## Status
 
+**HISTORICAL EVALUATION, VERDICT `INCONCLUSIVE` — preserved on 2026-12-26 by the human project owner.**
+
+Recorded under decision D2 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md).
+
+- **Result:** 1 satisfactory first answer out of 8, for a threshold of 7. It is
+  neither erased nor reclassified.
+- **Limit:** it predates Stories 0282 to 0287 and the later corrections, so it does
+  not measure the current version.
+- **Further evaluation:** deferred to Product Value Validation.
+- **DevLog registry:** `IN_PROGRESS`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **PHASE B CAMPAIGN COMPLETED IN BOUNDED Q1 MODE (2026-12-04); GLOBAL VERDICT INCONCLUSIVE; HUMAN ACCEPTANCE PENDING.**
 
 Story number 0280 was checked against the canonical DevLog Story registry on

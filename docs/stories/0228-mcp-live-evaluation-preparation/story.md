@@ -2,6 +2,21 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`22caf123`); preparation, contract and MCP tool tests
+  exist, including one for a plan that is `READY`.
+- **Limits:** the criteria below were never ticked individually. The note saying that a
+  valid request must stay `BLOCKED` is outdated.
+- **Functional validation:** not applicable; preparation makes no provider call.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 IMPLEMENTATION AUTHORIZED - human authorization granted in the current session.
 
 The Story definition and implementation are authorized. This authorization does

@@ -2,6 +2,22 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`ee587481`); both the AI Engine and Core reject a fully
+  empty result.
+- **Limits:** no test dedicated to the empty result was found, so criteria 4 and 5 are
+  not demonstrated.
+- **Functional validation:** no empty result in the runs observed since; the rejection
+  was not observed live.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 DESIGN_APPROVED
 
 ## Context

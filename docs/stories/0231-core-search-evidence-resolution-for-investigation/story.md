@@ -2,6 +2,20 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated (`bcee99a5`); investigation action service tests exist.
+- **Limits:** no implementation report; the activation of agent
+  investigation is not established.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IMPLEMENTED - HUMAN ACCEPTANCE PENDING**
 
 This Story is a narrowly scoped corrective follow-up to Story 0230. It addresses

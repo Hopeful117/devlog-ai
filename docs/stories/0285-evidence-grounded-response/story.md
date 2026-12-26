@@ -2,6 +2,20 @@
 
 ## Status
 
+**TECHNICAL ACCEPTANCE CONFIRMED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** technical scope accepted earlier; integrated by PR 293; the registry
+  records completion at `d6401949`.
+- **Limits:** real-model semantic quality was not measured.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `COMPLETED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **TECHNICAL ACCEPTANCE ACCEPTED — GIT INTEGRATION IN PROGRESS**
 
 The human accepted the technical scope of AC-01–AC-23, the `claimSupport`

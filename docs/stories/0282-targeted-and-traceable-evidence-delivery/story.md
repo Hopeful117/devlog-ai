@@ -2,6 +2,20 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** the registry records completion at `23c02fb6`; provider-free evidence
+  is in the implementation report.
+- **Limits:** AC-9 remains `PARTIALLY_DEMONSTRATED`, an accepted limitation.
+- **Functional validation:** deferred to Product Value Validation.
+- **DevLog registry:** `COMPLETED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IN_PROGRESS — design accepted and provider-free implementation authorized by owner.**
 
 Story 0282 is the next sequential repository number after 0281 at base revision

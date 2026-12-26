@@ -2,6 +2,20 @@
 
 ## Status
 
+**TECHNICALLY ACCEPTED — 2026-12-26 by the human project owner.**
+
+Recorded under decision D3 of the [epic closure
+review](../../investigations/revue-cloture-agent-response-reliability.md), from existing
+evidence only.
+
+- **Evidence:** integrated; 18 focused tests passed; the tool returned the complete
+  result of `12947606` on 2026-12-26.
+- **Limits:** the full suite was not run when the implementation report was written.
+- **Functional validation:** observed on one read.
+- **DevLog registry:** `REGISTERED`, unchanged by this decision.
+
+Earlier status, kept as history:
+
 **IMPLEMENTATION COMPLETE — HUMAN ACCEPTANCE PENDING.**
 
 This Story is locally numbered `0261`; availability in the DevLog/global Story
