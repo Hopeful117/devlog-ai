@@ -66,6 +66,8 @@ import static org.assertj.core.api.Assertions.assertThat;
  * <p>Steps, in {@code STORY_0314_STEPS}: PLAN counts the calls without making any; INDEX and QUESTIONS
  * make them, wait out a quota suspension and can be restarted; REPLAY (Story 0311, words only) and
  * MEASURE make none; RESUME authorizes the single manual quota probe. Results are content-free: identifiers, ranks, distances and counts.
+ *
+ * <p>Story 0315 reuses it with Stories only ({@code STORY_0314_CORPORA}) and the step MEASURE_GAP.
  */
 @EnabledIfEnvironmentVariable(named = "STORY_0314_STEPS", matches = ".+")
 @SpringBootTest(properties = {
@@ -98,16 +100,25 @@ class StoryRetrievalMeasurement {
     /** adrSemantic, storySemantic, Story slots. WORDS_0311 replays Story 0311, which had no ADR index. */
     private enum Condition {
         WORDS_0311(false, false, List.of(0, 1, 2)), OFF(true, false, List.of(0)),
-        WORDS(true, false, List.of(1, 2)), WORDS_AND_SEMANTICS(true, true, List.of(1, 2));
+        WORDS(true, false, List.of(1, 2)), WORDS_AND_SEMANTICS(true, true, List.of(1, 2)),
+        // Story 0315: no ADR index, one Story per question, and the minimum gap in the last condition.
+        GAP_NO_STORY(false, false, List.of(0)), GAP_WORDS(false, false, List.of(1)),
+        GAP_OFF(false, true, List.of(1)), GAP_ON(false, true, List.of(1), 0.01);
 
         private final boolean adrSemantic;
         private final boolean storySemantic;
         private final List<Integer> slots;
+        private final double minDistanceGap;
 
         Condition(boolean adrSemantic, boolean storySemantic, List<Integer> slots) {
+            this(adrSemantic, storySemantic, slots, 0);
+        }
+
+        Condition(boolean adrSemantic, boolean storySemantic, List<Integer> slots, double minDistanceGap) {
             this.adrSemantic = adrSemantic;
             this.storySemantic = storySemantic;
             this.slots = slots;
+            this.minDistanceGap = minDistanceGap;
         }
     }
 
@@ -158,6 +169,8 @@ class StoryRetrievalMeasurement {
                 case "REPLAY" -> measure("replay.json", List.of(Condition.WORDS_0311));
                 case "MEASURE" -> measure("results.json",
                         List.of(Condition.OFF, Condition.WORDS, Condition.WORDS_AND_SEMANTICS));
+                case "MEASURE_GAP" -> measure("results.json",
+                        List.of(Condition.GAP_NO_STORY, Condition.GAP_WORDS, Condition.GAP_OFF, Condition.GAP_ON));
                 case "RESUME" -> quota.authorizeManualResume(
                         new AuthenticatedPrincipal("story-0314-measurement", PrincipalKind.AI_AGENT, "LOCAL"),
                         EmbeddingQuotaResumeReason.PROVIDER_STATUS_CONFIRMED, true);
@@ -170,7 +183,7 @@ class StoryRetrievalMeasurement {
         insertProject();
         Map<String, Object> output = new LinkedHashMap<>();
         output.put("engine", engineConfiguration.describe().orElseThrow());
-        for (DocumentCorpus corpus : List.of(ADR, ENGINEERING_STORY)) {
+        for (DocumentCorpus corpus : corpora()) {
             output.put(corpus.name(), plans.planFor(corpus, projectId, sourceId, revision));
         }
         List<JsonNode> questions = questionSets();
@@ -184,7 +197,7 @@ class StoryRetrievalMeasurement {
         queueEntries.releaseExpiredClaims(Instant.now());
         boolean retryFailed = Boolean.parseBoolean(System.getenv("STORY_0314_RETRY_FAILED"));
         Map<String, Object> output = new LinkedHashMap<>();
-        for (DocumentCorpus corpus : List.of(ADR, ENGINEERING_STORY)) {
+        for (DocumentCorpus corpus : corpora()) {
             if (generations.findActive(projectId, sourceId, corpus).isEmpty()) {
                 runs.schedule(corpus, projectId, sourceId, revision, retryFailed);
                 drain();
@@ -253,7 +266,7 @@ class StoryRetrievalMeasurement {
     private void measure(String file, List<Condition> conditions) throws IOException {
         client.freeze();
         List<JsonNode> questions = questionSets();
-        boolean semantic = conditions.stream().anyMatch(condition -> condition.adrSemantic);
+        boolean semantic = conditions.stream().anyMatch(condition -> condition.storySemantic);
         assertThat(questions).allMatch(question -> !semantic || client.knows(text(question)));
         JsonNode fixture = JSON.readTree(Path.of(System.getenv("STORY_0314_FIXTURE")).toFile());
         List<EngineeringStory> registry = new ArrayList<>();
@@ -263,16 +276,19 @@ class StoryRetrievalMeasurement {
                     Instant.parse(story.get("createdAt").asText())));
         }
         Map<String, List<String>> anchors = new HashMap<>();
-        for (JsonNode entry : JSON.readTree(Path.of(System.getenv("STORY_0314_PASSAGES")).toFile()).get("questions")) {
-            anchors.put(entry.get("questionId").asText(), entry.get("passages").valueStream()
-                    .map(passage -> plain(passage.get("anchor").asText())).toList());
+        String passageFile = System.getenv("STORY_0314_PASSAGES");
+        if (passageFile != null) {
+            for (JsonNode entry : JSON.readTree(Path.of(passageFile).toFile()).get("questions")) {
+                anchors.put(entry.get("questionId").asText(), entry.get("passages").valueStream()
+                        .map(passage -> plain(passage.get("anchor").asText())).toList());
+            }
         }
 
         Map<String, Object> results = new LinkedHashMap<>();
         for (Condition condition : conditions) {
             List<Map<String, Object>> rows = new ArrayList<>();
             for (int slots : condition.slots) {
-                StoryDiscoveryPipeline pipeline = pipeline(slots, registry);
+                StoryDiscoveryPipeline pipeline = pipeline(slots, registry).minDistanceGap(condition.minDistanceGap);
                 List<RepositoryEvidence> commits = StoryDiscoveryMeasurement.commits(pipeline, fixture);
                 rows.addAll(under(condition, () -> questions.parallelStream()
                         .map(question -> row(pipeline, commits, slots, question, anchors)).toList()));
@@ -285,7 +301,9 @@ class StoryRetrievalMeasurement {
         FROZEN_SETTINGS.forEach(name -> settings.put(name, environment.getProperty(name)));
         output.put("settings", settings);
         if (semantic) output.put("latency", latency(questions.stream()
-                .filter(question -> question.path("expectedStoryPaths").size() > 0).toList(), registry));
+                .filter(question -> question.path("expectedStoryPaths").size() > 0).toList(), registry,
+                conditions.getFirst(), conditions.get(1), conditions.getLast()));
+        output.put("minDistanceGap", conditions.getLast().minDistanceGap);
         output.put("results", results);
         write(file, output);
     }
@@ -328,6 +346,11 @@ class StoryRetrievalMeasurement {
                         : Map.of("rank", rank, "distance", trace.semantic().get(rank - 1).distance());
             }).toList());
         }
+        if (trace != null && trace.withheld() != null) {
+            row.put("withheld", trace.withheld());
+            row.put("distanceGap", trace.distanceGap());
+            row.put("warned", context.warnings().contains(StoryLexicalDiscovery.WARNING_NO_CLEAR_MATCH));
+        }
         List<String> passages = anchors.get(question.get("id").asText());
         if (!expected.isEmpty() && passages != null && question.get("corpusId").asText().contains("story-03")) {
             row.put("passageDelivered", delivered(context, "STORY_DOCUMENT").stream()
@@ -361,22 +384,26 @@ class StoryRetrievalMeasurement {
     }
 
     /** Document collection alone, with known question vectors: Story search on, against none and against words. */
-    private Map<String, Object> latency(List<JsonNode> questions, List<EngineeringStory> registry) {
+    private Map<String, Object> latency(List<JsonNode> questions, List<EngineeringStory> registry,
+                                        Condition withoutStories, Condition wordsOnly, Condition complete) {
         StoryDiscoveryPipeline off = pipeline(0, registry);
-        StoryDiscoveryPipeline on = pipeline(1, registry);
+        StoryDiscoveryPipeline on = pipeline(1, registry).minDistanceGap(complete.minDistanceGap);
         List<Double> overNone = new ArrayList<>();
         List<Double> overWords = new ArrayList<>();
         for (int warm = 0; warm < 2; warm++) {
-            questions.forEach(question -> { off.collect(text(question)); on.collect(text(question)); });
+            under(complete, () -> {
+                questions.forEach(question -> { off.collect(text(question)); on.collect(text(question)); });
+                return null;
+            });
         }
         for (JsonNode question : questions) {
             List<Double> none = new ArrayList<>();
             List<Double> words = new ArrayList<>();
             List<Double> both = new ArrayList<>();
             for (int round = 0; round < LATENCY_ROUNDS; round++) {
-                none.add(StoryDiscoveryMeasurement.millis(off, text(question)));
-                words.add(under(Condition.WORDS, () -> StoryDiscoveryMeasurement.millis(on, text(question))));
-                both.add(StoryDiscoveryMeasurement.millis(on, text(question)));
+                none.add(under(withoutStories, () -> StoryDiscoveryMeasurement.millis(off, text(question))));
+                words.add(under(wordsOnly, () -> StoryDiscoveryMeasurement.millis(on, text(question))));
+                both.add(under(complete, () -> StoryDiscoveryMeasurement.millis(on, text(question))));
             }
             double base = StoryDiscoveryMeasurement.median(both);
             overNone.add(base - StoryDiscoveryMeasurement.median(none));
@@ -421,6 +448,12 @@ class StoryRetrievalMeasurement {
                                                       current_revision, ingested_revision, checked_at)
                 VALUES (?, ?, ?, 'CURRENT', 'REFRESH_NOT_NEEDED', 'origin/main', ?, ?, now()) ON CONFLICT DO NOTHING
                 """, UUID.nameUUIDFromBytes("freshness".getBytes()), projectId, sourceId, revision, revision);
+    }
+
+    private static List<DocumentCorpus> corpora() {
+        String names = System.getenv("STORY_0314_CORPORA");
+        return names == null ? List.of(ADR, ENGINEERING_STORY)
+                : java.util.Arrays.stream(names.split(",")).map(DocumentCorpus::valueOf).toList();
     }
 
     private static List<JsonNode> questionSets() {

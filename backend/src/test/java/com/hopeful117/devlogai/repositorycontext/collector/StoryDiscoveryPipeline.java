@@ -77,6 +77,7 @@ final class StoryDiscoveryPipeline {
     final EngineeringStoryRepository registry = mock(EngineeringStoryRepository.class);
     final SemanticRetrievalContextCollector semantic;
     final DocumentBodyCollector documents;
+    private final StoryLexicalDiscovery discovery;
     private final Path root;
     private final RepositoryContextEngine engine;
     private List<EngineeringStory> stories = List.of();
@@ -111,8 +112,9 @@ final class StoryDiscoveryPipeline {
                 new DocumentReferenceExtractor(), new AdrStatusParser(), new DocumentBudgetPolicy(5, 4000, 12000),
                 new DocumentPriorityComparator(), new EvidenceFactory(), new AdrDocumentDiscoveryIndex(reader),
                 semantic, new RetrievalFusionService(1.0, 1.0));
-        documents.setStoryDiscovery(new StoryLexicalDiscovery(new StoryDocumentDiscoveryIndex(reader), registry,
-                maxDiscovered > 0, Math.max(1, maxDiscovered)));
+        discovery = new StoryLexicalDiscovery(new StoryDocumentDiscoveryIndex(reader), registry,
+                maxDiscovered > 0, Math.max(1, maxDiscovered));
+        documents.setStoryDiscovery(discovery);
         RepositoryStructureCollector structure = new RepositoryStructureCollector(
                 new SecureRepositoryScanner(limits), sources, workspaces, new EvidenceFactory());
         ReflectionTestUtils.invokeMethod(structure, "setContentReader", reader);
@@ -140,6 +142,12 @@ final class StoryDiscoveryPipeline {
         return EngineeringStory.builder().id(UUID.nameUUIDFromBytes(("story" + number).getBytes()))
                 .storyNumber(number).title(title).storyPath(path).status(status)
                 .createdAt(createdAt).build();
+    }
+
+    /** Story 0315: no discovered Story unless the best one is closer than the second by this distance. */
+    StoryDiscoveryPipeline minDistanceGap(double gap) {
+        discovery.setMinDistanceGap(gap);
+        return this;
     }
 
     StoryDiscoveryPipeline registered(List<EngineeringStory> registered) {

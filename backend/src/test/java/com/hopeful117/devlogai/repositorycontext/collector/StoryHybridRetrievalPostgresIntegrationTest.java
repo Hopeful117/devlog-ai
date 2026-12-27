@@ -191,6 +191,42 @@ class StoryHybridRetrievalPostgresIntegrationTest {
     }
 
     @Test
+    void anUnclearSearchDeliversNoDiscoveredStoryAndSaysSo() {  // Story 0315: AC-1, AC-4, AC-5, AC-6
+        Scope scope = corpus(8, 6);
+        String revision = commitAndImport(scope);
+        index(ADR, scope, revision);
+        index(ENGINEERING_STORY, scope, revision);
+        String question = "How does the courierledger reconcile parcel weights?";  // words find the target Story
+        String warning = "STORY_DISCOVERY_NO_CLEAR_MATCH";
+        StoryDiscoveryPipeline ruled = pipeline(scope, revision).minDistanceGap(0.01);
+
+        RepositoryContext clear = ruled.ask(question);
+        assertThat(paths(delivered(clear, "STORY_DOCUMENT"))).containsExactly(TARGET);
+        assertThat(clear.evidence()).isEqualTo(pipeline(scope, revision).ask(question).evidence());
+        assertThat(clear.warnings()).doesNotContain(warning);
+
+        questionTarget = "in no document";  // no Story is near the question
+        RepositoryContext unclear = ruled.ask(question);
+        assertThat(delivered(unclear, "STORY_DOCUMENT")).isEmpty();
+        assertThat(unclear.warnings()).contains(warning);
+        assertThat(ruled.collect(question).storyDiscovery().withheld()).isTrue();
+        assertThat(paths(delivered(unclear, "ADR_DOCUMENT")))
+                .isEqualTo(paths(delivered(new StoryDiscoveryPipeline(scope.repository(), 0, scope.projectId(),
+                        scope.sourceId(), revision, collector).registered(registered).ask(question), "ADR_DOCUMENT")));
+        assertThat(paths(delivered(pipeline(scope, revision).ask(question), "STORY_DOCUMENT"))).containsExactly(TARGET);
+
+        EngineeringStory named = registered.get(4);
+        RepositoryContext withMain = ruled.ask(question, named, List.of(), List.of());
+        assertThat(paths(delivered(withMain, "STORY_DOCUMENT"))).containsExactly(named.getStoryPath());
+
+        questionAnswer = Optional::empty;  // the search could not run: words alone answer, as before
+        RepositoryContext omitted = ruled.ask(question);
+        assertThat(paths(delivered(omitted, "STORY_DOCUMENT"))).containsExactly(TARGET);
+        assertThat(omitted.warnings()).doesNotContain(warning)
+                .anyMatch(value -> value.startsWith("STORY_SEMANTIC_DISCOVERY_OMITTED:"));
+    }
+
+    @Test
     void theStoryChannelNeverChangesAdrCandidates() {  // AC-5
         Scope scope = corpus(8, 6);
         String revision = commitAndImport(scope);

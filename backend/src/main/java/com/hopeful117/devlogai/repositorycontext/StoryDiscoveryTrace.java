@@ -19,6 +19,9 @@ import java.util.Map;
  * @param ranges           delivered character ranges per admitted path
  * @param semantic         Story 0313: accepted semantic results, best first; null when that channel is off
  * @param semanticFirst    Story 0313: whether the best semantic result took the first place from another
+ * @param distanceGap      Story 0315: distance between the two best semantic results; null when the rule did not
+ *                         apply or found no result
+ * @param withheld         Story 0315: whether that gap was too small for any Story; null when the rule did not apply
  */
 public record StoryDiscoveryTrace(
         List<String> lexical,
@@ -27,7 +30,9 @@ public record StoryDiscoveryTrace(
         Map<String, String> registryStatuses,
         Map<String, List<CharRange>> ranges,
         @JsonInclude(JsonInclude.Include.NON_NULL) List<SemanticHit> semantic,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean semanticFirst
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean semanticFirst,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Double distanceGap,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Boolean withheld
 ) {
     public StoryDiscoveryTrace {
         lexical = List.copyOf(lexical);

@@ -870,7 +870,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                                 .map(chunk -> new AdrDiscoveryTrace.ChunkTrace(chunk.ordinal(), chunk.distance()))
                                 .toList()))
                         .toList(),
-                discovery.semanticHits() == null ? null : discovery.semanticFirst());
+                discovery.semanticHits() == null ? null : discovery.semanticFirst(),
+                discovery.distanceGap(), discovery.withheld());
     }
 
     private static <V> Map<String, V> adrOnly(Map<String, V> reasons, List<DocumentCandidate> candidates) {

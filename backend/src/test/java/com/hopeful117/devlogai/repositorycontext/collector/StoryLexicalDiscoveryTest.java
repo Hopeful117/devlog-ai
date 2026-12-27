@@ -185,12 +185,88 @@ class StoryLexicalDiscoveryTest {
         assertThat(warnings).contains("STORY_LEXICAL_DISCOVERY_OMITTED:STORY_INDEX_BUILD_TIMEOUT");
     }
 
+    /** Story 0315 AC-2 and AC-3, with a value of 0.01 and a search limit of 0.40. */
+    @ParameterizedTest
+    @CsvSource({
+            "0.30,   0.3099, false",  // too close to the second
+            "0.34,   0.35,   true",   // equal, although 0.35 - 0.34 is slightly below 0.01 in floating point
+            "0.30,   0.32,   true",
+            "0.38,   ,       true",   // alone: the second is at 0.40 at best
+            "0.395,  ,       false",
+            ",       ,       false"}) // nothing near enough
+    void aStoryIsDeliveredOnlyWhenItIsClearlyTheClosest(Double best, Double second, boolean delivered) {
+        hits(hit(1, 6), hit(3, 6));  // words match in every case
+        List<AdrCandidate> found = new ArrayList<>();
+        if (best != null) found.add(semanticHit(3, best));
+        if (second != null) found.add(semanticHit(4, second));
+        List<String> warnings = new ArrayList<>();
+
+        var result = discoverWithGap(0.01, semantic(found.toArray(AdrCandidate[]::new)), Set.of(), warnings);
+
+        assertThat(result.withheld()).isEqualTo(!delivered);
+        assertThat(result.semanticHits()).hasSameSizeAs(found);
+        if (delivered) {
+            assertThat(result.candidates().getFirst().path()).isEqualTo(path(3));
+            assertThat(warnings).isEmpty();
+        } else {
+            assertThat(result.candidates()).isEmpty();
+            assertThat(result.lexicalPaths()).containsExactly(path(1), path(3));
+            assertThat(warnings).containsExactly("STORY_DISCOVERY_NO_CLEAR_MATCH");
+        }
+        // Off: the same results as before this Story, whatever the gap.
+        var off = discoverWithGap(0, semantic(found.toArray(AdrCandidate[]::new)), Set.of(), warnings);
+        assertThat(off.candidates()).isNotEmpty();
+        assertThat(off.distanceGap()).isNull();
+        assertThat(off.withheld()).isNull();
+    }
+
+    /** Story 0315 AC-4: words alone answer when semantic search did not run. */
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(AdrOmission.class)
+    void theGapRuleNeedsACompleteSemanticSearch(AdrOmission reason) {
+        hits(hit(1, 6));
+        List<String> warnings = new ArrayList<>();
+        var omitted = discoverWithGap(0.01, new AdrCandidateDiscovery(List.of(), reason, null, null), Set.of(), warnings);
+
+        assertThat(omitted).isEqualTo(discover(0.40, new AdrCandidateDiscovery(List.of(), reason, null, null),
+                Set.of(), new ArrayList<>()));
+        assertThat(omitted.candidates()).hasSize(1);
+        assertThat(discoverWithGap(0.01, null, Set.of(), warnings).candidates()).hasSize(1);
+        assertThat(warnings).doesNotContain("STORY_DISCOVERY_NO_CLEAR_MATCH");
+    }
+
+    @Test
+    void aStoryAlreadyInTheContextDoesNotCountInTheGap() {
+        hits();
+        String main = new DocumentReference(sourceId, path(7), scope.resolvedRevision()).toEvidenceReference();
+        var close = semantic(semanticHit(7, 0.200), semanticHit(8, 0.201), semanticHit(9, 0.250));
+
+        assertThat(discoverWithGap(0.01, close, Set.of(main), new ArrayList<>()).candidates())
+                .extracting(DocumentCandidate::path).startsWith(path(8));
+        assertThat(discoverWithGap(0.01, close, Set.of(), new ArrayList<>()).candidates()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(doubles = {-0.01, 2.1, Double.NaN})
+    void refusesAnImpossibleGap(double gap) {
+        var discovery = new StoryLexicalDiscovery(index, registry, true, 1);
+        assertThatThrownBy(() -> discovery.setMinDistanceGap(gap)).isInstanceOf(IllegalArgumentException.class);
+    }
+
     @Test
     void equalFusedScoresPreferTheBetterSemanticRank() {
         assertThat(StoryLexicalDiscovery.fuse(List.of("a", "b"), List.of())).containsExactly("a", "b");
         // Lexical ranks beyond three do not count, so "d" scores as a semantic-only result.
         assertThat(StoryLexicalDiscovery.fuse(List.of("a", "b", "c", "d"), List.of("s", "d")))
                 .containsExactly("s", "d", "a", "b", "c");
+    }
+
+    private StoryLexicalDiscovery.Discovery discoverWithGap(double gap, AdrCandidateDiscovery semantic,
+            Set<String> excluded, List<String> warnings) {
+        var discovery = new StoryLexicalDiscovery(index, registry, true, 2);
+        discovery.setMinDistanceGap(gap);
+        return discovery.discover(scope, new SynchronizedWorkspace(sourceId, Path.of("/w"), "rev"),
+                "question", excluded, Instant.EPOCH, warnings, semantic);
     }
 
     private StoryLexicalDiscovery.Discovery discover(Set<String> excluded, List<String> warnings) {
