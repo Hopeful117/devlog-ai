@@ -87,7 +87,7 @@ def test_the_key_file_must_be_private_and_hold_only_the_key(tmp_path):
 
 
 def test_a_real_run_is_refused_unless_the_record_is_completely_signed_and_unused():
-    record = (run.STORY / "transmission-decision-record.md").read_text()
+    record = (run.CAMPAIGNS["0314"].story / "transmission-decision-record.md").read_text()
     assert "Statut : UTILISÉ" in record and not run.signed(record)
     complete = record.replace("Statut : UTILISÉ", "Statut : SIGNÉ")
     assert run.signed(complete)
@@ -97,7 +97,7 @@ def test_a_real_run_is_refused_unless_the_record_is_completely_signed_and_unused
 
 
 def test_the_question_sets_are_complete_and_every_answerable_question_has_a_passage():
-    manifests = [json.loads(path.read_text()) for path in run.manifests()]
+    manifests = [json.loads(path.read_text()) for path in run.manifests(run.CAMPAIGNS["0314"])]
     assert len({question["question"] for manifest in manifests for question in manifest["questions"]}) == 129
     stories = {question["id"]: question for manifest in manifests[:2] for question in manifest["questions"]}
     added = manifests[1]["questions"]
@@ -108,7 +108,7 @@ def test_the_question_sets_are_complete_and_every_answerable_question_has_a_pass
     assert set(passages) == {name for name, question in stories.items() if question["expectedStoryPaths"]}
     for name, item in passages.items():
         assert item["storyPath"] in stories[name]["expectedStoryPaths"] and item["passages"]
-    document = (run.STORY / "question-set.md").read_text()
+    document = (run.CAMPAIGNS["0314"].story / "question-set.md").read_text()
     assert all(question["question"] in document for question in added)
     assert all(passage["anchor"] in document for item in passages.values() for passage in item["passages"])
 
