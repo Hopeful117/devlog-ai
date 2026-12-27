@@ -86,12 +86,13 @@ def test_the_key_file_must_be_private_and_hold_only_the_key(tmp_path):
         read_key(file)
 
 
-def test_a_real_run_is_refused_until_the_record_is_completely_signed():
+def test_a_real_run_is_refused_unless_the_record_is_completely_signed_and_unused():
     record = (run.STORY / "transmission-decision-record.md").read_text()
-    complete = re.sub("_{4,}", "x", record.replace("- [ ]", "- [x]")).replace("Statut : NON SIGNÉ", "Statut : SIGNÉ")
+    assert "Statut : UTILISÉ" in record and not run.signed(record)
+    complete = record.replace("Statut : UTILISÉ", "Statut : SIGNÉ")
     assert run.signed(complete)
     assert not run.signed(complete.replace("- [x]", "- [ ]", 1))
-    assert not run.signed(complete.replace("Signé par : x", "Signé par : ______"))
+    assert not run.signed(re.sub("Signé par : .*", "Signé par : ______", complete))
     assert not run.signed(complete.replace("Statut : SIGNÉ", "Statut : NON SIGNÉ"))
 
 

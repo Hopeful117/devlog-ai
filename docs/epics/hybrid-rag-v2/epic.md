@@ -686,7 +686,11 @@ Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312, S3 le numéro 0313
 
 ### S4 — Activation contrôlée et validation fonctionnelle
 
-> Conception validée par le propriétaire le 2026-12-26 ; envoi non signé : [Story 0314](../../stories/0314-story-retrieval-measurement-and-activation/story.md).
+> Conception validée par le propriétaire le 2026-12-26 : [Story 0314](../../stories/0314-story-retrieval-measurement-and-activation/story.md).
+>
+> **Mesurée en local le 2026-12-27. Verdict : ne pas activer la recherche sémantique.** Paraphrases : 1/8 → 5/8,
+> mais une Story est livrée pour chacune des questions sans réponse (1/3 → 3/3). Installation inchangée ; décision du
+> propriétaire attendue. Détails : [rapport](../../stories/0314-story-retrieval-measurement-and-activation/measurement-report.md).
 
 - **Objectif :** indexer les Stories et décider, sur preuve, d'activer ou non B.
 - **Périmètre :** autorisation d'envoi, plan chiffré, indexation, mesure des trois

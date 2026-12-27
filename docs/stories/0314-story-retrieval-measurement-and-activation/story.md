@@ -2,11 +2,15 @@
 
 ## Status
 
-**PHASE A DONE — 2026-12-26.** The human project owner validated the
-[12 questions and 40 passages](question-set.md) the same day, with the correction of two Story 0311
-rows described in the Phase A record. **Phase B authorized the same day:** the
-[transmission record](transmission-decision-record.md) is signed for one local measurement of at most
-1,100 calls. No indexing on the installation, deployment or activation is allowed.
+**PHASE B DONE — 2026-12-27. Verdict: "do not activate".** One threshold is missed; see the
+[measurement report](measurement-report.md). Semantic Story search stays off. The owner still has to
+decide what follows and whether to accept the Story. Phase C is not authorized: no indexing on the
+installation, deployment or activation is allowed.
+
+The human project owner validated the [12 questions and 40 passages](question-set.md) on 2026-12-26,
+with the correction of two Story 0311 rows described in the Phase A record. The
+[transmission record](transmission-decision-record.md), signed the same day for one local
+measurement, is now used up.
 
 Design, acceptance criteria and the five decisions listed at the end validated by the human project
 owner on 2026-12-26; Phase A and local commits authorized the same day. Not registered in DevLog.
@@ -17,7 +21,7 @@ owner on 2026-12-26; Phase A and local commits authorized the same day. Not regi
   [0312](../0312-corpus-scoped-document-index/story.md) and
   [0313](../0313-story-hybrid-retrieval/story.md), all accepted.
 - **Base revision:** `bb215626` (`origin/main`).
-- **Authorization to sign:** [transmission decision record](transmission-decision-record.md).
+- **Authorization, signed and used:** [transmission decision record](transmission-decision-record.md).
 - **DevLog preflight:** `devlog_story_agent` was not called, because it uses an AI provider. Two
   read-only tools gave the state of the installation.
 
@@ -136,6 +140,21 @@ No provider was called and the installation was not touched.
 
 **Remaining risk:** the plan is 1,065 calls for a ceiling of 1,100. Calls refused for quota count too,
 so at most 35 can be lost. The tool spaces its calls to avoid them.
+
+## Phase B record
+
+The full result is in the [measurement report](measurement-report.md).
+
+| Criterion | State after Phase B |
+|---|---|
+| AC-1 to AC-3 | Met. Questions, settings and code were frozen, and the record signed, before the first real call. |
+| AC-4 | Met. 290 Stories and 93 ADRs indexed; 1,066 calls of 1,100. |
+| AC-5 | Met, with the two corrected rows. |
+| AC-6 | Met. All rows published, thresholds applied as written. |
+| AC-7 | Met as far as the agent can check: it never read the key, and no key-shaped text was found. |
+| AC-8 | Met. Database and vectors deleted, installation not touched. |
+| AC-9 | Not applicable if the owner stops here. |
+| AC-10 | Open. Nothing changed on the installation; the owner's decision is still to be recorded. |
 
 ## Success thresholds
 

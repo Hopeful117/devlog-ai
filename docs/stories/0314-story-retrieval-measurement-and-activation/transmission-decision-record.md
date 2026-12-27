@@ -1,6 +1,7 @@
 # Story 0314 — Autorisation d'envoi des Stories au fournisseur
 
-**Statut : SIGNÉ le 2026-12-26** par le propriétaire du projet, pour une seule mesure locale (phase B).
+**Statut : UTILISÉ le 2026-12-27.** Signé le 2026-12-26 par le propriétaire du projet, pour une seule
+mesure locale (phase B), maintenant terminée.
 Réponses transcrites par l'agent : Q1 d'après sa vérification, Q2 à Q4, la signature et l'exécution
 d'après sa confirmation explicite (« Je confirme tout »).
 
@@ -70,6 +71,12 @@ questions de mesure ne sont pas encore publiées.
 
 - Signé par : Ludovic Brot
 - Date : 2026-12-26
+
+## Utilisation
+
+Autorisation **épuisée le 2026-12-27** : la mesure est terminée, avec 1 066 appels sur 1 100
+([rapport](measurement-report.md)). Tout nouvel envoi demande une nouvelle autorisation :
+l'outil de mesure refuse désormais ce document.
 
 ## Autorisation d'exécution
 
