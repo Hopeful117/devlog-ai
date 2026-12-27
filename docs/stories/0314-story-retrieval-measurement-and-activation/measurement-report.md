@@ -89,4 +89,4 @@ Each cell is Stories found / expected passages delivered / questions.
 
 The local database, its volume, the vectors and the repository copy were deleted on 2026-12-27. The
 installation was not touched. Logs and results stay outside the repository. No key-shaped text was
-found in them; the agent never opened the key file, which the owner deletes.
+found in them; the agent never opened the key file, which the owner deleted the same day.

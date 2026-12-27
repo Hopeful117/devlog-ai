@@ -2,10 +2,10 @@
 
 ## Status
 
-**PHASE B DONE — 2026-12-27. Verdict: "do not activate".** One threshold is missed; see the
-[measurement report](measurement-report.md). Semantic Story search stays off. The owner still has to
-decide what follows and whether to accept the Story. Phase C is not authorized: no indexing on the
-installation, deployment or activation is allowed.
+**ACCEPTED by the human project owner on 2026-12-27, with the decision "nothing is activated".** The
+measurement missed one threshold, so its verdict is "do not activate"; see the
+[measurement report](measurement-report.md). Story search, by words or semantic, stays off. Phase C
+will not run under this Story: no indexing on the installation, deployment or activation is allowed.
 
 The human project owner validated the [12 questions and 40 passages](question-set.md) on 2026-12-26,
 with the correction of two Story 0311 rows described in the Phase A record. The
@@ -153,8 +153,8 @@ The full result is in the [measurement report](measurement-report.md).
 | AC-6 | Met. All rows published, thresholds applied as written. |
 | AC-7 | Met as far as the agent can check: it never read the key, and no key-shaped text was found. |
 | AC-8 | Met. Database and vectors deleted, installation not touched. |
-| AC-9 | Not applicable if the owner stops here. |
-| AC-10 | Open. Nothing changed on the installation; the owner's decision is still to be recorded. |
+| AC-9 | Not applicable: the owner stopped after Phase B. |
+| AC-10 | Met. Final state: nothing changed, decided by the owner on 2026-12-27. |
 
 ## Success thresholds
 
