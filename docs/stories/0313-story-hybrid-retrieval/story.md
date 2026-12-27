@@ -3,8 +3,9 @@
 ## Status
 
 **DESIGN VALIDATED — 2026-12-26 by the human project owner**, including the acceptance criteria and
-the five decisions listed at the end. **Implementation authorized the same day and done on a local
-branch; not accepted yet.** See the [implementation report](implementation-report.md). Not registered
+the five decisions listed at the end. **Implemented, merged and accepted by the
+owner the same day** ([PR 492](https://github.com/Hopeful117/devlog-ai/pull/492)). Not deployed. No Story was
+indexed or sent to a provider. See the [implementation report](implementation-report.md). Not registered
 in DevLog.
 
 - **Epic:** [Hybrid RAG V2](../../epics/hybrid-rag-v2/epic.md), Story S3 (increment B, code only).

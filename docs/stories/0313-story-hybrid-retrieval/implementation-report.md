@@ -1,7 +1,7 @@
 # Implementation Report — Story 0313
 
-**Date:** 2026-12-26. **Status: implemented, waiting for human review.** Nothing was
-deployed, indexed or activated, and no provider was called.
+**Date:** 2026-12-26. **Accepted by the human project owner** the same day, after the merge of
+[PR 492](https://github.com/Hopeful117/devlog-ai/pull/492). Nothing was deployed, indexed or activated, and no provider was called.
 
 ## Conclusion
 
@@ -15,7 +15,7 @@ nothing about search quality**, which S4 must measure. Nothing was validated on 
 
 ## Repository state
 
-- Branch `feat/0313-story-hybrid-retrieval`, from `de22aad2`.
+- Branch `feat/0313-story-hybrid-retrieval`, from `de22aad2`. Merged into `main` as `bb215626`.
 - Governing decisions: ADR-080 D15 to D20.
 - DevLog preflight: `devlog_story_agent` was not called, because it uses an AI provider. Context
   comes from the repository.
@@ -117,4 +117,4 @@ its own authorization.
 
 ## Readiness
 
-READY_FOR_HUMAN_REVIEW
+ACCEPTED — 2026-12-26, by the human project owner.

@@ -1,0 +1,531 @@
+{
+  "corpusId": "story-0314-passages-v1",
+  "version": "v1",
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "corpusRevision": "a53625db44d5e5c6f0b07307429d603323c96dee",
+  "sourceDocument": "docs/stories/0314-story-retrieval-measurement-and-activation/question-set.md",
+  "rule": "A passage is delivered when, whitespace normalized, at least one anchor of the question is entirely inside the delivered text of the expected Story.",
+  "questions": [
+    {
+      "questionId": "V01",
+      "storyPath": "docs/stories/0224-docker-mdns-resolution-for-agent-presence/story.md",
+      "passages": [
+        {
+          "section": "V1 Decision",
+          "anchor": "DHCP reservation -> stable Docker endpoint for V1"
+        },
+        {
+          "section": "Goal",
+          "anchor": "Use the Livebox DHCP reservation as the V1 Docker endpoint"
+        }
+      ]
+    },
+    {
+      "questionId": "V02",
+      "storyPath": "docs/stories/0075-tf-idf-duplicate-detection/story.md",
+      "passages": [
+        {
+          "section": "Motivation",
+          "anchor": "TF-IDF + cosine similarity on the full text (title + content + rationale) provides a more robust similarity measure"
+        },
+        {
+          "section": "Objective",
+          "anchor": "Improve knowledge duplicate detection from simple title token overlap to TF-IDF cosine similarity"
+        }
+      ]
+    },
+    {
+      "questionId": "V03",
+      "storyPath": "docs/stories/0098-cap-limit-commit-diff-category-dominance/story.md",
+      "passages": [
+        {
+          "section": "Maximum category share ceiling",
+          "anchor": "Add `maximumCategorySharePct` to `EvidencePrecisionPolicy`"
+        },
+        {
+          "section": "Enforcement point",
+          "anchor": "strong relevance bypass can override kindAllowance but NOT the ceiling"
+        }
+      ]
+    },
+    {
+      "questionId": "V04",
+      "storyPath": "docs/stories/0257-revision-pinned-evidence-range-resolution/story.md",
+      "passages": [
+        {
+          "section": "Goal",
+          "anchor": "at the investigation's exact pinned source and revision, then return only the requested bounded line range"
+        },
+        {
+          "section": "In Scope",
+          "anchor": "Extract the requested range from the resolved source, not from the bounded initial content prefix"
+        }
+      ]
+    },
+    {
+      "questionId": "V05",
+      "storyPath": "docs/stories/0233-detect-empty-result-constrained-budget/story.md",
+      "passages": [
+        {
+          "section": "Python (primary guard) — `_validate_output()`",
+          "anchor": "Result is fully empty: no findings and no objective understanding summary."
+        }
+      ]
+    },
+    {
+      "questionId": "V06",
+      "storyPath": "docs/stories/0009-dedicated-local-ports/story.md",
+      "passages": [
+        {
+          "section": "AC-1: Dedicated host-port defaults",
+          "anchor": "must no longer bind DevLog services to host ports `8080`, `8000`, `5432`"
+        },
+        {
+          "section": "Context",
+          "anchor": "publish common development ports directly on the host"
+        }
+      ]
+    },
+    {
+      "questionId": "P01",
+      "storyPath": "docs/stories/0047-turn-proposal-review-queue-into-sequential-carousel/story.md",
+      "passages": [
+        {
+          "section": "Motivation",
+          "anchor": "the interaction still feels like a technical list rather than a focused human review workflow"
+        }
+      ]
+    },
+    {
+      "questionId": "P02",
+      "storyPath": "docs/stories/0147-reap-git-command-processes/story.md",
+      "passages": [
+        {
+          "section": "Correction",
+          "anchor": "puis toujours appeler `waitFor` pour effectuer le reap"
+        },
+        {
+          "section": "Problème",
+          "anchor": "les exécutions répétées pouvaient donc laisser des processus zombies"
+        }
+      ]
+    },
+    {
+      "questionId": "P03",
+      "storyPath": "docs/stories/0126-ai-interaction-traceability/story.md",
+      "passages": [
+        {
+          "section": "Goal",
+          "anchor": "Persist a durable, attempt-level technical trace for AI interactions"
+        },
+        {
+          "section": "Scope",
+          "anchor": "Capture one trace for every concrete LLM attempt"
+        },
+        {
+          "section": "Retry Lifecycle",
+          "anchor": "Attempts are ordered by `attempt`, have distinct trace IDs"
+        }
+      ]
+    },
+    {
+      "questionId": "P04",
+      "storyPath": "docs/stories/0205-synchronization-event-driven/story.md",
+      "passages": [
+        {
+          "section": "Goal",
+          "anchor": "Keep the retrieval index current without full backfills after each change"
+        },
+        {
+          "section": "Problem",
+          "anchor": "makes the index self-maintaining through event-driven listeners"
+        }
+      ]
+    },
+    {
+      "questionId": "P05",
+      "storyPath": "docs/stories/0095-trusted-knowledge-category-composition/story.md",
+      "passages": [
+        {
+          "section": "Problem (measured baseline, re-verified at current HEAD)",
+          "anchor": "global rank lets ~70 Git candidates consume the entire budget before any knowledge item ranks"
+        },
+        {
+          "section": "Objective",
+          "anchor": "can no longer be starved to zero by abundant Git evidence"
+        }
+      ]
+    },
+    {
+      "questionId": "P06",
+      "storyPath": "docs/stories/0242-story-context-revision-pinning/story.md",
+      "passages": [
+        {
+          "section": "Design",
+          "anchor": "The workspace must resolve to exactly the requested commit, otherwise the request fails closed"
+        }
+      ]
+    },
+    {
+      "questionId": "P07",
+      "storyPath": "docs/stories/0241-baseline-integrity-and-user-bound-analysis/story.md",
+      "passages": [
+        {
+          "section": "Problem",
+          "anchor": "The analysis had already FAILED, yet freshness reported `CURRENT`"
+        }
+      ]
+    },
+    {
+      "questionId": "P08",
+      "storyPath": "docs/stories/0295-data-protection-and-recovery/story.md",
+      "passages": [
+        {
+          "section": "Persistence inventory and disposition",
+          "anchor": "Back up the entire database; do not prune persisted-but-untrusted proposals"
+        }
+      ]
+    },
+    {
+      "questionId": "S01",
+      "storyPath": "docs/stories/0186-mcp-activity-agent-session-correlation/story.md",
+      "passages": [
+        {
+          "section": "D3 — Ingest payload carries optional session identity",
+          "anchor": "This denormalizes the session identity onto every event row"
+        },
+        {
+          "section": "D2 — Runtime captures identity at startup",
+          "anchor": "reads `CLAUDE_CODE_SESSION_ID` and `AI_AGENT` from `os.environ` once at startup"
+        },
+        {
+          "section": "Goal",
+          "anchor": "Associate each MCP tool event with the identity of the agent session that produced it"
+        }
+      ]
+    },
+    {
+      "questionId": "S02",
+      "storyPath": "docs/stories/0217-mcp-rate-limit-retry-after/story.md",
+      "passages": [
+        {
+          "section": "Objectif",
+          "anchor": "Le runtime Python reste l'unique autorite de decision et d'execution du retry"
+        },
+        {
+          "section": "Invariants",
+          "anchor": "Le runtime Python est l'autorite unique du retry"
+        }
+      ]
+    },
+    {
+      "questionId": "S03",
+      "storyPath": "docs/stories/0278-adr-semantic-fusion-weight/story.md",
+      "passages": [
+        {
+          "section": "Problem",
+          "anchor": "A semantic rank-3 ADR always loses to the third lexical-only ADR"
+        }
+      ]
+    },
+    {
+      "questionId": "H01",
+      "storyPath": "docs/stories/0202-embedding-pipeline/story.md",
+      "passages": [
+        {
+          "section": "In Scope",
+          "anchor": "Iterates over all projects, then ADRs"
+        },
+        {
+          "section": "Goal",
+          "anchor": "Run a one-time `RetrievalDocumentBackfillJob` that indexes all existing ADRs, Insights, Stories, and Decisions"
+        }
+      ]
+    },
+    {
+      "questionId": "H02",
+      "storyPath": "docs/stories/0273-adr-hybrid-composition/story.md",
+      "passages": [
+        {
+          "section": "D2 — Balance the fusion inputs",
+          "anchor": "Fuse the semantic ranking with the **lexical top N**"
+        },
+        {
+          "section": "D3 — Guarantee one confident semantic hit",
+          "anchor": "it is admitted even if the fused order would not reach it"
+        },
+        {
+          "section": "Owner decision (2026-12-02): depth 3 and a held-out set",
+          "anchor": "the owner set the default lexical depth to **3**"
+        }
+      ]
+    },
+    {
+      "questionId": "C01",
+      "storyPath": "docs/stories/0304-client-confirmed-proposal-decisions/story.md",
+      "passages": [
+        {
+          "section": "Scope",
+          "anchor": "DevLog builds the confirmation dialog from data read from Core"
+        },
+        {
+          "section": "Acceptance criteria",
+          "anchor": "only an accepted dialog with a ticked box leads to a submission"
+        }
+      ]
+    },
+    {
+      "questionId": "C02",
+      "storyPath": "docs/stories/0260-question-driven-bounded-adr-discovery/story.md",
+      "passages": [
+        {
+          "section": "ADR inventory and deterministic in-memory index",
+          "anchor": "Bound index construction by at most 512 ADR paths"
+        }
+      ]
+    },
+    {
+      "questionId": "T01",
+      "storyPath": "docs/stories/0017-project-editing-and-deletion/story.md",
+      "passages": [
+        {
+          "section": "AC-6: Deletion is atomic and removes project-owned data coherently",
+          "anchor": "Permanent deletion executes within one transaction"
+        }
+      ]
+    },
+    {
+      "questionId": "T02",
+      "storyPath": "docs/stories/0140-human-evidence-attachment-reproducibility/story.md",
+      "passages": [
+        {
+          "section": "Scope",
+          "anchor": "Define category-specific snapshot requirements for Git, repository documents, domain knowledge and mutable/external evidence"
+        },
+        {
+          "section": "Acceptance Criteria",
+          "anchor": "Mutable or externally changing evidence records sufficient snapshot state to detect divergence"
+        },
+        {
+          "section": "Invariants",
+          "anchor": "Investigation-time state is distinguishable from current retrieval"
+        }
+      ]
+    },
+    {
+      "questionId": "T03",
+      "storyPath": "docs/stories/0171-mcp-actor-human-delegation/story.md",
+      "passages": [
+        {
+          "section": "Invariants",
+          "anchor": "Un acteur MCP agissant pour un humain est de type `AI_AGENT`, jamais implicitement `HUMAN`"
+        },
+        {
+          "section": "Objectif produit",
+          "anchor": "Le transport MCP ne doit plus transformer implicitement un token `client_credentials` en principal `HUMAN`"
+        }
+      ]
+    },
+    {
+      "questionId": "T04",
+      "storyPath": "docs/stories/0045-fix-understanding-refresh-llm-timeout/story.md",
+      "passages": [
+        {
+          "section": "Motivation",
+          "anchor": "They now fail with provider timeout"
+        }
+      ]
+    },
+    {
+      "questionId": "T05",
+      "storyPath": "docs/stories/0166-user-api-key-credential-lifecycle/story.md",
+      "passages": [
+        {
+          "section": "Exigences fonctionnelles",
+          "anchor": "L'AI Engine chiffre et stocke la cle"
+        },
+        {
+          "section": "Exigences de securite",
+          "anchor": "Core ne recoit jamais la valeur de la cle"
+        }
+      ]
+    },
+    {
+      "questionId": "T06",
+      "storyPath": "docs/stories/0246-mcp-renewal-supervisor-race/story.md",
+      "passages": [
+        {
+          "section": "Contexte et objectif",
+          "anchor": "Le journal local montre l'arrêt volontaire du processus Java, puis la sortie du lanceur, sans démarrage d'un remplaçant"
+        }
+      ]
+    },
+    {
+      "questionId": "T07",
+      "storyPath": "docs/stories/0293-standalone-distribution-foundation/story.md",
+      "passages": [
+        {
+          "section": "Approved design decisions",
+          "anchor": "A release contains a versioned, attested installation bundle and a versioned release manifest"
+        },
+        {
+          "section": "Objective",
+          "anchor": "verifiable first-installation path for DevLog AI"
+        }
+      ]
+    },
+    {
+      "questionId": "X01",
+      "storyPath": "docs/stories/0050-internal-human-context-inputs/story.md",
+      "passages": [
+        {
+          "section": "Motivation",
+          "anchor": "important project context is often known only by the project owner and is not recoverable from"
+        },
+        {
+          "section": "Objective",
+          "anchor": "so users can persist project notes inside DevLog"
+        }
+      ]
+    },
+    {
+      "questionId": "X02",
+      "storyPath": "docs/stories/0090-search-project-history/story.md",
+      "passages": [
+        {
+          "section": "Objective",
+          "anchor": "Give MCP clients a deterministic tool to answer historical questions"
+        },
+        {
+          "section": "Resolution (summary)",
+          "anchor": "deterministic token search over already-imported commits"
+        }
+      ]
+    },
+    {
+      "questionId": "X03",
+      "storyPath": "docs/stories/0141-first-autonomous-devlog-presence-notification/story.md",
+      "passages": [
+        {
+          "section": "Device Lifecycle",
+          "anchor": "The initial timeout is ten seconds"
+        }
+      ]
+    },
+    {
+      "questionId": "X04",
+      "storyPath": "docs/stories/0156-bounded-story-agent-follow-up/story.md",
+      "passages": [
+        {
+          "section": "Objectif produit",
+          "anchor": "Permettre a un utilisateur de poursuivre une execution du DevLog Story Agent avec une question de suivi bornee"
+        },
+        {
+          "section": "Contexte",
+          "anchor": "l'utilisateur doit relancer une execution complete pour demander une clarification"
+        }
+      ]
+    },
+    {
+      "questionId": "X05",
+      "storyPath": "docs/stories/0189-mcp-activity-actionable-activity-alerts/story.md",
+      "passages": [
+        {
+          "section": "Problème",
+          "anchor": "Un échec MCP peut passer inaperçu pendant des heures si l'utilisateur ne consulte pas"
+        },
+        {
+          "section": "Objectif fonctionnel",
+          "anchor": "Ajouter une section **Activity Alerts** au Workspace"
+        }
+      ]
+    },
+    {
+      "questionId": "X06",
+      "storyPath": "docs/stories/0235-bound-get-engineering-context-response/story.md",
+      "passages": [
+        {
+          "section": "Context",
+          "anchor": "This saturates MCP context windows and degrades the signal-to-noise ratio for consumers"
+        },
+        {
+          "section": "Implementation (delivered)",
+          "anchor": "iteratively trims `evidence[]` then `sections[]`"
+        }
+      ]
+    },
+    {
+      "questionId": "X07",
+      "storyPath": "docs/stories/0226-durable-ai-task-lifecycle-and-timeout-recovery/story.md",
+      "passages": [
+        {
+          "section": "Goal",
+          "anchor": "Ensure that every accepted AI task reaches a durable terminal state or an explicitly recoverable state"
+        },
+        {
+          "section": "Problem",
+          "anchor": "which are not durable across process failure or restart"
+        }
+      ]
+    },
+    {
+      "questionId": "X08",
+      "storyPath": "docs/stories/0289-provider-independent-bootstrap/story.md",
+      "passages": [
+        {
+          "section": "Objective",
+          "anchor": "without a real AI provider or provider credential"
+        },
+        {
+          "section": "Acceptance criteria",
+          "anchor": "A new standard installation starts without selecting a real provider or supplying provider credentials"
+        }
+      ]
+    },
+    {
+      "questionId": "X09",
+      "storyPath": "docs/stories/0109-produce-deterministic-architectural-relationship-evidence/story.md",
+      "passages": [
+        {
+          "section": "Functional Requirements",
+          "anchor": "DockerCollector SHALL parse `depends_on` directives from docker-compose files"
+        },
+        {
+          "section": "In Scope",
+          "anchor": "parse `depends_on` and environment variable cross-references between services"
+        }
+      ]
+    },
+    {
+      "questionId": "X10",
+      "storyPath": "docs/stories/0296-standalone-deployment-management/story.md",
+      "passages": [
+        {
+          "section": "Database and recovery behavior",
+          "anchor": "If migration has started and fails, or its outcome is uncertain, stop rather than automatically restarting an incompatible application version"
+        }
+      ]
+    },
+    {
+      "questionId": "X11",
+      "storyPath": "docs/stories/0013-multi-module-file-candidate-diversity/story.md",
+      "passages": [
+        {
+          "section": "Context",
+          "anchor": "The global pre-ranking cap can then be entirely consumed by tests"
+        }
+      ]
+    },
+    {
+      "questionId": "X12",
+      "storyPath": "docs/stories/0163-provider-model-catalog/story.md",
+      "passages": [
+        {
+          "section": "Objectif produit",
+          "anchor": "Fournir un catalogue produit controle par DevLog pour presenter les providers"
+        }
+      ]
+    }
+  ]
+}

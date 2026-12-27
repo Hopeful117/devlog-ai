@@ -614,7 +614,7 @@ générale des réponses.
 
 ## 23. Plan d'implémentation
 
-Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312 et S3 le numéro 0313 ; S4 sera numérotée à sa création.
+Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312, S3 le numéro 0313 et S4 le numéro 0314.
 
 ### S1 — Découverte lexicale des Engineering Stories (incrément A)
 
@@ -667,7 +667,9 @@ Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312 et S3 le numéro 03
 
 ### S3 — Recherche hybride des Engineering Stories (incrément B, code)
 
-> Conception validée par le propriétaire le 2026-12-26, implémentée le même jour, en attente d'acceptation : [Story 0313](../../stories/0313-story-hybrid-retrieval/story.md).
+> Conception validée par le propriétaire le 2026-12-26, implémentée, fusionnée ([PR 492](https://github.com/Hopeful117/devlog-ai/pull/492))
+> et acceptée le même jour : [Story 0313](../../stories/0313-story-hybrid-retrieval/story.md),
+> [rapport](../../stories/0313-story-hybrid-retrieval/implementation-report.md). Non déployée ; aucune Story indexée ni envoyée.
 
 - **Objectif :** ajouter le canal sémantique et sa fusion, désactivés par défaut.
 - **Périmètre :** indexation Story, recherche, vecteur de question partagé, fusion,
@@ -683,6 +685,12 @@ Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312 et S3 le numéro 03
 - **Effort :** M. **Risque :** paramètres ADR mal adaptés aux Stories.
 
 ### S4 — Activation contrôlée et validation fonctionnelle
+
+> Conception validée par le propriétaire le 2026-12-26 : [Story 0314](../../stories/0314-story-retrieval-measurement-and-activation/story.md).
+>
+> **Mesurée en local le 2026-12-27. Verdict : ne pas activer la recherche sémantique.** Paraphrases : 1/8 → 5/8,
+> mais une Story est livrée pour chacune des questions sans réponse (1/3 → 3/3). Installation inchangée.
+> **Acceptée par le propriétaire le 2026-12-27 : rien n'est activé.** Détails : [rapport](../../stories/0314-story-retrieval-measurement-and-activation/measurement-report.md).
 
 - **Objectif :** indexer les Stories et décider, sur preuve, d'activer ou non B.
 - **Périmètre :** autorisation d'envoi, plan chiffré, indexation, mesure des trois
