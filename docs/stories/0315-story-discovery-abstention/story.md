@@ -2,9 +2,9 @@
 
 ## Status
 
-**PHASE B DONE — 2026-12-28. Verdict: "do not activate".** Two thresholds are missed; see the
-[measurement report](measurement-report.md). The rule and semantic Story search stay off. The owner
-still has to decide whether to accept the Story.
+**ACCEPTED — 2026-12-28 by the human project owner, with the verdict "do not activate".** Two thresholds are missed; see the
+[measurement report](measurement-report.md). The rule and semantic Story search stay off: nothing is
+activated. The gap with AC-5, described in the Phase B record, was reported before the acceptance.
 
 **Design validated — 2026-12-27 by the human project owner**, including the acceptance criteria and
 the five decisions listed at the end. **Phase A authorized the same day**, see its record below. The

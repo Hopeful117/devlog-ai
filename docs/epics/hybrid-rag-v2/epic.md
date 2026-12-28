@@ -694,7 +694,7 @@ Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312, S3 le numéro 0313
 >
 > **Suite :** [Story 0315](../../stories/0315-story-discovery-abstention/story.md), répondre « aucune Story pertinente ».
 > **Mesurée en local le 2026-12-28. Verdict : ne pas activer.** Stories livrées sans réponse : 12/20 → 5/20 (4 au plus
-> exigées) ; latence 163 ms (150 au plus). Détails : [rapport](../../stories/0315-story-discovery-abstention/measurement-report.md).
+> exigées) ; latence 163 ms (150 au plus). **Acceptée par le propriétaire le 2026-12-28 : rien n'est activé.** Détails : [rapport](../../stories/0315-story-discovery-abstention/measurement-report.md).
 
 - **Objectif :** indexer les Stories et décider, sur preuve, d'activer ou non B.
 - **Périmètre :** autorisation d'envoi, plan chiffré, indexation, mesure des trois
