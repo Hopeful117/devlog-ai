@@ -402,6 +402,17 @@ genuine update was tried with it.
 The two remaining deferred obligations do not change. Phase 10 is not accepted, and global Operational
 Acceptance remains suspended.
 
+### Retained installation updated — 2026-12-28
+
+This supersedes the statements above that Stories 0316 and 0317 are not published and that no installation has them.
+With the human's authorization, ops-40 and the application built from `40cd6048` were published in Development mode
+and installed on the retained installation, now at schema V114. A complete genuine update therefore ran with
+Story 0317. The identities, evidence and limits are in the
+[update record](investigations/mise-a-jour-v114-ops-40.md).
+
+Semantic Story search stays off. The two remaining deferred obligations do not change. Phase 10 is not accepted,
+and global Operational Acceptance remains suspended.
+
 ## Future Evolution
 
 Potential future capabilities include:
