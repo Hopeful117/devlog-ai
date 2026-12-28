@@ -146,7 +146,7 @@ Available services:
 
 | Service          | URL                                     |
 | ---------------- | --------------------------------------- |
-| Frontend         | http://localhost:18083                  |
+| Frontend         | http://devlog.localhost:18083           |
 | Core API         | http://localhost:18080                  |
 | Swagger UI       | http://localhost:18080/swagger-ui.html  |
 | OpenAPI JSON     | http://localhost:18080/v3/api-docs      |
@@ -294,7 +294,7 @@ and non-default database credentials must be supplied by the deployment environm
 
 The normal MVP path is:
 
-1. Ensure a Project exists in Core, then open http://localhost:18083/projects and select it.
+1. Ensure a Project exists in Core, then open http://devlog.localhost:18083/projects and select it.
 2. Register and activate a Git repository Source in the Project workspace.
 3. Choose a Core-provided Intent and optional structured User Guidance.
 4. Create and explicitly launch the Analysis.

@@ -5,6 +5,7 @@ export type RequestErrorKind =
   | 'not-found'
   | 'validation'
   | 'conflict'
+  | 'unauthenticated'
   | 'forbidden'
   | 'invalid-revision'
   | 'no-active-source'
@@ -68,6 +69,16 @@ export function toRequestError(
               ? 'unsupported-intent'
               : 'validation',
         message,
+        status: error.status,
+      };
+    }
+
+    if (error.status === 401) {
+      return {
+        kind: 'unauthenticated',
+        message:
+          backendMessage(error) ??
+          'DevLog did not accept your session. Reload the page to sign in again.',
         status: error.status,
       };
     }

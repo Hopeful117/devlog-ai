@@ -319,6 +319,13 @@ the retained installation, then closed HD-IL-13 with the limits listed in the
 registry status remains UNKNOWN. PR #418, open in the statement above, was
 merged on 2026-12-21.
 
+### Frontend 401 and MCP 404 diagnosed — 2026-12-28
+
+This supersedes "remain unresolved operational observations" above. The MCP 404
+matches defect D-8, corrected by PR #445. The frontend 401 came from opening the
+site on `localhost`; its correction and the evidence for both are in the
+[corrective Story](stories/bugfix-frontend-sign-in-401/story.md).
+
 This closure does not change the status of Phase 09 / Story 0297, Phase 10 or
 the epic closure gate. Global Operational Acceptance remains suspended.
 
