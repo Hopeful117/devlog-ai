@@ -2,8 +2,9 @@
 
 ## Status
 
-**IMPLEMENTED — 2026-12-28, awaiting human acceptance.** The human project owner validated the design, with decisions
-D1 to D3 as proposed, and authorized the implementation the same day. Not released, and not registered in DevLog.
+**ACCEPTED — 2026-12-28 by the human project owner**, with decisions D1 to D3 as proposed and the limitations listed
+below, including that neither the installed application nor a real embedding provider was tried. Delivered in PR #501.
+Not released, and not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S1.
 - **Base revision:** `10efab97` (`origin/main`).
