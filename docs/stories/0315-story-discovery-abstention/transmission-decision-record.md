@@ -1,6 +1,7 @@
 # Story 0315 — Autorisation d'envoi des Stories au fournisseur
 
-**Statut : SIGNÉ le 2026-12-27** par le propriétaire du projet, pour une seule mesure locale (phase B).
+**Statut : UTILISÉ le 2026-12-28.** Signé le 2026-12-27 par le propriétaire du projet, pour une seule
+mesure locale (phase B), maintenant terminée.
 Réponses, signature et date transcrites par l'agent après sa confirmation explicite (« Je confirme et
 signe »). Exécution autorisée le 2026-12-28 (« Oui, lance la mesure »). L'autorisation de la Story 0314
 est épuisée et ne couvre pas cette mesure.
@@ -65,6 +66,12 @@ Un envoi ne peut pas être annulé. Le dépôt GitHub est public et contient dé
 
 - Signé par : Ludovic Brot
 - Date : 2026-12-27
+
+## Utilisation
+
+Autorisation **épuisée le 2026-12-28** : la mesure est terminée, avec 701 appels sur 750
+([rapport](measurement-report.md)). Tout nouvel envoi demande une nouvelle autorisation :
+l'outil de mesure refuse désormais ce document.
 
 ## Autorisation d'exécution
 

@@ -2,11 +2,15 @@
 
 ## Status
 
-**DESIGN VALIDATED — 2026-12-27 by the human project owner**, including the acceptance criteria and
+**PHASE B DONE — 2026-12-28. Verdict: "do not activate".** Two thresholds are missed; see the
+[measurement report](measurement-report.md). The rule and semantic Story search stay off. The owner
+still has to decide whether to accept the Story.
+
+**Design validated — 2026-12-27 by the human project owner**, including the acceptance criteria and
 the five decisions listed at the end. **Phase A authorized the same day**, see its record below. The
-[40 questions](question-set.md) were validated by the owner on 2026-12-27 and are frozen. **Phase B**: the
-[transmission record](transmission-decision-record.md) was signed on 2026-12-27 and one execution was
-authorized on 2026-12-28. Not registered in DevLog.
+[40 questions](question-set.md) were validated by the owner on 2026-12-27 and are frozen. The
+[transmission record](transmission-decision-record.md), signed on 2026-12-27 and executed on 2026-12-28, is
+now used up. Not registered in DevLog.
 
 - **Epic:** [Hybrid RAG V2](../../epics/hybrid-rag-v2/epic.md), follow-up to Story S4.
 - **Architecture:** [ADR-080](../../decisions/ADR-080.md) D15 to D20. No change is expected: D19 sets a
@@ -124,6 +128,19 @@ No provider was called and the installation was not touched.
 - **Full suites, before the questions were validated:** backend `clean verify`, 2,668 tests, no failure,
   5 skipped, coverage check met; AI Engine suite passes. Only the status of the questions and
   documentation changed afterwards.
+
+## Phase B record
+
+The full result is in the [measurement report](measurement-report.md).
+
+| Criterion | State after Phase B |
+|---|---|
+| AC-1 to AC-4, AC-6, AC-7 | Met by the tests of Phase A. In the real run, every withheld Story was announced. |
+| AC-5 | **Not met to the letter.** The rule does not change the ADR candidates or lose any ADR. But when it removes a delivered Story, the free place goes to one more ADR: 14 questions of 40. |
+| AC-8 | Met. The questions were validated before any real result. |
+| AC-9 | Met. Signed record, 701 calls of 750. |
+| AC-10 | Met. Verdict published as measured; database and vectors deleted. |
+| AC-11 | Met. The installation was not touched. |
 
 ## New questions
 

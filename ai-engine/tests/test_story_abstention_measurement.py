@@ -1,4 +1,4 @@
-"""Story 0315: question set, unsigned record and thresholds, without a provider or a database."""
+"""Story 0315: question set, used record, thresholds and published verdict, without a provider or a database."""
 
 import json
 
@@ -110,10 +110,16 @@ def test_latency_and_calls_above_their_limit_fail():
         "Added latency", "Provider calls of the whole measurement"]
 
 
-def test_a_real_run_is_refused_until_the_owner_has_validated_and_signed():
+def test_a_second_real_run_is_refused_because_the_record_is_used():
     record = (CAMPAIGN.story / "transmission-decision-record.md").read_text()
-    if manifest()["status"] == "OWNER_VALIDATED":
-        pytest.skip("questions validated; the record rules are covered by the Story 0314 test")
-    assert not run.signed(record)
-    reasons = " ".join(run.blockers(CAMPAIGN))
-    assert "not validated by the owner" in reasons and "transmission record" in reasons
+    assert "Statut : UTILISÉ" in record and not run.signed(record)
+    assert run.signed(record.replace("Statut : UTILISÉ", "Statut : SIGNÉ"))
+    assert "transmission record" in " ".join(run.blockers(CAMPAIGN))
+
+
+def test_the_published_verdict_is_the_one_the_published_rows_give():
+    published = json.loads((run.SCENARIOS / CAMPAIGN.question_sets[0] / "results.json").read_text())
+    questions = {(manifest()["corpusId"], question["id"]): question for question in manifest()["questions"]}
+    computed = verdict(published, questions, published["calls"]["calls"], CAMPAIGN.ceiling)
+    assert computed == {name: published[name] for name in computed}
+    assert failed(computed) == ["Story delivered without an answer", "Added latency"]
