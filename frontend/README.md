@@ -11,7 +11,7 @@ detail/provenance views. Proposal review requests severity only for Insight prop
 
 ## Development
 
-Docker Compose serves the production frontend at `http://localhost:18083/` by default and proxies
+Docker Compose serves the production frontend at `http://devlog.localhost:18083/` by default and proxies
 same-origin `/api` requests to Java Core over the internal Compose network. The host port can be
 overridden with `FRONTEND_PORT`.
 

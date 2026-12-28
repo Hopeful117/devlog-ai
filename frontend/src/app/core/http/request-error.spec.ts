@@ -25,6 +25,12 @@ describe('toRequestError', () => {
     expect(result.message).toBe('No such project');
   });
 
+  it('asks to sign in again when Core refuses the session without a message', () => {
+    const result = toRequestError(new HttpErrorResponse({ status: 401 }), 'project');
+    expect(result.kind).toBe('unauthenticated');
+    expect(result.message).toContain('Reload the page to sign in again');
+  });
+
   it('maps 403 to a forbidden error with the backend message', () => {
     const result = toRequestError(
       new HttpErrorResponse({ status: 403, error: { message: 'Owner only' } }),
