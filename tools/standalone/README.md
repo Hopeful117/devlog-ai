@@ -226,7 +226,7 @@ and reconnection remain deferred.
 | missing, invalid, or not from the expected build | Genuine refusal, never retried | Do not use this material |
 | unrecognised reason | GitHub CLI gave another message, never retried | Run `gh attestation verify` by hand |
 
-`gh` needs the network even when the attestation bundle is on disk. A managed command checks each signature once
+Even when the attestation bundle is on disk, `gh` can need the network to obtain the Sigstore trust data. A managed command checks each signature once
 before your confirmation and once again after it.
 
 ## Backup and recovery prerequisites

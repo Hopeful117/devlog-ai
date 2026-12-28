@@ -27,8 +27,9 @@ in 80 s, measured on 2026-12-24).
 refuses the whole operation. On 2026-12-23 a transition stopped this way before any service was stopped. A passing
 failure among its 44 checks was the most probable cause, but it could not be proven, because the cause was hidden.
 
-A signature file stored on disk does not avoid the network. Checked on 2026-12-28 with `gh` 2.89.0 and the published
-ops-39 archive with its `--bundle`: without access to the Sigstore trust servers, `gh` refuses.
+A signature file stored on disk does not always avoid the network. Checked on 2026-12-28 with the published ops-39
+archive and its `--bundle`: on a new machine without access to the Sigstore trust servers, `gh` 2.89.0 refused. On the
+owner's computer, `gh` 2.106.1 accepted it during a simulated network cut, probably thanks to trust data already stored.
 
 ### Failures are not explained
 
@@ -125,7 +126,7 @@ Expected for the update above: 20 genuine checks instead of 65, and none while s
 - **AC-8** Existing `tools/standalone`, `tools/release` and `tools/devlog_mcp` suites pass.
 
 Tests use a simulated `gh`. The implementation environment cannot reach the Sigstore servers, so genuine signatures
-and real durations need a read-only run on the owner's computer. The report will say whether it was done.
+and real durations were checked by a read-only run on the owner's computer.
 
 ## Verification record — 2026-12-28
 
@@ -145,8 +146,19 @@ and real durations need a read-only run on the owner's computer. The report will
   that fail in this environment are the same on `main`. One more, `test_a_failed_validation_login_stops_the_command_at_once`,
   failed once by taking 302 s instead of 30 while the suites ran together. It then passed 30 times out of 30, alone and under
   load, and its module does not load the changed code. The cause was not established.
-- **Not done:** genuine valid signatures and real durations, because this environment cannot reach the Sigstore
-  servers. The number of calls of a cutover (44 before) was not counted again.
+- **Genuine signatures**, on the owner's computer at `dbb0392b`, `gh` 2.106.1, on a copy of the evidence of the
+  retained installation, which was only read. One measurement of each:
+
+  | Check | One attempt, no reuse | Installation command |
+  |---|---|---|
+  | Active candidate | 16.6 s, 5 calls | 3.9 s, 5 calls |
+  | Operations chain | 64.7 s, 29 calls | 21.0 s, 24 calls |
+  | Candidate, chain, candidate | 103.4 s, 39 calls | 23.9 s, 29 calls |
+
+  Every genuine signature was accepted. An altered archive, a wrong signer, a wrong source and a damaged bundle were
+  refused after one attempt. A simulated network cut was refused after three. The damaged bundle was first explained as
+  "unrecognised"; its message was then added to the refusals, and that addition is tested with a simulated `gh` only.
+- **Not done:** a complete genuine update or cutover. The number of calls of a cutover (44 before) was not counted.
 
 ## Known limitations
 

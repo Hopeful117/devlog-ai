@@ -20,13 +20,15 @@ import release  # noqa: E402
 candidate = deploy.development_candidate
 SESSION = candidate.SIGNATURE_SESSION
 SECRET = "ghp_" + "S3cr3t" * 6
-# What gh writes, by class. The first passing message was observed with gh 2.89.0 without access to Sigstore.
+# What gh writes, by class. The first passing message was observed with gh 2.89.0 without access to Sigstore;
+# the messages marked "genuine" with gh 2.106.1 on real signatures.
 SAMPLES = {
     candidate.PASSING: (
         "error creating Sigstore verifier: no valid Sigstore verifiers could be initialized",
         "HTTP 502: Bad Gateway (https://api.github.com/x)", "HTTP 503: Service Unavailable",
         "Get \"https://ghcr.io/v2/\": net/http: TLS handshake timed out",
         "dial tcp 1.2.3.4:443: i/o timeout", "context deadline exceeded",
+        "proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused",  # genuine: network cut
         "read tcp: connection reset by peer", "dial tcp: connect: connection refused",
         "dial tcp: lookup api.github.com: no such host", "error connecting to api.github.com",
         "Temporary failure in name resolution", "unexpected EOF"),
@@ -35,7 +37,10 @@ SAMPLES = {
     candidate.REFUSED: (
         "verifying with issuer \"sigstore.dev\": failed to verify signature",
         "no attestations found for subject", "HTTP 404: Not Found",
-        "expected SourceRepositoryDigest to be abc, got def",
+        "Error: verifying with issuer \"sigstore.dev\"",  # genuine: altered archive
+        "Error: expected BuildSignerDigest to be 000, got 40a9",  # genuine: wrong signer
+        "expected SourceRepositoryDigest to be abc, got def",  # genuine: wrong source
+        "Error: error getting bundle version: validation error: unsupported media type:",  # genuine: damaged bundle
         # A refusal stays a refusal even when its text also looks like a network failure.
         "verifying with issuer \"sigstore.dev\": HTTP 503 connection reset"),
     candidate.UNKNOWN: ("", "something new", "tls: failed to verify certificate: x509: unknown authority"),

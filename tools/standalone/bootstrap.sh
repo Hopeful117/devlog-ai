@@ -29,7 +29,7 @@ signature_failure_class() {
   elif grep -qiE 'x509:|failed to verify certificate: ' "$errors"; then echo unknown
   elif grep -qiE 'rate limit|HTTP 429' "$errors"; then echo rate-limited
   elif grep -qiE 'gh auth login|HTTP 401|Bad credentials' "$errors"; then echo setup
-  elif grep -qiE 'verifying with issuer|no attestations found|no matching (attestations|predicate)|HTTP 404|failed to verify (signature|log inclusion|timestamps|signed|leaf|certificate identity)|expected [[:alnum:]_]+ to be' "$errors"; then echo refused
+  elif grep -qiE 'verifying with issuer|no attestations found|no matching (attestations|predicate)|HTTP 404|failed to verify (signature|log inclusion|timestamps|signed|leaf|certificate identity)|expected [[:alnum:]_]+ to be|error getting bundle version|unsupported media type' "$errors"; then echo refused
   elif grep -qiE 'no valid Sigstore verifiers could be initialized|HTTP 5[0-9][0-9]|Bad Gateway|Service Unavailable|Gateway Time-?out|timed? ?out|deadline exceeded|connection (reset|refused)|broken pipe|no such host|server misbehaving|failure in name resolution|network is unreachable|no route to host|unexpected EOF|error connecting to' "$errors"; then echo passing
   else echo unknown
   fi

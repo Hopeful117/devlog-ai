@@ -53,7 +53,7 @@ SIGNATURE_CLASSES = (
     (REFUSED, re.compile(
         r"verifying with issuer|no attestations found|no matching (?:attestations|predicate)|HTTP 404|"
         r"failed to verify (?:signature|log inclusion|timestamps|signed|leaf|certificate identity)|"
-        r"expected \w+ to be", re.IGNORECASE)),
+        r"expected \w+ to be|error getting bundle version|unsupported media type", re.IGNORECASE)),
     (PASSING, re.compile(
         r"no valid Sigstore verifiers could be initialized|HTTP 5\d\d|Bad Gateway|Service Unavailable|"
         r"Gateway Time-?out|timed? ?out|deadline exceeded|connection (?:reset|refused)|broken pipe|"
