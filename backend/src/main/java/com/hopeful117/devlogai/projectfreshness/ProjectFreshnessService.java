@@ -77,8 +77,9 @@ public class ProjectFreshnessService {
     /**
      * Advances the deterministic ingestion checkpoint (ingestedRevision) for a
      * Source after a completed repository synchronization. This is the ONLY
-     * path through which ingestedRevision may advance; it is invoked by the
-     * sync pipeline exclusively after all deterministic SYNC stages persisted
+     * path through which ingestedRevision may advance; only
+     * {@code RepositoryCheckpointService} invokes it, for the sync pipeline and
+     * for explicit imports, after all deterministic SYNC stages persisted
      * successfully. Understanding state is never touched here.
      */
     public ProjectFreshnessResponse recordIngestedRevision(UUID projectId,

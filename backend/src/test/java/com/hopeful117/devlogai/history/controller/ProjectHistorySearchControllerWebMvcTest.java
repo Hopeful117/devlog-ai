@@ -37,6 +37,7 @@ class ProjectHistorySearchControllerWebMvcTest extends ControllerWebMvcTestSuppo
         searchService = mock(ProjectHistorySearchService.class);
         mvc = mockMvc(new ProjectHistoryController(
                 mock(com.hopeful117.devlogai.history.service.ProjectHistoryService.class),
+                mock(com.hopeful117.devlogai.repositorysync.ExplicitHistoryImportService.class),
                 searchService, mock(SourceRepository.class), mock(ProjectRouteAccess.class)));
     }
 

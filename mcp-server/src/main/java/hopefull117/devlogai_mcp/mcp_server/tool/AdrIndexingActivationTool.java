@@ -78,7 +78,8 @@ public class AdrIndexingActivationTool {
             name = "start_adr_indexing",
             description = "Schedules ADR indexing for a project's repository source at its authoritative ingested "
                     + "revision. This triggers real embedding provider calls (one per planned chunk) once the "
-                    + "generation is accepted within budget. Requires human approval (tool-call confirmation). "
+                    + "generation is accepted within budget. A failed generation is replaced by a new one; one that is "
+                    + "pending or running is returned as it is. Requires human approval (tool-call confirmation). "
                     + "Call get_adr_indexing_readiness and plan_adr_indexing first.")
     public String startAdrIndexing(
             @McpToolParam(description = "Slug identifying the DevLog project", required = true)

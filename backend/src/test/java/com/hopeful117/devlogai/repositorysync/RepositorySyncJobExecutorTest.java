@@ -6,7 +6,6 @@ import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.history.dto.HistoryImportResult;
 import com.hopeful117.devlogai.history.service.ProjectHistoryService;
-import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.repositorysync.RepositorySyncJobStateService.SyncTarget;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,14 +39,14 @@ class RepositorySyncJobExecutorTest {
     @Mock WorkspaceManager workspaceManager;
     @Mock GitCommandExecutor git;
     @Mock ProjectHistoryService historyService;
-    @Mock ProjectFreshnessService freshnessService;
+    @Mock RepositoryCheckpointService checkpoints;
 
     private RepositorySyncJobExecutor executor;
 
     @BeforeEach
     void setUp() {
         executor = new RepositorySyncJobExecutor(jobs, state, workspaceManager,
-                git, historyService, freshnessService);
+                git, historyService, checkpoints);
     }
 
     private com.hopeful117.devlogai.source.entity.Source labSource(UUID id) {
@@ -78,9 +77,9 @@ class RepositorySyncJobExecutorTest {
 
         executor.executePendingJobs();
 
-        InOrder order = inOrder(historyService, freshnessService, state);
+        InOrder order = inOrder(historyService, checkpoints, state);
         order.verify(historyService).importHistory(any(com.hopeful117.devlogai.source.entity.Source.class), any(com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace.class));
-        order.verify(freshnessService).recordIngestedRevision(projectId, sourceId, TO);
+        order.verify(checkpoints).advance(projectId, sourceId, TO);
         order.verify(state).markCompleted(jobId);
         verify(git).execute(eq(workspacePath),
                 eq(java.util.List.of("merge-base", "--is-ancestor", FROM, TO)));
@@ -117,7 +116,7 @@ class RepositorySyncJobExecutorTest {
 
         executor.executePendingJobs();
 
-        verify(freshnessService, never()).recordIngestedRevision(any(), any(), any());
+        verify(checkpoints, never()).advance(any(), any(), any());
         verify(state, never()).markCompleted(jobId);
         verify(state).markFailed(eq(jobId), contains("RuntimeException"));
     }
@@ -138,7 +137,7 @@ class RepositorySyncJobExecutorTest {
         executor.executePendingJobs();
 
         verify(historyService, never()).importHistory(any(com.hopeful117.devlogai.source.entity.Source.class), any(com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace.class));
-        verify(freshnessService, never()).recordIngestedRevision(any(), any(), any());
+        verify(checkpoints, never()).advance(any(), any(), any());
         verify(state).markFailed(eq(jobId), contains("not an ancestor"));
     }
 
@@ -173,7 +172,7 @@ class RepositorySyncJobExecutorTest {
 
         executor.executePendingJobs();
 
-        verifyNoInteractions(workspaceManager, historyService, freshnessService);
+        verifyNoInteractions(workspaceManager, historyService, checkpoints);
         verify(state, never()).markCompleted(any());
         verify(state, never()).markFailed(any(), anyString());
     }
@@ -195,6 +194,40 @@ class RepositorySyncJobExecutorTest {
 
         verify(workspaceManager).synchronize(any(), eq(TO));
         org.mockito.Mockito.verify(workspaceManager, never()).synchronize(any(), eq(movedHead));
-        verify(freshnessService).recordIngestedRevision(any(), any(), eq(TO));
+        verify(checkpoints).advance(any(), any(), eq(TO));
+    }
+
+    @Test
+    void checkpointOvertakenByANewerImportStillCompletesTheJob() {
+        UUID jobId = givenImportedJob();
+        when(checkpoints.advance(any(), any(), eq(TO))).thenReturn(CheckpointOutcome.UNCHANGED);
+
+        executor.executePendingJobs();
+
+        verify(state).markCompleted(jobId);
+    }
+
+    @Test
+    void divergenceFoundWhenTheCheckpointIsWrittenFailsTheJob() {
+        UUID jobId = givenImportedJob();
+        when(checkpoints.advance(any(), any(), eq(TO))).thenReturn(CheckpointOutcome.DIVERGED);
+
+        executor.executePendingJobs();
+
+        verify(state, never()).markCompleted(jobId);
+        verify(state).markFailed(eq(jobId), contains("not an ancestor"));
+    }
+
+    private UUID givenImportedJob() {
+        UUID jobId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        givenPendingJob(jobId);
+        when(state.claim(jobId)).thenReturn(
+                new SyncTarget(jobId, UUID.randomUUID(), sourceId, FROM, TO, labSource(sourceId)));
+        SynchronizedWorkspace workspace = new SynchronizedWorkspace(sourceId, Path.of("/tmp/ws"), TO);
+        when(workspaceManager.synchronize(any(), eq(TO))).thenReturn(workspace);
+        when(historyService.importHistory(any(com.hopeful117.devlogai.source.entity.Source.class), eq(workspace)))
+                .thenReturn(new HistoryImportResult(sourceId, TO, 1, 1, 0));
+        return jobId;
     }
 }

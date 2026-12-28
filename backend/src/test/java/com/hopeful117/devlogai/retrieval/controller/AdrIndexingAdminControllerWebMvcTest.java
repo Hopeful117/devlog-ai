@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.controller;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipalResolver;
 import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
@@ -70,7 +71,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5)))
                 .thenReturn(new DocumentGitObjectReader.Commit(
                         SOURCE_ID, java.nio.file.Path.of("/tmp/test-repo"), REVISION));
-        when(runs.schedule(PROJECT_ID, SOURCE_ID, REVISION, false)).thenReturn(GENERATION_ID);
+        when(runs.schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true)).thenReturn(GENERATION_ID);
     }
 
     @Test
@@ -82,7 +83,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(status().isUnauthorized());
 
         verify(sources, never()).findByIdAndProject_IdAndActiveTrue(SOURCE_ID, PROJECT_ID);
-        verify(runs, never()).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs, never()).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
     }
 
     @Test
@@ -95,7 +96,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(status().isNotFound());
 
         verify(sources, never()).findByIdAndProject_IdAndActiveTrue(SOURCE_ID, PROJECT_ID);
-        verify(runs, never()).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs, never()).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
     }
 
     @Test
@@ -109,7 +110,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
         mvc.perform(post(path()))
                 .andExpect(status().isNotFound());
 
-        verify(runs, never()).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs, never()).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
     }
 
     @Test
@@ -127,7 +128,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(jsonPath("$.targetRevision").value(REVISION))
                 .andExpect(jsonPath("$.status").value("ACCEPTED"));
 
-        verify(runs).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
         verify(sources, never()).findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
                 SourceType.GIT_REPOSITORY);
     }
@@ -146,7 +147,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(status().isConflict());
 
         verify(sources, never()).findByIdAndProject_IdAndActiveTrue(SOURCE_ID, PROJECT_ID);
-        verify(runs, never()).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs, never()).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
     }
 
     private static String path() {

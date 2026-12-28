@@ -18,6 +18,26 @@ public interface ProjectCommitRepository extends JpaRepository<ProjectCommit, UU
     @Query(value = "with lock_result as materialized (select pg_advisory_xact_lock(hashtextextended(:lockKey, 0))) select 1 from lock_result", nativeQuery = true)
     Long acquireImportLock(@Param("lockKey") String lockKey);
 
+    /** The lock shared by every import of a source and by its checkpoint update. */
+    default void lockImport(UUID sourceId) {
+        acquireImportLock("history-import:" + sourceId);
+    }
+
+    /** Whether a stored commit is reachable from another one through the stored parents of a source. */
+    @Query(value = """
+            with recursive reachable(hash) as (
+                select cast(:descendant as text)
+                union
+                select cast(p.parent_hash as text)
+                from reachable r
+                join project_commits c on c.commit_hash = r.hash and c.source_id = :sourceId
+                join commit_parents p on p.project_commit_id = c.id
+            )
+            select exists(select 1 from reachable where hash = :ancestor)
+            """, nativeQuery = true)
+    boolean isStoredAncestor(@Param("sourceId") UUID sourceId, @Param("ancestor") String ancestor,
+                             @Param("descendant") String descendant);
+
     @EntityGraph(attributePaths = {"source", "parents"})
     Optional<ProjectCommit> findBySourceIdAndCommitHash(UUID sourceId, String commitHash);
 

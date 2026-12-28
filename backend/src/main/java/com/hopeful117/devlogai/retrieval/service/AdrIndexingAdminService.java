@@ -34,15 +34,13 @@ public class AdrIndexingAdminService {
         return schedule(DocumentCorpus.ADR, principal, projectId, sourceId);
     }
 
-    /** Story 0313: an explicit start of a Story index also retries a failed one. */
+    /** An explicit start also retries a failed index: Story 0313 for Stories, Story 0318 for ADRs. */
     public AdrIndexingScheduleResponse schedule(
             DocumentCorpus corpus, AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
         Target target = resolveTarget(corpus, principal, projectId, sourceId, true, Access.TRIGGER);
         Source source = target.source();
         String revision = target.revision();
-        UUID generationId = corpus == DocumentCorpus.ADR
-                ? runService.schedule(projectId, source.getId(), revision, false)
-                : runService.schedule(corpus, projectId, source.getId(), revision, true);
+        UUID generationId = runService.schedule(corpus, projectId, source.getId(), revision, true);
         if (generationId == null && !runService.vectorSpaceConfigured()) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT, "Embedding vector space is not configured");

@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
 import com.hopeful117.devlogai.authorization.PrincipalKind;
@@ -46,7 +47,7 @@ class AdrIndexingAdminServiceTest {
         when(freshness.latest(PROJECT_ID, SOURCE_ID)).thenReturn(Optional.of(freshness(REVISION)));
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5)))
                 .thenReturn(new DocumentGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test"), REVISION));
-        when(runs.schedule(PROJECT_ID, SOURCE_ID, REVISION, false)).thenReturn(GENERATION_ID);
+        when(runs.schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true)).thenReturn(GENERATION_ID);
         AdrIndexingAdminService service = new AdrIndexingAdminService(
                 authorization, sources, freshness, runs,
                 new AdrIndexingTriggerProperties(true, true), gitReader);
@@ -57,7 +58,7 @@ class AdrIndexingAdminServiceTest {
         assertThat(result.sourceRepositoryId()).isEqualTo(SOURCE_ID);
         assertThat(result.targetRevision()).isEqualTo(REVISION);
         assertThat(result.status()).isEqualTo("ACCEPTED");
-        verify(runs).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
         verify(sources, never()).findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
                 SourceType.GIT_REPOSITORY);
     }
@@ -79,7 +80,7 @@ class AdrIndexingAdminServiceTest {
                 .hasMessageContaining("disabled");
 
         verify(sources, never()).findByIdAndProject_IdAndActiveTrue(SOURCE_ID, PROJECT_ID);
-        verify(runs, never()).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs, never()).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
     }
 
     @Test
@@ -103,7 +104,7 @@ class AdrIndexingAdminServiceTest {
                 .hasMessageContaining("authoritative ingested revision");
 
         verify(gitReader, never()).resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5));
-        verify(runs, never()).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs, never()).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
     }
 
     @Test
@@ -120,7 +121,7 @@ class AdrIndexingAdminServiceTest {
         when(freshness.latest(PROJECT_ID, SOURCE_ID)).thenReturn(Optional.of(freshness(REVISION)));
         when(gitReader.resolve(SOURCE_ID, REVISION, Duration.ofSeconds(5)))
                 .thenReturn(new DocumentGitObjectReader.Commit(SOURCE_ID, java.nio.file.Path.of("/tmp/test"), REVISION));
-        when(runs.schedule(PROJECT_ID, SOURCE_ID, REVISION, false)).thenReturn(null);
+        when(runs.schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true)).thenReturn(null);
         when(runs.vectorSpaceConfigured()).thenReturn(true);
         AdrIndexingAdminService service = new AdrIndexingAdminService(
                 authorization, sources, freshness, runs,
@@ -153,7 +154,7 @@ class AdrIndexingAdminServiceTest {
                 .isInstanceOf(com.hopeful117.devlogai.shared.exception.EntityNotFoundException.class);
 
         verify(sources, never()).findByIdAndProject_IdAndActiveTrue(SOURCE_ID, PROJECT_ID);
-        verify(runs, never()).schedule(PROJECT_ID, SOURCE_ID, REVISION, false);
+        verify(runs, never()).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
     }
 
     private static ProjectFreshnessResponse freshness(String ingestedRevision) {

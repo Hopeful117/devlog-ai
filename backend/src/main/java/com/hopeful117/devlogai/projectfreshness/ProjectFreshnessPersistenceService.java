@@ -89,8 +89,8 @@ class ProjectFreshnessPersistenceService {
     /**
      * Advances the deterministic ingestion checkpoint after a completed
      * repository synchronization. Never called speculatively: only the sync
-     * pipeline may invoke this, and only after all deterministic SYNC stages
-     * have been persisted successfully.
+     * pipeline and explicit imports may lead here (Story 0318), and only after all
+     * deterministic SYNC stages have been persisted successfully.
      */
     @Transactional
     ProjectFreshnessResponse recordIngestedRevision(UUID projectId, UUID sourceId,

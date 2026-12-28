@@ -6,7 +6,8 @@ import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.contracts.projecthistory.ProjectHistorySearchResult;
 import com.hopeful117.devlogai.history.context.CommitDiffAnalysisContext;
-import com.hopeful117.devlogai.history.dto.HistoryImportResult;
+import com.hopeful117.devlogai.repositorysync.ExplicitHistoryImportResponse;
+import com.hopeful117.devlogai.repositorysync.ExplicitHistoryImportService;
 import com.hopeful117.devlogai.history.dto.ProjectCommitResponse;
 import com.hopeful117.devlogai.history.service.ProjectHistorySearchService;
 import com.hopeful117.devlogai.history.service.ProjectHistoryService;
@@ -25,24 +26,27 @@ import java.util.UUID;
 @RequestMapping("/api/v1/project-history")
 public class ProjectHistoryController {
     private final ProjectHistoryService historyService;
+    private final ExplicitHistoryImportService importService;
     private final ProjectHistorySearchService searchService;
     private final SourceRepository sources;
     private final ProjectRouteAccess access;
 
     public ProjectHistoryController(
             ProjectHistoryService historyService,
+            ExplicitHistoryImportService importService,
             ProjectHistorySearchService searchService,
             SourceRepository sources,
             ProjectRouteAccess access
     ) {
         this.historyService = historyService;
+        this.importService = importService;
         this.searchService = searchService;
         this.sources = sources;
         this.access = access;
     }
 
     @PostMapping("/repositories/{repositoryId}/imports")
-    public ResponseEntity<HistoryImportResult> importHistory(
+    public ResponseEntity<ExplicitHistoryImportResponse> importHistory(
             @PathVariable UUID repositoryId,
             @RequestParam(required = false) String revision,
             HttpServletRequest httpRequest
@@ -50,7 +54,7 @@ public class ProjectHistoryController {
         access.requireOwnerOrAgent(httpRequest, () -> sources.findWithProjectById(repositoryId)
                 .orElseThrow(() -> new EntityNotFoundException("Source", repositoryId))
                 .getProject().getId(), "Source", repositoryId);
-        return ResponseEntity.ok(historyService.importHistory(repositoryId, revision));
+        return ResponseEntity.ok(importService.importHistory(repositoryId, revision));
     }
 
     @GetMapping("/projects/{projectId}/commits")
