@@ -4,8 +4,9 @@
 
 **DESIGN VALIDATED — 2026-12-27 by the human project owner**, including the acceptance criteria and
 the five decisions listed at the end. **Phase A authorized the same day**, see its record below. The
-[40 questions](question-set.md) were validated by the owner on 2026-12-27 and are frozen. Phase B is not authorized: the
-[transmission record](transmission-decision-record.md) is not signed. Not registered in DevLog.
+[40 questions](question-set.md) were validated by the owner on 2026-12-27 and are frozen. **Phase B**: the
+[transmission record](transmission-decision-record.md) was signed on 2026-12-27 and one execution was
+authorized on 2026-12-28. Not registered in DevLog.
 
 - **Epic:** [Hybrid RAG V2](../../epics/hybrid-rag-v2/epic.md), follow-up to Story S4.
 - **Architecture:** [ADR-080](../../decisions/ADR-080.md) D15 to D20. No change is expected: D19 sets a

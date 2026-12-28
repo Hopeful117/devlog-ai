@@ -1,7 +1,9 @@
 # Story 0315 — Autorisation d'envoi des Stories au fournisseur
 
-**Statut : NON SIGNÉ.** Rien ne peut être envoyé tant que le propriétaire du projet n'a pas rempli et
-signé ce document. L'autorisation de la Story 0314 est épuisée et ne couvre pas cette mesure.
+**Statut : SIGNÉ le 2026-12-27** par le propriétaire du projet, pour une seule mesure locale (phase B).
+Réponses, signature et date transcrites par l'agent après sa confirmation explicite (« Je confirme et
+signe »). Exécution autorisée le 2026-12-28 (« Oui, lance la mesure »). L'autorisation de la Story 0314
+est épuisée et ne couvre pas cette mesure.
 
 ## Ce qui serait envoyé (phase B)
 
@@ -18,13 +20,15 @@ signé ce document. L'autorisation de la Story 0314 est épuisée et ne couvre p
 ## Conditions du fournisseur
 
 Lues le 2026-12-26 sur la [page publique](https://aistudio.google.com/docs/terms), en vigueur depuis le
-2026-03-23. L'agent les relira le jour de la signature.
+2026-03-23. Relues le 2026-12-27, jour de la signature, et le 2026-12-28, jour de l'exécution : même version.
 
 - Sur le palier gratuit, Google peut utiliser les contenus pour améliorer ses produits.
-- Des personnes peuvent les lire.
+- Des personnes peuvent les lire. Google indique les détacher d'abord du compte, de la clé et du projet.
 - Google demande de ne pas y envoyer d'informations sensibles, confidentielles ou personnelles.
-- Une clause particulière vise l'Espace économique européen, la Suisse et le Royaume-Uni. Son
-  interprétation revient au propriétaire ; l'agent ne donne pas d'avis juridique.
+- Pour l'Espace économique européen, la Suisse et le Royaume-Uni, la page contient deux règles :
+  les conditions d'usage des données du palier payant s'appliquent aussi au palier gratuit ; et seuls
+  les services payants sont permis pour mettre un « API Client » à disposition d'utilisateurs de ces
+  régions. L'interprétation revient au propriétaire ; l'agent ne donne pas d'avis juridique.
 
 Un envoi ne peut pas être annulé. Le dépôt GitHub est public et contient déjà ces Stories.
 
@@ -32,23 +36,23 @@ Un envoi ne peut pas être annulé. Le dépôt GitHub est public et contient dé
 
 **Q1 — Facturation**
 
-- [ ] Aucun compte de facturation n'est lié au projet Google de la clé. Vérifié le : ____________
-- [ ] Le projet est toujours sur le palier gratuit.
+- [x] Aucun compte de facturation n'est lié au projet Google de la clé. Vérifié le : 2026-12-27
+- [x] Le projet est toujours sur le palier gratuit.
 
 **Q2 — Contenu**
 
-- [ ] J'accepte un nouvel envoi du texte entier des Stories dans ces conditions.
-- [ ] J'accepte l'envoi des 40 questions de mesure.
-- [ ] À ma connaissance, ces textes ne contiennent ni secret, ni donnée personnelle, ni information
+- [x] J'accepte un nouvel envoi du texte entier des Stories dans ces conditions.
+- [x] J'accepte l'envoi des 40 questions de mesure.
+- [x] À ma connaissance, ces textes ne contiennent ni secret, ni donnée personnelle, ni information
       confidentielle d'un tiers.
 
 **Q3 — Clause régionale**
 
-- [ ] L'usage reste interne, comme pour la Story 0314, et j'assume cette interprétation.
+- [x] L'usage reste interne, comme pour la Story 0314, et j'assume cette interprétation.
 
 **Q4 — Quota**
 
-- [ ] Environ 1 000 appels par jour ont été acceptés pour la Story 0314. J'accepte que la mesure
+- [x] Environ 1 000 appels par jour ont été acceptés pour la Story 0314. J'accepte que la mesure
       s'étale sur deux jours au plus si la limite est atteinte.
 
 ## Portée
@@ -59,10 +63,10 @@ Un envoi ne peut pas être annulé. Le dépôt GitHub est public et contient dé
 
 ## Signature
 
-- Signé par : ____________
-- Date : ____________
+- Signé par : Ludovic Brot
+- Date : 2026-12-27
 
 ## Autorisation d'exécution
 
-- Donnée par : ____________
-- Date : ____________
+- Donnée par : Ludovic Brot
+- Date : 2026-12-28
