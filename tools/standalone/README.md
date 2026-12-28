@@ -88,10 +88,35 @@ containers, start services or execute Flyway. The private
 `.target-preparation.json` records the installation ID, release-manifest digest,
 resource names/identity, and the explicit `applicationServicesStarted: false`
 and `flywayExecuted: false` state. A failed/interrupted provisioning leaves the
-directory and a `PREPARING` record for inspection; do not retry against those
-resources blindly. Inspect and reconcile them before proceeding. This
-preparation path must itself come from an independently verified release
+directory and a `PREPARING` record; abandon it with the command below, then
+prepare again at a new path. This preparation path must itself come from an independently verified release
 bundle; `v0.4.0-rc.3` does not contain this Story 0297 change.
+
+#### Abandon an interrupted preparation
+
+```sh
+./bootstrap.sh abandon-preparation "$HOME/devlog-migration-target"
+./bootstrap.sh abandon-preparation "$HOME/devlog-migration-target" --confirm "STATEMENT"
+```
+
+The first command changes nothing: it lists what would be removed and prints
+the statement to pass to the second. To prove that a volume is empty, it runs a
+temporary read-only container from the installation's pinned PostgreSQL image,
+which must already be on the host. If it is missing, the refusal names it.
+
+Only the network and the four volumes of this preparation are removed, by exact
+identity, and only when the record is still `PREPARING`, no container (running
+or stopped) uses them, every volume is empty and the directory holds nothing
+beyond what the installer wrote. Any doubt refuses before the first removal. A
+completed preparation, an ordinary installation and a target with a migration
+or update journal are always refused.
+
+If the abandonment is itself interrupted, run both commands again. The record
+ends as `ABANDONED`. Installation files, including unused secrets, are kept;
+delete the directory yourself. Do not start an abandoned directory.
+
+A record written before this command existed does not name its Docker engine.
+The plan then prints the current engine: check that it is the right one.
 
 ### Set up the first authorized human
 

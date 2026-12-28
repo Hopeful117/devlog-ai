@@ -14,7 +14,7 @@ require_gh_attestation_flag() {
   grep -qF -- "$flag" <<<"$attestation_help" \
     || fail "GitHub CLI attestation capability '$flag' is unavailable; offline attestation bundle verification is required"
 }
-usage() { printf 'Usage: %s fetch VERSION [--store DIR] | fetch-operations OPS_VERSION NEW_DIR | activate-operations INSTALL_ROOT DIR OPS_VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | status INSTALL_DIR\n' "$0"; }
+usage() { printf 'Usage: %s fetch VERSION [--store DIR] | fetch-operations OPS_VERSION NEW_DIR | activate-operations INSTALL_ROOT DIR OPS_VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | abandon-preparation INSTALL_DIR [--confirm STATEMENT] | status INSTALL_DIR\n' "$0"; }
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
 prepare_destination() {
@@ -41,8 +41,25 @@ prepare_empty_storage() {
   local root=$1 installation_id=$2 manifest_digest=$3
   local network_name="${installation_id}_default" network_id network_subnet
   local volume volume_name
-  local existing_networks existing_volumes
+  local existing_networks existing_volumes engine_id lock_fd
 
+  # Held until this process and every child it started are gone, so an unfinished
+  # preparation cannot be abandoned while one of its Docker requests is still running.
+  (umask 077; : >>"$root/.standalone-maintenance.lock") \
+    || fail "could not create the installation maintenance lock"
+  exec {lock_fd}<>"$root/.standalone-maintenance.lock"
+  python3 -I - "$lock_fd" "$installation_id" "$$" <<'PY' \
+    || fail "another maintenance operation holds this installation"
+import fcntl,os,sys
+fd=int(sys.argv[1])
+try: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+except BlockingIOError: raise SystemExit(1) from None
+os.ftruncate(fd,0)
+os.write(fd,f"{sys.argv[2]} {sys.argv[3]}\n".encode("ascii"))
+os.fsync(fd)
+PY
+  engine_id=$(docker info --format '{{.ID}}') && [[ "$engine_id" =~ ^[A-Za-z0-9:._-]{1,128}$ ]] \
+    || fail "Docker engine identity is unavailable; target storage was not prepared"
   existing_networks=$(docker network ls --format '{{.Name}}') \
     || fail "Docker network inventory is unavailable; target storage was not prepared"
   existing_volumes=$(docker volume ls --format '{{.Name}}') \
@@ -91,7 +108,7 @@ else:
 PY
   )
 
-  python3 -I - "$root" "$installation_id" "$manifest_digest" "$network_name" PREPARING "$network_subnet" <<'PY' \
+  python3 -I - "$root" "$installation_id" "$manifest_digest" "$network_name" PREPARING "$network_subnet" "$engine_id" <<'PY' \
     || fail "could not durably record target storage preparation boundary"
 import json,os,sys,uuid
 from pathlib import Path
@@ -110,13 +127,18 @@ record={
     },
     "applicationServicesStarted":False,
     "flywayExecuted":False,
+    "dockerEngineId":sys.argv[7],
 }
-fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
+# Published complete or not at all: an interruption never leaves a truncated record.
+# The maintenance lock excludes another writer between the check above and the rename.
+temp=root/f".target-preparation.{uuid.uuid4().hex}.tmp"
+fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|getattr(os,"O_NOFOLLOW",0),0o600)
 with os.fdopen(fd,"w",encoding="utf-8") as stream:
     json.dump(record,stream,sort_keys=True,separators=(",",":"))
     stream.write("\n")
     stream.flush()
     os.fsync(stream.fileno())
+os.replace(temp,path)
 directory=os.open(root,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
 try: os.fsync(directory)
 finally: os.close(directory)
@@ -182,6 +204,299 @@ try:
     finally: os.close(directory)
 finally:
     temp.unlink(missing_ok=True)
+PY
+}
+
+# Story 0316: abandon an interrupted `install --prepare-only`. Without a confirmation this only
+# prints the plan. Every resource must be proven to belong to the preparation and to be unused;
+# any doubt refuses before the first removal. Installation files are never deleted.
+abandon_preparation() {
+  python3 -I -B - "$1" "$2" "$SCRIPT_DIR/verify_manifest.py" <<'PY'
+import datetime,fcntl,hashlib,importlib.util,json,os,re,stat,subprocess,sys,uuid
+from pathlib import Path
+
+PROJECT="com.docker.compose.project"
+VOLUMES=("postgres-data","keycloak-data","ai-data","core-workspaces")
+RECORD=".target-preparation.json"
+LOCK=".standalone-maintenance.lock"
+BASE_KEYS={"recordVersion","installationId","manifestSha256","state","network","volumes",
+           "applicationServicesStarted","flywayExecuted"}
+
+
+class Refused(Exception):
+    pass
+
+
+def docker(*args,timeout=120):
+    try:
+        done=subprocess.run(["docker",*args],stdin=subprocess.DEVNULL,capture_output=True,
+                            text=True,timeout=timeout,check=False)
+    except (OSError,UnicodeError,subprocess.TimeoutExpired):
+        raise Refused(f"docker {args[0]} {args[1]} did not complete") from None
+    if done.returncode:
+        raise Refused(f"docker {args[0]} {args[1]} failed")
+    return done.stdout
+
+
+def private_file(path,label):
+    try: info=path.lstat()
+    except OSError: raise Refused(f"{label} is missing") from None
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid!=os.geteuid()
+            or stat.S_IMODE(info.st_mode)&0o077 or info.st_size>64*1024):
+        raise Refused(f"{label} is not a private regular file")
+    try: return path.read_text(encoding="utf-8")
+    except (OSError,UnicodeError): raise Refused(f"{label} is unreadable") from None
+
+
+def unique(pairs):
+    value=dict(pairs)
+    if len(value)!=len(pairs): raise ValueError
+    return value
+
+
+def read_record(root,installation):
+    if not os.path.lexists(root/RECORD):
+        raise Refused("this directory has no preparation record. Either the preparation stopped before it "
+                      "created any Docker resource, or this is an ordinary installation")
+    try: record=json.loads(private_file(root/RECORD,"preparation record"),object_pairs_hook=unique)
+    except ValueError: raise Refused("preparation record is malformed; ownership cannot be proven") from None
+    state=record.get("state") if type(record) is dict else None
+    if state=="EMPTY_STORAGE_PREPARED":
+        raise Refused("the preparation is complete; only an interrupted one can be abandoned")
+    if state not in ("PREPARING","ABANDONING","ABANDONED"):
+        raise Refused("preparation record state is unknown")
+    expected=BASE_KEYS|({"abandonment"} if state!="PREPARING" else set())
+    network=record.get("network")
+    if (set(record)-{"dockerEngineId"}!=expected or record["recordVersion"]!=1
+            or record["installationId"]!=installation
+            or not re.fullmatch(r"[0-9a-f]{64}",str(record["manifestSha256"]))
+            or record["applicationServicesStarted"] is not False or record["flywayExecuted"] is not False
+            or type(network) is not dict or set(network)!={"name","id","internal","subnet"}
+            or network["name"]!=f"{installation}_default" or network["id"] is not None
+            or network["internal"] is not True or not isinstance(network["subnet"],str)
+            or record["volumes"]!={name:{"name":f"{installation}_{name}","state":"NOT_CREATED"}
+                                   for name in VOLUMES}
+            or not isinstance(record.get("dockerEngineId",""),str)):
+        raise Refused("preparation record does not describe an interrupted preparation of this installation")
+    if state!="PREPARING":
+        plan=record["abandonment"].get("resources") if type(record["abandonment"]) is dict else None
+        if type(plan) is not dict or set(plan)!={"engineId","network","volumes"} or type(plan["volumes"]) is not dict:
+            raise Refused("abandonment record is malformed")
+    return record
+
+
+def write_record(root,record):
+    temp=root/f".target-preparation.{uuid.uuid4().hex}.tmp"
+    fd=os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as stream:
+            json.dump(record,stream,sort_keys=True,separators=(",",":"))
+            stream.write("\n"); stream.flush(); os.fsync(stream.fileno())
+        os.replace(temp,root/RECORD)
+        directory=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+        try: os.fsync(directory)
+        finally: os.close(directory)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def take_lock(root,installation,execute):
+    path=root/LOCK
+    if not execute and not os.path.lexists(path):
+        return None
+    try: fd=os.open(path,(os.O_RDWR|os.O_CREAT if execute else os.O_RDONLY)|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    except OSError: raise Refused("maintenance lock is unsafe") from None
+    info=os.fstat(fd)
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or info.st_uid!=os.geteuid()
+            or stat.S_IMODE(info.st_mode)&0o077):
+        raise Refused("maintenance lock is not a private regular file")
+    try: fcntl.flock(fd,(fcntl.LOCK_EX if execute else fcntl.LOCK_SH)|fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Refused("the preparation or another maintenance operation is still running") from None
+    if execute:
+        os.ftruncate(fd,0)
+        os.write(fd,f"{installation} {os.getpid()}\n".encode("ascii"))
+        os.fsync(fd)
+    return fd
+
+
+def check_directory(root,verifier):
+    # Only what the installer lays out is accepted. A journal, a selected Operations version, a restore
+    # or cutover marker, or any unknown entry means the directory may have been used since.
+    spec=importlib.util.spec_from_file_location("verify_manifest",verifier)
+    module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    known={name.split("/")[0] for name in module.BUNDLE_FILES}|{
+        "bundle-inventory.json",".project",".env","secrets","releases",".active-release",
+        RECORD,".target-network.override.yaml",LOCK}
+    for entry in sorted(os.listdir(root)):
+        if entry not in known and not re.fullmatch(r"\.target-preparation\.[0-9a-f]{32}\.tmp",entry):
+            raise Refused(f"unexpected entry {entry!r} in the directory; the installation may have been used")
+    settings=[line.split("=",1) for line in private_file(root/".env","installation configuration").splitlines()
+              if "=" in line and not line.startswith("#")]
+    values={}
+    for key,value in settings:
+        if key in values: raise Refused("installation configuration has a duplicate entry")
+        values[key]=value
+    if values.get("INSTALL_ROOT")!=str(root):
+        raise Refused("the directory was moved or copied; it no longer proves what it owns")
+    return values.get("POSTGRES_IMAGE","")
+
+
+def refuse_containers(*filters):
+    for item in filters:
+        if docker("ps","--all","--quiet","--no-trunc","--filter",item).split():
+            raise Refused("a container, running or stopped, uses this installation; it may be active")
+
+
+def names(kind):
+    return docker(kind,"ls","--format","{{.Name}}").splitlines()
+
+
+def inspect(kind,name):
+    try: rows=json.loads(docker(kind,"inspect",name))
+    except ValueError: rows=None
+    if type(rows) is not list or len(rows)!=1 or type(rows[0]) is not dict:
+        raise Refused(f"{kind} {name} cannot be identified")
+    return rows[0]
+
+
+def prove_network(installation,name,subnet):
+    refuse_containers(f"network={name}")
+    row=inspect("network",name)
+    ipam=(row.get("IPAM") or {}).get("Config") or []
+    if (row.get("Name")!=name or not re.fullmatch(r"[0-9A-Za-z_-]{1,128}",str(row.get("Id")))
+            or row.get("Labels")!={PROJECT:installation,"com.docker.compose.network":"default"}
+            or row.get("Internal") is not True or row.get("Driver")!="bridge" or row.get("Scope")!="local"
+            or [item.get("Subnet") for item in ipam]!=[subnet]):
+        raise Refused(f"network {name} is not the one this preparation creates")
+    if row.get("Containers"):
+        raise Refused(f"network {name} has an attached endpoint")
+    return {"name":name,"id":row["Id"],"created":row.get("Created")}
+
+
+def prove_volume(installation,logical,image):
+    name=f"{installation}_{logical}"
+    refuse_containers(f"volume={name}")
+    row=inspect("volume",name)
+    if (row.get("Name")!=name or row.get("Driver")!="local" or row.get("Scope")!="local" or row.get("Options")
+            or row.get("Labels")!={PROJECT:installation,"com.docker.compose.volume":logical}):
+        raise Refused(f"volume {name} is not the one this preparation creates")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/:-]*@sha256:[0-9a-f]{64}",image):
+        raise Refused("the pinned PostgreSQL image is not identified; volumes cannot be proven empty")
+    try: docker("image","inspect",image)
+    except Refused:
+        raise Refused("volumes cannot be proven empty without the pinned PostgreSQL image. "
+                      f"Run: docker pull {image}") from None
+    content=docker("run","--pull=never","--rm","--network","none","--read-only",
+                   "--mount",f"type=volume,source={name},target=/v,readonly,volume-nocopy",
+                   "--entrypoint","find",image,"/v","-mindepth","1","-maxdepth","1","-print","-quit")
+    if content.strip():
+        raise Refused(f"volume {name} contains data")
+    return {"name":name,"created":row.get("CreatedAt")}
+
+
+def survey(record,installation,image):
+    engine=docker("info","--format","{{.ID}}").strip()
+    if not engine: raise Refused("Docker engine identity is unavailable")
+    if record.get("dockerEngineId",engine)!=engine:
+        raise Refused("the preparation was made on another Docker engine; select that engine first")
+    refuse_containers(f"label={PROJECT}={installation}")
+    network=f"{installation}_default"
+    expected={"network":{network},"volume":{f"{installation}_{item}" for item in VOLUMES}}
+    present={}
+    for kind in ("network","volume"):
+        listed=names(kind)
+        labelled=docker(kind,"ls","--filter",f"label={PROJECT}={installation}","--format","{{.Name}}").splitlines()
+        related=[item for item in listed if item.startswith(f"{installation}_")]
+        if not set(labelled)|set(related)<=expected[kind]:
+            raise Refused(f"an unexpected {kind} is attributed to this installation")
+        if len(related)!=len(set(related)): raise Refused(f"two {kind}s share one name")
+        present[kind]=set(related)
+    return {
+        "engineId":engine,
+        "network":prove_network(installation,network,record["network"]["subnet"]) if present["network"] else None,
+        "volumes":{item:prove_volume(installation,item,image) for item in VOLUMES
+                   if f"{installation}_{item}" in present["volume"]},
+    }
+
+
+def check_resume(found,planned):
+    if found["engineId"]!=planned["engineId"]:
+        raise Refused("the abandonment started on another Docker engine; select that engine first")
+    if (found["network"] not in (None,planned["network"])
+            or any(planned["volumes"].get(name)!=item for name,item in found["volumes"].items())):
+        raise Refused("a resource changed since the abandonment started")
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def main(argument,confirmation,verifier):
+    try: root=Path(argument).resolve(strict=True)
+    except OSError: raise Refused("installation directory is missing") from None
+    if not root.is_dir() or root.stat().st_uid!=os.geteuid():
+        raise Refused("installation directory is not owned by the current user")
+    if not os.path.lexists(root/".project"):
+        raise Refused("this directory has no installation identity")
+    installation=private_file(root/".project","installation identity").strip()
+    if not re.fullmatch(r"devlog-[0-9a-f]{16}",installation):
+        raise Refused("installation identity is unsupported")
+    lock=take_lock(root,installation,bool(confirmation))
+    record=read_record(root,installation)
+    image=check_directory(root,verifier)
+    found=survey(record,installation,image)
+    remaining=[*(item["name"] for item in found["volumes"].values()),
+               *([found["network"]["name"]] if found["network"] else [])]
+    if record["state"]!="PREPARING":
+        check_resume(found,record["abandonment"]["resources"])
+    if record["state"]=="ABANDONED":
+        if remaining: raise Refused("the preparation is recorded as abandoned but resources exist")
+        print(f"Preparation {installation} is already abandoned. Nothing was changed.")
+        return
+    bound={"root":str(root),"record":record,"found":found}
+    digest=hashlib.sha256(json.dumps(bound,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    statement=f"ABANDON-PREPARATION installation={installation} plan={digest}"
+    if not confirmation:
+        print(f"Interrupted preparation: {installation} ({record['state']})")
+        print(f"Docker engine: {found['engineId']}")
+        if "dockerEngineId" not in record:
+            print("Warning: the record does not name its Docker engine. Check that this is the right one.")
+        print("Would remove: "+(", ".join(remaining) or "no Docker resource, none exists"))
+        print(f"Would keep: every file in {root}")
+        print(f"Nothing was changed. To proceed, pass: --confirm \"{statement}\"")
+        return
+    if confirmation!=statement:
+        raise Refused("the confirmation does not match the current plan; run the command without --confirm")
+    if record["state"]=="PREPARING":
+        record["state"]="ABANDONING"
+        record["abandonment"]={"startedAt":now(),"resources":found}
+        write_record(root,record)
+    try:
+        for logical,item in found["volumes"].items():
+            if prove_volume(installation,logical,image)!=item:
+                raise Refused(f"volume {item['name']} changed")
+            docker("volume","rm",item["name"])
+        if found["network"]:
+            if prove_network(installation,found["network"]["name"],record["network"]["subnet"])!=found["network"]:
+                raise Refused("network changed")
+            docker("network","rm",found["network"]["id"])
+        left=survey(record,installation,image)
+        if left["network"] or left["volumes"]: raise Refused("a resource still exists after removal")
+    except Refused as error:
+        raise Refused(f"{error}. The abandonment is unfinished; run the command again without --confirm") from None
+    record["state"]="ABANDONED"
+    record["abandonment"]["completedAt"]=now()
+    write_record(root,record)
+    print(f"Preparation {installation} abandoned. Its Docker resources no longer exist.")
+    print(f"Files and unused secrets remain in {root}; delete them yourself when you no longer need them.")
+
+
+try:
+    main(*sys.argv[1:4])
+except Refused as error:
+    print(f"Abandonment refused: {error}.",file=sys.stderr)
+    raise SystemExit(1) from None
 PY
 }
 
@@ -670,6 +985,11 @@ PY
     [[ $# == 4 ]] || { usage >&2; exit 2; }
     need gh; need python3; need tar
     activate_operations "$2" "$3" "$4"
+    ;;
+  abandon-preparation)
+    [[ $# == 2 || ( $# == 4 && "$3" == --confirm && -n "$4" ) ]] || { usage >&2; exit 2; }
+    need docker; need python3
+    abandon_preparation "$2" "${4:-}"
     ;;
   status)
     [[ $# == 2 ]] || { usage >&2; exit 2; }
