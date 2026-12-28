@@ -382,6 +382,16 @@ is closed with declared limits, including Project Memory Consolidation.
   change.
 - The next product development epic is still to be chosen by the human.
 
+### Interrupted preparation cleanup — accepted 2026-12-28
+
+The human accepted [Story 0316](stories/0316-interrupted-preparation-abandonment/story.md).
+`bootstrap.sh abandon-preparation` closes the first Phase 10 obligation deferred by D3 on 2026-12-24: no
+command cleaned up an interrupted `PREPARING` operation. The command is merged but not published, so no
+installation has it yet.
+
+The other deferred obligations do not change. Phase 10 is not accepted, and global Operational Acceptance
+remains suspended.
+
 ## Future Evolution
 
 Potential future capabilities include:
