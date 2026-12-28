@@ -3,7 +3,7 @@
 ## Statut
 
 **CHOISI ET CONCEPTION VALIDÉE PAR LE PROPRIÉTAIRE LE 2026-12-28**, avec les décisions E1 à E3 comme proposé. La Story
-S1 est acceptée depuis le 2026-12-28, mais pas encore installée. La conception de S2 attend votre validation. Ce document
+S1 est acceptée depuis le 2026-12-28, mais pas encore installée. La conception de S2 est validée et son code autorisé. Ce document
 n'autorise ni activation, ni indexation, ni appel fournisseur. Chaque Story garde ses propres accords.
 
 - **Révision analysée :** `10efab97` (`origin/main`), par lecture du code et des documents. Aucun test lancé.

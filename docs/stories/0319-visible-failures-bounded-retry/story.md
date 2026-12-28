@@ -2,11 +2,12 @@
 
 ## Status
 
-**DESIGN PROPOSED — awaiting the human project owner.** Implementation is not authorized. Not registered in DevLog.
+**DESIGN VALIDATED AND IMPLEMENTATION AUTHORIZED — 2026-12-28.** The human project owner accepted D1 to D5 as proposed.
+This does not authorize activation, indexing on the installation, release or installation. Not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S2.
-- **Architecture:** [ADR-062, proposed amendment D8 to D12](../../decisions/ADR-062.md#proposed-amendment--failure-retry-and-visibility-2026-12-28),
-  submitted with this Story. Its acceptance is required before implementation.
+- **Architecture:** [ADR-062, amendment D8 to D12](../../decisions/ADR-062.md#amendment--failure-retry-and-visibility-2026-12-28),
+  accepted with this Story.
 - **Depends on:** [Story 0318](../0318-explicit-import-catch-up/story.md), accepted.
 - **Base revision:** `d1111633` (`origin/main`).
 - **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`. No DevLog tool is available in this session. Every statement below
@@ -109,15 +110,15 @@ next attempt on `retrieval_corpus_generations`; last observation failure on `pro
 valid: an old failure without a code is shown as `INTERNAL`. An old failed ADR index gets its first automatic retry
 only after a new import or an explicit start, so **installing this version sends nothing by itself**.
 
-## Decisions for the owner
+## Decisions accepted on 2026-12-28
 
-1. **D1 — Delays.** *Proposed:* 5 minutes, 30 minutes, 2 hours, 8 hours.
-2. **D2 — After the last retry.** *Proposed:* imports continue once a day; indexes stop. This refines the epic, which
+1. **D1 — Delays.** *Accepted:* 5 minutes, 30 minutes, 2 hours, 8 hours.
+2. **D2 — After the last retry.** *Accepted:* imports continue once a day; indexes stop. This refines the epic, which
    only says "bounded".
-3. **D3 — Automatic ADR retry may call the provider.** *Proposed:* yes, within E2 and the current budgets. It replaces
+3. **D3 — Automatic ADR retry may call the provider.** *Accepted:* yes, within E2 and the current budgets. It replaces
    the Story 0270 activation rule that asked for a new authorization after each `INCOMPLETE`.
-4. **D4 — Show it in the existing freshness block.** *Proposed:* yes. No notification, email or new page.
-5. **D5 — ADR-062.** *Proposed:* accept it with its amendment.
+4. **D4 — Show it in the existing freshness block.** *Accepted:* yes. No notification, email or new page.
+5. **D5 — ADR-062.** *Accepted:* accept it with its amendment.
 
 ## Acceptance criteria
 

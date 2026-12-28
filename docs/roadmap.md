@@ -420,7 +420,7 @@ This supersedes the statement above that the next product development epic is st
 states how current it is. The human validated its design the same day and authorized its first Story,
 [0318](stories/0318-explicit-import-catch-up/story.md), which was implemented and accepted on 2026-12-28. Nothing is released
 or activated. The design of the second Story, [0319](stories/0319-visible-failures-bounded-retry/story.md), and the
-ADR-062 amendment await validation.
+ADR-062 amendment were accepted on 2026-12-28, and its implementation is authorized.
 
 The two remaining deferred Phase 10 obligations do not change.
 
