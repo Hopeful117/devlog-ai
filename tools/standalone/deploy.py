@@ -103,6 +103,22 @@ class DeploymentBlocked(Exception):
     pass
 
 
+signature_checks = development_candidate.signature_checks
+
+
+def acquire_lock(root: Path, **options) -> int:
+    """Take the maintenance lock. Signatures checked before it are checked again under it."""
+    fd = maintenance.acquire(root, **options)
+    signature_checks.forget()
+    return fd
+
+
+def explained(error: BaseException, message: str) -> str:
+    """Add the signature failure behind an error, which the general messages on the way up leave out."""
+    explanation = development_candidate.explain_signature_failure(error)
+    return f"{message}: {explanation}" if explanation and explanation not in message else message
+
+
 @dataclass(frozen=True)
 class VerifiedTarget:
     """Channel-specific proof accepted by the shared installation lifecycle."""
@@ -458,11 +474,17 @@ def verify_manifest_with_release_tool(path: Path, *, artifacts: bool) -> dict:
                 str(release_tool.parent), str(release_tool), operation, str(path.parent),
             ],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=180, check=False,
+            stderr=subprocess.PIPE, timeout=180, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise DeploymentBlocked("official manifest provenance verification is unavailable") from error
-    if result.returncode or path.read_bytes() != raw:
+    if result.returncode:
+        # Only the verifier's own fixed explanation is kept; any other output stays withheld.
+        report = next((line.removeprefix(development_candidate.SIGNATURE_REPORT)
+                       for line in (result.stderr or b"").decode("utf-8", "replace").splitlines()
+                       if line.startswith(development_candidate.SIGNATURE_REPORT)), "")
+        raise DeploymentBlocked("official manifest provenance verification failed" + (f": {report}" if report else ""))
+    if path.read_bytes() != raw:
         raise DeploymentBlocked("official manifest provenance verification failed")
     return manifest
 
@@ -1645,7 +1667,7 @@ def reconcile_first_operations_transition(root_value: str, ops15_archive_value: 
             sort_keys=True, separators=(",", ":"),
         ) + "\n").encode(),
     }
-    fd = maintenance.acquire(root, timeout=3.0)
+    fd = acquire_lock(root, timeout=3.0)
     try:
         maintenance.assert_available(root, fd)
         assessment = _first_operations_edge_assessment(
@@ -1674,6 +1696,7 @@ def reconcile_first_operations_transition(root_value: str, ops15_archive_value: 
             raise DeploymentBlocked("retrospective reconciliation confirmation was not supplied") from error
         if not hmac.compare_digest(answer, expected):
             raise DeploymentBlocked("retrospective reconciliation confirmation did not match")
+        signature_checks.forget()  # the evidence is authenticated again after the confirmation
         repeated = _first_operations_edge_assessment(
             root, artifacts["ops15Archive"], artifacts["ops15Bundle"],
             artifacts["ops16Archive"], artifacts["ops16Bundle"], fd,
@@ -1700,7 +1723,22 @@ def reconcile_first_operations_transition(root_value: str, ops15_archive_value: 
 def verify_operations_successor_continuity(root: Path, activation_record: dict,
                                            selected: dict | None = None, *,
                                            through_digest: str | None = None) -> list[dict]:
-    """Require exact authenticated installed transitions, optionally stopping at a verified ancestor."""
+    """Require exact authenticated installed transitions, optionally stopping at a verified ancestor.
+
+    The walk reads and compares; every signature it needs is then checked, and the chain is returned only
+    when all of them are valid. Within an installation command those checks run in parallel.
+    """
+    with tempfile.TemporaryDirectory(prefix="devlog-ops-transitions-") as evidence:
+        signatures = []
+        chain = _walk_operations_chain(root, activation_record, selected, through_digest,
+                                       Path(evidence), signatures)
+        signature_checks.each(verify_operations_provenance, signatures)
+        return chain
+
+
+def _walk_operations_chain(root: Path, activation_record: dict, selected: dict | None,
+                           through_digest: str | None, evidence: Path, signatures: list) -> list[dict]:
+    """The chain as recorded. It proves nothing until every entry added to signatures is verified."""
     distribution = activation_record.get("target", {}).get("distribution", {})
     historical_digest = distribution.get("operationsManifestSha256")
     if not isinstance(historical_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", historical_digest):
@@ -1773,14 +1811,15 @@ def verify_operations_successor_continuity(root: Path, activation_record: dict,
                 or hashlib.sha256(bundle_bytes).hexdigest() != record.get("attestationBundleSha256")
                 or record.get("before") != record.get("after")):
             raise DeploymentBlocked("Operations successor transition evidence is inconsistent")
-        with tempfile.TemporaryDirectory(prefix="devlog-ops-transition-") as temporary:
-            archive_path = Path(temporary) / "operations.tar.gz"
-            bundle_path = Path(temporary) / "attestation.sigstore.jsonl"
-            archive_path.write_bytes(archive_bytes)
-            bundle_path.write_bytes(bundle_bytes)
-            staged = Path(temporary) / "staged"
+        temporary = evidence / cursor
+        temporary.mkdir(mode=0o700)
+        archive_path = temporary / "operations.tar.gz"
+        bundle_path = temporary / "attestation.sigstore.jsonl"
+        archive_path.write_bytes(archive_bytes)
+        bundle_path.write_bytes(bundle_bytes)
+        with tempfile.TemporaryDirectory(prefix="devlog-ops-transition-") as staging:
             try:
-                raw_manifest = operations.extract_archive(archive_path, staged)
+                raw_manifest = operations.extract_archive(archive_path, Path(staging) / "staged")
                 manifest = operations.read_manifest_bytes(raw_manifest)
             except operations.OperationsError as error:
                 raise DeploymentBlocked("authenticated Operations successor archive is invalid") from error
@@ -1796,7 +1835,7 @@ def verify_operations_successor_continuity(root: Path, activation_record: dict,
                         manifest_sha256=activation_record["target"]["manifestSha256"],
                         candidate_sha256=distribution["candidateManifestSha256"]))):
                 raise DeploymentBlocked("Operations successor does not preserve the exact V109 target")
-            verify_operations_provenance(archive_path, manifest, bundle_path)
+            signatures.append((archive_path, manifest, bundle_path))
         try:
             _, installed_manifest = operations.verify_directory(
                 root / operations.VERSIONS_DIR / cursor, cursor,
@@ -1868,13 +1907,11 @@ def verify_operations_provenance(archive: Path, manifest: dict, bundle: Path | N
     if bundle is not None:
         command += ["--bundle", str(bundle)]
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=180, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise DeploymentBlocked("operations provenance verification is unavailable") from error
-    if result.returncode:
-        raise DeploymentBlocked("operations provenance verification failed")
+        output = signature_checks.run(command, f"Operations {manifest.get('operationsVersion', '')}".strip())
+    except development_candidate.SignatureFailure as error:
+        raise DeploymentBlocked(f"operations provenance verification failed: {error}") from error
     try:
-        statements = json.loads(result.stdout)
+        statements = json.loads(output)
     except ValueError as error:
         raise DeploymentBlocked("operations provenance verification returned malformed evidence") from error
     if type(statements) is not list or not statements:
@@ -2051,7 +2088,7 @@ def install_operations(root_value: str, archive_value: str, *, bundle_value: str
         if bundle is not None and (bundle.is_symlink() or not bundle.is_file()):
             raise DeploymentBlocked("operations attestation bundle is missing or unsafe")
         verify_provenance(archive, manifest, bundle)
-        fd = maintenance.acquire(root, timeout=3.0)
+        fd = acquire_lock(root, timeout=3.0)
         try:
             maintenance.assert_available(root, fd)
             assert_no_pending_operation(root)
@@ -2895,7 +2932,7 @@ def restore_restart_policy(root_value: str) -> dict:
     root = maintenance.canonical_root(root_value)
     check_installation(root)
     require_selected_operations(root)
-    fd = maintenance.acquire(root)
+    fd = acquire_lock(root)
     try:
         record = maintenance.read_record(root)
         if not record or record["outcome"] != "SUCCEEDED":
@@ -3018,7 +3055,7 @@ def install_legacy_controls(root: Path, manifest: dict, bundle: Path, input_stre
     )
     if ask.readline().strip().lower() not in {"y", "yes"}:
         raise DeploymentBlocked("operator declined the control bootstrap")
-    fd = maintenance.acquire(root, timeout=3.0)
+    fd = acquire_lock(root, timeout=3.0)
     staged = []
     try:
         maintenance.assert_available(root, fd)
@@ -3101,7 +3138,7 @@ def update(root_value: str, target_dir_value: str, backup_value: str,
         if ask.readline().strip().lower() not in {"y", "yes"}:
             raise DeploymentBlocked("operator declined the update")
 
-    fd = maintenance.acquire(root, timeout=3.0)
+    fd = acquire_lock(root, timeout=3.0)
     try:
         current = preflight(
             str(root), str(target_dir), fd, verified_target=verified_target,
@@ -3484,7 +3521,7 @@ def identity_converge(root_value: str, backup_value: str, identity_value: str, *
     identity_file = Path(identity_value).absolute()
     if backup.is_symlink() or identity_file.is_symlink():
         raise DeploymentBlocked("backup destination and recovery identity must not be symlinks")
-    fd = maintenance.acquire(root)
+    fd = acquire_lock(root)
     try:
         first = _identity_observe(root, installation)
         if first["before"]["action"] == "NOOP":
@@ -3492,7 +3529,7 @@ def identity_converge(root_value: str, backup_value: str, identity_value: str, *
     finally:
         os.close(fd)
     _confirm_identity_convergence(installation, first, input_stream, output_stream)
-    fd = maintenance.acquire(root)
+    fd = acquire_lock(root)
     try:
         current = _identity_observe(root, installation)
         if current["before"] != first["before"] or current["runtime"] != first["runtime"]:
@@ -3522,7 +3559,7 @@ def harden_roles(root_value: str, backup_value: str, identity_value: str, *,
     identity_file = Path(identity_value).absolute()
     if backup.is_symlink() or identity_file.is_symlink():
         raise DeploymentBlocked("backup destination and recovery identity must not be symlinks")
-    fd = maintenance.acquire(root)
+    fd = acquire_lock(root)
     try:
         first = _roles_observe(root, installation)
         if first["before"]["action"] == "NOOP":
@@ -3530,7 +3567,7 @@ def harden_roles(root_value: str, backup_value: str, identity_value: str, *,
     finally:
         os.close(fd)
     _confirm_role_hardening(installation, first, input_stream, output_stream)
-    fd = maintenance.acquire(root)
+    fd = acquire_lock(root)
     try:
         current = _roles_observe(root, installation)
         if current["before"] != first["before"] or current["runtime"] != first["runtime"]:
@@ -3820,11 +3857,13 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    signature_checks.begin()
     try:
         main()
     except (DeploymentBlocked, maintenance.MaintenanceError) as error:
-        sys.exit(f"Deployment blocked: {error}")
+        sys.exit(f"Deployment blocked: {explained(error, str(error))}")
     except installation_identity.IdentityBlocked as error:
         sys.exit(f"Deployment blocked: {error}")
-    except (OSError, ValueError, KeyError, TypeError):
-        sys.exit("Deployment blocked: required installation or release evidence is incomplete or invalid")
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit("Deployment blocked: " + explained(
+            error, "required installation or release evidence is incomplete or invalid"))

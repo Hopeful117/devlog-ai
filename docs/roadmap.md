@@ -351,7 +351,9 @@ Phase 10 obligations deferred by D3:
 
 - no command cleans up an interrupted `PREPARING` operation;
 - online signature failures are neither retried nor explained, and validation
-  is slow;
+  is slow (addressed by
+  [Story 0317](stories/0317-reliable-online-signature-checks/story.md), awaiting
+  human acceptance and not released);
 - local validation of the application candidate is not established;
 - the architecture gate is not established: authorization that depends on
   process command lines, duplicated `env_values`, the size of

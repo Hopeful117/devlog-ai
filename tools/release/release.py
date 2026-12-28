@@ -12,6 +12,9 @@ import tarfile
 import zipfile
 
 from check_content import ContentError, scan_candidate
+from development_candidate import (
+    PASSING, RATE_LIMITED, SETUP, SIGNATURE_REPORT, SignatureFailure, explain_signature_failure, signature_checks,
+)
 from ghcr import COMPONENTS, REPOSITORY, image_name
 
 
@@ -61,6 +64,10 @@ class ReleaseError(ValueError):
     """A fixed diagnostic safe to print in a workflow log."""
 
 
+class SignatureUnavailable(ReleaseError):
+    """The check could not be made. This says nothing about the signature itself."""
+
+
 def require(condition, message):
     if not condition:
         raise ReleaseError(message)
@@ -72,6 +79,12 @@ def validate_request(version, source_sha):
 
 
 def run(command, *, stage, cwd=None):
+    if command[:3] == ["gh", "attestation", "verify"]:
+        try:
+            return signature_checks.run(command, Path(command[3].split("@", 1)[0]).name, timeout=300)
+        except SignatureFailure as error:
+            unavailable = error.category in (PASSING, RATE_LIMITED, SETUP)
+            raise (SignatureUnavailable if unavailable else ReleaseError)(f"{stage} {error}") from error
     result = subprocess.run(command, cwd=cwd, capture_output=True, timeout=300, check=False)
     require(result.returncode == 0, stage)
     return result.stdout
@@ -583,15 +596,15 @@ def observe_attestations(repository, digest):
     Only a successful lookup, or a not-found answer for the digest, can establish
     absence. Every other failure is unavailability and is never read as absence.
     """
-    result = subprocess.run(
-        ["gh", "api", f"repos/{repository}/attestations/sha256:{digest}"],
-        capture_output=True, text=True, timeout=300, check=False,
-    )
-    if result.returncode != 0:
-        require("(HTTP 404)" in result.stderr, UNAVAILABLE)
-        return ABSENT
     try:
-        body = json.loads(result.stdout)
+        output = signature_checks.run(["gh", "api", f"repos/{repository}/attestations/sha256:{digest}"],
+                                      f"sha256:{digest[:12]}", timeout=300)
+    except SignatureFailure as error:
+        if error.not_found:
+            return ABSENT
+        raise SignatureUnavailable(UNAVAILABLE) from error
+    try:
+        body = json.loads(output)
     except ValueError as error:
         raise ReleaseError(UNAVAILABLE) from error
     require(type(body) is dict and type(body.get("attestations")) is list, UNAVAILABLE)
@@ -637,13 +650,15 @@ def discovered_continuations(identity, name, digest, artifact):
     return predicates
 
 
-def classify_subject(identity, name, digest, artifact, continuation=None):
+def classify_subject(identity, name, digest, artifact, continuation=None, failures=None):
     """Decide provenance for one subject. Each outcome is distinct and none is inferred from errors.
 
     ABSENT: a successful lookup found no attestation at all.
     ORIGIN or CONTINUATION: a signer verified the subject against its exact identity.
-    UNVERIFIED: attestations exist, but none verifies. Lookup failures raise instead.
+    UNVERIFIED: attestations exist, but none verifies. Lookup failures, and checks that could not be made,
+    raise instead.
     """
+    failures = [] if failures is None else failures  # receives why each signer did not verify
     repository = identity["source"]["repository"]
     bundle = bundled_attestation(artifact, digest)
     if bundle is not None:
@@ -657,29 +672,37 @@ def classify_subject(identity, name, digest, artifact, continuation=None):
     try:
         verify_attestation(identity, name, digest, artifact)
         return ORIGIN
-    except ReleaseError:
-        pass
+    except SignatureUnavailable:
+        raise
+    except ReleaseError as error:
+        failures.append(error)
     try:
         if continuation is not None:
             verify_continuation_attestation(repository, continuation, name, digest, artifact)
             return CONTINUATION
-    except ReleaseError:
-        pass
+    except SignatureUnavailable:
+        raise
+    except ReleaseError as error:
+        failures.append(error)
     try:
         for predicate in discovered_continuations(identity, name, digest, artifact):
             pinned = {"predicate": predicate, "workflowSha": predicate["continuation"]["workflowSha"]}
             verify_continuation_attestation(repository, pinned, name, digest, artifact)
             return CONTINUATION
-    except ReleaseError:
-        pass
+    except SignatureUnavailable:
+        raise
+    except ReleaseError as error:
+        failures.append(error)
     return UNVERIFIED
 
 
 def verify_subject(identity, name, digest, artifact, continuation=None):
     """Origin, declared continuation, or a discovered and re-pinned continuation. Anything else refuses."""
-    state = classify_subject(identity, name, digest, artifact, continuation)
+    failures = []
+    state = classify_subject(identity, name, digest, artifact, continuation, failures)
     require(state != ABSENT, f"No attestation exists for a required subject ({name}).")
-    require(state != UNVERIFIED, f"Attestations for a required subject ({name}) do not verify.")
+    if state == UNVERIFIED:
+        raise ReleaseError(f"Attestations for a required subject ({name}) do not verify.") from next(iter(failures), None)
     return state
 
 
@@ -880,6 +903,9 @@ if __name__ == "__main__":
     try:
         main()
     except ReleaseError as error:
+        explanation = explain_signature_failure(error)
+        if explanation:
+            print(f"{SIGNATURE_REPORT}{explanation}", file=sys.stderr)
         sys.exit(f"Release validation blocked: {error}")
     except ContentError as error:
         sys.exit(f"Candidate content blocked: {error}")
