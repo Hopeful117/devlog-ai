@@ -182,7 +182,11 @@ AI Interpretation → ValidatableProposal → Human Validation → ACCEPTED/REJE
 
 ## 6. Human Authorization Boundaries
 
-**An agent must never implement, commit, or push without explicit human authorization.**
+**An agent must never implement a Story without explicit human authorization.**
+
+**Human control of the changes happens in the GitHub pull request.** For authorized work, an agent may commit,
+push its own working branch and open a pull request to `main` without asking again. The human reviews and merges.
+An agent never pushes to `main` and never merges a pull request without an explicit human request.
 
 Explicit human authorization is required for:
 
@@ -190,7 +194,7 @@ Explicit human authorization is required for:
 - Architectural decisions (ADR acceptance)
 - Promotion of proposals into trusted knowledge (ADR-006)
 - Story acceptance
-- Any commit/push to the repository
+- Any merge or direct push to `main`, any release or publication
 
 An agent must **never infer authorization** from:
 - ADR existence
@@ -216,7 +220,8 @@ For future coding agents implementing authorized Stories:
 9. **Run broader verification**: Full relevant test suites
 10. **Inspect final diff**: `git diff` — ensure scope is limited
 11. **Produce structured implementation report** (see §13)
-12. **Wait for human acceptance**: Do not commit/push without explicit authorization
+12. **Commit, push the working branch and open a pull request to `main`**
+13. **Wait for human review**: the human reviews and merges the pull request; Story acceptance stays a separate human gate
 
 ---
 
@@ -311,8 +316,8 @@ cd ai-engine && python -m pytest tests/test_insight_generation_service.py -v
 - **Unrelated changes**: Do not silently include unrelated files
 - **Final diff**: `git diff` — inspect before any commit
 - **No silent inclusion**: Do not stage unrelated files
-- **Authorization**: Do not commit/push without explicit human authorization
-- **This task**: Do not commit or push while creating AGENTS.md
+- **Working branch**: Commit and push authorized work on a dedicated branch, then open a pull request to `main`
+- **`main`**: Never push to it directly and never merge without an explicit human request; human control happens in the pull request
 
 ---
 
@@ -392,6 +397,7 @@ After implementation, agents must produce a structured report:
 ### Commit/Push
 - Commit created: YES/NO
 - Push performed: YES/NO
+- Pull request: <link>
 
 ### Readiness
 READY_FOR_HUMAN_REVIEW / BLOCKED
@@ -431,7 +437,7 @@ When reviewing an implementation, verify:
 - [ ] **Trust boundaries**: `persisted != trusted`, `confidence != evidence`
 - [ ] **Relationship semantics**: Explicit relation types, no confidence promotion
 - [ ] **ADR/Story authority**: No silent reopening of D1–D11 or D12–D21
-- [ ] **Human gates respected**: No self-authorized implementation/commit/push
+- [ ] **Human gates respected**: No self-authorized implementation, merge or push to `main`; changes reviewed in a pull request
 - [ ] **Scope discipline**: Changes limited to authorized Story
 
 ---
