@@ -35,6 +35,7 @@ class BootstrapPreparationTest(unittest.TestCase):
 source "$1"
 docker() {
   case "$1 $2" in
+    "info --format") printf '%s\n' "ENGINE:TEST" ;;
     "network ls") printf '%s\n' "$INVENTORY_NETWORKS" ;;
     "volume ls") printf '%s\n' "$INVENTORY_VOLUMES" ;;
     "network create") printf '%s\n' "network-id-test" ;;
@@ -64,6 +65,7 @@ prepare_empty_storage "$2" devlog-0123456789abcdef "$(printf 'a%.0s' {1..64})"
             record = json.loads((root / ".target-preparation.json").read_text())
             self.assertEqual(record["installationId"], "devlog-0123456789abcdef")
             self.assertEqual(record["manifestSha256"], "a" * 64)
+            self.assertEqual(record["dockerEngineId"], "ENGINE:TEST")
             self.assertEqual(record["network"]["id"], "network-id-test")
             self.assertEqual(record["network"]["subnet"], "10.253.240.0/28")
             self.assertEqual(
@@ -172,6 +174,7 @@ prepare_empty_storage "$2" devlog-0123456789abcdef "$(printf 'a%.0s' {1..64})"
 printf '%s\\n' "$*" >> "$DOCKER_LOG"
 case "$1 $2" in
   "compose version") exit 0 ;;
+  "info --format") printf '%s\\n' "ENGINE:CLI" ;;
   "network ls"|"volume ls") exit 0 ;;
   "network create") printf '%s\\n' "network-id-from-cli" ;;
   "volume create") printf '%s\\n' "volume-id-from-cli" ;;
