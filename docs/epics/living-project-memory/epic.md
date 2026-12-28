@@ -2,8 +2,9 @@
 
 ## Statut
 
-**CHOISI PAR LE PROPRIÉTAIRE LE 2026-12-28. CONCEPTION À VALIDER.** Ce document n'autorise ni implémentation, ni
-activation, ni indexation, ni appel fournisseur. Chaque Story garde ses propres accords.
+**CHOISI ET CONCEPTION VALIDÉE PAR LE PROPRIÉTAIRE LE 2026-12-28**, avec les décisions E1 à E3 comme proposé. La Story
+S1 est implémentée et attend son acceptation. Ce document n'autorise ni activation, ni indexation, ni appel fournisseur.
+Chaque Story garde ses propres accords.
 
 - **Révision analysée :** `10efab97` (`origin/main`), par lecture du code et des documents. Aucun test lancé.
 - **Préparation DevLog :** `DEVLOG_CONTEXT_ERROR`, aucun outil DevLog dans cette session. Tout vient du dépôt.
@@ -54,14 +55,14 @@ L'epic relie et complète ces éléments. Il n'ajoute ni service, ni file, ni d�
 S1 est utile seule. S2 doit précéder S4 : activer la surveillance en continu avec P3 multiplierait les échecs.
 Les Stories S2 à S4 seront rédigées une par une, après acceptation de la précédente.
 
-## Décisions pour le propriétaire
+## Décisions validées le 2026-12-28
 
-1. **E1 — Suivi automatique à terme.** *Proposé :* oui, avec S4 et un accord séparé au moment de l'activer.
+1. **E1 — Suivi automatique à terme.** *Accepté :* oui, avec S4 et un accord séparé au moment de l'activer.
 2. **E2 — Envoi des ADR modifiés.** Quand l'indexation des ADR est activée, suivre le dépôt envoie leurs nouveaux
-   extraits au fournisseur d'embeddings sans demander à chaque fois. *Proposé :* accepter pour les ADR seulement,
+   extraits au fournisseur d'embeddings sans demander à chaque fois. *Accepté :* accepter pour les ADR seulement,
    avec les plafonds et la garde actuels. Les Stories restent exclues.
 3. **E3 — ADR-062.** Il décrit ce cycle, mais son statut est encore `Proposed`, alors qu'une partie est en service. Il
-   renvoie aussi les reprises à un futur ADR. *Proposé :* le compléter et vous le soumettre avec S2. S1 n'en dépend pas.
+   renvoie aussi les reprises à un futur ADR. *Accepté :* le compléter et vous le soumettre avec S2. S1 n'en dépend pas.
 
 ## Invariants
 

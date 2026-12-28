@@ -417,8 +417,9 @@ and global Operational Acceptance remains suspended.
 
 This supersedes the statement above that the next product development epic is still to be chosen. The human chose
 [Mémoire toujours à jour](epics/living-project-memory/epic.md): DevLog follows the repository, recovers from failures and
-states how current it is. The epic design and its first Story,
-[0318](stories/0318-explicit-import-catch-up/story.md), await validation. No implementation is authorized.
+states how current it is. The human validated its design the same day and authorized its first Story,
+[0318](stories/0318-explicit-import-catch-up/story.md), which is implemented and awaits acceptance. Nothing is released
+or activated.
 
 The two remaining deferred Phase 10 obligations do not change.
 

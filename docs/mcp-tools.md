@@ -46,6 +46,22 @@ sont idempotents sur `(projectId, storyNumber)`.
 après l'import de l'historique. `sync_project_stories` permet de demander le
 catalogue seul lorsque l'import historique n'est pas nécessaire.
 
+Sans `revision`, un import réussi met aussi DevLog à jour (Story 0318) : la révision
+importée avance, et les index activés suivent. Si l'indexation des ADR est activée,
+le texte des ADR modifiés est donc envoyé au fournisseur d'embeddings. Le champ
+`checkpoint` dit ce qui s'est passé :
+
+| Valeur | Signification |
+|---|---|
+| `ADVANCED` | DevLog représente maintenant cette révision |
+| `UNCHANGED` | C'était déjà le cas, ou une révision plus récente est enregistrée |
+| `NOT_APPLICABLE` | Une révision a été nommée, même la branche par défaut |
+| `DIVERGED` | L'historique Git a été réécrit : commits enregistrés, révision conservée |
+| `FAILED` | Commits enregistrés, mais mise à jour impossible ; réimporter est sans risque |
+
+`start_adr_indexing` relance un index en échec. Un index en attente ou en cours est
+rendu tel quel.
+
 Un import long peut durer plus que la connexion (nginx coupe après 60 s). Sans
 réponse confirmée de Core, `sync_project_history` renvoie
 `OPERATION_OUTCOME_UNKNOWN` : l'import peut être en cours, réussi ou échoué, et

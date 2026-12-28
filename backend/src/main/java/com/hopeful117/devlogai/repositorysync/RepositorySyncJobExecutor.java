@@ -6,7 +6,6 @@ import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.history.dto.HistoryImportResult;
 import com.hopeful117.devlogai.history.service.ProjectHistoryService;
-import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -43,7 +42,7 @@ public class RepositorySyncJobExecutor {
     private final WorkspaceManager workspaceManager;
     private final GitCommandExecutor git;
     private final ProjectHistoryService historyService;
-    private final ProjectFreshnessService freshnessService;
+    private final RepositoryCheckpointService checkpoints;
 
     @Scheduled(
             fixedDelayString = "${devlog.repository-sync.interval:60s}",
@@ -82,12 +81,17 @@ public class RepositorySyncJobExecutor {
             HistoryImportResult result = historyService.importHistory(target.source(), workspace);
 
             // Phase 3 — checkpoint first, then completion marker.
-            freshnessService.recordIngestedRevision(
+            // Another import may have recorded a newer revision meanwhile: this job is then done too.
+            CheckpointOutcome checkpoint = checkpoints.advance(
                     target.projectId(), target.sourceId(), workspace.resolvedRevision());
+            if (checkpoint == CheckpointOutcome.DIVERGED) {
+                throw new RepositorySyncDivergenceException(
+                        target.fromRevision(), workspace.resolvedRevision());
+            }
             state.markCompleted(jobId);
             log.info("Repository synchronization completed for source {}: "
-                            + "{} commit(s) discovered, {} imported, ingested revision now {}",
-                    target.sourceId(), result.discoveredCommits(), result.importedCommits(),
+                            + "{} commit(s) discovered, {} imported, checkpoint {} at {}",
+                    target.sourceId(), result.discoveredCommits(), result.importedCommits(), checkpoint,
                     workspace.resolvedRevision().substring(0,
                             Math.min(12, workspace.resolvedRevision().length())));
         } catch (RuntimeException failure) {

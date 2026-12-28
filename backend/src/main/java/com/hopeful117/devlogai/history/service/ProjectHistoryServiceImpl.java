@@ -54,7 +54,7 @@ public class ProjectHistoryServiceImpl implements ProjectHistoryService {
         Source source = sourceRepository.findById(repositoryId)
                 .orElseThrow(() -> new EntityNotFoundException("Source", repositoryId));
         // Before the checkout moves, so that an import waiting here cannot disturb the running one.
-        lockImport(repositoryId);
+        commitRepository.lockImport(repositoryId);
         SynchronizedWorkspace workspace = workspaceManager.synchronize(source, targetRevision);
         return importSynchronizedHistory(source, workspace);
     }
@@ -73,7 +73,7 @@ public class ProjectHistoryServiceImpl implements ProjectHistoryService {
         }
         // The workspace lock is released before this transaction commits; only a database lock
         // held until then lets the existence checks below see what a concurrent import stored.
-        lockImport(repositoryId);
+        commitRepository.lockImport(repositoryId);
         Source managedSource = sourceRepository.findById(repositoryId)
                 .orElseThrow(() -> new EntityNotFoundException("Source", repositoryId));
         List<GitCommitData> discovered =
@@ -89,10 +89,6 @@ public class ProjectHistoryServiceImpl implements ProjectHistoryService {
                 managedSource.getProject(), atItsRevision(managedSource, workspace));
         return new HistoryImportResult(repositoryId, workspace.resolvedRevision(), discovered.size(),
                 imported, discovered.size() - imported);
-    }
-
-    private void lockImport(UUID sourceId) {
-        commitRepository.acquireImportLock("history-import:" + sourceId);
     }
 
     /**

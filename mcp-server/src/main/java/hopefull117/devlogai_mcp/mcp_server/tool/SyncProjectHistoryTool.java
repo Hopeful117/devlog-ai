@@ -50,6 +50,11 @@ public class SyncProjectHistoryTool {
                     + "Must be called after register_project before search_project_history, "
                     + "devlog_story_agent, or get_engineering_context can return results. "
                     + "Returns the import result including the number of commits imported. "
+                    + "Without a revision, a successful import also brings DevLog up to date with the default branch, "
+                    + "and enabled indexes then follow: with ADR indexing enabled, changed ADR text is sent to the "
+                    + "embedding provider. The checkpoint field says what happened: ADVANCED, UNCHANGED, "
+                    + "NOT_APPLICABLE (a revision was named), DIVERGED (rewritten history, "
+                    + "checkpoint kept) or FAILED (commits stored, importing again is safe). "
                     + "A long import can outlast the connection: OPERATION_OUTCOME_UNKNOWN means it may still "
                     + "be running or already finished, so do not repeat it automatically."
     )
@@ -58,7 +63,8 @@ public class SyncProjectHistoryTool {
             String projectSlug,
 
             @McpToolParam(description = "Git revision (branch name, tag, or SHA) to import up to. "
-                    + "Defaults to the source's configured default branch when not provided.",
+                    + "Defaults to the source's configured default branch when not provided. "
+                    + "Naming one, even the default branch, never moves the checkpoint.",
                     required = false)
             @Nullable String revision,
 

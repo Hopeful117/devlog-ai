@@ -80,7 +80,7 @@ class AdrIndexingAccessModelTest {
                 null, null, null, null, null)));
         when(gitReader.resolve(sourceId, REVISION, Duration.ofSeconds(5))).thenReturn(
                 new DocumentGitObjectReader.Commit(sourceId, java.nio.file.Path.of("/tmp/repo"), REVISION));
-        when(runs.schedule(project.getId(), sourceId, REVISION, false)).thenReturn(GENERATION);
+        when(runs.schedule(DocumentCorpus.ADR, project.getId(), sourceId, REVISION, true)).thenReturn(GENERATION);
     }
 
     @BeforeEach

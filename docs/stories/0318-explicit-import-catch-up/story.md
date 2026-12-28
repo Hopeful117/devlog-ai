@@ -2,12 +2,13 @@
 
 ## Status
 
-**DESIGN PROPOSED — awaiting the human project owner.** Implementation is not authorized. Not registered in DevLog.
+**IMPLEMENTED — 2026-12-28, awaiting human acceptance.** The human project owner validated the design, with decisions
+D1 to D3 as proposed, and authorized the implementation the same day. Not released, and not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S1.
 - **Base revision:** `10efab97` (`origin/main`).
 - **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`. No DevLog tool is available in this session. Every statement below
-  comes from reading the repository. Nothing was reproduced or run.
+  comes from reading the repository, or from a test named in the verification record.
 
 ## Objective
 
@@ -33,7 +34,7 @@ caller receives `ACCEPTED`, but nothing runs.
 When the import request names no revision, Core resolves the default branch. After that import commits:
 
 1. Record the resolved revision as observed, through `ProjectFreshnessService`. This also creates the row for a new project.
-2. Check that the previous ingested revision is an ancestor of the new one, with the check the sync job already uses.
+2. Check that the previous ingested revision is an ancestor of the new one, through the commits and parents just stored.
 3. Record the ingested revision. The existing event then updates the enabled indexes.
 
 No second fetch is made: the revision is the one the import resolved. The observation and the ingestion are written
@@ -95,6 +96,25 @@ indexing keeps its own switch.
 
 Tests: unit tests for each value, and PostgreSQL integration tests with real Git repositories for AC-1 to AC-8, using a
 fake embedding provider. The full backend and MCP suites pass.
+
+## Implementation record — 2026-12-28
+
+- `RepositoryCheckpointService` is the only caller of `recordIngestedRevision`. `ExplicitHistoryImportService` runs the
+  import, lets it commit, then updates the checkpoint. The REST route returns the new `checkpoint` field.
+- **Change from the first design:** ancestry is read from the stored commit graph, not with Git. The check then runs
+  inside the lock without depending on a working copy that another operation may move or rebuild. The sync job also keeps
+  its Git check before importing.
+- A sync job that finds a newer revision already recorded ends as completed.
+- An inactive source is refused before any import, as before.
+
+### Verification
+
+- `ExplicitHistoryImportPostgresIntegrationTest`: 12 tests with real Git repositories and PostgreSQL 17, detector
+  disabled, covering AC-1 to AC-8. The embedding client is a mock and is never called.
+- AC-9: existing HTTP access tests. AC-10: the same 12 tests find no AI task or analysis, and no migration was added.
+- Backend: 2,681 tests, no failure, 5 reported as skipped. MCP server: 262 tests, no failure. The backend suite was run in parts,
+  because the machine was too slow for one run.
+- Not checked: the installed application, a real embedding provider, and the time taken on a very long history.
 
 ## Known limits
 
