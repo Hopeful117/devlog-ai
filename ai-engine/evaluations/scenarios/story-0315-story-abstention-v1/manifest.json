@@ -1,0 +1,373 @@
+{
+  "corpusId": "story-0315-story-abstention-v1",
+  "version": "v1",
+  "status": "OWNER_VALIDATED",
+  "project": "devlog-ai",
+  "corpusRevision": "a53625db44d5e5c6f0b07307429d603323c96dee",
+  "sourceDocument": "docs/stories/0315-story-discovery-abstention/question-set.md",
+  "notes": "All held-out. Written by reading the Stories and by plain text search, without running any ranked search on these questions.",
+  "questions": [
+    {
+      "id": "A01",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "How do I export the project memory to a Notion workspace?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A02",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Can DevLog analyse a Subversion or Mercurial repository instead of Git?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A03",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Which mobile app lets me approve proposals from my phone?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A04",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Comment fusionner deux projets DevLog en un seul ?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A05",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Which Jira fields are copied when an Engineering Story is registered?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A06",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Comment changer la langue de l'interface web ?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A07",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "How does DevLog rank developers by productivity?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A08",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "How does DevLog send a weekly summary to a Slack channel?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A09",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Où activer le thème sombre du tableau de bord ?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A10",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "How do I download an Engineering Story as a PDF file?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A11",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Can I dictate a project note with my voice?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "A12",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_NEAR",
+      "question": "Comment inviter un collègue par courriel à rejoindre un projet ?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B01",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "What is the refund policy for a cancelled train ticket?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B02",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "How much water does a tomato plant need in summer?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B03",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "Quel est le montant de la prime de Noël des salariés ?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B04",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "Which medical exams are required before running a marathon?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B05",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "Comment réserver une salle de réunion au troisième étage ?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B06",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "How are warehouse robots charged overnight?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B07",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "Who approves travel expenses above a thousand euros?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "B08",
+      "split": "HELD_OUT",
+      "class": "NO_EVIDENCE_FAR",
+      "question": "Quel vin servir avec un plat de poisson ?",
+      "expectedStoryPaths": [],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C01",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Why did a mistyped address used to look like a crash of the server?",
+      "expectedStoryPaths": [
+        "docs/stories/0007-standardize-api-errors/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C02",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Pourquoi fallait-il fabriquer soi-même un code d'identification pour approuver une suggestion ?",
+      "expectedStoryPaths": [
+        "docs/stories/0046-decouple-manual-validation-ux-from-technical-reviewer-uuid/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C03",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "How can I retire an outdated note without leaving the upkeep screen?",
+      "expectedStoryPaths": [
+        "docs/stories/0069-stale-human-context-archive-action/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C04",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Why could two identical runs keep a different set of facts?",
+      "expectedStoryPaths": [
+        "docs/stories/0107-deterministic-cross-analysis-fact-ranking/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C05",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Puis-je utiliser l'abonnement que je paie déjà à un service de conversation au lieu d'acheter un accès séparé ?",
+      "expectedStoryPaths": [
+        "docs/stories/0160-sign-in-with-chatgpt-provider/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C06",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Pourquoi l'assistant recevait-il le nom des fichiers demandés sans ce qu'ils contiennent ?",
+      "expectedStoryPaths": [
+        "docs/stories/0243-requested-evidence-content-delivery/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C07",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Is there a version of the assistant panel for people who only work in a text console?",
+      "expectedStoryPaths": [
+        "docs/stories/0255-opencode-companion-native-tui/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C08",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "Can the service that turns text into numbers come from another vendor than the one that writes the answers?",
+      "expectedStoryPaths": [
+        "docs/stories/0262-independent-embedding-provider-configuration/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C09",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "What stops the program from hammering a vendor that has already said no more for today?",
+      "expectedStoryPaths": [
+        "docs/stories/0267-durable-embedding-quota-suspension/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "C10",
+      "split": "HELD_OUT",
+      "class": "PARAPHRASE",
+      "question": "What does someone with view-only permission see instead of the edit buttons?",
+      "expectedStoryPaths": [
+        "docs/stories/0310-reader-write-actions-in-web-interface/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "D01",
+      "split": "HELD_OUT",
+      "class": "CLOSE_VOCABULARY",
+      "question": "How does DevLog check whether the latest Project Understanding still matches the current repository revision?",
+      "expectedStoryPaths": [
+        "docs/stories/0021-deterministic-project-freshness/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "D02",
+      "split": "HELD_OUT",
+      "class": "CLOSE_VOCABULARY",
+      "question": "How does the corrective retry handle unknown supportingFactIds in Engineering Event proposals?",
+      "expectedStoryPaths": [
+        "docs/stories/0094-harden-engineering-event-grounding/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "D03",
+      "split": "HELD_OUT",
+      "class": "CLOSE_VOCABULARY",
+      "question": "How does PostgreSQL full-text search improve lexical recall on Insights, Stories and Decisions?",
+      "expectedStoryPaths": [
+        "docs/stories/0201-lexical-fulltext-search/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "D04",
+      "split": "HELD_OUT",
+      "class": "CLOSE_VOCABULARY",
+      "question": "How are abstention correctness and confidence calibration evaluated?",
+      "expectedStoryPaths": [
+        "docs/stories/0222-abstention-confidence-calibration/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "D05",
+      "split": "HELD_OUT",
+      "class": "CLOSE_VOCABULARY",
+      "question": "Comment récupérer le runtime MCP local après une défaillance de son processus enfant ?",
+      "expectedStoryPaths": [
+        "docs/stories/0281-mcp-runtime-recovery/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "E01",
+      "split": "HELD_OUT",
+      "class": "SIMILAR_STORIES",
+      "question": "Which preparation and approval steps come before a bounded live evaluation started through MCP?",
+      "expectedStoryPaths": [
+        "docs/stories/0228-mcp-live-evaluation-preparation/story.md",
+        "docs/stories/0229-mcp-live-evaluation-authorization/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "E02",
+      "split": "HELD_OUT",
+      "class": "SIMILAR_STORIES",
+      "question": "How did Core learn to resolve an authorized Story document so that an investigation can cite it?",
+      "expectedStoryPaths": [
+        "docs/stories/0230-core-citable-evidence-resolution-for-investigation/story.md",
+        "docs/stories/0231-core-search-evidence-resolution-for-investigation/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "E03",
+      "split": "HELD_OUT",
+      "class": "SIMILAR_STORIES",
+      "question": "Who could read the artifacts, milestones and freshness of a project they had no access to?",
+      "expectedStoryPaths": [
+        "docs/stories/0308-project-content-read-access/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "E04",
+      "split": "HELD_OUT",
+      "class": "SIMILAR_STORIES",
+      "question": "Comment voir chaque appel d'outil MCP sur une seule ligne, avec son état et sa durée ?",
+      "expectedStoryPaths": [
+        "docs/stories/0185-mcp-activity-operation-lifecycle-view/story.md"
+      ],
+      "expectedAdrPaths": []
+    },
+    {
+      "id": "E05",
+      "split": "HELD_OUT",
+      "class": "SIMILAR_STORIES",
+      "question": "How does the OpenCode side panel list the DevLog operations already visible in the current session?",
+      "expectedStoryPaths": [
+        "docs/stories/0253-opencode-companion-operation-history/story.md"
+      ],
+      "expectedAdrPaths": []
+    }
+  ]
+}

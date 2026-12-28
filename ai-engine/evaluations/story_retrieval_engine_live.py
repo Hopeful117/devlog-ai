@@ -129,13 +129,14 @@ def main() -> None:
     mode.add_argument("--key-file", type=Path)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--counter", type=Path, required=True)
+    parser.add_argument("--ceiling", type=int, default=CALL_CEILING)
     parser.add_argument("--quota-at", type=numbers, default=set())
     parser.add_argument("--manual-quota-at", type=numbers, default=set())
     arguments = parser.parse_args()
     if not arguments.simulate and (arguments.quota_at or arguments.manual_quota_at):
         parser.error("Quota errors are injected only with --simulate")
 
-    counter = CallCounter(arguments.counter)
+    counter = CallCounter(arguments.counter, arguments.ceiling)
     transport = simulated_transport(counter, arguments.quota_at, arguments.manual_quota_at) \
         if arguments.simulate else None
     os.environ["EMBEDDING_PROVIDER"] = "gemini"

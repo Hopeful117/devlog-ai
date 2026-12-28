@@ -34,6 +34,7 @@ import java.util.Set;
  * nominates candidates and states what the registry says about them; it never calls a provider and
  * never treats a Story as proof of implementation. Story 0313 fuses the lexical channel with the
  * semantic results it is given; without them the outcome is that of the lexical channel alone.
+ * Story 0315 can leave every candidate out when no Story is clearly closer than the others.
  */
 @Component
 public class StoryLexicalDiscovery {
@@ -41,6 +42,8 @@ public class StoryLexicalDiscovery {
 
     static final String WARNING_LEXICAL_OMITTED = "STORY_LEXICAL_DISCOVERY_OMITTED";
     static final String WARNING_SEMANTIC_OMITTED = "STORY_SEMANTIC_DISCOVERY_OMITTED";
+    /** Story 0315: the search ran and no Story stands out. Not a failure, unlike the two codes above. */
+    static final String WARNING_NO_CLEAR_MATCH = "STORY_DISCOVERY_NO_CLEAR_MATCH";
     static final String WARNING_REGISTRY_UNAVAILABLE = "STORY_REGISTRY_UNAVAILABLE";
     static final String REGISTRY_PATH_MISMATCH = "REGISTRY_PATH_MISMATCH";
     static final String NOT_ESTABLISHED = "NOT_ESTABLISHED";
@@ -61,6 +64,13 @@ public class StoryLexicalDiscovery {
      * One slot leaves no room for the usual rank fusion to place it second.
      */
     private double semanticFirstDistance = 0.40;
+
+    /** Story 0315: how much closer than the second the best semantic Story must be (0 = rule off). */
+    private double minDistanceGap = 0;
+    /** The limit of the semantic search: a second Story that was not returned is at least this far. */
+    private double maxSemanticDistance = 0.40;
+    /** Absorbs floating-point error, so that a gap equal to the setting is enough. */
+    private static final double GAP_TOLERANCE = 1e-9;
 
     private final StoryDocumentDiscoveryIndex index;
     private final EngineeringStoryRepository stories;
@@ -91,6 +101,20 @@ public class StoryLexicalDiscovery {
         this.semanticFirstDistance = distance;
     }
 
+    @Value("${devlog.retrieval.story-fusion.min-distance-gap:0}")
+    void setMinDistanceGap(double gap) {
+        if (!(gap >= 0 && gap <= 2)) {
+            throw new IllegalArgumentException(
+                    "devlog.retrieval.story-fusion.min-distance-gap must be a difference of cosine distances");
+        }
+        this.minDistanceGap = gap;
+    }
+
+    @Value("${devlog.retrieval.semantic.max-distance:0.4}")
+    void setMaxSemanticDistance(double distance) {
+        this.maxSemanticDistance = distance;
+    }
+
     boolean enabled() {
         return enabled;
     }
@@ -106,10 +130,14 @@ public class StoryLexicalDiscovery {
      * @param lexicallyEligible paths nominated by the lexical channel
      * @param semanticHits accepted semantic results, best first; null when that channel is off
      * @param semanticFirst whether the first-place rule changed the first candidate
+     * @param distanceGap Story 0315: how much closer the best semantic Story is; null when the rule did not
+     *                    apply or when no Story was near enough
+     * @param withheld    Story 0315: whether the rule left every candidate out; null when it did not apply
      */
     record Discovery(List<DocumentCandidate> candidates, List<String> lexicalPaths,
                      Map<String, Double> termWeights, Map<String, RegistryLink> registry,
-                     Set<String> lexicallyEligible, List<AdrCandidate> semanticHits, boolean semanticFirst) {
+                     Set<String> lexicallyEligible, List<AdrCandidate> semanticHits, boolean semanticFirst,
+                     Double distanceGap, Boolean withheld) {
 
         List<ChunkHit> chunkHits(String path) {
             return semanticHits == null ? List.of() : semanticHits.stream()
@@ -159,6 +187,16 @@ public class StoryLexicalDiscovery {
             semanticHits.add(hit);
         }
 
+        // Words cannot settle what semantic search leaves open, so they are left out too.
+        boolean gapRule = minDistanceGap > 0 && semantic != null && semantic.omission() == null;
+        Double gap = gapRule ? distanceGap(semanticHits.stream().map(AdrCandidate::distance).toList(),
+                maxSemanticDistance) : null;
+        if (gapRule && !clearMatch(gap, minDistanceGap)) {
+            warnings.add(WARNING_NO_CLEAR_MATCH);
+            return new Discovery(List.of(), List.copyOf(lexicalPaths), Map.of(), Map.of(),
+                    new HashSet<>(lexical), List.copyOf(semanticHits), false, gap, true);
+        }
+
         List<String> fused = fuse(lexical, semanticHits.stream().map(AdrCandidate::path).toList());
         boolean semanticFirst = false;
         if (semanticFirstDistance > 0 && !semanticHits.isEmpty()
@@ -172,7 +210,18 @@ public class StoryLexicalDiscovery {
         boolean semanticOff = semantic == null || semantic.omission() == AdrOmission.DISABLED;
         return new Discovery(ordered, List.copyOf(lexicalPaths), result.complete() ? result.termWeights() : Map.of(),
                 ordered.isEmpty() ? Map.of() : registryLinks(scope, ordered, warnings),
-                new HashSet<>(lexical), semanticOff ? null : List.copyOf(semanticHits), semanticFirst);
+                new HashSet<>(lexical), semanticOff ? null : List.copyOf(semanticHits), semanticFirst,
+                gap, gapRule ? false : null);
+    }
+
+    /** @param distances best first; null when there is none. A missing second one counts as being at the limit. */
+    static Double distanceGap(List<Double> distances, double limit) {
+        if (distances.isEmpty()) return null;
+        return (distances.size() > 1 ? distances.get(1) : limit) - distances.getFirst();
+    }
+
+    static boolean clearMatch(Double gap, double minimum) {
+        return gap != null && gap >= minimum - GAP_TOLERANCE;
     }
 
     private static DocumentCandidate candidate(

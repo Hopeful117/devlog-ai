@@ -21,7 +21,7 @@ incomplète, si le dépôt contient des changements non commités ou si le code 
 Depuis `ai-engine/`, avec `RUN` un dossier neuf hors du dépôt :
 
 ```bash
-.venv/bin/python -m evaluations.story_retrieval_run_live prepare --real --run-dir RUN
+.venv/bin/python -m evaluations.story_retrieval_run_live prepare --real --story 0314 --run-dir RUN
 ```
 
 ```bash
@@ -79,7 +79,7 @@ distances et des nombres.
 ## Répétition sans fournisseur
 
 ```bash
-.venv/bin/python -m evaluations.story_retrieval_run_live rehearse --run-dir RUN
+.venv/bin/python -m evaluations.story_retrieval_run_live rehearse --story 0314 --run-dir RUN
 ```
 
 Elle exécute toutes les étapes avec un fournisseur simulé, sans réseau : deux arrêts brutaux, quatre

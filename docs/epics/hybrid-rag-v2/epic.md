@@ -691,6 +691,10 @@ Quatre Stories. S1 porte le numéro 0311, S2 le numéro 0312, S3 le numéro 0313
 > **Mesurée en local le 2026-12-27. Verdict : ne pas activer la recherche sémantique.** Paraphrases : 1/8 → 5/8,
 > mais une Story est livrée pour chacune des questions sans réponse (1/3 → 3/3). Installation inchangée.
 > **Acceptée par le propriétaire le 2026-12-27 : rien n'est activé.** Détails : [rapport](../../stories/0314-story-retrieval-measurement-and-activation/measurement-report.md).
+>
+> **Suite :** [Story 0315](../../stories/0315-story-discovery-abstention/story.md), répondre « aucune Story pertinente ».
+> **Mesurée en local le 2026-12-28. Verdict : ne pas activer.** Stories livrées sans réponse : 12/20 → 5/20 (4 au plus
+> exigées) ; latence 163 ms (150 au plus). **Acceptée par le propriétaire le 2026-12-28 : rien n'est activé.** Détails : [rapport](../../stories/0315-story-discovery-abstention/measurement-report.md).
 
 - **Objectif :** indexer les Stories et décider, sur preuve, d'activer ou non B.
 - **Périmètre :** autorisation d'envoi, plan chiffré, indexation, mesure des trois
