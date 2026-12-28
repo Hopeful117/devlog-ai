@@ -2,10 +2,8 @@
 
 ## Status
 
-**IMPLEMENTED — 2026-12-28, awaiting human review in the pull request.** The human project owner allowed commit
-and push on 2026-12-28 and placed the control at the pull request. Decisions D1 to D3 are implemented as
-proposed, and are confirmed or changed there. Story acceptance remains a separate human gate. Not registered
-in DevLog.
+**ACCEPTED — 2026-12-28 by the human project owner**, with decisions D1 to D3 as proposed and the limitations
+listed below. Merged in PR #496 the same day. Not released, and not registered in DevLog.
 
 - **Origin:** Phase 10 obligation deferred by D3 on 2026-12-24
   ([roadmap](../../roadmap.md)), topics 6 and 7 of the
