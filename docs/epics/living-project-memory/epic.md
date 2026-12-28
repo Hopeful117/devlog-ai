@@ -3,8 +3,8 @@
 ## Statut
 
 **CHOISI ET CONCEPTION VALIDÉE PAR LE PROPRIÉTAIRE LE 2026-12-28**, avec les décisions E1 à E3 comme proposé. La Story
-S1 est acceptée depuis le 2026-12-28, mais pas encore installée. Ce document n'autorise ni activation, ni indexation, ni appel fournisseur.
-Chaque Story garde ses propres accords.
+S1 est acceptée depuis le 2026-12-28, mais pas encore installée. La conception de S2 attend votre validation. Ce document
+n'autorise ni activation, ni indexation, ni appel fournisseur. Chaque Story garde ses propres accords.
 
 - **Révision analysée :** `10efab97` (`origin/main`), par lecture du code et des documents. Aucun test lancé.
 - **Préparation DevLog :** `DEVLOG_CONTEXT_ERROR`, aucun outil DevLog dans cette session. Tout vient du dépôt.
@@ -48,7 +48,7 @@ L'epic relie et complète ces éléments. Il n'ajoute ni service, ni file, ni d�
 | # | Story | Résultat pour l'utilisateur | Effort |
 |---|---|---|---|
 | S1 | [0318 — Un import explicite met DevLog à jour](../../stories/0318-explicit-import-catch-up/story.md) | Un import suffit à rattraper le dépôt, et une relance relance vraiment (P1, P2) | S |
-| S2 | Échecs visibles et reprise bornée | Les échecs passagers se réparent seuls, avec un délai croissant et une limite. Les autres sont affichés avec leur cause et l'action à faire (P3, P4) | M |
+| S2 | [0319 — Échecs visibles et reprise bornée](../../stories/0319-visible-failures-bounded-retry/story.md) | Les échecs passagers se réparent seuls, avec un délai croissant et une limite. Les autres sont affichés avec leur cause et l'action à faire (P3, P4) | M |
 | S3 | Un seul état de fraîcheur | L'agent et l'interface disent la même chose : révision du dépôt, révision importée, révision indexée (P6) | M |
 | S4 | Suivi automatique sur l'installation | La surveillance reste activée, après une mise à jour et un essai (P5) | S, plus une opération |
 
@@ -66,7 +66,8 @@ Les Stories S2 à S4 seront rédigées une par une, après acceptation de la pr�
 
 ## Invariants
 
-- Une lecture ne déclenche jamais une synchronisation.
+- Une lecture ne fait jamais avancer une révision suivie. Certaines lectures actualisent encore une copie de travail :
+  dette connue, décrite dans l'ADR-062.
 - La révision ingérée n'avance qu'après un import complet, et ne recule jamais.
 - Suivre le dépôt ne lance aucune analyse par IA et ne crée aucune connaissance de confiance ([ADR-006](../../decisions/ADR-006.md)).
 - Un seul service écrit l'état de fraîcheur (ADR-062, point 4).
