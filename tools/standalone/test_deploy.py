@@ -1,3 +1,4 @@
+from collections import Counter
 import hashlib
 import io
 import json
@@ -562,7 +563,8 @@ class DevelopmentCandidatePolicyTest(Fixture):
         acquire.assert_not_called()
         execute.assert_not_called()
 
-    def test_preflight_accepts_exact_development_to_development_predecessor(self):
+    def development_pair(self):
+        """An active Development release and its successor, with everything outside signatures simulated."""
         self.enable_development()
         source_components = {
             "core": "1" * 64, "ai-engine": "2" * 64, "frontend": "3" * 64,
@@ -731,6 +733,10 @@ class DevelopmentCandidatePolicyTest(Fixture):
             deploy, "verify_manifest_with_release_tool",
             side_effect=AssertionError("Development target/source must not use Stable verifier"),
         ))
+        return source_target, target_verified, target_directory, source_digest, stable_verifier
+
+    def test_preflight_accepts_exact_development_to_development_predecessor(self):
+        _, target_verified, target_directory, source_digest, stable_verifier = self.development_pair()
         plan = deploy.preflight(
             str(self.root), str(target_directory), verified_target=target_verified,
         )
@@ -772,6 +778,91 @@ class DevelopmentCandidatePolicyTest(Fixture):
         self.assertNotIn("must-not-print", rendered)
         self.assertNotIn("sourceManifest", rendered)
         self.assertNotIn("targetPolicy", rendered)
+
+    def signatures_of_one_update(self):
+        """Every gh signature check of a complete Development update, as (phase, subject)."""
+        source, target, directory, _, _ = self.development_pair()
+        checks = deploy.development_candidate.SignatureChecks()
+        self.enter("signature_checks", checks)
+        calls, phase = [], ["before confirmation"]
+
+        def gh(command, **_options):
+            calls.append((phase[0], command[3]))
+            return subprocess.CompletedProcess(command, 0, "[1]", "")
+
+        answers = deploy.development_candidate.verify_candidate  # the simulated answers of the fixture
+
+        def verify_candidate(path):
+            result = answers(path)
+            checks.each(checks.run, [
+                (["gh", "attestation", "verify", f"oci://{part}@{result[1]}"], part)
+                for part in ("manifest", "payload", *deploy.COMPONENTS)])
+            return result
+
+        def active(*_args):
+            deploy.development_candidate.verify_candidate(source.candidate_directory)
+            return source
+
+        def install_release(root, _directory, manifest, _digest, verified_target):
+            # The two places where the real function checks signatures.
+            deploy.runtime_manifest(manifest, verified_target)
+            deploy.retain_development_candidate(root, verified_target)
+
+        def command(argv, **_options):
+            if argv[1:2] == ["stop"]:
+                phase[0] = "services stopped"
+            return ""
+
+        genuine_acquire = deploy.maintenance.acquire
+
+        def acquire(*args, **options):
+            phase[0] = "after confirmation"
+            return genuine_acquire(*args, **options)
+
+        def runtime(*_args, **_options):
+            created = (self.root / ".active-release").read_text().strip() == target.release_manifest_sha256
+            return {name: {"ID": ("e" if created else "f") * 11 + str(index), "State": "created",
+                           "RestartPolicy": "no", "Image": name}
+                    for index, name in enumerate(deploy.SERVICES)}
+
+        self.enterContext(patch.object(deploy.subprocess, "run", gh))
+        self.enterContext(patch.object(deploy.development_candidate, "verify_candidate", verify_candidate))
+        self.enterContext(patch.object(deploy.maintenance, "acquire", acquire))
+        self.enterContext(patch.object(deploy.maintenance, "is_deployment_manager", return_value=True))
+        self.enterContext(patch.object(deploy.operations, "classify", return_value=SimpleNamespace(
+            as_dict=lambda: {"operationsManifestSha256": "f" * 64})))
+        for name, options in (
+                ("active_development_target", {"side_effect": active}),
+                ("install_release", {"side_effect": install_release}),
+                ("run_command", {"side_effect": command}),
+                ("observe_runtime", {"side_effect": runtime}),
+                ("validate_backup_prerequisites", {}), ("retain_source_manifest", {}), ("durable_stage", {}),
+                ("verify_backup", {"return_value": {"backupSetId": "backup"}}),
+                ("database_fingerprint", {"side_effect": lambda *_args, **_options: (
+                    "target-db" if phase[0] == "services stopped" else "source-db")}),
+                ("restore_verified_restart_policy", {"side_effect": runtime})):
+            self.enter(name, **options)
+        deploy.development_candidate.verify_candidate(target.candidate_directory)  # materialization, in main()
+        result = deploy.update(str(self.root), str(directory), str(self.root.parent / "backup"),
+                               str(self.root.parent / "identity"), input_stream=io.StringIO("yes\n"),
+                               output_stream=io.StringIO(), verified_target=target)
+        self.assertEqual(result["result"], "SUCCEEDED")
+        return calls
+
+    def test_one_update_checks_each_signature_once_per_phase_and_none_while_stopped(self):
+        with patch.dict(os.environ, {deploy.development_candidate.SIGNATURE_SESSION: "60"}):
+            calls = self.signatures_of_one_update()
+        self.assertEqual(Counter(phase for phase, _ in calls),
+                         {"before confirmation": 10, "after confirmation": 10})
+        self.assertEqual(len(set(calls)), 20, "a signature was checked twice in one phase")
+
+    def test_without_an_installation_session_every_check_is_repeated_as_before(self):
+        with patch.dict(os.environ):
+            os.environ.pop(deploy.development_candidate.SIGNATURE_SESSION, None)
+            calls = self.signatures_of_one_update()
+        self.assertEqual(Counter(phase for phase, _ in calls),
+                         {"before confirmation": 25, "after confirmation": 30, "services stopped": 10})
+        self.assertEqual(len({subject for _, subject in calls}), 10)
 
 
 class ControlBootstrapTest(Fixture):
@@ -2675,6 +2766,27 @@ class FirstOperationsEdgeReconciliationTest(Fixture):
         self.provenance.reset_mock()
         self.continuity()
         self.assertEqual(self.provenance.call_count, len(self.VERSIONS))
+
+    def test_one_refused_transition_refuses_the_whole_chain_in_sequence_or_in_parallel(self):
+        self.reconcile()
+        genuine = self.provenance.side_effect
+        for session in (None, "60"):
+            for refused in self.VERSIONS:
+                with self.subTest(session=session, refused=refused), patch.dict(os.environ):
+                    os.environ.pop(deploy.development_candidate.SIGNATURE_SESSION, None)
+                    if session:
+                        os.environ[deploy.development_candidate.SIGNATURE_SESSION] = session
+
+                    def provenance(archive, manifest, bundle=None):
+                        self.assertTrue(archive.is_file() and bundle.is_file())
+                        if manifest["operationsVersion"] == refused:
+                            raise deploy.DeploymentBlocked("invalid signature")
+
+                    self.provenance.side_effect = provenance
+                    with self.assertRaisesRegex(deploy.DeploymentBlocked, "invalid signature"):
+                        self.continuity()
+                    self.provenance.side_effect = genuine
+                    self.assertEqual(self.continuity(), self.expected_chain())
 
     def test_a_changed_receipt_is_refused_after_reconciliation(self):
         self.reconcile()

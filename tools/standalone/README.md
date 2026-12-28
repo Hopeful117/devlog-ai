@@ -214,6 +214,21 @@ for trust bootstrap, commands, lock/backup behavior, interruption handling and
 Story 0295 recovery boundaries. Phase 09 MCP activation, adoption, observation
 and reconnection remain deferred.
 
+### When a signature check fails
+
+`bootstrap.sh` and the managed commands name the subject and the cause. Every one of these cases is a refusal.
+
+| Message | Meaning | What to do |
+|---|---|---|
+| could not be reached | Network failure, still present after at most three attempts | Check the network and run the command again |
+| request limit is reached | GitHub quota | Wait, then run the command again |
+| missing or not signed in | Local GitHub CLI problem | Repair it, then run the command again |
+| missing, invalid, or not from the expected build | Genuine refusal, never retried | Do not use this material |
+| unrecognised reason | GitHub CLI gave another message, never retried | Run `gh attestation verify` by hand |
+
+`gh` needs the network even when the attestation bundle is on disk. A managed command checks each signature once
+before your confirmation and once again after it.
+
 ## Backup and recovery prerequisites
 
 The operator-invoked backup and recovery workflow is specified by Story 0295.

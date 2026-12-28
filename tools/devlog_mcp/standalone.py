@@ -176,6 +176,18 @@ def select(root, manager, digest, *, verify_ahead=None):
         os.close(fd)
 
 
+def signature_explanation(error):
+    """The fixed text of the signature failure behind an error, when the installed manager gives one."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        explanation = getattr(error, "signature_explanation", None)
+        if isinstance(explanation, str):
+            return " Cause: " + explanation + "."
+        error = error.__cause__ or error.__context__
+    return ""
+
+
 def main(root, digest):
     if not root.is_absolute() or root.resolve(strict=True) != root:
         raise RuntimeError("installation path must be canonical")
@@ -187,6 +199,8 @@ def main(root, digest):
     _, manifest = operations.verify_directory(directory, digest)
     if not {"deploy.py", "mcp_runtime.py", "development_candidate.py"} <= manifest["files"].keys():
         raise RuntimeError("incomplete Operations capabilities")
+    # An installed manager that knows this name retries passing network failures within these seconds.
+    os.environ["DEVLOG_SIGNATURE_RETRY_SECONDS"] = "60"
     checks = SignatureChecks(subprocess.run)
     # Before the manager is loaded: its modules bind subprocess.run as a default argument on import.
     subprocess.run = checks
@@ -212,5 +226,6 @@ if __name__ == "__main__":
     try:
         os.umask(0o077)
         raise SystemExit(main(Path(sys.argv[1]), sys.argv[2]))
-    except Exception:
-        sys.exit("DevLog MCP refused startup: verify installation, runtime and client identity.")
+    except Exception as error:
+        sys.exit("DevLog MCP refused startup: verify installation, runtime and client identity."
+                 + signature_explanation(error))

@@ -2,7 +2,8 @@
 
 ## Status
 
-**DRAFT — 2026-12-28.** Design proposed. Implementation is not authorized until the human project owner approves it.
+**IMPLEMENTED — 2026-12-28, awaiting human review and acceptance.** The human project owner authorized the
+implementation the same day, with decisions D1 to D3 as proposed. Not released.
 
 - **Origin:** Phase 10 obligation deferred by D3 on 2026-12-24 ([roadmap](../../roadmap.md)): "online signature
   failures are neither retried nor explained, and validation is slow". Also a limit recorded at the
@@ -92,7 +93,10 @@ operation journal and the launcher's error output. `release.py` reports unavaila
   does today. A failure is never reused, and nothing is written to disk.
 - **Everything is forgotten after the operator confirms**, once the lock is held. The checks after the confirmation
   are therefore genuine, as today.
-- Distinct signatures are checked in parallel, six at a time. The existing sequential checks still decide.
+- The signatures of a candidate, and those of the Operations chain, are checked in parallel, six at a time. Every one
+  must be valid, and the same functions decide. The launcher keeps its own checks from PR #446.
+- Retry and reuse apply only inside an installation command. Publication workflows and gates that use the same files
+  still make one attempt and reuse nothing. They only gain the explanation.
 
 Expected for the update above: 20 genuine checks instead of 65, and none while services are stopped.
 
@@ -123,7 +127,32 @@ Expected for the update above: 20 genuine checks instead of 65, and none while s
 Tests use a simulated `gh`. The implementation environment cannot reach the Sigstore servers, so genuine signatures
 and real durations need a read-only run on the owner's computer. The report will say whether it was done.
 
+## Verification record — 2026-12-28
+
+- **Calls for one simulated Development update** (`test_deploy.py`, genuine `update()`, simulated `gh`):
+
+  | Phase | Before | After |
+  |---|---|---|
+  | Before the confirmation | 25 | 10 |
+  | After the confirmation, services running | 30 | 10 |
+  | Services stopped | 10 | 0 |
+  | **Total** | **65** | **20** |
+
+- **Classes, retries, reuse and messages:** `test_signature_checks.py`. The Python tools and `bootstrap.sh` are compared
+  on the same messages. A token placed in the output of `gh` never appears in a message.
+- **Chain:** each refused transition refuses the whole chain, in sequence and in parallel.
+- **Suites:** `tools/release` and `tools/devlog_mcp` pass. In `tools/standalone`, with a real Docker engine, the 8 tests
+  that fail in this environment are the same on `main`. One more, `test_a_failed_validation_login_stops_the_command_at_once`,
+  failed once by taking 302 s instead of 30 while the suites ran together. It then passed 30 times out of 30, alone and under
+  load, and its module does not load the changed code. The cause was not established.
+- **Not done:** genuine valid signatures and real durations, because this environment cannot reach the Sigstore
+  servers. The number of calls of a cutover (44 before) was not counted again.
+
 ## Known limitations
+
+- The 60 s limit is counted by process: a tool started by a command receives what is left, but what it uses is not
+  given back. In `bootstrap.sh`, an attempt already started is not cut.
+- During a cutover, results are reused inside each verification of the source, not from one to the next.
 
 - `gh` gives no distinct exit code for a network failure, so classes come from its messages. A new `gh` version can
   change them; the result is then "unknown", without a retry.

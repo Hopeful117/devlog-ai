@@ -6,6 +6,7 @@ This module intentionally does not import the Stable release verifier or cache.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import json
@@ -15,6 +16,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 
 
 REPOSITORY = "Hopeful117/devlog-ai"
@@ -36,6 +39,167 @@ MANIFEST_TYPE = "application/vnd.devlog.development-candidate.manifest.v1+json"
 
 class CandidateError(ValueError):
     """A fixed, safe diagnostic for an invalid Development candidate."""
+
+
+# Signature checks shared by the installation tools (Story 0317). gh exits with 1 for a refusal and for a
+# network failure alike, so the class comes from its message. The class decides only whether the identical
+# check runs again and what the operator reads. It never accepts anything: only a successful gh check,
+# followed by the caller's own checks on its result, does.
+PASSING, RATE_LIMITED, SETUP, REFUSED, UNKNOWN = "passing", "rate-limited", "setup", "refused", "unknown"
+SIGNATURE_CLASSES = (
+    (UNKNOWN, re.compile(r"x509:|failed to verify certificate: ", re.IGNORECASE)),
+    (RATE_LIMITED, re.compile(r"rate limit|HTTP 429", re.IGNORECASE)),
+    (SETUP, re.compile(r"gh auth login|HTTP 401|Bad credentials", re.IGNORECASE)),
+    (REFUSED, re.compile(
+        r"verifying with issuer|no attestations found|no matching (?:attestations|predicate)|HTTP 404|"
+        r"failed to verify (?:signature|log inclusion|timestamps|signed|leaf|certificate identity)|"
+        r"expected \w+ to be", re.IGNORECASE)),
+    (PASSING, re.compile(
+        r"no valid Sigstore verifiers could be initialized|HTTP 5\d\d|Bad Gateway|Service Unavailable|"
+        r"Gateway Time-?out|timed? ?out|deadline exceeded|connection (?:reset|refused)|broken pipe|"
+        r"no such host|server misbehaving|failure in name resolution|network is unreachable|"
+        r"no route to host|unexpected EOF|error connecting to", re.IGNORECASE)),
+)
+SIGNATURE_EXPLANATIONS = {
+    PASSING: "GitHub or the Sigstore trust servers could not be reached; check the network and run the command again",
+    RATE_LIMITED: "the GitHub request limit is reached; wait before running the command again",
+    SETUP: "GitHub CLI is missing or not signed in; repair it, then run the command again",
+    REFUSED: "the signature is missing, invalid, or not from the expected build; do not use this material",
+    UNKNOWN: "GitHub CLI failed for an unrecognised reason; run gh attestation verify by hand to see it",
+}
+# Set by an installation command for itself and the tools it starts: the seconds left for retries. Without it,
+# each check runs once and nothing is reused, which is how publication workflows and their gates run.
+SIGNATURE_SESSION = "DEVLOG_SIGNATURE_RETRY_SECONDS"
+SIGNATURE_RETRY_SECONDS = 60.0
+SIGNATURE_RETRY_DELAYS = (2.0, 5.0)
+SIGNATURE_PARALLEL = 6
+SIGNATURE_REPORT = "Signature check: "  # release.py reports through this line to the manager that started it
+
+
+class SignatureFailure(Exception):
+    """A signature check that did not succeed. Its text is fixed and never holds gh output or arguments."""
+
+    def __init__(self, subject: str, category: str, attempts: int, *, not_found: bool = False):
+        self.category = category
+        self.attempts = attempts
+        self.not_found = not_found  # GitHub answered that it holds nothing for this subject
+        count = f"{attempts} attempt" + ("s" if attempts > 1 else "")
+        self.signature_explanation = f"signature of {subject[-80:]}, {count}: {SIGNATURE_EXPLANATIONS[category]}"
+        super().__init__(self.signature_explanation)
+
+
+def explain_signature_failure(error: BaseException | None) -> str:
+    """The explanation of the signature failure behind an error, or an empty string."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        explanation = getattr(error, "signature_explanation", None)
+        if isinstance(explanation, str):
+            return explanation
+        error = error.__cause__ or error.__context__
+    return ""
+
+
+def classify_signature_failure(returncode: int, output: str) -> str:
+    if returncode == 4:  # gh reserves this code for missing authentication
+        return SETUP
+    return next((name for name, pattern in SIGNATURE_CLASSES if pattern.search(output)), UNKNOWN)
+
+
+class SignatureChecks:
+    """Run gh signature checks for one installation command."""
+
+    def __init__(self):
+        self.guard = threading.Lock()
+        self.entries = {}
+
+    @staticmethod
+    def begin() -> None:
+        os.environ[SIGNATURE_SESSION] = str(SIGNATURE_RETRY_SECONDS)
+
+    @staticmethod
+    def active() -> bool:
+        return SIGNATURE_SESSION in os.environ
+
+    def forget(self) -> None:
+        """Make every later check genuine again."""
+        with self.guard:
+            self.entries = {}
+
+    def _budget(self, spent: float = 0.0) -> float:
+        with self.guard:
+            try:
+                left = min(float(os.environ[SIGNATURE_SESSION]), SIGNATURE_RETRY_SECONDS)
+            except (KeyError, ValueError):
+                return 0.0
+            left = max(left - spent, 0.0) if left == left else 0.0
+            os.environ[SIGNATURE_SESSION] = str(left)
+            return left
+
+    @staticmethod
+    def _identity(command: list) -> tuple | None:
+        """The arguments, with the content of each file in place of its path. None when it cannot be pinned."""
+        parts = []
+        for value in command:
+            if value.startswith("oci://") and "@sha256:" not in value:
+                return None
+            path = Path(value)
+            parts.append(("content", sha256_file(path)) if path.is_file() else ("text", value))
+        return tuple(parts)
+
+    def run(self, command: list, subject: str, *, runner=None, timeout: float = 180) -> str:
+        """The JSON output of a successful check. Anything else raises SignatureFailure."""
+        runner = runner or subprocess.run
+        key = self._identity(command) if self.active() else None
+        if key is None:
+            return self._attempts(command, subject, runner, timeout)
+        with self.guard:
+            entry = self.entries.setdefault(key, {"lock": threading.Lock()})
+        with entry["lock"]:
+            if "output" not in entry:
+                output = self._attempts(command, subject, runner, timeout)
+                if self._identity(command) != key:
+                    return output  # a file changed meanwhile: the caller decides, nothing is kept
+                entry["output"] = output
+            return entry["output"]
+
+    def _attempts(self, command, subject, runner, timeout) -> str:
+        attempt = 1
+        while True:
+            started = time.monotonic()
+            output = ""
+            try:
+                completed = runner(command, stdin=subprocess.DEVNULL, capture_output=True,
+                                   text=True, timeout=timeout, check=False)
+            except subprocess.TimeoutExpired as error:
+                category, cause = PASSING, error
+            except (OSError, subprocess.SubprocessError) as error:
+                category, cause = SETUP, error
+            else:
+                if completed.returncode == 0:
+                    if attempt > 1:
+                        self._budget(time.monotonic() - started)
+                    return completed.stdout
+                output = getattr(completed, "stderr", "") or ""
+                category, cause = classify_signature_failure(completed.returncode, output), None
+            left = self._budget(time.monotonic() - started if attempt > 1 else 0.0)
+            delay = SIGNATURE_RETRY_DELAYS[attempt - 1] if attempt <= len(SIGNATURE_RETRY_DELAYS) else None
+            if category != PASSING or delay is None or left <= delay:
+                raise SignatureFailure(subject, category, attempt, not_found="(HTTP 404)" in output) from cause
+            self._budget(delay)
+            time.sleep(delay)
+            timeout = min(timeout, max(left - delay, 1.0))
+            attempt += 1
+
+    def each(self, check, subjects: list) -> list:
+        """check(*subject) for every subject, in order. In parallel within an installation command."""
+        if not self.active() or len(subjects) < 2:
+            return [check(*subject) for subject in subjects]
+        with ThreadPoolExecutor(max_workers=SIGNATURE_PARALLEL) as pool:
+            return list(pool.map(lambda subject: check(*subject), subjects))
+
+
+signature_checks = SignatureChecks()
 
 
 def _unique_pairs(pairs):
@@ -199,14 +363,11 @@ def verify_attestation(path: Path | str, manifest: dict, subject_digest: str,
         "--deny-self-hosted-runners", "--format", "json",
     ]
     try:
-        completed = runner(command, stdin=subprocess.DEVNULL, capture_output=True,
-                           text=True, timeout=180, check=False)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise CandidateError("GitHub attestation verification is unavailable") from error
-    if completed.returncode != 0:
-        raise CandidateError("GitHub attestation verification failed")
+        output = signature_checks.run(command, expected_name, runner=runner)
+    except SignatureFailure as error:
+        raise CandidateError(f"GitHub attestation verification failed: {error}") from error
     try:
-        results = json.loads(completed.stdout)
+        results = json.loads(output)
     except (TypeError, ValueError) as error:
         raise CandidateError("GitHub attestation verification result is malformed") from error
     if not _verified_subject(results, subject_digest, expected_name):
@@ -223,16 +384,15 @@ def _verify_candidate(directory: Path, *, verifier=verify_attestation) -> tuple[
     if raw != canonical_bytes(manifest):
         raise CandidateError("candidate manifest serialization is not canonical")
     identity = manifest_identity(raw)
-    verified = [verifier(manifest_path, manifest, identity)]
-    verified.append(verifier(
-        "oci://" + manifest["payload"]["reference"], manifest, manifest["payload"]["digest"],
-    ))
+    verified = signature_checks.each(verifier, [
+        (manifest_path, manifest, identity),
+        ("oci://" + manifest["payload"]["reference"], manifest, manifest["payload"]["digest"]),
+        *(("oci://" + manifest["artifacts"][name]["reference"], manifest, manifest["artifacts"][name]["digest"])
+          for name in COMPONENTS[:3]),
+    ])
     # Evidence labels follow COMPONENTS order, not canonical JSON key order.
-    for name in COMPONENTS:
+    for name in COMPONENTS[3:]:
         artifact = manifest["artifacts"][name]
-        if name in COMPONENTS[:3]:
-            verified.append(verifier("oci://" + artifact["reference"], manifest, artifact["digest"]))
-            continue
         file_name = f"{name}.artifact"
         path = directory / file_name
         if (path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_ARTIFACT_BYTES

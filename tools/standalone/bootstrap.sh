@@ -17,6 +17,51 @@ require_gh_attestation_flag() {
 usage() { printf 'Usage: %s fetch VERSION [--store DIR] | fetch-operations OPS_VERSION NEW_DIR | activate-operations INSTALL_ROOT DIR OPS_VERSION | install VERIFIED_MANIFEST VERIFIED_BUNDLE INSTALL_DIR [--prepare-only] | abandon-preparation INSTALL_DIR [--confirm STATEMENT] | status INSTALL_DIR\n' "$0"; }
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 
+# One signature check: signature_check OUTPUT gh attestation verify ... Only a passing network failure is
+# retried, with the identical check. The classes mirror development_candidate.py, and a test compares them.
+# SIGNATURE_REASON receives a fixed explanation; the output of gh is never shown.
+SIGNATURE_REASON=""
+SIGNATURE_RETRY_LEFT=60
+signature_failure_class() {
+  local status=$1 errors=$2
+  if [[ $status == 4 ]]; then echo setup
+  elif [[ $status == 126 || $status == 127 ]]; then echo setup
+  elif grep -qiE 'x509:|failed to verify certificate: ' "$errors"; then echo unknown
+  elif grep -qiE 'rate limit|HTTP 429' "$errors"; then echo rate-limited
+  elif grep -qiE 'gh auth login|HTTP 401|Bad credentials' "$errors"; then echo setup
+  elif grep -qiE 'verifying with issuer|no attestations found|no matching (attestations|predicate)|HTTP 404|failed to verify (signature|log inclusion|timestamps|signed|leaf|certificate identity)|expected [[:alnum:]_]+ to be' "$errors"; then echo refused
+  elif grep -qiE 'no valid Sigstore verifiers could be initialized|HTTP 5[0-9][0-9]|Bad Gateway|Service Unavailable|Gateway Time-?out|timed? ?out|deadline exceeded|connection (reset|refused)|broken pipe|no such host|server misbehaving|failure in name resolution|network is unreachable|no route to host|unexpected EOF|error connecting to' "$errors"; then echo passing
+  else echo unknown
+  fi
+}
+signature_check() {
+  local output=$1 attempt=1 status class delay started errors
+  shift
+  errors=$(mktemp) || return 1
+  while true; do
+    status=0
+    started=$SECONDS
+    "$@" > "$output" 2> "$errors" || status=$?
+    (( attempt == 1 )) || SIGNATURE_RETRY_LEFT=$((SIGNATURE_RETRY_LEFT - (SECONDS - started)))
+    if [[ $status == 0 ]]; then rm -f "$errors"; return 0; fi
+    class=$(signature_failure_class "$status" "$errors")
+    delay=$((attempt == 1 ? 2 : 5))
+    if [[ $class != passing ]] || (( attempt == 3 || SIGNATURE_RETRY_LEFT <= delay )); then break; fi
+    sleep "$delay"
+    SIGNATURE_RETRY_LEFT=$((SIGNATURE_RETRY_LEFT - delay))
+    attempt=$((attempt + 1))
+  done
+  rm -f "$errors"
+  case $class in
+    passing) SIGNATURE_REASON="GitHub or the Sigstore trust servers could not be reached after $attempt attempt(s); check the network and run the command again" ;;
+    rate-limited) SIGNATURE_REASON="the GitHub request limit is reached; wait before running the command again" ;;
+    setup) SIGNATURE_REASON="GitHub CLI is missing or not signed in; repair it, then run the command again" ;;
+    refused) SIGNATURE_REASON=${SIGNATURE_REASON:-"the signature is missing, invalid, or not from the expected build; do not use this material"} ;;
+    *) SIGNATURE_REASON="GitHub CLI failed for an unrecognised reason; run gh attestation verify by hand to see it" ;;
+  esac
+  return 1
+}
+
 prepare_destination() {
   local root=$1 frontend_port=$2 issuer_port=$3 prepare_only=${4:-false}
   python3 -I - "$frontend_port" "$issuer_port" "$prepare_only" <<'PY' || fail "selected frontend or fixed OIDC port is invalid or unavailable; free the port or choose another frontend port"
@@ -545,12 +590,13 @@ PY
   jq -er '.attestations | select(type == "array" and length > 0) | .[].bundle' \
     "$WORK_DIR/attestations.json" > "$WORK_DIR/attestation.bundle.jsonl" \
     || fail "attestation response did not contain a bundle for $subject"
+  SIGNATURE_REASON=""
   if verify_origin_attestation "$manifest" "$subject" "$digest" "$target"; then
     export_verified_subject "$target" "$digest"
     return 0
   fi
   verify_continuation_attestation "$manifest" "$subject" "$digest" "$target" \
-    || fail "attestation for $subject verifies neither as the origin build nor as a continuation bound to it"
+    || fail "attestation for $subject verifies neither as the origin build nor as a continuation bound to it${SIGNATURE_REASON:+: $SIGNATURE_REASON}"
 }
 
 # The origin signer and its predicate are both exact. Returns non-zero, never accepts, on any mismatch.
@@ -558,13 +604,13 @@ verify_origin_attestation() {
   local manifest=$1 subject=$2 digest=$3 target=$4 workflow_sha
   workflow_sha=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["workflow"]["sha"])' "$manifest") \
     || return 1
-  gh attestation verify "$target" --repo Hopeful117/devlog-ai \
+  signature_check "$WORK_DIR/verification.json" gh attestation verify "$target" --repo Hopeful117/devlog-ai \
     --bundle "$WORK_DIR/attestation.bundle.jsonl" \
     --signer-workflow Hopeful117/devlog-ai/.github/workflows/release.yml \
     --signer-digest "$workflow_sha" --source-ref refs/heads/main \
     --source-digest "$workflow_sha" --deny-self-hosted-runners \
     --predicate-type https://github.com/Hopeful117/devlog-ai/attestations/release-build/v1 \
-    --format json > "$WORK_DIR/verification.json" 2>/dev/null || return 1
+    --format json || return 1
   python3 -I - "$manifest" "$WORK_DIR/verification.json" "$subject" "$digest" <<'PY' >/dev/null 2>&1 \
     || return 1
 import copy,json,sys
@@ -590,19 +636,17 @@ verify_continuation_attestation() {
   local manifest=$1 subject=$2 digest=$3 target=$4 pin
   local base=https://github.com/Hopeful117/devlog-ai/attestations/release-continuation/v1
   local signer=Hopeful117/devlog-ai/.github/workflows/release-continue.yml
-  gh attestation verify "$target" --repo Hopeful117/devlog-ai \
-    --bundle "$WORK_DIR/attestation.bundle.jsonl" \
+  signature_check "$WORK_DIR/continuation-discovery.json" gh attestation verify "$target" \
+    --repo Hopeful117/devlog-ai --bundle "$WORK_DIR/attestation.bundle.jsonl" \
     --signer-workflow "$signer" --source-ref refs/heads/main \
-    --deny-self-hosted-runners --predicate-type "$base" --format json \
-    > "$WORK_DIR/continuation-discovery.json" 2>/dev/null || return 1
+    --deny-self-hosted-runners --predicate-type "$base" --format json || return 1
   while IFS= read -r pin; do
     [[ -n "$pin" ]] || continue
-    gh attestation verify "$target" --repo Hopeful117/devlog-ai \
-      --bundle "$WORK_DIR/attestation.bundle.jsonl" \
+    signature_check "$WORK_DIR/continuation.json" gh attestation verify "$target" \
+      --repo Hopeful117/devlog-ai --bundle "$WORK_DIR/attestation.bundle.jsonl" \
       --signer-workflow "$signer" --signer-digest "$pin" \
       --source-ref refs/heads/main --source-digest "$pin" \
-      --deny-self-hosted-runners --predicate-type "$base" --format json \
-      > "$WORK_DIR/continuation.json" 2>/dev/null || continue
+      --deny-self-hosted-runners --predicate-type "$base" --format json || continue
     if python3 -I "$SCRIPT_DIR/verify_manifest.py" --continuation-match "$manifest" \
         "$WORK_DIR/continuation.json" "$subject" "$digest" "$pin" >/dev/null 2>&1; then
       return 0
@@ -629,12 +673,12 @@ verify_operations_release() {
     || fail "operations release record is invalid"
   source_sha=$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1],encoding="utf-8"))["source"]["sha"])' "$record") \
     || fail "operations release record is invalid"
-  gh attestation verify "$archive" --repo Hopeful117/devlog-ai --bundle "$bundle" \
+  signature_check "$dir/operations-verification.json" gh attestation verify "$archive" \
+    --repo Hopeful117/devlog-ai --bundle "$bundle" \
     --signer-workflow Hopeful117/devlog-ai/.github/workflows/operations-release.yml \
     --signer-digest "$workflow_sha" --source-ref refs/heads/main --source-digest "$source_sha" \
     --deny-self-hosted-runners --predicate-type "$OPS_PREDICATE" --format json \
-    > "$dir/operations-verification.json" 2>/dev/null \
-    || fail "operations provenance verification failed for $version"
+    || fail "operations provenance verification failed for $version: $SIGNATURE_REASON"
   python3 -I - "$archive" "$record" "$dir/operations-verification.json" "$OPS_PREDICATE" <<'PY' \
     || fail "operations attestation does not name this archive and record"
 import hashlib, json, sys

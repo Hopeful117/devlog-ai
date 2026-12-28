@@ -289,7 +289,8 @@ class LauncherTest(unittest.TestCase):
             directory = root / "operations" / digest
             directory.mkdir(parents=True)
             (directory / "deploy.py").write_text(
-                "import subprocess\n"
+                "import os, subprocess\n"
+                "assert os.environ['DEVLOG_SIGNATURE_RETRY_SECONDS'] == '60'\n"
                 "def check(run=subprocess.run):\n"
                 "    if run(['gh', 'attestation', 'verify', 'x']).returncode: raise RuntimeError('refused')\n")
             (directory / "mcp_runtime.py").write_text(
@@ -321,6 +322,17 @@ class LauncherTest(unittest.TestCase):
         started_with, run = self.launch(0)
         run.assert_called_once()
         self.assertIs(started_with, run)
+
+    def test_an_installed_manager_may_retry_and_its_explanation_reaches_the_operator(self):
+        with patch.dict(os.environ):
+            with self.assertRaises(RuntimeError):
+                self.launch(1)
+        failure = RuntimeError("private detail")
+        failure.signature_explanation = "GitHub could not be reached"
+        general = RuntimeError("private path")
+        general.__cause__ = failure
+        self.assertEqual(desktop.signature_explanation(general), " Cause: GitHub could not be reached.")
+        self.assertEqual(desktop.signature_explanation(RuntimeError("private detail")), "")
 
     def test_refused_signature_prevents_startup(self):
         with self.assertRaisesRegex(RuntimeError, "refused"):

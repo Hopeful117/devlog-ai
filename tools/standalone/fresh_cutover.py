@@ -2104,6 +2104,18 @@ def reconcile(root: Path) -> dict:
     return result
 
 
+def signature_explanation(error):
+    """The fixed, operator-safe text of the signature failure behind an error (development_candidate.py)."""
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        explanation = getattr(error, "signature_explanation", None)
+        if isinstance(explanation, str):
+            return explanation
+        error = error.__cause__ or error.__context__
+    return ""
+
+
 def failure_diagnostic(check, error):
     # CutoverBlocked explicitly carries operator-safe check messages. In particular,
     # do not stringify subprocess exceptions: argv and output can contain credentials.
@@ -2119,6 +2131,9 @@ def failure_diagnostic(check, error):
         detail = f"subprocess exited with status {error.returncode}"
     else:
         detail = f"{type(error).__name__} (raw details withheld)"
+    explanation = signature_explanation(error)
+    if explanation and explanation not in detail:
+        detail = f"{detail[:100]}: {explanation}"
     return {"check": check, "detail": " ".join(detail.split())[:300] or "check refused"}
 
 
