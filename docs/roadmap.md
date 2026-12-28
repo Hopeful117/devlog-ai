@@ -413,6 +413,15 @@ Story 0317. The identities, evidence and limits are in the
 Semantic Story search stays off. The two remaining deferred obligations do not change. Phase 10 is not accepted,
 and global Operational Acceptance remains suspended.
 
+### Next product epic chosen — 2026-12-28
+
+This supersedes the statement above that the next product development epic is still to be chosen. The human chose
+[Mémoire toujours à jour](epics/living-project-memory/epic.md): DevLog follows the repository, recovers from failures and
+states how current it is. The epic design and its first Story,
+[0318](stories/0318-explicit-import-catch-up/story.md), await validation. No implementation is authorized.
+
+The two remaining deferred Phase 10 obligations do not change.
+
 ## Future Evolution
 
 Potential future capabilities include:
