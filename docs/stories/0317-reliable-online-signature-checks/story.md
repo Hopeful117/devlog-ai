@@ -2,8 +2,9 @@
 
 ## Status
 
-**IMPLEMENTED — 2026-12-28, awaiting human review and acceptance.** The human project owner authorized the
-implementation the same day, with decisions D1 to D3 as proposed. Not released.
+**ACCEPTED — 2026-12-28 by the human project owner**, with decisions D1 to D3 as proposed and the limitations listed
+below, including that no complete genuine update was tried. Merged in PR #498 the same day. Not released, and not
+registered in DevLog.
 
 - **Origin:** Phase 10 obligation deferred by D3 on 2026-12-24 ([roadmap](../../roadmap.md)): "online signature
   failures are neither retried nor explained, and validation is slow". Also a limit recorded at the
