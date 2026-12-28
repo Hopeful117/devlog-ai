@@ -10,6 +10,7 @@ import { APP_ENVIRONMENT } from '../../core/config/app-environment';
 
 const TEST_ENV = {
   backendBaseUrl: '',
+  canonicalHostname: null,
   analysisPollingIntervalMs: 999999,
   organizerBaseUrl: '',
   oidc: { url: '', realm: '', clientId: '' },
