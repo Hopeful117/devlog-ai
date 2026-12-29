@@ -11,6 +11,7 @@ import com.hopeful117.devlogai.project.mapper.ProjectMapperImpl;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
 import com.hopeful117.devlogai.project.service.ProjectService;
 import com.hopeful117.devlogai.project.service.ProjectServiceImpl;
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationService;
 import com.hopeful117.devlogai.shared.service.SlugServiceImpl;
 import jakarta.persistence.EntityManagerFactory;
 import org.hibernate.boot.model.naming.PhysicalNamingStrategySnakeCaseImpl;
@@ -81,6 +82,12 @@ class FirstProjectConfiguration {
     @Bean
     JdbcTemplate jdbcTemplate(DataSource dataSource) {
         return new JdbcTemplate(dataSource);
+    }
+
+    /** Required by the project service, but never used here: this context only creates a project. */
+    @Bean
+    ProjectAdministrationService projectAdministrationService(JdbcTemplate jdbcTemplate) {
+        return new ProjectAdministrationService(jdbcTemplate, ".");
     }
 
     @Bean
