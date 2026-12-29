@@ -2,7 +2,7 @@
 
 ## Status
 
-**IMPLEMENTED — awaiting human acceptance.** Design validated and implementation authorized on 2026-12-28. The human project owner accepted D1 to D5 as proposed.
+**ACCEPTED by the human project owner on 2026-12-29.** Design validated and implementation authorized on 2026-12-28. The human project owner accepted D1 to D5 as proposed.
 This does not authorize activation, indexing on the installation, release or installation. Not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S2.
