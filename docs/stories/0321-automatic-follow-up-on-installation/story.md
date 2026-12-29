@@ -3,7 +3,8 @@
 ## Status
 
 **DESIGN VALIDATED by the human project owner on 2026-12-29**, with D1 to D4 accepted as proposed. A1 (publication) was
-given the same day. A2 (update) and A3 (activation) are not given. Not registered in DevLog.
+given the same day and is done: see the
+[preparation report](../../investigations/mise-a-jour-v115-ops-41-plan.md). A2 (update) and A3 (activation) are not given. Not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S4, defect P5.
 - **Architecture:** [ADR-062](../../decisions/ADR-062.md) and [ADR-080](../../decisions/ADR-080.md), unchanged.
