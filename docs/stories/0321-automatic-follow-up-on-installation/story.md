@@ -2,8 +2,8 @@
 
 ## Status
 
-**DESIGN PROPOSED — awaiting the human project owner's validation.** Nothing is published, installed or enabled.
-Validating this document authorizes none of the three operations below. Not registered in DevLog.
+**DESIGN VALIDATED by the human project owner on 2026-12-29**, with D1 to D4 accepted as proposed. A1 (publication) was
+given the same day. A2 (update) and A3 (activation) are not given. Not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S4, defect P5.
 - **Architecture:** [ADR-062](../../decisions/ADR-062.md) and [ADR-080](../../decisions/ADR-080.md), unchanged.
@@ -67,14 +67,14 @@ After step 2, going back to V114 means restoring the backup in a new destination
 
 The result goes in one investigation document. Merges are ordinary work; none is made up for the measure.
 
-## Owner Decisions
+## Decisions accepted on 2026-12-29
 
-1. **D1 — Followed repositories.** *Proposed:* enable only once you have confirmed the list of active repositories. The
+1. **D1 — Followed repositories.** *Accepted:* enable only once you have confirmed the list of active repositories. The
    ones whose ADRs must not leave the machine are deactivated first. If you want a repository followed but never
    indexed, that needs a new setting, so a separate Story before A3.
-2. **D2 — Frequency.** *Proposed:* keep 5 minutes. One observation is a light read of the remote head. It copies nothing.
-3. **D3 — Trial length.** *Proposed:* seven days, extended until three real ADR changes have been measured.
-4. **D4 — End of the trial.** *Proposed:* if the four criteria are met, the detector stays on and you decide whether to
+2. **D2 — Frequency.** *Accepted:* keep 5 minutes. One observation is a light read of the remote head. It copies nothing.
+3. **D3 — Trial length.** *Accepted:* seven days, extended until three real ADR changes have been measured.
+4. **D4 — End of the trial.** *Accepted:* if the four criteria are met, the detector stays on and you decide whether to
    close the epic. Otherwise it is switched off and the cause is reported.
 
 ## Acceptance Criteria
