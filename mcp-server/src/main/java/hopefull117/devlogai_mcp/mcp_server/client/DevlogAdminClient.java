@@ -19,15 +19,6 @@ import java.util.UUID;
 @HttpExchange("/api/v1")
 public interface DevlogAdminClient {
 
-    @PostExchange("/projects")
-    String createProject(@RequestBody Map<String, Object> request);
-
-    @PostExchange("/projects")
-    String createProjectAuthenticated(
-            @RequestHeader("Authorization") String authorization,
-            @RequestBody Map<String, Object> request
-    );
-
     @GetExchange("/projects/{slug}")
     String getProjectBySlug(@PathVariable("slug") String slug);
 
@@ -35,15 +26,6 @@ public interface DevlogAdminClient {
     String getProjectBySlugAuthenticated(
             @RequestHeader("Authorization") String authorization,
             @PathVariable("slug") String slug
-    );
-
-    @PostExchange("/sources")
-    String createSource(@RequestBody Map<String, Object> request);
-
-    @PostExchange("/sources")
-    String createSourceAuthenticated(
-            @RequestHeader("Authorization") String authorization,
-            @RequestBody Map<String, Object> request
     );
 
     @PostExchange("/project-history/repositories/{repositoryId}/imports")
@@ -136,6 +118,14 @@ public interface DevlogAdminClient {
 
     @PostExchange("/project-administration/operations")
     String submitProjectOperation(
+            @RequestHeader("Authorization") String authorization, @RequestBody Map<String, Object> request);
+
+    @PostExchange("/project-administration/creations/preview")
+    String previewProjectCreation(
+            @RequestHeader("Authorization") String authorization, @RequestBody Map<String, Object> request);
+
+    @PostExchange("/project-administration/creations")
+    String createConfirmedProject(
             @RequestHeader("Authorization") String authorization, @RequestBody Map<String, Object> request);
 
     // --- Story 0270 Phase A3: agent-drivable ADR activation (caller's own token; backend enforces authorization) ---

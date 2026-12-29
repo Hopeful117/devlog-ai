@@ -2,11 +2,12 @@
 
 ## Status
 
-**DESIGN PROPOSED on 2026-12-29, awaiting validation.** No code is written or authorized. It depends on
-[ADR-096](../../decisions/ADR-096.md), proposed with it. Not registered in DevLog.
+**IMPLEMENTED on 2026-12-29, awaiting review and acceptance.** The project owner validated D1 to D4 and accepted
+[ADR-096](../../decisions/ADR-096.md) the same day, with the implementation. Not published, not installed. Not registered in
+DevLog.
 
 **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`, no DevLog tool in this session. Everything below was read in the repository at
-`bf71630e`. No test was run.
+`bf71630e`.
 
 ## Objective
 
@@ -67,15 +68,15 @@ dialog of ADR-095. The two old direct calls disappear. `list_projects` is announ
 - `compose.sh projects agent SLUG open|close`: opens or withdraws Claude's access stored in Core. If the project is
   also in the configured list, closing it says that the list must be edited.
 
-## Decisions to validate
+## Validated decisions
 
-1. **D1 — Owner.** *Proposed:* the single person who already owns projects on this installation. If there are several, refuse
+1. **D1 — Owner.** The single person who already owns projects on this installation. If there are several, refuse
    and use the web interface.
-2. **D2 — Claude's access.** *Proposed:* open the new project to Claude at once, as the dialog states, with a shell command to
+2. **D2 — Claude's access.** Open the new project to Claude at once, as the dialog states, with a shell command to
    withdraw it. Decisions confirmed from Claude stay closed for it.
-3. **D3 — Follow-up.** *Proposed:* the repository is followed from the start, ADR extracts included. If its ADRs must not
+3. **D3 — Follow-up.** The repository is followed from the start, ADR extracts included. If its ADRs must not
    leave the machine, decline: a repository followed but never indexed needs a new setting, as noted in Story 0321.
-4. **D4 — Accepted repositories.** *Proposed:* from Claude, public `https://` addresses on GitHub, GitLab and Bitbucket only.
+4. **D4 — Accepted repositories.** From Claude, public `https://` addresses on GitHub, GitLab and Bitbucket only.
 
 ## Acceptance Criteria
 
@@ -108,3 +109,36 @@ projects that have none. The rule of D1 would also allow that last point without
 
 **M**: one migration, one operation in the existing service, one rewritten tool, two shell commands and their tests. Publishing
 and updating the installation come after, each with its own agreement.
+
+## Implementation record — 2026-12-29
+
+### Differences from the design
+
+- Creation is its own Core service, `ProjectCreationService`. It shares the setting, the dialog, the digest rule and the record
+  table with ADR-095, but not the plan type: a project to create has no identity or inventory yet.
+- Withdrawing and restoring Claude's access are two recorded operations, `OPEN_TO_AGENT` and `CLOSE_TO_AGENT`, that only the
+  shell can run.
+- A description given by Claude is limited to 160 characters and written on one line.
+- Two people creating at the same time are serialized by a table lock, held only for the insertions. The remote is read before,
+  outside the transaction.
+- The project list given to Claude now says which projects it can read.
+
+### Trial on a disposable installation
+
+The published V116 application was installed, then replaced by this branch's Core, server and shell script. V117 was applied to
+it. The tool was called by a scripted client that answers the dialogs, not by Claude itself.
+
+| Check | Result |
+|---|---|
+| No owner on the installation | Refused, with the web interface as the way out |
+| Credentials in the address, a leading dash, another host | Refused before a dialog |
+| Dialog declined, box not ticked | Nothing created |
+| `devlog-ai` added through the tool, second identical call | Created once, second call refused |
+| Another repository added from the shell | Created |
+| Access closed from the shell | The project is no longer found by the tool, without a restart |
+| First import by the follow-up | Noticed 4 min 50 s after the addition. 1,517 commits and 302 Stories imported for `devlog-ai`, 61 commits for the other, without a manual call |
+| Added project deleted through the tool | Its access and its content are gone |
+| Setting off | Refused before a dialog |
+
+Known limits: the display in the real Claude applications and in the web interface was not exercised. Extracts of ADRs were
+not sent, because indexing was off.

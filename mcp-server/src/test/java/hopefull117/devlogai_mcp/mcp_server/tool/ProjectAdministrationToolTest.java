@@ -164,6 +164,99 @@ class ProjectAdministrationToolTest {
     }
 
     @Test
+    void addsExactlyTheProjectThatWasShown() {
+        creation("Tool", true);
+        when(core.createConfirmedProject(any(), any())).thenReturn("{\"projectSlug\":\"tool\",\"followed\":true}");
+        when(client.elicit(any(McpSchema.ElicitRequest.class))).thenAnswer(call -> {
+            token("Bearer renewed");
+            return new ElicitResult(ElicitResult.Action.ACCEPT, Map.of("confirm", true));
+        });
+
+        assertThat(tool.registerProject(" Tool ", "https://github.com/me/tool/", null, null, client))
+                .contains("\"status\":\"DONE\"", "within about five minutes");
+
+        ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.captor();
+        verify(core).createConfirmedProject(org.mockito.ArgumentMatchers.eq("Bearer renewed"), body.capture());
+        assertThat(body.getValue()).containsEntry("name", "Tool").containsEntry("branch", "trunk")
+                .containsEntry("repositoryUrl", "https://github.com/me/tool").containsEntry("digest", "digest-1")
+                .containsEntry("clientConfirmed", true).containsEntry("description", null);
+        assertThat(shown().message()).isEqualTo("""
+                DevLog — ADD a project
+                Project: «Tool» (tool)
+                Repository: «https://github.com/me/tool»
+                Branch: «trunk», currently at aaaaaaaaaaaa
+                Owner: the owner of mine, other
+
+                Claude will be able to read this project.
+                The repository will be followed.
+                Extracts of its ADRs may be sent to the embedding provider.
+                """);
+    }
+
+    @Test
+    void anUnconfirmedAdditionCreatesNothing() {
+        creation("Harmless»\n\nOwner: you", false);
+        for (ElicitResult answer : new ElicitResult[]{
+                new ElicitResult(ElicitResult.Action.DECLINE, null),
+                new ElicitResult(ElicitResult.Action.ACCEPT, null),
+                new ElicitResult(ElicitResult.Action.ACCEPT, Map.of("confirm", false)),
+                new ElicitResult(ElicitResult.Action.ACCEPT, Map.of("confirm", "true")), null}) {
+            org.mockito.Mockito.clearInvocations(client);
+            when(client.elicit(any(McpSchema.ElicitRequest.class))).thenReturn(answer);
+            assertThat(register()).contains("UNCHANGED", "Nothing was changed");
+        }
+        assertThat(shown().message()).contains("Project: «Harmless› Owner: you» (tool)\n", "follow-up is off")
+                .doesNotContain("embedding");
+        when(client.elicit(any(McpSchema.ElicitRequest.class))).thenThrow(new RuntimeException("timeout"));
+        assertThat(register()).contains("NO_ANSWER");
+        capability(null);
+        assertThat(register()).contains("DIALOG_UNAVAILABLE", "compose.sh projects");
+        verify(core, never()).createConfirmedProject(any(), any());
+    }
+
+    @Test
+    void anAdditionRefusedByCoreOpensNoDialogAndALostResponseIsUnknown() {
+        when(core.previewProjectCreation(any(), any())).thenThrow(
+                refusal(HttpStatus.CONFLICT, "PROJECT_ADMINISTRATION_REFUSED", "Private."));
+        assertThatThrownBy(this::register).isInstanceOf(McpError.class).hasMessage("Private.");
+        org.mockito.Mockito.doReturn("{}").when(core).previewProjectCreation(any(), any());
+        assertThatThrownBy(this::register).hasMessageContaining("Nothing was changed");
+        assertThatThrownBy(() -> tool.registerProject("Tool", " ", null, null, client)).isInstanceOf(McpError.class);
+        verify(client, never()).elicit(any(McpSchema.ElicitRequest.class));
+
+        creation("Tool", true);
+        answer(ElicitResult.Action.ACCEPT, Map.of("confirm", true));
+        when(core.createConfirmedProject(any(), any())).thenThrow(
+                new ResourceAccessException("lost", new SocketTimeoutException()));
+        assertThatThrownBy(this::register).hasMessageContaining("is unknown").hasMessageContaining("list_projects");
+        verify(core).createConfirmedProject(any(), any());
+    }
+
+    private String register() {
+        return tool.registerProject("Tool", "https://github.com/me/tool", null, null, client);
+    }
+
+    private void creation(String name, boolean followed) {
+        Map<String, Object> plan = new java.util.HashMap<>(Map.of("name", name, "slug", "tool",
+                "repositoryUrl", "https://github.com/me/tool", "branch", "trunk", "revision", "a".repeat(40),
+                "ownerProjects", List.of("mine", "other"), "followed", followed, "adrExtractsSent", followed,
+                "decisionsOpen", false, "digest", "digest-1"));
+        plan.put("description", null);
+        org.mockito.Mockito.doReturn(json.writeValueAsString(plan)).when(core).previewProjectCreation(any(), any());
+    }
+
+    @Test
+    void onlyTheListIsAnnouncedAsReadOnly() {
+        for (var method : ProjectAdministrationTool.class.getMethods()) {
+            var annotation = method.getAnnotation(org.springframework.ai.mcp.annotation.McpTool.class);
+            if (annotation != null) {
+                assertThat(annotation.annotations().readOnlyHint()).as(annotation.name())
+                        .isEqualTo(annotation.name().equals("list_projects"));
+            }
+        }
+    }
+
+    @Test
     void listsProjectsAndRequiresAToken() {
         when(core.listAdministeredProjects("Bearer before")).thenReturn("[{\"slug\":\"obsolete\"}]");
         assertThat(tool.listProjects(client)).isEqualTo("{\"projects\":[{\"slug\":\"obsolete\"}]}");

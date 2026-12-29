@@ -49,6 +49,8 @@ class ProjectsWrapperTest(unittest.TestCase):
         for arguments, expected in (
                 (["archive", "obsolete"], "ARCHIVE obsolete -"),
                 (["reactivate", "obsolete"], "REACTIVATE obsolete -"),
+                (["agent", "obsolete", "open"], "OPEN_TO_AGENT obsolete -"),
+                (["agent", "obsolete", "close"], "CLOSE_TO_AGENT obsolete -"),
                 (["source", "obsolete", REPOSITORY, "follow"], f"FOLLOW_SOURCE obsolete {REPOSITORY}"),
                 (["source", "obsolete", REPOSITORY, "unfollow"], f"UNFOLLOW_SOURCE obsolete {REPOSITORY}")):
             self.calls.unlink(missing_ok=True)
@@ -58,6 +60,38 @@ class ProjectsWrapperTest(unittest.TestCase):
         self.calls.unlink()
         self.assertEqual(self.run_wrapper(["projects", "list"]).returncode, 0)
         self.assertTrue(self.recorded_calls()[0].endswith(f"projects list {INSTALLATION}"))
+
+    def test_adding_a_project_applies_the_branch_and_digest_shown(self):
+        url = "https://github.com/me/tool"
+        for arguments, asked in ((["My Tool", url], "-"), (["My Tool", url, "next"], "next")):
+            self.calls.unlink(missing_ok=True)
+            self.answer_creation()
+            result = self.run_wrapper(["projects", "add", *arguments], stdin=b"my-tool\n")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"Owner: the owner of mine", result.stdout)
+            self.assertNotIn(b"digest=", result.stdout)
+            self.assertNotIn(b"slug=", result.stdout)
+            calls = [call.split("app.jar ")[1] for call in self.recorded_calls() if "-creation" in call]
+            self.assertEqual(calls, [f"projects plan-creation {INSTALLATION} My Tool {url} {asked}",
+                                     f"projects apply-creation {INSTALLATION} My Tool {url} trunk {DIGEST}"])
+        self.assertEqual(self.stdin_seen.read_text(), "")
+
+    def test_an_addition_that_is_refused_or_not_confirmed_applies_nothing(self):
+        url = "https://github.com/me/tool"
+        for options, answer in (({}, b"My Tool\n"), ({}, b""), ({"code": 1}, b"my-tool\n"),
+                                ({"branch": "-x"}, b"my-tool\n"), ({"slug": ""}, b"\n")):
+            self.answer_creation(**options)
+            result = self.run_wrapper(["projects", "add", "My Tool", url], stdin=answer)
+            self.assertEqual(result.returncode, 1)
+        self.assertEqual([call for call in self.recorded_calls() if "apply-creation" in call], [])
+
+    def answer_creation(self, slug="my-tool", branch="trunk", code=0):
+        self.answer_plan(code=code)
+        (self.root / "plan.txt").write_text(
+            "Operation: CREATE\nProject: My Tool (my-tool)\nOwner: the owner of mine\n"
+            f"slug={slug}\nbranch={branch}\ndigest={DIGEST}\n", encoding="utf-8")
+        docker = self.root.parent / "bin" / "docker"
+        docker.write_text(docker.read_text().replace("' projects plan '", "' projects plan-creation '"))
 
     def test_any_other_answer_applies_nothing(self):
         for answer in (b"", b"\n", b"Obsolete\n", b"yes\n", b"obsolete \n"):
@@ -91,7 +125,8 @@ class ProjectsWrapperTest(unittest.TestCase):
 
     def test_wrong_usage_an_older_core_and_a_refused_guard_stop_before_docker(self):
         for arguments in ([], ["delete"], ["delete", "a", "b"], ["rename", "a"], ["list", "a"],
-                          ["source", "a", REPOSITORY], ["source", "a", REPOSITORY, "pause"]):
+                          ["source", "a", REPOSITORY], ["source", "a", REPOSITORY, "pause"],
+                          ["add", "a"], ["add", "a", "b", "c", "d"], ["agent", "a"], ["agent", "a", "toggle"]):
             result = self.run_wrapper(["projects", *arguments])
             self.assertEqual(result.returncode, 1)
             self.assertIn(b"Usage", result.stderr)

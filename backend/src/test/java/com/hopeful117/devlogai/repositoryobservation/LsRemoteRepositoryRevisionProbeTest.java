@@ -35,7 +35,7 @@ class LsRemoteRepositoryRevisionProbeTest {
         ArgumentCaptor<List<String>> command = ArgumentCaptor.forClass(List.class);
         verify(git).execute(any(Path.class), command.capture());
         assertThat(command.getValue()).containsExactly(
-                "ls-remote", source.getRepositoryUrl(), "refs/heads/main");
+                "ls-remote", "--", source.getRepositoryUrl(), "refs/heads/main");
     }
 
     @Test
@@ -47,7 +47,7 @@ class LsRemoteRepositoryRevisionProbeTest {
         ArgumentCaptor<List<String>> command = ArgumentCaptor.forClass(List.class);
         verify(git).execute(any(Path.class), command.capture());
         assertThat(command.getValue()).containsExactly(
-                "ls-remote", source.getRepositoryUrl(), "HEAD");
+                "ls-remote", "--", source.getRepositoryUrl(), "HEAD");
     }
 
     @Test

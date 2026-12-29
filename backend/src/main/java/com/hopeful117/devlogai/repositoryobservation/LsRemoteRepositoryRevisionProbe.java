@@ -40,7 +40,7 @@ public class LsRemoteRepositoryRevisionProbe implements RepositoryRevisionProbe 
     public String probeHead(Source source) {
         requireSupported(source);
         List<String> arguments = List.of(
-                "ls-remote",
+                "ls-remote", "--",
                 source.getRepositoryUrl(),
                 trackedRef(source)
         );
