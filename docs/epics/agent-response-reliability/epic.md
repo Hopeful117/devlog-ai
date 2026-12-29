@@ -421,7 +421,7 @@ Elles sont acceptees, pas corrigees.
 |---|---|---|
 | L1 | Des ADR peuvent etre ecartes au profit de fichiers de code moins bien notes | Une question d'architecture peut perdre un ADR utile. A rouvrir si un cas reel se presente |
 | L2 | La recherche semantique d'ADR est indisponible ; la derniere indexation a echoue | Un ADR n'est trouve que par ses mots |
-| L3 | Un contexte peut etre `FRESH` tout en signalant `PROJECT_CONTEXT_STALE` et un ecart de revision | Il faut lire les avertissements, pas seulement l'etat |
+| L3 | Un contexte peut etre `FRESH` tout en signalant `PROJECT_CONTEXT_STALE` et un ecart de revision | Il faut lire les avertissements, pas seulement l'etat. Corrige par la [Story 0320](../../stories/0320-one-freshness-state/story.md), pas encore installee |
 | L4 | La reponse signale ce qui manque sans nommer les fichiers ecartes | Le detail se trouve seulement dans la trace |
 | L5 | Six fichiers au plus recoivent leur contenu | Un fichier utile peut n'etre livre que par son nom |
 

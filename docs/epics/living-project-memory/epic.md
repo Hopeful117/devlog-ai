@@ -3,8 +3,8 @@
 ## Statut
 
 **CHOISI ET CONCEPTION VALIDÉE PAR LE PROPRIÉTAIRE LE 2026-12-28**, avec les décisions E1 à E3 comme proposé. La Story
-S1 est acceptée depuis le 2026-12-28 et S2 depuis le 2026-12-29. Aucune n'est encore installée. S3 est codée et
-attend l'acceptation ([Story 0320](../../stories/0320-one-freshness-state/story.md)). Ce document n'autorise ni activation, ni
+S1 est acceptée depuis le 2026-12-28, S2 et S3 depuis le 2026-12-29. Aucune n'est encore installée. La conception de S4
+est proposée. Ce document n'autorise ni activation, ni
 indexation, ni appel fournisseur. Chaque Story garde ses propres accords.
 
 - **Révision analysée :** `10efab97` (`origin/main`), par lecture du code et des documents. Aucun test lancé.
@@ -50,8 +50,8 @@ L'epic relie et complète ces éléments. Il n'ajoute ni service, ni file, ni d�
 |---|---|---|---|
 | S1 | [0318 — Un import explicite met DevLog à jour](../../stories/0318-explicit-import-catch-up/story.md) | Un import suffit à rattraper le dépôt, et une relance relance vraiment (P1, P2) | S |
 | S2 | [0319 — Échecs visibles et reprise bornée](../../stories/0319-visible-failures-bounded-retry/story.md) | Les échecs passagers se réparent seuls, avec un délai croissant et une limite. Les autres sont affichés avec leur cause et l'action à faire (P3, P4) | M |
-| S3 | Un seul état de fraîcheur | L'agent et l'interface disent la même chose : révision du dépôt, révision importée, révision indexée (P6) | M |
-| S4 | Suivi automatique sur l'installation | La surveillance reste activée, après une mise à jour et un essai (P5) | S, plus une opération |
+| S3 | [0320 — Un seul état de fraîcheur](../../stories/0320-one-freshness-state/story.md) | L'agent et l'interface disent la même chose : révision du dépôt, révision importée, révision indexée (P6) | M |
+| S4 | [0321 — Suivi automatique sur l'installation](../../stories/0321-automatic-follow-up-on-installation/story.md) | La surveillance reste activée, après une mise à jour et un essai (P5) | S, plus une opération |
 
 S1 est utile seule. S2 doit précéder S4 : activer la surveillance en continu avec P3 multiplierait les échecs.
 Les Stories S2 à S4 seront rédigées une par une, après acceptation de la précédente.

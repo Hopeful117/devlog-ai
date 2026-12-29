@@ -2,7 +2,7 @@
 
 ## Status
 
-**IMPLEMENTED — awaiting the human project owner's acceptance.** Design validated and implementation authorized on
+**ACCEPTED by the human project owner on 2026-12-29.** Design validated and implementation authorized on
 2026-12-29, with D1 to D4 accepted as proposed. This does not authorize activation, indexing on the installation,
 release or installation. Not registered in DevLog.
 
