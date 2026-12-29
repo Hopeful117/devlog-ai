@@ -4,7 +4,7 @@
 
 **IMPLEMENTED on 2026-12-29, merged, awaiting acceptance.** The project owner validated D1 to D4 and accepted
 [ADR-096](../../decisions/ADR-096.md) the same day, with the implementation. Published as V117 and
-[rehearsed on a disposable copy](../../investigations/repetition-v117-ops-43.md). Not installed. Not registered in DevLog.
+[rehearsed on a disposable copy](../../investigations/repetition-v117-ops-43.md). [Installed](../../investigations/mise-a-jour-v117-ops-43.md) on 2026-12-29. Not registered in DevLog.
 
 **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`, no DevLog tool in this session. Everything below was read in the repository at
 `bf71630e`.
