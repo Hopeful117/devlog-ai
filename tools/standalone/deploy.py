@@ -604,6 +604,16 @@ def historical_v109_activation(root: Path) -> dict:
         raise DeploymentBlocked("immutable V109 activation evidence is invalid or incomplete") from error
 
 
+def active_release_identity(record: dict | None) -> dict | None:
+    """The release that the last operation left active, or None when that is not proven (Story 0324)."""
+    if record is None:
+        return None
+    if record["outcome"] == "SUCCEEDED":
+        return record["target"]
+    # The validated record guarantees that no migration was attempted: the source never stopped being selected.
+    return record["source"] if record["outcome"] == "FAILED_PRE_MIGRATION" else None
+
+
 def active_development_target(root: Path, release_digest: str) -> VerifiedTarget | None:
     marker = root / ".active-development-target.json"
     if not marker.exists() and not marker.is_symlink():
@@ -635,31 +645,31 @@ def active_development_target(root: Path, release_digest: str) -> VerifiedTarget
     record = maintenance.read_record(root)
     if record is None and metadata["installationScope"] == "ONE_TIME_SOURCE_UPDATE":
         record = released_transition(root)
+    installed = active_release_identity(record) or {}
     declared_predecessor = candidate["compatibility"]["predecessorManifestSha256"].removeprefix("sha256:")
     if (candidate_id != "sha256:" + metadata["candidateManifestSha256"]
             or hashlib.sha256(raw).hexdigest() != release_digest
             or raw != (retained / "releaseManifest.artifact").read_bytes()
-            or not record or record["outcome"] != "SUCCEEDED"
-            or record["target"]["manifestSha256"] != release_digest
-            or record["target"].get("distribution", {}).get(
+            or installed.get("manifestSha256") != release_digest
+            or installed.get("distribution", {}).get(
                 "candidateManifestSha256",
             ) != metadata["candidateManifestSha256"]
-            or record["target"].get("distribution", {}).get(
+            or installed.get("distribution", {}).get(
                 "operationsManifestSha256",
             ) != metadata["operationsManifestSha256"]
-            or record["target"].get("distribution", {}).get(
+            or installed.get("distribution", {}).get(
                 "installationScope",
             ) != metadata["installationScope"]
-            or record["target"].get("distribution", {}).get(
+            or installed.get("distribution", {}).get(
                 "compatibilityEvidenceSha256",
             ) != candidate["compatibility"]["evidenceSha256"].removeprefix("sha256:")
-            or record["target"].get("distribution", {}).get(
+            or installed.get("distribution", {}).get(
                 "sourceRevision",
             ) != candidate["source"]["revision"]
-            or record["target"].get("distribution", {}).get(
+            or installed.get("distribution", {}).get(
                 "payloadDigest",
             ) != candidate["payload"]["digest"]
-             or record["target"].get("distribution", {}).get(
+             or installed.get("distribution", {}).get(
                  "predecessorManifestSha256",
              ) != declared_predecessor):
         raise DeploymentBlocked("active Development release does not match retained candidate evidence")
@@ -667,7 +677,7 @@ def active_development_target(root: Path, release_digest: str) -> VerifiedTarget
         permit = record.get("sourceUpdatePermit")
         if (not permit or permit.get("state") != "CONSUMED"
                 or permit.get("permitSha256")
-                != record["target"]["distribution"].get("sourceUpdatePermitSha256")
+                != installed["distribution"].get("sourceUpdatePermitSha256")
                 or source_update_permit_digest(permit) != permit.get("permitSha256")):
             raise DeploymentBlocked("one-time Development transition permit is missing or invalid")
     evidence_path = retained / "verification-evidence.json"
@@ -2456,9 +2466,10 @@ def preflight(root_value: str, target_dir_value: str,
         raise DeploymentBlocked("official source release manifest does not match the exact declared pair")
     if source_verified_target is not None:
         previous_record = maintenance.read_record(root) or released_transition(root)
-        if not previous_record or previous_record["target"]["manifestSha256"] != active_digest:
+        previous_identity = active_release_identity(previous_record)
+        if not previous_identity or previous_identity["manifestSha256"] != active_digest:
             raise DeploymentBlocked("Development predecessor operation identity is unavailable")
-        source_identity["distribution"] = previous_record["target"]["distribution"]
+        source_identity["distribution"] = previous_identity["distribution"]
     if active_digest is not None and source_identity["manifestSha256"] != active_digest:
         raise DeploymentBlocked("selected active release and verified source identity differ")
 
@@ -2470,8 +2481,7 @@ def preflight(root_value: str, target_dir_value: str,
     current_migration = database_fingerprint(root, maintenance_fd=maintenance_fd)
     if current_migration != pair["migration"]["sourceFingerprint"]:
         raise DeploymentBlocked("observed database migration fingerprint is not the declared source state")
-    if shutil.disk_usage(root).free < 5 * 1024**3:
-        raise DeploymentBlocked("at least 5 GiB free disk space is required for verified staging and backup")
+    require_free_space(root)
     target_identity = identity_for_target(verified_target, selected_operations, target_policy)
     if (target_identity["manifestSha256"] == source_identity["manifestSha256"]
             or target_identity["releaseVersion"] == source_identity["releaseVersion"]):
@@ -2500,6 +2510,11 @@ def preflight(root_value: str, target_dir_value: str,
         "sourceRuntimeManifest": observed_source_manifest,
         "protectedConfiguration": protected_configuration(root),
     }
+
+
+def require_free_space(root: Path) -> None:
+    if shutil.disk_usage(root).free < 5 * 1024**3:
+        raise DeploymentBlocked("at least 5 GiB free disk space is required for verified staging and backup")
 
 
 DIAGNOSTIC_LIMIT = 1500
@@ -2948,6 +2963,68 @@ def restore_restart_policy(root_value: str) -> dict:
         os.close(fd)
 
 
+def abandon_update(root_value: str, *, input_stream=None, output_stream=None) -> dict:
+    """Close an update that was killed before its migration, and start the original services again (Story 0324).
+
+    The lock excludes a running update and its child processes, which inherit it. An interruption leaves the
+    operation open, so the same command resumes it.
+    """
+    root = maintenance.canonical_root(root_value)
+    check_installation(root)
+    require_selected_operations(root)
+    fd = acquire_lock(root)
+    try:
+        record = maintenance.read_record(root)
+        if record is None or record["outcome"] in {"SUCCEEDED", "FAILED_PRE_MIGRATION"}:
+            raise DeploymentBlocked("there is no open update to abandon; nothing was changed")
+        if not maintenance.can_abandon(record):
+            raise DeploymentBlocked(
+                "the update may have started its migration and cannot be abandoned; nothing was changed. "
+                "Run reconcile and consult Story 0295 isolated recovery",
+            )
+        installed = record["source"]
+        source, _verified = target_from_operation_record(root, installed)
+        distribution = installed.get("distribution")
+
+        def observe() -> dict[str, str]:
+            rows = observe_target(
+                root, source, installed["manifestSha256"], identity_only=True,
+                candidate_manifest_sha256=(distribution or {}).get("candidateManifestSha256"),
+                distribution=distribution,
+            )
+            return {name: row["ID"] for name, row in rows.items()}
+
+        containers = observe()
+        print(
+            f"The update {installed['releaseVersion']} -> {record['target']['releaseVersion']} of "
+            f"{record['installationId']} stopped at {record['lastProvenStage']}, before any migration.\n"
+            "Abandoning it starts the original services again. No data is changed. Proceed? [y/N] ",
+            file=output_stream or sys.stderr, end="", flush=True,
+        )
+        if (input_stream or sys.stdin).readline().strip().lower() not in {"y", "yes"}:
+            raise DeploymentBlocked("operator kept the update open; nothing was changed")
+        durable_stage(root, record, "RESTORING_SOURCE")
+        for service in SERVICES:
+            run_command([str(root / "compose.sh"), "start", service], cwd=root,
+                        env={**os.environ, "DEVLOG_MAINTENANCE_FD": str(fd)}, pass_fds=(fd,), timeout=60)
+        wait_source_healthy(root, source)
+        if observe() != containers:
+            raise DeploymentBlocked("original source containers changed while they were started")
+        # What the active release declares for its own database. A release without declarations has nothing to compare.
+        declared = {pair["migration"]["targetFingerprint"]
+                    for pair in source.get("upgradeCompatibility", {}).get("pairs", [])}
+        if declared and database_fingerprint(root, maintenance_fd=fd) not in declared:
+            raise DeploymentBlocked("observed database migration fingerprint is not the declared source state")
+        record["outcome"] = "FAILED_PRE_MIGRATION"
+        maintenance.write_record(root, record)
+        return {"result": "UPDATE_ABANDONED", "installationId": record["installationId"],
+                "operationId": record["operationId"], "activeRelease": installed["releaseVersion"],
+                "migration": "NOT_ATTEMPTED",
+                "migrationFingerprint": "VERIFIED" if declared else "NOT_DECLARED"}
+    finally:
+        os.close(fd)
+
+
 def wait_source_healthy(root: Path, source: dict) -> None:
     deadline = time.monotonic() + 300
     while True:
@@ -3157,6 +3234,23 @@ def update(root_value: str, target_dir_value: str, backup_value: str,
         os.close(fd)
 
 
+def image_present(root: Path, image: str) -> bool:
+    """Local check only: no registry is contacted."""
+    try:
+        run_command(["docker", "image", "inspect", "--format", "{{.Id}}", image], cwd=root, timeout=20)
+    except DeploymentBlocked:
+        return False
+    return True
+
+
+def download_images(root: Path, target: dict) -> None:
+    for image in release_images(target).values():
+        if not image_present(root, image):
+            run_command(["docker", "pull", "--quiet", "--platform", "linux/amd64", image], cwd=root, timeout=1800)
+            if not image_present(root, image):
+                raise DeploymentBlocked("a target image is not available after its download")
+
+
 def verify_backup(root: Path, backup: Path, identity: Path, plan: dict, fd: int) -> dict:
     run_command(
         [str(root / "backup.sh"), str(backup), str(identity)],
@@ -3211,15 +3305,18 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
                 or candidate_manifest["payload"]["digest"] != verified_target.payload_digest):
             raise DeploymentBlocked("Development candidate changed before staging")
     runtime_target = runtime_manifest(target, verified_target)
+    # Nothing is stopped or recorded yet: a failed or interrupted download leaves the installation as it was.
+    download_images(root, runtime_target)
+    require_free_space(root)
     original_rows = observe_runtime(root, source)
     original_ids = {name: row["ID"] for name, row in original_rows.items()}
     record = maintenance.new_record(root, plan["source"], plan["target"])
     env = {**os.environ, "DEVLOG_MAINTENANCE_FD": str(fd)}
     target_env = {**env, "DEVLOG_COMPOSE_RELEASE_DIGEST": target_digest}
     compose = root / "compose.sh"
-    durable_stage(root, record, "CONFIRMED")
     stopping = False
     try:
+        durable_stage(root, record, "CONFIRMED")
         retain_source_manifest(root, plan)
         durable_stage(root, record, "QUIESCING")
         stopping = True
@@ -3250,7 +3347,9 @@ def deploy_under_lock(root: Path, target_dir: Path, backup: Path, identity: Path
         durable_stage(root, record, "STAGING_TARGET")
         install_release(root, target_dir, target, target_digest, verified_target)
         durable_stage(root, record, "TARGET_STAGED")
-        run_command([str(compose), "pull"], cwd=root, env=target_env, pass_fds=(fd,), timeout=1800)
+        for image in release_images(runtime_target).values():
+            if not image_present(root, image):
+                raise DeploymentBlocked("a downloaded target image is no longer present")
         durable_stage(root, record, "TARGET_IMAGES_READY")
         observe_runtime(root, source, stopped=True)
         if protected_configuration(root) != plan["protectedConfiguration"]:
@@ -3477,6 +3576,7 @@ def reconcile(root_value: str) -> dict:
             "targetEvidence": target_evidence,
             "observedDevelopmentCandidateManifestSha256": observed_candidate,
             "runtimeIdentityMatchesJournal": runtime_identity_match,
+            "nextCommand": "abandon-update" if maintenance.can_abandon(record) else None,
         }
     finally:
         os.close(fd)
@@ -3602,15 +3702,16 @@ def _observe(root: Path, installation: str) -> dict:
     """Verified deployment record, runtime images and a bootstrap SQL runner. Requires the maintenance lock."""
     record = maintenance.read_record(root)
     released = maintenance.released_runtime(root)
-    if record and record["outcome"] == "SUCCEEDED":
-        manifest_sha256 = record["target"]["manifestSha256"]
+    identity = active_release_identity(record)
+    if identity is not None:
+        manifest_sha256 = identity["manifestSha256"]
     elif record is None and released is not None:
         manifest_sha256 = released["releaseManifestSha256"]
     else:
         raise DeploymentBlocked("database convergence requires a verified successful deployment")
-    if record is not None and record["target"].get("distribution") is not None:
-        target, verified_target = target_from_operation_record(root, record["target"])
-        observed_release = record["target"]
+    if identity is not None and identity.get("distribution") is not None:
+        target, verified_target = target_from_operation_record(root, identity)
+        observed_release = identity
     else:
         path = root / "releases" / manifest_sha256 / "release-manifest.json"
         target = verify_manifest_with_release_tool(path, artifacts=False)
@@ -3619,7 +3720,7 @@ def _observe(root: Path, installation: str) -> dict:
         )
         observed_release = identity_from_manifest(target, path.read_bytes())
     if (observed_release["manifestSha256"] != manifest_sha256
-            or record is not None and observed_release != record["target"]
+            or identity is not None and observed_release != identity
             or released is not None and (root / ".active-release").read_text().strip() != manifest_sha256):
         raise DeploymentBlocked("selected target identity differs from the verified deployment record")
     target = runtime_manifest(target, verified_target)
@@ -3718,6 +3819,11 @@ def main() -> None:
     reconcile_parser.add_argument("root")
     restart_parser = subparsers.add_parser("restore-restart-policy")
     restart_parser.add_argument("root")
+    abandon_parser = subparsers.add_parser(
+        "abandon-update",
+        help="close an update killed before its migration and start the original services again",
+    )
+    abandon_parser.add_argument("root")
     identity_assess_parser = subparsers.add_parser("identity-assess")
     identity_assess_parser.add_argument("root")
     identity_converge_parser = subparsers.add_parser("identity-converge")
@@ -3845,6 +3951,8 @@ def main() -> None:
                 )
     elif args.command == "restore-restart-policy":
         result = restore_restart_policy(args.root)
+    elif args.command == "abandon-update":
+        result = abandon_update(args.root)
     elif args.command == "identity-assess":
         result = identity_assess(args.root)
     elif args.command == "identity-converge":
@@ -3862,6 +3970,8 @@ if __name__ == "__main__":
         main()
     except (DeploymentBlocked, maintenance.MaintenanceError) as error:
         sys.exit(f"Deployment blocked: {explained(error, str(error))}")
+    except KeyboardInterrupt:
+        sys.exit("Deployment interrupted: run reconcile to see whether an operation is still open")
     except installation_identity.IdentityBlocked as error:
         sys.exit(f"Deployment blocked: {error}")
     except (OSError, ValueError, KeyError, TypeError) as error:

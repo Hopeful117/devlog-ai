@@ -2,10 +2,11 @@
 
 ## Status
 
-**DESIGN PROPOSED on 2026-12-29, awaiting validation.** No code is written or authorized. Not registered in DevLog.
+**IMPLEMENTED on 2026-12-29, awaiting review and acceptance.** The project owner validated D1 to D3 the same day, with the
+implementation. Not published, not installed. Not registered in DevLog.
 
 **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`, no DevLog tool in this session. Everything below was read in the repository.
-The defect was met on a real update; the other cases come from reading the code, not from a trial.
+The first case was met on a real update. The others came from reading the code, and were tried during the implementation.
 
 ## Objective
 
@@ -55,13 +56,13 @@ an update is running. It then:
 If it is interrupted, the same command resumes it. In every other case it changes nothing and gives the existing recovery path.
 `reconcile` and the refusal message of the next update name the command when it applies.
 
-## Decisions to validate
+## Validated decisions
 
-1. **D1 — Scope.** *Proposed:* the three parts together. Part 1 alone fixes the defect that was met, but leaves the killed
+1. **D1 — Scope.** The three parts together. Part 1 alone fixes the defect that was met, but leaves the killed
    update, which is worse because DevLog can stay stopped.
-2. **D2 — Closing a killed update.** *Proposed:* an explicit command with a confirmation, not an automatic repair at the next
+2. **D2 — Closing a killed update.** An explicit command with a confirmation, not an automatic repair at the next
    update. You then see that an update was cut before anything restarts.
-3. **D3 — Delivery.** *Proposed:* one Operations version, ops-43, installed first. It then performs the update that brings
+3. **D3 — Delivery.** One Operations version, ops-43, installed first. It then performs the update that brings
    Story 0323, which is therefore protected already.
 
 ## Acceptance Criteria
@@ -93,3 +94,32 @@ deferred Phase 10 obligations, and any publication or installation.
 
 **M**: one function, one step moved, one command and failure tests at each stage. No migration, and no change to Core, the MCP
 server or the web interface. Publishing ops-43 and updating the installation each need their own agreement.
+
+## Implementation record — 2026-12-29
+
+### Differences from the design
+
+- An image that is already on the machine is not requested from its registry at all.
+- A failure while the first record is written is now also closed as failed before the migration.
+- The original containers cannot be compared with identifiers from before the kill, because the record does not hold them.
+  `abandon-update` checks their images, volumes and project against the signed source, and that they do not change while it runs.
+  The manager creates no container before it records that a migration is possible.
+- A release may declare no migration fingerprint. The result then says `NOT_DECLARED` instead of `VERIFIED`.
+- Ctrl-C now ends with a sentence that points to `reconcile`.
+
+### Trial on a disposable installation
+
+This branch's Operations files managed a published V115 application and updated it to the published V116. The V116 to V117 update
+of criterion 8 needs a published V117 candidate: it belongs to the rehearsal before installation.
+
+| Check | Result |
+|---|---|
+| Failed download | Refused. No container restarted, record unchanged |
+| Failure after the backup | The old version is healthy again at V115 |
+| Next attempt, killed with its child processes during the backup | The five services stay stopped and the next update is refused: the second case of the problem is real |
+| `reconcile`, then `abandon-update` | The command is named, then the old version is healthy after 36 s, migration fingerprint verified |
+| Following update | Succeeded in 75 s after two operations closed without migration. No image downloaded, V116, data preserved |
+
+The faults were injected by a wrapper around the `docker` command. Each stage before the migration, two failures in a row and the
+refusals of `abandon-update` are covered by unit tests. Installing a new Operations version after a failure was not tried for
+real, because it needs a signed successor: a unit test covers the check that refused it.

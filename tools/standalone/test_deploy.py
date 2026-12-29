@@ -405,6 +405,32 @@ class DevelopmentCandidatePolicyTest(Fixture):
         self.assertEqual(active.candidate_manifest_sha256, "sha256:" + candidate_digest)
         self.assertEqual(active.manifest_bytes, release_raw)
 
+        # Story 0324: failures before the migration leave this same release active, however many there are.
+        candidate_check = patch.object(
+            deploy.development_candidate, "verify_candidate",
+            return_value=(candidate, "sha256:" + candidate_digest),
+        )
+        following = {**source, "manifestSha256": "7" * 64, "releaseVersion": "v1.0.0-rc.3", "distribution": {
+            **distribution, "candidateManifestSha256": "8" * 64, "predecessorManifestSha256": release_digest}}
+        failed = deploy.maintenance.new_record(self.root, target, following)
+        for outcome, migration, accepted in (
+                ("FAILED_PRE_MIGRATION", "NOT_ATTEMPTED", True), ("IN_PROGRESS", "NOT_ATTEMPTED", False),
+                ("IN_PROGRESS", "POSSIBLE", False), ("UNKNOWN", "UNKNOWN", False)):
+            with self.subTest(outcome=outcome, migration=migration), candidate_check:
+                failed.update(outcome=outcome, migration=migration, lastProvenStage="RESTORING_SOURCE")
+                deploy.maintenance.write_record(self.root, failed)
+                if accepted:
+                    self.assertEqual(deploy.active_development_target(self.root, release_digest), active)
+                else:
+                    with self.assertRaisesRegex(deploy.DeploymentBlocked, "does not match retained candidate"):
+                        deploy.active_development_target(self.root, release_digest)
+        # The failed target itself is never taken for the active release, and other source evidence is still compared.
+        failed.update(outcome="FAILED_PRE_MIGRATION", migration="NOT_ATTEMPTED")
+        failed["source"] = {**target, "distribution": {**distribution, "sourceRevision": "2" * 40}}
+        deploy.maintenance.write_record(self.root, failed)
+        with candidate_check, self.assertRaisesRegex(deploy.DeploymentBlocked, "does not match retained candidate"):
+            deploy.active_development_target(self.root, release_digest)
+
     def test_development_update_uses_shared_confirmation_backup_lock_and_execution_path(self):
         target_directory = self.root / "resolved-target"
         target_directory.mkdir()
@@ -750,6 +776,20 @@ class DevelopmentCandidatePolicyTest(Fixture):
                 allow_source_transition=True,
             )
 
+    def test_preflight_after_a_failed_update_starts_from_the_same_predecessor(self):
+        _, target_verified, target_directory, _, _ = self.development_pair()
+        first = deploy.preflight(str(self.root), str(target_directory), verified_target=target_verified)
+        failed = {"outcome": "FAILED_PRE_MIGRATION", "lastProvenStage": "RESTORING_SOURCE",
+                  "operationId": "a" * 32, "migration": "NOT_ATTEMPTED",
+                  "source": first["source"], "target": first["target"]}
+        with patch.object(deploy.maintenance, "read_record", return_value=failed):
+            again = deploy.preflight(str(self.root), str(target_directory), verified_target=target_verified)
+        self.assertEqual(again, first)
+        for outcome in ("IN_PROGRESS", "UNKNOWN"):
+            with patch.object(deploy.maintenance, "read_record", return_value={**failed, "outcome": outcome}), \
+                    self.assertRaises((deploy.DeploymentBlocked, deploy.maintenance.MaintenanceError)):
+                deploy.preflight(str(self.root), str(target_directory), verified_target=target_verified)
+
     def test_development_preflight_cli_redacts_internal_configuration_and_manifest(self):
         target = deploy.VerifiedTarget(
             "DEVELOPMENT", {}, b"{}", "a" * 64, "sha256:" + "b" * 64,
@@ -963,6 +1003,7 @@ class DeploymentFailureTest(Fixture):
         installed.mkdir(parents=True)
         (installed / "release-manifest.json").write_text("{}")
         self.enter("install_release")
+        self.enter("release_images", return_value={"core": "image-core", "frontend": "image-frontend"})
         self.enter("observe_runtime", side_effect=[self.rows, self.rows, self.rows, self.rows, self.created])
         self.enter("compose_status", return_value=self.rows)
         self.enter("wait_source_healthy")
@@ -1125,6 +1166,185 @@ class DeploymentFailureTest(Fixture):
         self.assertEqual([cmd[1] for cmd in self.commands if cmd[0] == "start"], list(deploy.SERVICES))
         record = deploy.maintenance.read_record(self.root)
         self.assertEqual((record["migration"], record["outcome"]), ("NOT_ATTEMPTED", "FAILED_PRE_MIGRATION"))
+
+    STAGES_BEFORE_MIGRATION = ("CONFIRMED", "QUIESCING", "WRITERS_STOPPED", "BACKUP_VERIFIED", "STAGING_TARGET",
+                               "TARGET_STAGED", "TARGET_IMAGES_READY")
+
+    def stop_at(self, name, error):
+        """The stage is recorded, then the update fails or is killed."""
+        stage = deploy.durable_stage
+
+        def stopped(root, record, current):
+            stage(root, record, current)
+            if current == name:
+                raise error
+
+        return patch.object(deploy, "durable_stage", side_effect=stopped)
+
+    def fresh_attempt(self):
+        self.commands.clear()
+        self.selector.unlink(missing_ok=True)
+        deploy.observe_runtime.side_effect = [self.rows, self.rows, self.rows, self.rows, self.created]
+
+    def test_a_failure_at_each_stage_before_migration_keeps_the_source_active_and_allows_another_attempt(self):
+        for name in self.STAGES_BEFORE_MIGRATION:
+            with self.subTest(stage=name):
+                self.fresh_attempt()
+                with self.stop_at(name, deploy.DeploymentBlocked("injected")), \
+                        self.assertRaisesRegex(deploy.DeploymentBlocked, "injected"):
+                    self.execute()
+                record = deploy.maintenance.read_record(self.root)
+                self.assertEqual(record["outcome"], "FAILED_PRE_MIGRATION")
+                self.assertEqual(deploy.active_release_identity(record), self.identities[0])
+                deploy.assert_no_pending_operation(self.root)
+        self.fresh_attempt()
+        self.assertEqual(self.execute()["result"], "SUCCEEDED")
+        self.assertEqual(deploy.active_release_identity(deploy.maintenance.read_record(self.root)), self.identities[1])
+
+    def test_a_failed_or_interrupted_download_stops_and_records_nothing(self):
+        for error in (deploy.DeploymentBlocked("registry unavailable"), KeyboardInterrupt()):
+            with self.subTest(error=type(error).__name__):
+                self.fresh_attempt()
+
+                def command(argv, **kwargs):
+                    self.commands.append(argv[1:3])
+                    if argv[1] == "pull":
+                        raise error
+                    raise deploy.DeploymentBlocked("no such image")
+
+                self.send.side_effect = command
+                with self.assertRaises(type(error)):
+                    self.execute()
+                self.assertEqual(self.commands, [["image", "inspect"], ["pull", "--quiet"]])
+                self.assertIsNone(deploy.maintenance.read_record(self.root))
+
+    def test_only_missing_images_are_downloaded_and_no_registry_is_contacted_once_stopped(self):
+        present = {"image-frontend"}
+        sequence = []
+
+        def command(argv, **kwargs):
+            sequence.append(argv[1:])
+            if argv[1:3] == ["image", "inspect"] and argv[-1] not in present:
+                raise deploy.DeploymentBlocked("no such image")
+            if argv[1] == "pull":
+                present.add(argv[-1])
+            return self.run_command(argv, **kwargs)
+
+        self.send.side_effect = command
+        self.execute()
+        pulls = [argv for argv in sequence if argv[0] == "pull"]
+        self.assertEqual(pulls, [["pull", "--quiet", "--platform", "linux/amd64", "image-core"]])
+        self.assertLess(sequence.index(pulls[0]), min(i for i, argv in enumerate(sequence) if argv[0] == "stop"))
+
+    def test_space_is_checked_again_after_the_download(self):
+        with patch.object(deploy.shutil, "disk_usage", return_value=SimpleNamespace(free=1)), \
+                self.assertRaisesRegex(deploy.DeploymentBlocked, "5 GiB"):
+            self.execute()
+        self.assertIsNone(deploy.maintenance.read_record(self.root))
+
+    def test_reconcile_names_the_command_only_while_it_applies(self):
+        self.prepare_abandon()
+        self.killed()
+        self.enter("database_fingerprint", return_value="expected")
+        with patch.object(deploy.maintenance, "acquire_observation_lock", side_effect=lambda _root: os.dup(self.fd)):
+            self.assertEqual(deploy.reconcile(str(self.root))["nextCommand"], "abandon-update")
+            self.abandon()
+            self.assertIsNone(deploy.reconcile(str(self.root))["nextCommand"])
+
+    def abandon(self, answer="yes\n"):
+        # The command takes the lock itself, as a new process does after the update was killed.
+        with patch.object(deploy, "acquire_lock", side_effect=lambda _root: os.dup(self.fd)):
+            return deploy.abandon_update(str(self.root), input_stream=io.StringIO(answer), output_stream=io.StringIO())
+
+    def prepare_abandon(self):
+        self.source_manifest = {"upgradeCompatibility": {"pairs": [{"migration": {"targetFingerprint": "expected"}}]}}
+        self.enter("check_installation", return_value={})
+        self.enter("require_selected_operations", return_value={})
+        self.enter("target_from_operation_record", side_effect=lambda _root, identity: (
+            self.assertEqual(identity, self.identities[0]), (self.source_manifest, None))[1])
+        self.observed.return_value = self.rows
+
+    def test_an_update_killed_at_each_stage_before_migration_can_be_abandoned_then_started_again(self):
+        self.prepare_abandon()
+        for name in self.STAGES_BEFORE_MIGRATION:
+            with self.subTest(stage=name):
+                self.fresh_attempt()
+                with self.stop_at(name, KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+                    self.execute()
+                with self.assertRaisesRegex(deploy.maintenance.MaintenanceError, "abandon-update closes it"):
+                    deploy.maintenance.assert_available(self.root, self.fd)
+                self.commands.clear()
+                result = self.abandon()
+                self.assertEqual((result["result"], result["migrationFingerprint"]), ("UPDATE_ABANDONED", "VERIFIED"))
+                self.assertEqual(self.commands, [["start", service] for service in deploy.SERVICES])
+                record = deploy.maintenance.read_record(self.root)
+                self.assertEqual(record["outcome"], "FAILED_PRE_MIGRATION")
+                self.assertEqual(deploy.active_release_identity(record), self.identities[0])
+        self.fresh_attempt()
+        self.observed.return_value = self.created
+        self.assertEqual(self.execute()["result"], "SUCCEEDED")
+
+    def killed(self):
+        self.fresh_attempt()
+        with self.stop_at("WRITERS_STOPPED", KeyboardInterrupt()), self.assertRaises(KeyboardInterrupt):
+            self.execute()
+        self.commands.clear()
+
+    def test_an_interrupted_abandonment_is_resumed_by_the_same_command(self):
+        self.prepare_abandon()
+        self.killed()
+
+        def interrupt(argv, **kwargs):
+            self.run_command(argv, **kwargs)
+            if argv[1:] == ["start", "core"]:
+                raise KeyboardInterrupt
+
+        self.send.side_effect = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.abandon()
+        record = deploy.maintenance.read_record(self.root)
+        self.assertEqual((record["outcome"], record["lastProvenStage"]), ("IN_PROGRESS", "RESTORING_SOURCE"))
+        self.send.side_effect = self.run_command
+        self.assertEqual(self.abandon()["result"], "UPDATE_ABANDONED")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "no open update"):
+            self.abandon()
+
+    def test_abandonment_changes_nothing_when_it_is_refused(self):
+        self.prepare_abandon()
+        self.killed()
+        before = deploy.maintenance.read_record(self.root)
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "kept the update open"):
+            self.abandon("\n")
+        self.observed.side_effect = deploy.DeploymentBlocked("active release selector does not name")
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "selector does not name"):
+            self.abandon()
+        self.observed.side_effect = None
+        self.assertEqual((deploy.maintenance.read_record(self.root), self.commands), (before, []))
+        for outcome, migration, stage in (("IN_PROGRESS", "POSSIBLE", "MIGRATION_POSSIBLE"),
+                                          ("UNKNOWN", "UNKNOWN", "TARGET_STARTED")):
+            with self.subTest(migration=migration):
+                record = {**before, "outcome": outcome, "migration": migration, "lastProvenStage": stage}
+                deploy.maintenance.write_record(self.root, record)
+                with self.assertRaisesRegex(deploy.DeploymentBlocked, "may have started its migration"):
+                    self.abandon()
+                self.assertEqual((deploy.maintenance.read_record(self.root), self.commands), (record, []))
+
+    def test_abandonment_is_not_recorded_when_the_original_state_is_not_proven(self):
+        self.prepare_abandon()
+        self.killed()
+        self.fingerprint.return_value = "another state"
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "fingerprint"):
+            self.abandon()
+        self.fingerprint.return_value = "expected"
+        self.observed.side_effect = [self.rows, self.created]
+        with self.assertRaisesRegex(deploy.DeploymentBlocked, "containers changed"):
+            self.abandon()
+        self.assertEqual(deploy.maintenance.read_record(self.root)["outcome"], "IN_PROGRESS")
+
+    def test_a_running_update_cannot_be_abandoned(self):
+        self.prepare_abandon()
+        with self.assertRaisesRegex((deploy.DeploymentBlocked, deploy.maintenance.MaintenanceError), "busy|running|lock"):
+            deploy.abandon_update(str(self.root), input_stream=io.StringIO("yes\n"), output_stream=io.StringIO())
 
     def test_interruption_before_migration_leaves_unresolved_record_and_does_not_start(self):
         self.backup.side_effect = KeyboardInterrupt
@@ -1680,6 +1900,19 @@ class RoleHardeningTest(Fixture):
         mocks["backup"].assert_not_called()
         mocks["harden"].assert_not_called()
         mocks["evidence"].assert_called_once()
+
+    def test_a_failed_update_does_not_prevent_the_observation_of_the_active_release(self):
+        self.arrange([self.HARDENED])
+        active, other = {"manifestSha256": self.SHA}, {"manifestSha256": "c" * 64}
+        for record, accepted in (
+                ({"outcome": "FAILED_PRE_MIGRATION", "source": active, "target": other}, True),
+                ({"outcome": "UNKNOWN", "source": active, "target": other}, False)):
+            with patch.object(deploy.maintenance, "read_record", return_value=record):
+                if accepted:
+                    self.assertEqual(self.harden("")["result"], "ALREADY_HARDENED")
+                else:
+                    with self.assertRaisesRegex(deploy.DeploymentBlocked, "verified successful deployment"):
+                        self.harden("")
 
     def test_confirmed_hardening_shows_change_then_backs_up_then_hardens(self):
         mocks = self.arrange([self.SUPERUSER, self.SUPERUSER])

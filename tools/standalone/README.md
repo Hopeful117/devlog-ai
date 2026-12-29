@@ -232,6 +232,12 @@ for trust bootstrap, commands, lock/backup behavior, interruption handling and
 Story 0295 recovery boundaries. Phase 09 MCP activation, adoption, observation
 and reconnection remain deferred.
 
+### When an update is interrupted
+
+After a failure before the migration, DevLog runs in its old version and the update can be started again. If the update was
+killed, run `abandon-update INSTALLATION` with the update manager first: it restarts the old version and closes the operation.
+`reconcile INSTALLATION` says whether this applies. After the migration may have started, follow the runbook instead.
+
 ### When a signature check fails
 
 `bootstrap.sh` and the managed commands name the subject and the cause. Every one of these cases is a refusal.
