@@ -431,9 +431,11 @@ day. Activation is authorized without `test-ee-validation`, an obsolete project 
 and enabled on the kept installation, and was accepted the same day. The obsolete project is deleted and the seven-day trial of the
 follow-up started on 2026-12-29.
 [Story 0323](stories/0323-add-a-project-from-claude/story.md), adding a project from Claude, was designed and validated on
-2026-12-29 with [ADR-096](decisions/ADR-096.md), accepted the same day. It is implemented and merged, not published, and awaits acceptance.
+2026-12-29 with [ADR-096](decisions/ADR-096.md), accepted the same day. It is merged and published
+as V117, not installed, and awaits acceptance.
 [Story 0324](stories/0324-safe-interrupted-updates/story.md), making an interrupted update safe to restart, was designed and
-validated on 2026-12-29. It is implemented, not published, and awaits review.
+validated on 2026-12-29. It is merged and published in ops-43, not installed, and awaits acceptance.
+Both were [rehearsed on a disposable copy](investigations/repetition-v117-ops-43.md).
 
 The two remaining deferred Phase 10 obligations do not change.
 

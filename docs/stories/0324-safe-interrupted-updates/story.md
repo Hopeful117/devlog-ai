@@ -2,8 +2,9 @@
 
 ## Status
 
-**IMPLEMENTED on 2026-12-29, awaiting review and acceptance.** The project owner validated D1 to D3 the same day, with the
-implementation. Not published, not installed. Not registered in DevLog.
+**IMPLEMENTED on 2026-12-29, merged, awaiting acceptance.** The project owner validated D1 to D3 the same day, with the
+implementation. Published in ops-43 and
+[rehearsed on a disposable copy](../../investigations/repetition-v117-ops-43.md). Not installed. Not registered in DevLog.
 
 **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`, no DevLog tool in this session. Everything below was read in the repository.
 The first case was met on a real update. The others came from reading the code, and were tried during the implementation.
@@ -123,3 +124,6 @@ of criterion 8 needs a published V117 candidate: it belongs to the rehearsal bef
 The faults were injected by a wrapper around the `docker` command. Each stage before the migration, two failures in a row and the
 refusals of `abandon-update` are covered by unit tests. Installing a new Operations version after a failure was not tried for
 real, because it needs a signed successor: a unit test covers the check that refused it.
+
+The V116 to V117 update of criterion 8 was then done with the published versions, after a failed download, a failure after the
+backup and a kill: see the [rehearsal report](../../investigations/repetition-v117-ops-43.md).
