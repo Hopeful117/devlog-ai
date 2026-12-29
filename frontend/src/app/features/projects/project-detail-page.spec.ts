@@ -65,7 +65,11 @@ describe('ProjectDetailPage', () => {
         { provide: ProjectUnderstandingService, useValue: { execute: vi.fn() } },
         {
           provide: ProjectFreshnessService,
-          useValue: { getLatest: () => of(null), check: vi.fn() },
+          useValue: {
+            getLatest: () => of(null),
+            getOverview: () => of({ followUp: [] }),
+            check: vi.fn(),
+          },
         },
         {
           provide: DeliverableService,

@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.projectfreshness;
 
+import com.hopeful117.devlogai.followup.FollowUpCode;
+import com.hopeful117.devlogai.followup.SourceFollowUp;
 import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
 import com.hopeful117.devlogai.shared.controller.ControllerWebMvcTestSupport;
 import org.junit.jupiter.api.Test;
@@ -12,6 +14,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 class ProjectFreshnessControllerWebMvcTest extends ControllerWebMvcTestSupport {
+    private final com.hopeful117.devlogai.followup.RepositoryFollowUpService followUps =
+            mock(com.hopeful117.devlogai.followup.RepositoryFollowUpService.class);
+
     @Test
     void shouldExposeCheckAndLatestContracts() throws Exception {
         ProjectFreshnessService service = mock(ProjectFreshnessService.class);
@@ -21,7 +26,7 @@ class ProjectFreshnessControllerWebMvcTest extends ControllerWebMvcTestSupport {
         when(service.check(projectId, sourceId)).thenReturn(response);
         when(service.latest(projectId, sourceId)).thenReturn(Optional.of(response));
         var mvc = mockMvc(new ProjectFreshnessController(service,
-                mock(ProjectRouteAccess.class)));
+                followUps, mock(ProjectRouteAccess.class)));
 
         mvc.perform(post("/api/v1/projects/{id}/freshness-checks", projectId)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -41,7 +46,7 @@ class ProjectFreshnessControllerWebMvcTest extends ControllerWebMvcTestSupport {
         UUID sourceId = UUID.randomUUID();
         when(service.latest(projectId, sourceId)).thenReturn(Optional.empty());
         var mvc = mockMvc(new ProjectFreshnessController(service,
-                mock(ProjectRouteAccess.class)));
+                followUps, mock(ProjectRouteAccess.class)));
 
         mvc.perform(get("/api/v1/projects/{id}/freshness-checks/latest", projectId)
                         .param("sourceId", sourceId.toString()))
@@ -59,14 +64,21 @@ class ProjectFreshnessControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 ProjectFreshnessSummary.PROJECTION_VERSION, projectId,
                 java.util.List.of(response(projectId, UUID.randomUUID())), 0, false);
         when(service.summary(projectId)).thenReturn(summary);
+        when(followUps.followUps(projectId)).thenReturn(java.util.List.of(new SourceFollowUp(UUID.randomUUID(), "repo",
+                java.util.List.of(new SourceFollowUp.Step(SourceFollowUp.StepName.IMPORT, SourceFollowUp.State.RETRYING,
+                        FollowUpCode.GIT_TIMEOUT, Instant.now(), 1, Instant.now(), SourceFollowUp.Action.NONE)))));
         var mvc = mockMvc(new ProjectFreshnessController(service,
-                mock(ProjectRouteAccess.class)));
+                followUps, mock(ProjectRouteAccess.class)));
 
         mvc.perform(get("/api/v1/projects/{id}/freshness-checks/summary", projectId))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.version").value("project-freshness-summary-v1"))
                 .andExpect(jsonPath("$.checkedSources[0].status").value("STALE"))
-                .andExpect(jsonPath("$.uncheckedSourceCount").value(0));
+                .andExpect(jsonPath("$.uncheckedSourceCount").value(0))
+                .andExpect(jsonPath("$.status").value("STALE"))
+                .andExpect(jsonPath("$.guidance").value("REFRESH_RECOMMENDED"))
+                .andExpect(jsonPath("$.followUp[0].steps[0].step").value("IMPORT"))
+                .andExpect(jsonPath("$.followUp[0].steps[0].code").value("GIT_TIMEOUT"));
     }
 
     private ProjectFreshnessResponse response(UUID projectId, UUID sourceId) {

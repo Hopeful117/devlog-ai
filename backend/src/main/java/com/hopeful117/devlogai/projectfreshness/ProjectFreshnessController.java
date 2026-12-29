@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.projectfreshness;
 
 import com.hopeful117.devlogai.authorization.ProjectRouteAccess;
+import com.hopeful117.devlogai.followup.RepositoryFollowUpService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -13,6 +14,7 @@ import java.util.UUID;
 @RequestMapping("/api/v1/projects/{projectId}/freshness-checks")
 public class ProjectFreshnessController {
     private final ProjectFreshnessService service;
+    private final RepositoryFollowUpService followUps;
     private final ProjectRouteAccess access;
 
     @PostMapping
@@ -32,8 +34,8 @@ public class ProjectFreshnessController {
     }
 
     @GetMapping("/summary")
-    public ProjectFreshnessSummary summary(@PathVariable UUID projectId, HttpServletRequest httpRequest) {
+    public ProjectFreshnessOverview summary(@PathVariable UUID projectId, HttpServletRequest httpRequest) {
         access.requireRead(httpRequest, projectId, "Project", projectId);
-        return service.summary(projectId);
+        return ProjectFreshnessOverview.of(service.summary(projectId), followUps.followUps(projectId));
     }
 }

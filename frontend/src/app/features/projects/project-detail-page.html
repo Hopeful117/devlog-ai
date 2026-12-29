@@ -117,6 +117,11 @@
           (refreshRequested)="requestUnderstanding($event)"
         />
 
+        <app-project-follow-up-section
+          [canWrite]="canWriteProject(viewModel.project)"
+          [projectId]="viewModel.project.id"
+        />
+
         <app-project-engineering-events-section
           [canWrite]="canWriteProject(viewModel.project)"
           [projectId]="viewModel.project.id"

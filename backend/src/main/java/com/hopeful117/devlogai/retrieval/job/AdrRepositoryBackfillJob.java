@@ -25,6 +25,7 @@ public class AdrRepositoryBackfillJob {
     @Value("${devlog.retrieval.adr-indexing.backfill.enabled:false}")
     private boolean backfillEnabled;
 
+    /** A failed index keeps its due time: a restart of Core is not a new attempt (Story 0319). */
     @EventListener(ApplicationReadyEvent.class)
     public void enqueueExistingSynchronizedRepositories() {
         if (!indexingEnabled || !backfillEnabled) return;
@@ -34,7 +35,7 @@ public class AdrRepositoryBackfillJob {
                     .map(value -> value.source().ingestedRevision())
                     .filter(revision -> revision != null && !revision.isBlank())
                     .ifPresent(revision -> runService.schedule(
-                            source.getProject().getId(), source.getId(), revision, true));
+                            source.getProject().getId(), source.getId(), revision, false));
         }
     }
 }

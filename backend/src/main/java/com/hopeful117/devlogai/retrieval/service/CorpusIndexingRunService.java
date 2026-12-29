@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.followup.FollowUpCode;
+import com.hopeful117.devlogai.followup.RetrySchedule;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlan;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlanner;
@@ -18,6 +20,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -35,6 +38,7 @@ public class CorpusIndexingRunService {
     private final DocumentChunkRepository chunkRepository;
     private final CorpusDigestService digestService;
     private final CorpusIndexingPolicy corpusPolicy;
+    private final Clock clock;
 
     @Value("${devlog.retrieval.embedding.default-model:text-embedding-3-small}")
     private String configuredModel;
@@ -91,6 +95,7 @@ public class CorpusIndexingRunService {
                 .vectorSpaceId(vectorSpaceId)
                 .chunkerVersion(corpus.chunkerVersion())
                 .status("PENDING")
+                .attempt(1)
                 .startedAt(Instant.now())
                 .build());
 
@@ -118,6 +123,49 @@ public class CorpusIndexingRunService {
         lockScope(projectId, sourceId);
         return usableActive(corpus, projectId, sourceId)
                 ? schedule(corpus, projectId, sourceId, targetRevision, false) : null;
+    }
+
+    /**
+     * Story 0319 D3: starts again an ADR index whose automatic retry is due, on the path of an explicit
+     * start. Returns null when nothing was started; the due time then stays, for a later pass.
+     */
+    @Transactional
+    public UUID retryDue(UUID projectId, UUID sourceId, UUID generation) {
+        String ingested = lockScope(projectId, sourceId);
+        var failed = generationRepository.findById(generation)
+                .filter(candidate -> candidate.getRole() == Role.CANDIDATE
+                        && candidate.getCorpus() == DocumentCorpus.ADR
+                        && "INCOMPLETE".equals(candidate.getStatus())
+                        && candidate.getNextAttemptAt() != null
+                        && !candidate.getNextAttemptAt().isAfter(clock.instant()))
+                .orElse(null);
+        if (failed == null || ingested == null) return null;
+        UUID started = schedule(DocumentCorpus.ADR, projectId, sourceId, ingested, true);
+        if (started != null && !started.equals(generation) && ingested.equalsIgnoreCase(failed.getTargetRevision())) {
+            generationRepository.findById(started).filter(next -> next.getRole() == Role.CANDIDATE).ifPresent(next -> {
+                next.setAttempt(attempts(failed) + 1);
+                next.setFailingSince(failed.getFailingSince());
+                generationRepository.save(next);
+            });
+        }
+        return started;
+    }
+
+    /** Story 0319: only ADRs, the corpus that the owner allowed to be sent without asking, retry by themselves. */
+    private void fail(RetrievalCorpusGeneration generation, FollowUpCode code, String message) {
+        Instant now = clock.instant();
+        generation.setStatus("INCOMPLETE");
+        generation.setLastError(message);
+        generation.setFailureCode(code);
+        generation.setAttempt(attempts(generation));
+        if (generation.getFailingSince() == null) generation.setFailingSince(now);
+        generation.setNextAttemptAt(generation.getCorpus() == DocumentCorpus.ADR && !code.lasting()
+                ? RetrySchedule.bounded(attempts(generation), now) : null);
+        generationRepository.save(generation);
+    }
+
+    private static int attempts(RetrievalCorpusGeneration generation) {
+        return generation.getAttempt() == null ? 1 : generation.getAttempt();
     }
 
     /** Story 0313: whether no index will appear or be refreshed until someone starts one. */
@@ -195,9 +243,9 @@ public class CorpusIndexingRunService {
         coverage.setPlannedProviderCalls(plan.providerCalls());
         coverage.setChunkPlanDigest(plan.digest());
         if (!plan.withinBudget()) {
-            coverage.setStatus("INCOMPLETE");
-            coverage.setLastError(plan.verdict().name() + ": " + plan.verdictReason());
-            generationRepository.save(coverage);
+            fail(coverage, plan.verdict() == DocumentChunkPlan.Verdict.CONTENT_GUARD_BLOCKED
+                            ? FollowUpCode.CONTENT_BLOCKED : FollowUpCode.INDEX_BUDGET_EXCEEDED,
+                    plan.verdict().name() + ": " + plan.verdictReason());
             inventoryJob.setStatus("DONE");
             inventoryJob.setLastError(plan.verdict().name());
             inventoryJob.setClaimedAt(null);
@@ -236,6 +284,12 @@ public class CorpusIndexingRunService {
      */
     @Transactional
     public void finalizeCoverage(UUID projectId, UUID sourceId, UUID generation) {
+        finalizeCoverage(projectId, sourceId, generation, FollowUpCode.INTERNAL);
+    }
+
+    /** {@code failureCode} is the cause of the document failure that led here, if any. */
+    @Transactional
+    public void finalizeCoverage(UUID projectId, UUID sourceId, UUID generation, FollowUpCode failureCode) {
         var coverage = lockCandidate(projectId, sourceId, generation)
                 .filter(candidate -> "IN_PROGRESS".equals(candidate.getStatus())).orElse(null);
         if (coverage == null) {
@@ -250,9 +304,7 @@ public class CorpusIndexingRunService {
         if (failed > 0 || stale > 0) {
             coverage.setFailedDocuments((int) (failed + stale));
             coverage.setIndexedDocuments((int) done);
-            coverage.setStatus("INCOMPLETE");
-            coverage.setLastError("One or more document indexing jobs failed or became stale");
-            generationRepository.save(coverage);
+            fail(coverage, failureCode, "One or more document indexing jobs failed or became stale");
             return;
         }
         if (done != coverage.getExpectedDocuments() || jobs.size() != coverage.getExpectedDocuments()) {
@@ -266,10 +318,8 @@ public class CorpusIndexingRunService {
                             projectId, sourceId, corpus.documentJobType(), job.getSourceId(),
                             coverage.getTargetRevision(), generation, coverage.getEmbeddingModel(),
                             job.getContentHash())) {
-                coverage.setStatus("INCOMPLETE");
                 coverage.setFailedDocuments(1);
-                coverage.setLastError("Indexed document rows do not match the complete inventory");
-                generationRepository.save(coverage);
+                fail(coverage, FollowUpCode.INTERNAL, "Indexed document rows do not match the complete inventory");
                 return;
             }
         }
@@ -278,10 +328,8 @@ public class CorpusIndexingRunService {
         int indexedChunks = chunkRepository.countInGeneration(projectId, sourceId, generation,
                 coverage.getVectorSpaceId(), coverage.getChunkerVersion());
         if (indexedChunks != coverage.getExpectedChunks()) {
-            coverage.setStatus("INCOMPLETE");
             coverage.setIndexedChunks(indexedChunks);
-            coverage.setLastError("Indexed document chunks do not match the generation plan");
-            generationRepository.save(coverage);
+            fail(coverage, FollowUpCode.INTERNAL, "Indexed document chunks do not match the generation plan");
             return;
         }
 
@@ -293,21 +341,20 @@ public class CorpusIndexingRunService {
         coverage.setRole(Role.ACTIVE);
         coverage.setCompletedAt(Instant.now());
         coverage.setLastError(null);
+        coverage.setFailingSince(null);
         generationRepository.saveAndFlush(coverage);
         chunkRepository.deleteOutsideGeneration(corpus, projectId, sourceId, generation);
     }
 
     @Transactional
-    public void markInventoryFailure(RetrievalIndexingQueueEntry entry, String message) {
+    public void markInventoryFailure(RetrievalIndexingQueueEntry entry, FollowUpCode code, String message) {
         if (entry.getGenerationId() == null || entry.getSourceRepositoryId() == null) return;
         lockScope(entry.getProjectId(), entry.getSourceRepositoryId());
         var coverage = generationRepository.findById(entry.getGenerationId())
                 .filter(generation -> generation.getRole() == Role.CANDIDATE).orElse(null);
         if (coverage == null) return;
-        coverage.setStatus("INCOMPLETE");
         coverage.setFailedDocuments(Math.max(1, coverage.getFailedDocuments()));
-        coverage.setLastError(message);
-        generationRepository.save(coverage);
+        fail(coverage, code, message);
     }
 
     /** Serializes every writer of a project source and returns its last ingested revision. */

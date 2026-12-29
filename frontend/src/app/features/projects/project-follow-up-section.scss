@@ -1,0 +1,29 @@
+.follow-up {
+  display: grid;
+  gap: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+}
+.follow-up-source {
+  display: grid;
+  gap: 0.75rem;
+}
+.follow-up-step {
+  display: grid;
+  justify-items: start;
+  gap: 0.5rem;
+  padding: 0.75rem 1rem;
+  border-left: 0.25rem solid var(--border);
+  background: var(--surface-raised);
+}
+.follow-up-step p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.follow-up-step small {
+  color: var(--text-muted);
+}
+.follow-up-step[data-state='ATTENTION'] {
+  border-left-color: #f0ad4e;
+}

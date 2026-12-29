@@ -32,6 +32,15 @@ public interface RetrievalIndexingQueueRepository extends JpaRepository<Retrieva
             """, nativeQuery = true)
     List<StatusCount> countByGeneration(@Param("generationId") UUID generationId);
 
+    /** Why a generation waits: quota suspended or provider not configured (Story 0319). */
+    @Query(value = """
+            SELECT last_error FROM retrieval_indexing_queue
+             WHERE generation_id = :generationId AND status = 'PENDING'
+               AND last_error IN ('EMBEDDING_QUOTA_SUSPENDED', 'EMBEDDING_PROVIDER_NOT_CONFIGURED')
+             ORDER BY last_error DESC LIMIT 1
+            """, nativeQuery = true)
+    java.util.Optional<String> findWaitingReason(@Param("generationId") UUID generationId);
+
     /** Pending jobs of every type except the given ones, in queue order. */
     List<RetrievalIndexingQueueEntry> findTop10ByStatusAndSourceTypeNotInOrderByQueuedAtAsc(
             String status, java.util.Collection<String> sourceTypes);

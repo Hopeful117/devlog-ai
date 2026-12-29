@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.repositorysync;
 
+import com.hopeful117.devlogai.followup.FollowUpCode;
+import com.hopeful117.devlogai.followup.RetrySchedule;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -10,6 +12,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -25,6 +28,7 @@ class RepositorySyncJobStateService {
 
     private final RepositorySyncJobRepository jobs;
     private final SourceRepository sources;
+    private final Clock clock;
 
     @Value("${devlog.recovery.safe-mode:false}")
     private boolean recoverySafeMode;
@@ -64,12 +68,15 @@ class RepositorySyncJobStateService {
     }
 
     @Transactional
-    void markFailed(UUID jobId, String failure) {
+    void markFailed(UUID jobId, FollowUpCode code, String failure) {
         RepositorySyncJob job = jobs.findById(jobId)
                 .orElseThrow(() -> new EntityNotFoundException("RepositorySyncJob", jobId));
+        Instant now = clock.instant();
         job.setStatus(RepositorySyncJob.SyncStatus.FAILED);
-        job.setCompletedAt(Instant.now());
+        job.setCompletedAt(now);
         job.setFailure(failure);
+        job.setFailureCode(code);
+        job.setNextAttemptAt(code.lasting() ? null : RetrySchedule.thenDaily(job.getAttempt(), now));
         jobs.save(job);
     }
 

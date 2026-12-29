@@ -212,6 +212,13 @@ public class EmbeddingQuotaScopeService {
         deleteLease(lease.id());
     }
 
+    /** Read-only, unlike {@link #status()}: whether the suspension ends only with a person (Story 0319). */
+    public boolean manualResumeRequired() {
+        return jdbc.queryForList("""
+                SELECT manual_resume_required FROM embedding_quota_scopes WHERE provider = ? AND scope_id = ?
+                """, Boolean.class, properties.provider(), properties.scopeId()).contains(true);
+    }
+
     @Transactional
     public EmbeddingQuotaStatus status() {
         Instant now = clock.instant();

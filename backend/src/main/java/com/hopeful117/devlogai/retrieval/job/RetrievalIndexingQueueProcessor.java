@@ -1,10 +1,13 @@
 package com.hopeful117.devlogai.retrieval.job;
 
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.retrieval.config.AdrIndexingTriggerProperties;
 import com.hopeful117.devlogai.retrieval.config.CorpusIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.config.ProjectWideIndexingPolicy;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
+import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
+import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -14,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Iterator;
 import java.util.List;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.Duration;
 
@@ -28,11 +32,16 @@ public class RetrievalIndexingQueueProcessor {
     private final RetrievalIndexingQueueProcessorDelegate delegate;
     private final ProjectWideIndexingPolicy projectWidePolicy;
     private final CorpusIndexingPolicy corpusPolicy;
+    private final AdrIndexingTriggerProperties adrIndexing;
+    private final RetrievalCorpusGenerationRepository generationRepository;
+    private final CorpusIndexingRunService runService;
+    private final Clock clock;
 
     @Scheduled(
             initialDelayString = "${devlog.retrieval.queue.initial-delay-ms:30000}",
             fixedDelayString = "${devlog.retrieval.queue.process-delay-ms:30000}")
     public void process() {
+        retryDueIndexes();
         queueRepository.releaseExpiredClaims(Instant.now().minus(Duration.ofMinutes(5)));
         List<RetrievalIndexingQueueEntry> pending = selectPending();
         if (pending.isEmpty()) {
@@ -41,6 +50,18 @@ public class RetrievalIndexingQueueProcessor {
         log.debug("Processing {} pending retrieval indexing queue entries", pending.size());
         for (RetrievalIndexingQueueEntry entry : pending) {
             delegate.processEntry(entry);
+        }
+    }
+
+    private void retryDueIndexes() {
+        if (!adrIndexing.enabled()) return;
+        for (var due : generationRepository.findDueRetries(clock.instant())) {
+            try {
+                runService.retryDue(due.projectId(), due.sourceId(), due.generationId());
+            } catch (RuntimeException failure) {
+                log.warn("Automatic index retry could not start for source {}: {}",
+                        due.sourceId(), failure.getClass().getSimpleName());
+            }
         }
     }
 
