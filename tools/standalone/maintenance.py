@@ -655,6 +655,11 @@ def _acquire_lock(root: Path, identity: str, timeout: float) -> int:
             time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
 
+def can_abandon(record: dict) -> bool:
+    """An open update whose journal proves that no migration was attempted (Story 0324)."""
+    return record["outcome"] == "IN_PROGRESS" and record["migration"] == "NOT_ATTEMPTED"
+
+
 def assert_available(root: Path, inherited_fd: int | None = None) -> None:
     released_runtime(root)
     if historical_operation_pending(root):
@@ -669,6 +674,7 @@ def assert_available(root: Path, inherited_fd: int | None = None) -> None:
     if record and record.get("outcome") not in {"SUCCEEDED", "FAILED_PRE_MIGRATION"}:
         raise MaintenanceError(
             f"unresolved operation {record['operationId']} requires read-only reconciliation"
+            + ("; if no update is running, abandon-update closes it" if can_abandon(record) else "")
         )
     path = root / LOCK_NAME
     if path.is_symlink():

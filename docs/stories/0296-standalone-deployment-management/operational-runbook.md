@@ -109,6 +109,8 @@ bash /path/to/verified-manager/tools/standalone/deploy.sh \
 
 After confirmation, the manager acquires the same per-installation advisory
 lock as independent backup and repeats mutable preflight under that lock. It
+downloads the missing target images while DevLog still runs (Story 0324): if this
+fails, nothing was stopped or recorded. It then
 durably records operation identity, selected exact releases and stage; records
 the original service state; stops and confirms all writers; invokes the
 existing Story 0295 backup while retaining the lock; verifies the encrypted
@@ -157,6 +159,22 @@ return to the old application is allowed only if the durable record proves the
 migration boundary was never crossed and the previous identity is intact.
 After `POSSIBLE`, absence of logs or an interrupted process does not prove that
 migration did not run.
+
+If an update failed before the migration, the manager restarted the original
+services and the next update can be started normally. If an update was killed
+before the migration (Ctrl-C, closed terminal, power cut), its operation stays
+open and services may stay stopped. Reconciliation then reports
+`"nextCommand": "abandon-update"` (Story 0324):
+
+```sh
+bash /path/to/verified-manager/tools/standalone/deploy.sh \
+  abandon-update /path/to/installation
+```
+
+It asks for one confirmation, starts the original containers, checks their
+health and migration fingerprint, and closes the operation. If it is
+interrupted, run it again. It refuses while an update is running, and as soon
+as a migration was possible.
 
 If reconciliation reports `RESTART_POLICY_PENDING`, deployment and migration
 already succeeded; only restart-policy restoration is incomplete. An
