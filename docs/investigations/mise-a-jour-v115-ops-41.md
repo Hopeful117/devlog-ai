@@ -1,9 +1,9 @@
-# Mise à jour de l'installation conservée vers V115 et ops-41 : préparation
+# Mise à jour de l'installation conservée vers V115 et ops-41
 
-Étape 1 de la [Story 0321](../stories/0321-automatic-follow-up-on-installation/story.md). Publication faite le
-2026-12-29, avec l'accord de l'utilisateur (A1). **Rien n'est installé** : la mise à jour attend l'accord A2.
+Étapes 1 à 3 de la [Story 0321](../stories/0321-automatic-follow-up-on-installation/story.md), faites le 2026-12-29
+avec les accords A1 (publication) et A2 (mise à jour). **Réussie.** La surveillance des dépôts reste désactivée.
 
-## Ce qui est publié
+## Ce qui est installé
 
 | Élément | Valeur |
 |---|---|
@@ -14,7 +14,7 @@
 | Archive ops-41 | `5eae67337588f359bc510a97a0edc4c3296f29b000bf827609b7998cc5badf8f` |
 | Schéma | V114 vers V115 |
 
-## Contrôles
+## Contrôles avant l'installation
 
 | Contrôle | Résultat |
 |---|---|
@@ -31,8 +31,20 @@ Limites : les données et l'état de départ étaient synthétiques. L'environne
 le stockage des attestations de GitHub. L'image Keycloak, à l'empreinte exacte, venait de Docker Hub et n'a pas été
 retéléchargée ; les attestations venaient de l'API de GitHub. Leur vérification par `gh` n'a pas été modifiée.
 
-**Reste à faire sur la machine de l'utilisateur, avant d'installer ops-41 :** `continuity_check.py`, qui lit
-l'historique réel. Il était prévu avant la publication, mais il ne peut pas tourner ailleurs.
+## Mise à jour réelle
+
+| Contrôle | Résultat |
+|---|---|
+| `continuity_check.py`, avec l'historique réel et la vraie signature | Réussi, 20 transitions |
+| Images téléchargées d'avance, puis ops-41 installé et contrôle préalable | Réussis |
+| `development-update`, lancé par l'utilisateur | `SUCCEEDED` / `VERIFIED` en 9 min 19 s, cinq services sains |
+| Schéma | V115 |
+| Données réelles | Mêmes nombres de lignes dans 72 des 74 tables ; un reçu d'ops-41 et une migration en plus ; nouvelle table vide |
+| Journaux de Core et de l'AI Engine | Aucune erreur dans les premières minutes |
+
+La sauvegarde réelle `avant-v115.age` (2,46 Go) a été vérifiée par la mise à jour, mais sa restauration n'a pas été
+essayée. `continuity_check.py` était prévu avant la publication ; il a tourné après, avant l'installation d'ops-41, car
+il ne peut lire l'historique réel que sur la machine de l'utilisateur.
 
 ## Problème trouvé : une mise à jour interrompue bloque la suivante
 
@@ -42,5 +54,10 @@ place de la dernière mise à jour réussie, et l'essai suivant est refusé : «
 retained candidate evidence ». D'après le code, `active_development_target` exige que le dernier enregistrement soit un
 succès ; aucune commande trouvée ne rétablit cet état.
 
-Précaution pour cette mise à jour : télécharger d'avance les images par leur empreinte. Cela réduit le risque sans le
+Précaution prise pour cette mise à jour : télécharger d'avance les images par leur empreinte. Cela réduit le risque sans le
 supprimer, car le gestionnaire interroge encore les registres. La correction demande une Story séparée.
+
+## Pour la prochaine version
+
+ops-41 est inscrit comme prédécesseur authentifié. Le suivant doit déclarer la nouvelle application et les sept
+applications déjà déclarées par ops-41.
