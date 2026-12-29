@@ -62,7 +62,7 @@ public class SourceController {
             @Valid @RequestBody UpdateSourceActivationRequest request,
             HttpServletRequest httpRequest
     ) {
-        access.requireOwner(httpRequest, () -> sourceService.getById(id).projectId(), "Source", id);
-        return ResponseEntity.ok(sourceService.setActive(id, request.active()));
+        var owner = access.requireOwner(httpRequest, () -> sourceService.getById(id).projectId(), "Source", id);
+        return ResponseEntity.ok(sourceService.setActive(id, request.active(), owner));
     }
 }

@@ -1,0 +1,251 @@
+package hopefull117.devlogai_mcp.mcp_server.tool;
+
+import hopefull117.devlogai_mcp.mcp_server.client.DevlogAdminClient;
+import hopefull117.devlogai_mcp.mcp_server.resource.ResourceSupport;
+import hopefull117.devlogai_mcp.mcp_server.service.CoreCallPolicy;
+import hopefull117.devlogai_mcp.mcp_server.service.McpAuthenticatedPrincipalProvider;
+import io.modelcontextprotocol.spec.McpError;
+import io.modelcontextprotocol.spec.McpSchema;
+import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.ai.mcp.annotation.McpTool;
+import org.springframework.ai.mcp.annotation.McpToolParam;
+import org.springframework.ai.mcp.annotation.context.McpSyncRequestContext;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+import static hopefull117.devlogai_mcp.mcp_server.tool.ConfirmationDialog.quoted;
+import static hopefull117.devlogai_mcp.mcp_server.tool.ConfirmationDialog.singleLine;
+
+/**
+ * Lists, follows, archives and deletes projects (ADR-095). As for proposals, the dialog text is built here from data
+ * read from Core, and only an explicit confirmation leads to a change. A deletion also needs the slug to be typed.
+ */
+@Component
+@RequiredArgsConstructor
+public class ProjectAdministrationTool {
+    private static final String CONFIRM = "confirm";
+    private static final String SLUG = "slug";
+    private static final Logger log = LoggerFactory.getLogger(ProjectAdministrationTool.class);
+
+    private final DevlogAdminClient adminClient;
+    private final ResourceSupport support;
+    private final ObjectMapper objectMapper;
+    private final McpAuthenticatedPrincipalProvider principalProvider;
+
+    @McpTool(
+            name = "list_projects",
+            description = "Lists the DevLog projects: slug, status, whether they have an owner, how much accepted "
+                    + "knowledge they hold, and their repositories with their id and whether each is followed "
+                    + "(when the installation's automatic follow-up is on). "
+                    + "Read-only. Without the installation's project administration setting, only the projects already "
+                    + "open to this client are listed."
+    )
+    public String listProjects(McpSyncRequestContext requestContext) {
+        try {
+            JsonNode projects = objectMapper.readTree(adminClient.listAdministeredProjects(bearerToken(requestContext)));
+            return objectMapper.writeValueAsString(Map.of("projects", projects));
+        } catch (Exception exception) {
+            throw refusal(exception, () -> CoreCallPolicy.map(
+                    exception, "Projects not found", false, "listing the projects"));
+        }
+    }
+
+    @McpTool(
+            name = "set_project_source_active",
+            description = "Follows, or stops following, one repository of a project, after the user confirms it in a "
+                    + "dialog that DevLog opens in the client. Nothing is lost and it can be reversed. "
+                    + "Call it only when the user asked for it, and not again after a refusal unless they ask."
+    )
+    public String setProjectSourceActive(
+            @McpToolParam(description = "Slug of the project (from list_projects)", required = true)
+            String projectSlug,
+            @McpToolParam(description = "UUID of the repository (from list_projects)", required = true)
+            String sourceId,
+            @McpToolParam(description = "true to follow the repository, false to stop following it", required = true)
+            boolean active,
+            McpSyncRequestContext requestContext
+    ) {
+        Map<String, Object> request = request(active ? "FOLLOW_SOURCE" : "UNFOLLOW_SOURCE", projectSlug);
+        request.put("sourceId", support.requireUuid(sourceId, "sourceId").toString());
+        return confirmed(request, requestContext);
+    }
+
+    @McpTool(
+            name = "archive_project",
+            description = "Archives a project, or reactivates an archived one, after the user confirms it in a dialog "
+                    + "that DevLog opens in the client. An archived project keeps all its content but its "
+                    + "repositories are no longer followed. It can be reversed. "
+                    + "Call it only when the user asked for it, and not again after a refusal unless they ask."
+    )
+    public String archiveProject(
+            @McpToolParam(description = "Slug of the project (from list_projects)", required = true)
+            String projectSlug,
+            @McpToolParam(description = "true to archive the project, false to reactivate it", required = true)
+            boolean archived,
+            McpSyncRequestContext requestContext
+    ) {
+        return confirmed(request(archived ? "ARCHIVE" : "REACTIVATE", projectSlug), requestContext);
+    }
+
+    @McpTool(
+            name = "delete_project",
+            description = "Permanently deletes a project and everything DevLog stored about it, after the user types "
+                    + "its slug in a dialog that DevLog opens in the client. It cannot be undone; the Git repository "
+                    + "itself is not touched. A project holding accepted knowledge is refused: archive it instead. "
+                    + "Call it only when the user asked for the deletion, and not again after a refusal unless they ask."
+    )
+    public String deleteProject(
+            @McpToolParam(description = "Slug of the project (from list_projects)", required = true)
+            String projectSlug,
+            McpSyncRequestContext requestContext
+    ) {
+        return confirmed(request("DELETE", projectSlug), requestContext);
+    }
+
+    private static Map<String, Object> request(String operation, String projectSlug) {
+        if (projectSlug == null || projectSlug.isBlank()) {
+            throw ResourceSupport.invalidParams("projectSlug is required");
+        }
+        Map<String, Object> request = new LinkedHashMap<>();
+        request.put("operation", operation);
+        request.put("projectSlug", projectSlug.strip());
+        return request;
+    }
+
+    private String confirmed(Map<String, Object> request, McpSyncRequestContext context) {
+        if (!ConfirmationDialog.available(context)) {
+            return unchanged("DIALOG_UNAVAILABLE", "This client cannot show the confirmation dialog. "
+                    + "On the installation's machine, use \"compose.sh projects\".");
+        }
+        JsonNode plan = preview(request, context);
+        if (!plan.path("changes").asBoolean()) {
+            return unchanged("ALREADY_DONE", "The project is already in this state.");
+        }
+        boolean deletion = "DELETE".equals(request.get("operation"));
+        McpSchema.ElicitResult answer;
+        try {
+            answer = context.elicit(McpSchema.ElicitFormRequest.builder(
+                    dialog((String) request.get("operation"), plan), deletion ? slugForm() : boxForm()).build());
+        } catch (RuntimeException failure) {
+            // Timeout, disconnection or malformed answer: none of them is a confirmation.
+            log.warn("Project confirmation ended without an answer: {}", failure.getClass().getSimpleName());
+            return unchanged("NO_ANSWER", "No valid answer was received in time. An answer given later in that "
+                    + "dialog is ignored.");
+        }
+        if (answer == null || answer.action() != McpSchema.ElicitResult.Action.ACCEPT) {
+            return unchanged("REFUSED", "The user declined or closed the dialog.");
+        }
+        Object value = answer.content() == null ? null : answer.content().get(deletion ? SLUG : CONFIRM);
+        if (deletion && !(value instanceof String typed && typed.strip().equals(plan.at("/project/slug").asText()))) {
+            return unchanged("SLUG_MISMATCH", "The slug typed by the user is not the slug of the project.");
+        }
+        if (!deletion && !Boolean.TRUE.equals(value)) {
+            return unchanged("BOX_NOT_TICKED", "The user submitted the dialog without ticking the box.");
+        }
+        request.put("digest", plan.path("digest").asText());
+        return submit(request, context);
+    }
+
+    private JsonNode preview(Map<String, Object> request, McpSyncRequestContext context) {
+        JsonNode plan;
+        try {
+            Map<String, Object> body = new LinkedHashMap<>(request);
+            body.put("clientConfirmed", false);
+            plan = objectMapper.readTree(adminClient.previewProjectOperation(bearerToken(context), body));
+        } catch (Exception exception) {
+            throw refusal(exception, () -> CoreCallPolicy.map(
+                    exception, "Project not found", false, "preparing the confirmation"));
+        }
+        if (plan.path("digest").asText("").isBlank() || !request.get("operation").equals(plan.path("operation").asText())
+                || !request.get("projectSlug").equals(plan.at("/project/slug").asText())) {
+            throw CoreCallPolicy.coreConflict("DevLog did not return the operation to confirm. Nothing was changed.");
+        }
+        return plan;
+    }
+
+    private String submit(Map<String, Object> request, McpSyncRequestContext context) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>(request);
+            body.put("clientConfirmed", true);
+            JsonNode result = objectMapper.readTree(adminClient.submitProjectOperation(bearerToken(context), body));
+            return objectMapper.writeValueAsString(Map.of("status", "DONE", "result", result));
+        } catch (Exception exception) {
+            throw refusal(exception, () -> CoreCallPolicy.mapMutation(
+                    exception, "Project not found", "project operation",
+                    "Use list_projects: the operation is complete or absent."));
+        }
+    }
+
+    private McpError refusal(Exception exception, Supplier<McpError> otherwise) {
+        return ConfirmationDialog.refusal(objectMapper, exception,
+                "PROJECT_ADMINISTRATION_FORBIDDEN", "PROJECT_ADMINISTRATION_REFUSED", otherwise);
+    }
+
+    /** Read again after the dialog, because the token may have been renewed while the user was reading. */
+    private String bearerToken(McpSyncRequestContext context) {
+        return principalProvider.currentPrincipal(context)
+                .map(McpAuthenticatedPrincipalProvider.McpPrincipal::bearerToken)
+                .filter(token -> !token.isBlank())
+                .orElseThrow(() -> ResourceSupport.unauthenticated(
+                        "Authentication is required to administer projects. Nothing was changed."));
+    }
+
+    private static String dialog(String operation, JsonNode plan) {
+        JsonNode project = plan.path("project");
+        StringBuilder text = new StringBuilder("DevLog — ").append(switch (operation) {
+            case "FOLLOW_SOURCE" -> "FOLLOW a repository again";
+            case "UNFOLLOW_SOURCE" -> "STOP FOLLOWING a repository";
+            case "ARCHIVE" -> "ARCHIVE a project: its repositories are no longer followed, its content is kept";
+            case "REACTIVATE" -> "REACTIVATE a project: its active repositories are followed again";
+            default -> "DELETE a project PERMANENTLY";
+        }).append("\nProject: ").append(quoted(project.path("name").asText("")))
+                .append(" (").append(singleLine(project.path("slug").asText(""))).append(")\n");
+        if (!project.path("hasOwner").asBoolean()) {
+            text.append("This project has no owner.\n");
+        }
+        JsonNode only = plan.path("repository");
+        for (JsonNode repository : project.path("repositories")) {
+            if (!only.isObject() || only.path("id").equals(repository.path("id"))) {
+                text.append("Repository: ").append(quoted(repository.path("url").asText(""))).append('\n');
+            }
+        }
+        if ("DELETE".equals(operation)) {
+            text.append("\nDevLog will lose:\n");
+            for (Map.Entry<String, JsonNode> entry : plan.path("inventory").properties()) {
+                if (entry.getValue().asLong() > 0) {
+                    text.append("- ").append(singleLine(entry.getKey())).append(": ")
+                            .append(entry.getValue().asLong()).append('\n');
+                }
+            }
+            text.append("The Git repository itself is not deleted.\n");
+        }
+        return text.toString();
+    }
+
+    private static Map<String, Object> boxForm() {
+        return form(CONFIRM, Map.of("type", "boolean", "title", "I confirm this change",
+                "description", "It can be reversed later.", "default", false));
+    }
+
+    private static Map<String, Object> slugForm() {
+        return form(SLUG, Map.of("type", "string", "title", "Type the project's slug to delete it",
+                "description", "This cannot be undone."));
+    }
+
+    private static Map<String, Object> form(String field, Map<String, Object> definition) {
+        return Map.of("type", "object", "properties", Map.of(field, definition), "required", List.of(field));
+    }
+
+    private String unchanged(String reason, String explanation) {
+        return objectMapper.writeValueAsString(Map.of("status", "UNCHANGED", "reason", reason,
+                "message", "Nothing was changed. " + explanation));
+    }
+}

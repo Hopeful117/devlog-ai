@@ -1,7 +1,11 @@
 package com.hopeful117.devlogai.source.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.authorization.PrincipalKind;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationService;
+import com.hopeful117.devlogai.projectadministration.ProjectOperation;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.dto.request.CreateSourceRequest;
 import com.hopeful117.devlogai.source.dto.response.SourceResponse;
@@ -39,6 +43,9 @@ class SourceServiceTest {
 
     @Mock
     private SourceMapper sourceMapper;
+
+    @Mock
+    private ProjectAdministrationService administration;
 
     @InjectMocks
     private SourceServiceImpl sourceService;
@@ -133,17 +140,19 @@ class SourceServiceTest {
     void shouldDeactivateSourceWithoutDeletingIt() {
         UUID sourceId = UUID.randomUUID();
         UUID projectId = UUID.randomUUID();
-        Source source = Source.builder().id(sourceId).active(true).build();
+        Source source = Source.builder().id(sourceId).active(true)
+                .project(Project.builder().id(projectId).slug("devlog-ai").build()).build();
         SourceResponse response = response(sourceId, projectId, false);
         when(sourceRepository.findById(sourceId)).thenReturn(Optional.of(source));
         when(sourceRepository.save(source)).thenReturn(source);
         when(sourceMapper.toResponse(source)).thenReturn(response);
 
-        SourceResponse result = sourceService.setActive(sourceId, false);
+        SourceResponse result = sourceService.setActive(sourceId, false,
+                new AuthenticatedPrincipal("owner", PrincipalKind.HUMAN, "issuer"));
 
         assertFalse(source.isActive());
         assertEquals(response, result);
-        verify(sourceRepository).save(source);
+        verify(administration).applyForOwner(ProjectOperation.UNFOLLOW_SOURCE, "devlog-ai", sourceId, "owner");
     }
 
     private CreateSourceRequest request(UUID projectId) {

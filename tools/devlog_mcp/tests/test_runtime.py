@@ -1312,9 +1312,11 @@ class RuntimeTests(unittest.TestCase):
 
     def test_dialog_call_starts_with_a_token_that_outlives_the_dialog(self) -> None:
         dialog = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"decide_proposals"}}\n'
+        deletion = dialog.replace(b"decide_proposals", b"delete_project")
         other = b'{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_pending_proposals"}}\n'
         cases = (
             (dialog, 200, False, True),
+            (deletion, 200, False, True),
             (dialog, 290, False, False),
             (dialog, 200, True, False),
             (other, 200, False, False),

@@ -45,7 +45,7 @@ unset COMPOSE_FILE COMPOSE_ENV_FILES CORE_IMAGE AI_ENGINE_IMAGE FRONTEND_IMAGE \
   REPOSITORY_CONTEXT_MAX_TOKENS REPOSITORY_CONTEXT_DOCUMENT_MAX_CHARS \
   REPOSITORY_CONTEXT_DOCUMENT_MAX_TOTAL_CHARS AI_ENGINE_READ_TIMEOUT DEVICE_BASE_URL \
   KEYCLOAK_MCP_ACTOR_CLIENT_ID KEYCLOAK_MCP_AGENT_PRINCIPAL_ID KEYCLOAK_MCP_AGENT_PROJECTS \
-  KEYCLOAK_MCP_CLIENT_DECISION_PROJECTS
+  KEYCLOAK_MCP_CLIENT_DECISION_PROJECTS KEYCLOAK_MCP_PROJECT_ADMINISTRATION_ENABLED
 export INSTALL_ROOT="$root"
 selected_release_digest=${DEVLOG_COMPOSE_RELEASE_DIGEST:-}
 if [[ -n "$selected_release_digest" ]]; then
@@ -345,6 +345,74 @@ if [[ "${1:-}" == assign-project-owner ]]; then
     exit
   fi
   exec "${compose[@]}" exec -T core java -jar /app/app.jar assign-project-owner "$2" "$installation_id" "${@:3}"
+fi
+if [[ "${1:-}" == projects ]]; then
+  # Story 0322 (ADR-095 D3): the operator lists, follows, archives and deletes projects.
+  # Core prints a plan, the operator types the slug, then Core applies exactly that plan.
+  projects_usage() {
+    printf 'Usage from an installed standalone:\n' >&2
+    printf '  %s projects list\n' "$0" >&2
+    printf '  %s projects source SLUG REPOSITORY_ID follow|unfollow\n' "$0" >&2
+    printf '  %s projects archive|reactivate|delete SLUG\n' "$0" >&2
+    exit 1
+  }
+  [[ "$installation_id" =~ ^devlog-[0-9a-f]{16}$ && -f .project ]] || projects_usage
+  # An older Core does not know this command and would start a second application instead.
+  if ! grep -q KEYCLOAK_MCP_PROJECT_ADMINISTRATION_ENABLED "$compose_file"; then
+    printf 'Nothing was changed: the installed DevLog version has no "projects" command. Update it first.\n' >&2
+    exit 1
+  fi
+  projects_core() {
+    # stdin stays for the operator's answers.
+    "${compose[@]}" exec -T core java -jar /app/app.jar projects "$1" "$installation_id" "${@:2}" </dev/null
+  }
+  projects_repository=-
+  case "${2:-}:$#:${5:-}" in
+    list:2:) projects_core list; exit ;;
+    source:5:follow) projects_operation=FOLLOW_SOURCE projects_repository=$4 ;;
+    source:5:unfollow) projects_operation=UNFOLLOW_SOURCE projects_repository=$4 ;;
+    archive:3:) projects_operation=ARCHIVE ;;
+    reactivate:3:) projects_operation=REACTIVATE ;;
+    delete:3:) projects_operation=DELETE ;;
+    *) projects_usage ;;
+  esac
+  projects_slug=$3
+  projects_plan=$(projects_core plan "$projects_operation" "$projects_slug" "$projects_repository") || exit 1
+  # Core writes these three lines last; stored text cannot add a line to the plan.
+  projects_digest=$(sed -n '$s/^digest=\([0-9a-f]\{64\}\)$/\1/p' <<<"$projects_plan")
+  projects_changes=$(sed -n 's/^changes=\(true\|false\)$/\1/p' <<<"$projects_plan")
+  projects_knowledge=$(sed -n 's/^accepted-knowledge=\([0-9]\{1,\}\)$/\1/p' <<<"$projects_plan")
+  if [[ -z "$projects_digest" || -z "$projects_changes" || -z "$projects_knowledge" ]]; then
+    printf 'Nothing was changed: Core returned no usable plan.\n' >&2
+    exit 1
+  fi
+  sed '/^accepted-knowledge=/,$d' <<<"$projects_plan"
+  if [[ "$projects_changes" == false ]]; then
+    printf 'Already in this state: nothing to change.\n'
+    exit 0
+  fi
+  if [[ "$projects_operation" == DELETE ]]; then
+    printf 'This deletes the project permanently. The Git repository itself is not touched.\n'
+  fi
+  projects_ask() {
+    local answer=
+    printf '%s' "$1" >&2
+    IFS= read -r answer || true
+    if [[ "$answer" != "$2" ]]; then
+      printf '\nNothing was changed: the confirmation does not match.\n' >&2
+      exit 1
+    fi
+  }
+  projects_ask "Type the project slug to confirm: " "$projects_slug"
+  projects_confirmed=()
+  if [[ "$projects_operation" == DELETE && "$projects_knowledge" != 0 ]]; then
+    projects_ask "It holds $projects_knowledge accepted knowledge item(s), lost for good. Type DELETE KNOWLEDGE to confirm: " \
+      'DELETE KNOWLEDGE'
+    projects_confirmed=(--accepted-knowledge-confirmed)
+  fi
+  projects_core apply "$projects_operation" "$projects_slug" "$projects_repository" "$projects_digest" \
+    ${projects_confirmed[@]+"${projects_confirmed[@]}"}
+  exit
 fi
 if [[ "${1:-}" == provision-first-project ]]; then
   if [[ $# != 3 || ! "$installation_id" =~ ^devlog-[0-9a-f]{16}$ || ! -f .project ]]; then

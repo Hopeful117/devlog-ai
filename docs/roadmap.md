@@ -424,7 +424,10 @@ ADR-062 amendment were accepted on 2026-12-28. The Story was accepted on 2026-12
 [Story 0320](stories/0320-one-freshness-state/story.md) is S3, one freshness state shared by the agent and the
 interface. Its design and a second ADR-062 amendment were accepted on 2026-12-29. The Story was accepted the same day.
 [Story 0321](stories/0321-automatic-follow-up-on-installation/story.md) is S4: update the kept installation, enable
-the follow-up, and measure it. Its design was validated on 2026-12-29; publication is authorized, activation is not.
+the follow-up, and measure it. Its design was validated on 2026-12-29 and the installation was updated to V115 the same
+day. Activation is authorized without `test-ee-validation`, an obsolete project that must be removed first.
+[Story 0322](stories/0322-project-administration-from-claude/story.md) lets the owner do so from Claude or the shell
+([ADR-095](decisions/ADR-095.md), accepted on 2026-12-29). It is implemented and waits for review.
 
 The two remaining deferred Phase 10 obligations do not change.
 

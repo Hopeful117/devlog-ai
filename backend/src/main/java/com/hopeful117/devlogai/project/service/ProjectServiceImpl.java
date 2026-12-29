@@ -15,6 +15,8 @@ import com.hopeful117.devlogai.project.exception.ProjectSlugAlreadyExistsExcepti
 import com.hopeful117.devlogai.project.mapper.ProjectMapper;
 import com.hopeful117.devlogai.project.repository.ProjectOwnerGrantRepository;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationService;
+import com.hopeful117.devlogai.projectadministration.ProjectOperation;
 import com.hopeful117.devlogai.provisioning.OwnerlessProjectProvisioningPermit;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
@@ -43,6 +45,7 @@ public class ProjectServiceImpl implements ProjectService{
     private final ProjectOwnershipGrantRecorder grantRecorder;
     private final com.hopeful117.devlogai.authorization.ProjectMembershipRepository memberships;
     private final CoreProjectAuthorizationService authorization;
+    private final ProjectAdministrationService administration;
 
     @Override
     @Transactional
@@ -157,6 +160,7 @@ public class ProjectServiceImpl implements ProjectService{
     }
 
     @Override
+    @Transactional
     public void archive(String slug, AuthenticatedPrincipal principal) {
         requireHumanPrincipal(principal);
         Project project = projectRepository.findBySlug(slug)
@@ -165,10 +169,7 @@ public class ProjectServiceImpl implements ProjectService{
                 );
 
         requireOwner(principal, project, slug);
-        project.setStatus(ProjectStatus.ARCHIVED);
-
-        projectRepository.save(project);
-
+        administration.applyForOwner(ProjectOperation.ARCHIVE, slug, null, principal.principalId());
     }
 
     @Override
@@ -179,8 +180,7 @@ public class ProjectServiceImpl implements ProjectService{
                 .orElseThrow(() -> new EntityNotFoundException(PROJECT_ENTITY, slug));
 
         requireOwner(principal, project, slug);
-        projectRepository.delete(project);
-        projectRepository.flush();
+        administration.applyForOwner(ProjectOperation.DELETE, slug, null, principal.principalId());
     }
 
     private ProjectResponse toResponse(Project project, ProjectRole callerRole) {

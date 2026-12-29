@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.source.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.source.dto.request.CreateSourceRequest;
 import com.hopeful117.devlogai.source.dto.response.SourceResponse;
 
@@ -14,5 +15,5 @@ public interface SourceService {
 
     List<SourceResponse> getByProject(UUID projectId);
 
-    SourceResponse setActive(UUID id, boolean active);
+    SourceResponse setActive(UUID id, boolean active, AuthenticatedPrincipal owner);
 }

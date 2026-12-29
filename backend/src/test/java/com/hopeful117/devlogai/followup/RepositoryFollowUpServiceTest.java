@@ -4,6 +4,8 @@ import com.hopeful117.devlogai.followup.SourceFollowUp.Action;
 import com.hopeful117.devlogai.followup.SourceFollowUp.State;
 import com.hopeful117.devlogai.followup.SourceFollowUp.Step;
 import com.hopeful117.devlogai.followup.SourceFollowUp.StepName;
+import com.hopeful117.devlogai.project.entity.Project;
+import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.projectfreshness.FreshnessDelay;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
@@ -51,11 +53,13 @@ class RepositoryFollowUpServiceTest {
     private final EmbeddingQuotaScopeService quota = mock(EmbeddingQuotaScopeService.class);
     private final UUID projectId = UUID.randomUUID();
     private final UUID sourceId = UUID.randomUUID();
+    private final Project project = Project.builder().id(projectId).status(ProjectStatus.ACTIVE).build();
 
     @BeforeEach
     void source() {
         when(sources.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId)).thenReturn(List.of(
-                Source.builder().id(sourceId).name("repo").type(SourceType.GIT_REPOSITORY).active(true).build()));
+                Source.builder().id(sourceId).name("repo").type(SourceType.GIT_REPOSITORY).active(true)
+                        .project(project).build()));
         when(vectorSpace.expectedKey()).thenReturn(Optional.of("space"));
         revisions(NEW, OLD);
     }

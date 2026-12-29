@@ -2,8 +2,11 @@
 
 ## Status
 
-**DESIGN VALIDATED by the human project owner on 2026-12-29**, with D1 to D4 accepted as proposed. A1 (publication) was
-given the same day. A2 (update) and A3 (activation) are not given. Not registered in DevLog.
+**DESIGN VALIDATED by the human project owner on 2026-12-29**, with D1 to D4 accepted as proposed. A1 (publication) and
+A2 (update) were given the same day and are done: see the
+[update report](../../investigations/mise-a-jour-v115-ops-41.md). A3 (activation) was given
+the same day for the nine active repositories other than `test-ee-validation`. It is waiting for that obsolete project to be
+removed, see [Story 0322](../0322-project-administration-from-claude/story.md). Not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S4, defect P5.
 - **Architecture:** [ADR-062](../../decisions/ADR-062.md) and [ADR-080](../../decisions/ADR-080.md), unchanged.

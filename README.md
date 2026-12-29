@@ -308,7 +308,8 @@ ordering, Analysis-wide progress counts, bounded evidence summaries, persisted d
 resulting Insights. The web interface uses one `POST /api/v1/validations` per proposal: only the
 signed-in human project owner may decide, and Core records the account it verified. On projects that
 enable it, the MCP tool `decide_proposals` submits a batch the user confirmed in the client (ADR-094).
-No decision is automatic. The direct
+No decision is automatic. The same kind of dialog lets Claude follow, archive or delete a project once the installation
+enables it (ADR-095); `compose.sh projects` does it from the shell. The direct
 `/proposals/{id}` API and `/proposals/:id` UI route remain the audit surfaces.
 8. Open a Proposal, inspect its rationale and evidence, then explicitly accept or reject it.
 9. Confirm that only a Core-accepted Proposal appears as an immutable validated Insight.

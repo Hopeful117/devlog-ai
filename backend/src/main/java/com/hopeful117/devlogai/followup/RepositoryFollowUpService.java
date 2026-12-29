@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.followup.SourceFollowUp.Action;
 import com.hopeful117.devlogai.followup.SourceFollowUp.State;
 import com.hopeful117.devlogai.followup.SourceFollowUp.Step;
 import com.hopeful117.devlogai.followup.SourceFollowUp.StepName;
+import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.projectfreshness.FreshnessDelay;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
@@ -77,6 +78,8 @@ public class RepositoryFollowUpService {
     public List<SourceFollowUp> followUps(UUID projectId) {
         return sources.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId).stream()
                 .filter(source -> source.getType() == SourceType.GIT_REPOSITORY)
+                // Nothing follows an archived project, so nothing about it can need attention (ADR-095 D5).
+                .filter(source -> source.getProject().getStatus() != ProjectStatus.ARCHIVED)
                 .limit(MAX_SOURCES)
                 .map(source -> followUp(projectId, source))
                 .toList();

@@ -34,7 +34,7 @@ public class ProjectRouteAccess {
     }
 
     /** Project changes belong to the human owner; the project is only looked up for a human caller. */
-    public void requireOwner(HttpServletRequest request, Supplier<UUID> projectId, String entity, UUID id) {
+    public AuthenticatedPrincipal requireOwner(HttpServletRequest request, Supplier<UUID> projectId, String entity, UUID id) {
         var principal = principal(request);
         if (!authorization.isHumanCrudPrincipal(principal)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Human project authority is required.");
@@ -42,6 +42,7 @@ public class ProjectRouteAccess {
         if (!authorization.isProjectOwner(principal, projectId.get())) {
             throw new EntityNotFoundException(entity, id);
         }
+        return principal;
     }
 
     /**

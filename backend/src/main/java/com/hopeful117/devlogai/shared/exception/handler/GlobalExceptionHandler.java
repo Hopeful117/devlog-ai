@@ -11,6 +11,8 @@ import com.hopeful117.devlogai.projectfreshness.SourceRevisionUnavailableExcepti
 import com.hopeful117.devlogai.source.exception.SourceSelectionException;
 import com.hopeful117.devlogai.validation.service.ProposalBatchRefusedException;
 import com.hopeful117.devlogai.validation.service.ProposalDecisionForbiddenException;
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationForbiddenException;
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationRefusedException;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.shared.exception.InvalidParameterException;
@@ -66,6 +68,20 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleProposalBatchRefused(
             ProposalBatchRefusedException exception, HttpServletRequest request) {
         return response(HttpStatus.CONFLICT, ApiErrorCode.PROPOSAL_BATCH_REFUSED,
+                exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(ProjectAdministrationForbiddenException.class)
+    public ResponseEntity<ApiErrorResponse> handleProjectAdministrationForbidden(
+            ProjectAdministrationForbiddenException exception, HttpServletRequest request) {
+        return response(HttpStatus.FORBIDDEN, ApiErrorCode.PROJECT_ADMINISTRATION_FORBIDDEN,
+                exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(ProjectAdministrationRefusedException.class)
+    public ResponseEntity<ApiErrorResponse> handleProjectAdministrationRefused(
+            ProjectAdministrationRefusedException exception, HttpServletRequest request) {
+        return response(HttpStatus.CONFLICT, ApiErrorCode.PROJECT_ADMINISTRATION_REFUSED,
                 exception.getMessage(), request);
     }
 

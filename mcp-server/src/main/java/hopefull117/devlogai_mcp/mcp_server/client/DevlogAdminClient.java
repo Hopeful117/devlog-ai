@@ -125,6 +125,19 @@ public interface DevlogAdminClient {
             @RequestBody Map<String, Object> request
     );
 
+    // --- Story 0322: project administration confirmed in the client (caller's own token) ---
+
+    @GetExchange("/project-administration/projects")
+    String listAdministeredProjects(@RequestHeader("Authorization") String authorization);
+
+    @PostExchange("/project-administration/preview")
+    String previewProjectOperation(
+            @RequestHeader("Authorization") String authorization, @RequestBody Map<String, Object> request);
+
+    @PostExchange("/project-administration/operations")
+    String submitProjectOperation(
+            @RequestHeader("Authorization") String authorization, @RequestBody Map<String, Object> request);
+
     // --- Story 0270 Phase A3: agent-drivable ADR activation (caller's own token; backend enforces authorization) ---
 
     @GetExchange("/projects/{projectId}/sources/{sourceId}/retrieval/adr/readiness")

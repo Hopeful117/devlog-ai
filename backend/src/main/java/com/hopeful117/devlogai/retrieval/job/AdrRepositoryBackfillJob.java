@@ -29,7 +29,7 @@ public class AdrRepositoryBackfillJob {
     @EventListener(ApplicationReadyEvent.class)
     public void enqueueExistingSynchronizedRepositories() {
         if (!indexingEnabled || !backfillEnabled) return;
-        for (Source source : sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        for (Source source : sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)) {
             freshnessService.latest(source.getProject().getId(), source.getId())
                     .map(value -> value.source().ingestedRevision())

@@ -49,7 +49,7 @@ class SourceControllerWebMvcTest extends ControllerWebMvcTestSupport {
         when(service.create(any())).thenReturn(response);
         when(service.getById(sourceId)).thenReturn(response);
         when(service.getByProject(projectId)).thenReturn(List.of(response));
-        when(service.setActive(sourceId, false)).thenReturn(new SourceResponse(
+        when(service.setActive(sourceId, false, null)).thenReturn(new SourceResponse(
                 sourceId, projectId, SourceType.GIT_REPOSITORY, "core",
                 "https://example.test/core.git", "main", GitProvider.GENERIC_GIT,
                 false, null, null, null));

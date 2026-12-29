@@ -198,7 +198,10 @@ RETRY_SAFE_TOOLS = frozenset({
 # request-timeout). The child keeps its token until it is replaced, and it cannot be replaced
 # while the dialog is open: the call must start with a token that outlives the dialog.
 DIALOG_TOOLS = frozenset({
+    "archive_project",
     "decide_proposals",
+    "delete_project",
+    "set_project_source_active",
 })
 DIALOG_LEASE_SECONDS = 240 + DEFAULT_RENEWAL_MARGIN_SECONDS
 
