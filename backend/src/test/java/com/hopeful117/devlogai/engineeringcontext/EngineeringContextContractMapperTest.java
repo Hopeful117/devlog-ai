@@ -236,8 +236,7 @@ class EngineeringContextContractMapperTest {
 
         assertThat(result.metadata().warnings()).containsExactly(
                 "REPOSITORY_CONTEXT_BUDGET_APPLIED",
-                "CONTENT_ENRICHMENT_TRUNCATED",
-                "PROJECT_CONTEXT_STALE");
+                "CONTENT_ENRICHMENT_TRUNCATED");
         assertThat(result.metadata().truncated()).isTrue();
     }
 
@@ -605,7 +604,7 @@ class EngineeringContextContractMapperTest {
     }
 
     @Test
-    void documentaryHistoricalResolutionEqualToBaselineButNotObservationIsUnknown() {
+    void documentaryHistoricalRevisionKeepsTheProjectStateAndNamesItsOwnRevision() {
         var sourceId = java.util.UUID.randomUUID();
         String historical = "a".repeat(40);
         String observed = "b".repeat(40);
@@ -619,14 +618,14 @@ class EngineeringContextContractMapperTest {
         var result = mapper.toDocumentaryContract(projectSnapshotWithSlug(), repositoryContext,
                 "intent", List.of(), null, freshnessSummary);
 
-        assertThat(result.metadata().freshness().status()).isEqualTo(
-                com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness
-                        .STATUS_UNKNOWN);
-        assertThat(result.metadata().freshness().repositoryRevision()).isEqualTo(historical);
-        assertThat(result.metadata().freshness().contextRevision()).isEqualTo(historical);
-        assertThat(result.metadata().freshness().sources().getFirst().status()).isEqualTo("UNKNOWN");
-        assertThat(result.metadata().freshness().sources().getFirst().observedRevision()).isEqualTo(observed);
-        assertThat(result.metadata().freshness().sources().getFirst().guidance()).isEqualTo("VERIFY_BASELINE");
+        var freshness = result.metadata().freshness();
+        assertThat(freshness.status()).isEqualTo("PARTIALLY_FRESH");
+        assertThat(freshness.repositoryRevision()).isEqualTo(observed);
+        assertThat(freshness.contextRevision()).isEqualTo(historical);
+        assertThat(freshness.answerRevision()).isEqualTo(historical);
+        assertThat(freshness.sources().getFirst().status()).isEqualTo("PARTIALLY_FRESH");
+        assertThat(freshness.sources().getFirst().importedRevision()).isEqualTo(observed);
+        assertThat(result.metadata().warnings()).containsExactly("PROJECT_CONTEXT_PARTIALLY_FRESH");
     }
 
     private RepositoryContext contextWithRevisions(java.util.List<String> revisions) {
@@ -675,64 +674,57 @@ class EngineeringContextContractMapperTest {
     }
 
     @Test
-    void shouldWarnWhenServedRevisionDivergesFromKnowledgeBaseline() {
-        var sourceId = java.util.UUID.randomUUID();
-        String baseline = "b".repeat(40);
-        String liveHead = "c".repeat(40);
-        var repositoryContext = contextWithRevisions(List.of(liveHead));
-        var freshnessSummary = summary(row(sourceId, "devlog-ai", baseline, baseline,
-                com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus.CURRENT));
+    void shouldNeverContradictTheCoreStatus() {
+        String head = "c".repeat(40);
+        String other = "b".repeat(40);
+        for (var status : com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus.values()) {
+            var summary = summary(row(java.util.UUID.randomUUID(), "devlog-ai", head, other, status));
 
-        var result = mapper.toContract(projectSnapshotWithSlug(), repositoryContext,
-                "intent", List.of(), null, freshnessSummary);
+            var result = mapper.toContract(projectSnapshotWithSlug(), contextWithRevisions(List.of(other)),
+                    "intent", List.of(), null, summary);
 
-        var freshness = result.metadata().freshness();
-        assertThat(freshness.status())
-                .isEqualTo(com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness.STATUS_STALE);
-        assertThat(freshness.repositoryRevision()).isEqualTo(liveHead);
-        assertThat(freshness.contextRevision()).isEqualTo(baseline);
-        assertThat(freshness.sources().getFirst().status())
-                .isEqualTo(com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness.STATUS_STALE);
-        assertThat(freshness.sources().getFirst().observedRevision()).isEqualTo(liveHead);
-        assertThat(result.metadata().warnings()).contains("PROJECT_CONTEXT_STALE");
+            var freshness = result.metadata().freshness();
+            assertThat(freshness.status()).isEqualTo(status.name());
+            assertThat(freshness.repositoryRevision()).isEqualTo(head);
+            assertThat(freshness.answerRevision()).isEqualTo(other);
+            assertThat(result.metadata().warnings()).isEqualTo(switch (status) {
+                case STALE, NO_BASELINE -> List.of("PROJECT_CONTEXT_STALE");
+                case PARTIALLY_FRESH -> List.of("PROJECT_CONTEXT_PARTIALLY_FRESH");
+                case CURRENT, UNKNOWN -> List.of();
+            });
+        }
     }
 
     @Test
-    void shouldReportPartiallyFreshWhenSourcesDisagree() {
-        String liveHead = "d".repeat(40);
-        var repositoryContext = contextWithRevisions(List.of());
+    void shouldUseTheCoreAggregationWhenSourcesDisagree() {
+        String head = "d".repeat(40);
         var freshnessSummary = summary(
-                row(java.util.UUID.randomUUID(), "current-repo", liveHead, liveHead,
+                row(java.util.UUID.randomUUID(), "current-repo", head, head,
                         com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus.CURRENT),
                 row(java.util.UUID.randomUUID(), "stale-repo", "e".repeat(40), "f".repeat(40),
                         com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus.STALE));
 
-        var result = mapper.toContract(projectSnapshotWithSlug(), repositoryContext,
+        var result = mapper.toContract(projectSnapshotWithSlug(), contextWithRevisions(List.of()),
                 "intent", List.of(), null, freshnessSummary);
 
         var freshness = result.metadata().freshness();
-        assertThat(freshness.status())
-                .isEqualTo(com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness.STATUS_PARTIALLY_FRESH);
+        assertThat(freshness.status()).isEqualTo("STALE");
         assertThat(freshness.repositoryRevision()).isNull();
         assertThat(freshness.contextRevision()).isNull();
         assertThat(freshness.sources()).hasSize(2);
-        assertThat(result.metadata().warnings()).contains(
-                "PROJECT_CONTEXT_STALE", "PROJECT_CONTEXT_PARTIALLY_FRESH");
+        assertThat(result.metadata().warnings()).containsExactly("PROJECT_CONTEXT_STALE");
     }
 
     @Test
-    void shouldReportNoBaselineInsteadOfCleanStateWhenOnlyObservationExists() {
-        String liveHead = "1".repeat(40);
-        var repositoryContext = contextWithRevisions(List.of(liveHead));
+    void shouldReportUnknownInsteadOfCleanStateWithoutAnyRecordedState() {
+        String head = "1".repeat(40);
 
-        var result = mapper.toContract(projectSnapshotWithSlug(), repositoryContext,
+        var result = mapper.toContract(projectSnapshotWithSlug(), contextWithRevisions(List.of(head)),
                 "intent", List.of(), null, null);
 
         var freshness = result.metadata().freshness();
-        assertThat(freshness.status())
-                .isEqualTo(com.hopeful117.devlogai.contracts.engineeringcontext.EngineeringContextFreshness.STATUS_NO_BASELINE);
-        assertThat(freshness.repositoryRevision()).isEqualTo(liveHead);
-        assertThat(freshness.contextRevision()).isNull();
-        assertThat(result.metadata().warnings()).contains("PROJECT_CONTEXT_STALE");
+        assertThat(freshness.status()).isEqualTo("UNKNOWN");
+        assertThat(freshness.repositoryRevision()).isNull();
+        assertThat(freshness.answerRevision()).isEqualTo(head);
     }
 }

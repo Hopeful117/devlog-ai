@@ -50,7 +50,7 @@ const CAUSES: Record<string, string> = {
   EMBEDDING_QUOTA_SUSPENDED: 'The embedding quota is suspended.',
   EMBEDDING_NOT_CONFIGURED: 'No embedding provider is configured.',
   IMPORT_NEEDED: 'The latest commits are not imported.',
-  INDEX_NOT_STARTED: 'The index was never built.',
+  INDEX_NOT_STARTED: 'No index was started for this version.',
 };
 
 const ACTIONS: Record<FollowUpAction, string> = {

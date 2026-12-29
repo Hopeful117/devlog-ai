@@ -9,6 +9,11 @@ import com.hopeful117.devlogai.followup.SourceFollowUp.StepName;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.projectfreshness.FreshnessDelay;
+import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
+import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
+import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus;
+import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessSummary;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import com.hopeful117.devlogai.repositoryobservation.ScheduledRepositoryChangeDetector;
 import com.hopeful117.devlogai.repositorysync.ExplicitHistoryImportService;
@@ -133,6 +138,7 @@ class RepositoryFollowUpPostgresIntegrationTest {
     @Autowired private CorpusIndexingRunService indexing;
     @Autowired private ExplicitHistoryImportService imports;
     @Autowired private RepositoryFollowUpService followUps;
+    @Autowired private ProjectFreshnessService freshness;
     @MockitoSpyBean private GitCommandExecutor git;
     @MockitoBean private EmbeddingClient embeddings;
     @Autowired private ProjectRepository projects;
@@ -403,6 +409,66 @@ class RepositoryFollowUpPostgresIntegrationTest {
                 FollowUpCode.INTERNAL, null, null, null, Action.START_INDEX));
     }
 
+    /** Story 0320: one state from the real revisions, whatever the index generation was built on. */
+    @Test
+    void freshnessNamesWhatIsLateFromTheImportAndTheIndex() throws Exception {
+        follow();
+        assertThat(state().status()).isEqualTo(ProjectFreshnessStatus.NO_BASELINE);
+        assertThat(state().behind()).containsExactly(FreshnessDelay.ANALYSIS, FreshnessDelay.ADR_INDEX);
+        assertThat(revisions().indexedRevision()).isNull();
+
+        index();
+        assertThat(state().behind()).containsExactly(FreshnessDelay.ANALYSIS);
+        assertThat(revisions().indexedRevision()).isEqualTo(head());
+        UUID generation = active();
+
+        Files.writeString(origin.resolve("code.txt"), "no decision changed");
+        save("code only");
+        follow();
+        index();
+        assertThat(active()).as("same ADR content, same index").isEqualTo(generation);
+        assertThat(state().behind()).containsExactly(FreshnessDelay.ANALYSIS);
+        assertThat(revisions().indexedRevision()).isEqualTo(head());
+
+        String before = head();
+        commit("changed decision");
+        failAncestryCheck();
+        follow();
+        assertThat(state().behind()).containsExactly(
+                FreshnessDelay.IMPORT, FreshnessDelay.ANALYSIS, FreshnessDelay.ADR_INDEX);
+        assertThat(revisions().currentRevision()).isEqualTo(head());
+        assertThat(revisions().ingestedRevision()).isEqualTo(before);
+        assertThat(revisions().indexedRevision()).isEqualTo(before);
+        assertThat(step(StepName.ADR_INDEX)).isEqualTo(Step.of(StepName.ADR_INDEX, State.WAITING));
+        reset(git);
+    }
+
+    @Test
+    void repositoryThatCannotBeObservedForLongIsNamedAsLate() throws Exception {
+        follow();
+        index();
+        Path moved = Files.move(origin, directory.resolve("moved"));
+        follow();
+        assertThat(state().behind()).doesNotContain(FreshnessDelay.OBSERVATION);
+        clock.advance(Duration.ofHours(11));
+        assertThat(state().behind()).containsExactly(FreshnessDelay.OBSERVATION, FreshnessDelay.ANALYSIS);
+        Files.move(moved, origin);
+        follow();
+        assertThat(state().behind()).containsExactly(FreshnessDelay.ANALYSIS);
+    }
+
+    private ProjectFreshnessSummary state() {
+        return freshness.summary(projectId());
+    }
+
+    private ProjectFreshnessResponse.Source revisions() {
+        return state().checkedSources().getFirst().source();
+    }
+
+    private String head() throws Exception {
+        return run("rev-parse", "HEAD");
+    }
+
     private void follow() {
         detector.detectRepositoryChanges();
         syncJobs.executePendingJobs();
@@ -471,6 +537,10 @@ class RepositoryFollowUpPostgresIntegrationTest {
 
     private void commit(String title) throws Exception {
         adr("001", title);
+        save(title);
+    }
+
+    private void save(String title) throws Exception {
         run("add", ".");
         run("-c", "user.name=Author", "-c", "user.email=author@example.test", "-c", "commit.gpgsign=false",
                 "commit", "-q", "-m", title);

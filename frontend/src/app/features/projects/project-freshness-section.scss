@@ -17,6 +17,7 @@ select {
   background: var(--surface-raised);
 }
 .freshness-result[data-status='STALE'],
+.freshness-result[data-status='PARTIALLY_FRESH'],
 .freshness-result[data-status='UNKNOWN'] {
   border-left-color: #f0ad4e;
 }

@@ -13,13 +13,18 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ProjectFreshnessServiceTest {
+    private static final String A = "a".repeat(40);
+    private static final String B = "b".repeat(40);
+
     private final ProjectRepository projects = mock(ProjectRepository.class);
     private final SourceRepository sources = mock(SourceRepository.class);
     private final WorkspaceManager workspaces = mock(WorkspaceManager.class);
     private final ProjectFreshnessPersistenceService persistence =
             mock(ProjectFreshnessPersistenceService.class);
+    private final FollowedRepositoryState followed = mock(FollowedRepositoryState.class);
     private final ProjectFreshnessService service =
-            new ProjectFreshnessService(projects, sources, workspaces, persistence);
+            new ProjectFreshnessService(projects, sources, workspaces, persistence,
+                    new ProjectFreshnessClassifier(), followed);
 
     @Test
     void shouldResolveOutsidePersistenceAndSaveSuccessfulCheck() {
@@ -33,7 +38,7 @@ class ProjectFreshnessServiceTest {
         when(workspaces.resolveCurrentRevision(source)).thenReturn(
                 new ResolvedSourceRevision(sourceId, "origin/main", "a".repeat(40)));
         when(persistence.save(eq(projectId), eq(sourceId), eq("origin/main"),
-                eq("a".repeat(40)), any())).thenReturn(mock(ProjectFreshnessResponse.class));
+                eq("a".repeat(40)), any())).thenReturn(stored(projectId, sourceId, A, A, A));
 
         assertNotNull(service.check(projectId, sourceId));
         verify(workspaces).resolveCurrentRevision(source);
@@ -95,12 +100,58 @@ class ProjectFreshnessServiceTest {
         when(sources.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(projectId))
                 .thenReturn(List.of(first, second));
         when(persistence.latest(projectId, first.getId()))
-                .thenReturn(Optional.of(mock(ProjectFreshnessResponse.class)));
+                .thenReturn(Optional.of(stored(projectId, first.getId(), A, A, A)));
         when(persistence.latest(projectId, second.getId())).thenReturn(Optional.empty());
 
         ProjectFreshnessSummary summary = service.summary(projectId);
         assertEquals(1, summary.checkedSources().size());
         assertEquals(1, summary.uncheckedSourceCount());
         verifyNoInteractions(workspaces);
+    }
+
+    @Test
+    void shouldCountALateIndexOnlyWhenIndexingIsEnabled() {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        when(persistence.latest(projectId, sourceId)).thenReturn(Optional.of(stored(projectId, sourceId, A, A, A)));
+        when(followed.adrIndexedRevision(projectId, sourceId, A)).thenReturn(Optional.of(B));
+
+        assertEquals(ProjectFreshnessStatus.CURRENT, latest(projectId, sourceId).status());
+        assertNull(latest(projectId, sourceId).source().indexedRevision());
+
+        when(followed.adrIndexEnabled()).thenReturn(true);
+        assertEquals(ProjectFreshnessStatus.PARTIALLY_FRESH, latest(projectId, sourceId).status());
+        assertEquals(List.of(FreshnessDelay.ADR_INDEX), latest(projectId, sourceId).behind());
+        assertEquals(B, latest(projectId, sourceId).source().indexedRevision());
+
+        when(followed.adrIndexedRevision(projectId, sourceId, A)).thenReturn(Optional.empty());
+        assertEquals(List.of(FreshnessDelay.ADR_INDEX), latest(projectId, sourceId).behind());
+
+        when(followed.adrIndexedRevision(projectId, sourceId, A)).thenReturn(Optional.of(A));
+        assertEquals(ProjectFreshnessStatus.CURRENT, latest(projectId, sourceId).status());
+    }
+
+    @Test
+    void shouldNotBeCurrentWhenObservingFailsForLong() {
+        UUID projectId = UUID.randomUUID();
+        UUID sourceId = UUID.randomUUID();
+        when(persistence.latest(projectId, sourceId)).thenReturn(Optional.of(stored(projectId, sourceId, A, A, A)));
+        when(followed.observationNeedsAttention(sourceId)).thenReturn(true);
+
+        assertEquals(ProjectFreshnessStatus.PARTIALLY_FRESH, latest(projectId, sourceId).status());
+        assertEquals(List.of(FreshnessDelay.OBSERVATION), latest(projectId, sourceId).behind());
+        verifyNoInteractions(workspaces);
+    }
+
+    private ProjectFreshnessResponse latest(UUID projectId, UUID sourceId) {
+        return service.latest(projectId, sourceId).orElseThrow();
+    }
+
+    private static ProjectFreshnessResponse stored(UUID projectId, UUID sourceId, String observed, String ingested,
+            String analyzed) {
+        return new ProjectFreshnessResponse(ProjectFreshnessResponse.PROJECTION_VERSION, UUID.randomUUID(), projectId,
+                new ProjectFreshnessResponse.Source(sourceId, "repo", "main", "origin/main", observed, ingested),
+                java.time.Instant.EPOCH, null, null,
+                new ProjectFreshnessResponse.Baseline(UUID.randomUUID(), null, analyzed), null);
     }
 }

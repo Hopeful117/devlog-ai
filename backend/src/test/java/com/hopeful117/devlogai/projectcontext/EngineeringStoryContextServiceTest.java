@@ -7,6 +7,7 @@ import com.hopeful117.devlogai.projectcontext.projection.AgentRepositoryContext;
 import com.hopeful117.devlogai.analysis.context.AnalysisContext;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
+import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessSummary;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -70,6 +71,8 @@ class EngineeringStoryContextServiceTest {
         ProjectContextSnapshot snapshot = mock(ProjectContextSnapshot.class);
         RepositoryContext repositoryContext = mock(RepositoryContext.class);
 
+        when(freshnessService.summary(projectId)).thenReturn(new ProjectFreshnessSummary(
+                "v1", projectId, java.util.List.of(), 0, false));
         when(projectContextProvider.build(projectId)).thenReturn(snapshot);
         when(repositoryContextAdapter.buildRepositoryContext(
                 projectId, description, snapshot))
@@ -99,6 +102,8 @@ class EngineeringStoryContextServiceTest {
         AgentRepositoryContext.Accounting accounting =
                 mock(AgentRepositoryContext.Accounting.class);
 
+        when(freshnessService.summary(projectId)).thenReturn(new ProjectFreshnessSummary(
+                "v1", projectId, java.util.List.of(), 0, false));
         when(projectContextProvider.build(projectId)).thenReturn(snapshot);
         when(repositoryContextAdapter.buildRepositoryContext(
                 projectId, description, snapshot)).thenReturn(repositoryContext);
@@ -134,6 +139,8 @@ class EngineeringStoryContextServiceTest {
         );
         RepositoryContext repositoryContext = mock(RepositoryContext.class);
 
+        when(freshnessService.summary(projectId)).thenReturn(new ProjectFreshnessSummary(
+                "v1", projectId, java.util.List.of(), 0, false));
         when(projectContextProvider.build(projectId)).thenReturn(snapshot);
         when(repositoryContextAdapter.buildRepositoryContext(
                 projectId, description, snapshot))

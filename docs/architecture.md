@@ -281,8 +281,14 @@ refresh. Passive monitoring remains a separate future capability.
 Project freshness is an operational, Source-scoped projection rather than Trusted Knowledge. An
 explicit command resolves the Source's current default Git object ID through the confined workspace
 manager and compares it with the immutable revision in the latest comparable completed Project
-Understanding. Equality is the only path to `CURRENT`; missing or invalid provenance remains
-`UNKNOWN`, and absence of a baseline remains `NO_BASELINE`.
+Understanding. Missing or invalid provenance remains `UNKNOWN`, and absence of a baseline remains
+`NO_BASELINE`.
+
+Core computes one state, and every surface shows it: agent answers, MCP and the cockpit (Story 0320,
+ADR-062 D13 to D15). `CURRENT` requires the import and the analysis to match the observed revision,
+and the ADR index too when it is enabled. `PARTIALLY_FRESH` means that something is late, `STALE` that
+the import and the analysis both are. `behind` names what is late. An answer about an older revision
+names it in `answerRevision` and does not change the project state.
 
 Core retains one bounded latest successful check per Source with its `checkedAt` time. The cockpit
 and Engineering Story Context may display that as-of result without contacting Git. Git failures do
@@ -336,7 +342,7 @@ checks.
 
 Automatic observation DOES NOT mean automatic synchronization: DevLog knowledge intentionally
 remains at its baseline revision (`contextRevision = X`, `repositoryRevision = Y`,
-`freshness = STALE`) until a synchronization/understanding action explicitly advances it.
+`freshness = STALE`, or `PARTIALLY_FRESH` once the import has caught up) until a synchronization/understanding action explicitly advances it.
 STALE is an observation, never a command. Detection can be disabled with
 `devlog.repository-observation.enabled=false`; interval is configurable through
 `devlog.repository-observation.interval`. The probe performs no clone, fetch, checkout or

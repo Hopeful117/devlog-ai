@@ -216,7 +216,7 @@ class DocumentaryContextCoreHttpIntegrationTest {
                     assertThat(result.at("/context/project/id").asText()).isEqualTo(project.getId().toString());
                     assertThat(result.at("/requestedRevision").asText()).isEqualTo(revision);
                     assertThat(result.at("/resolvedRevision").asText()).isEqualTo(revision);
-                    assertThat(result.at("/context/metadata/freshness/status").asText()).isEqualTo("NO_BASELINE");
+                    assertThat(result.at("/context/metadata/freshness/status").asText()).isEqualTo("UNKNOWN");
                     assertThat(result.at("/context/metadata/warnings").toString()).contains("DOCUMENTARY_COLLECTORS_OMITTED");
                     if (!query.isEmpty()) {
                         assertThat(result.at("/context/metadata/warnings").toString())

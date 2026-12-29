@@ -557,7 +557,7 @@ class StoryContextAnalysisPromptBuilder:
             "freshness": {
                 key: freshness[key]
                 for key in (
-                    "sourceRevision", "state", "status", "revisionConsistency",
+                    "sourceRevision", "state", "status", "behind", "revisionConsistency",
                     "revisionMismatch", "warnings", "truncated",
                 )
                 if key in freshness

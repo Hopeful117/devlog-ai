@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.followup.SourceFollowUp.Action;
 import com.hopeful117.devlogai.followup.SourceFollowUp.State;
 import com.hopeful117.devlogai.followup.SourceFollowUp.Step;
 import com.hopeful117.devlogai.followup.SourceFollowUp.StepName;
+import com.hopeful117.devlogai.projectfreshness.FreshnessDelay;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
@@ -109,6 +110,19 @@ class RepositoryFollowUpServiceTest {
         assertThat(step(true, false, StepName.ADR_INDEX).code()).isEqualTo(FollowUpCode.EMBEDDING_NOT_CONFIGURED);
     }
 
+    @Test
+    void indexIsUpToDateOnlyWhenTheFreshnessStateSaysSo() {
+        when(generations.findActive(projectId, sourceId, DocumentCorpus.ADR)).thenReturn(Optional.of(
+                RetrievalCorpusGeneration.builder().targetRevision(OLD).build()));
+        assertThat(step(true, false, StepName.ADR_INDEX)).isEqualTo(Step.of(StepName.ADR_INDEX, State.WAITING));
+
+        revisions(NEW, NEW);
+        assertThat(step(true, false, StepName.ADR_INDEX).code()).isEqualTo(FollowUpCode.INDEX_NOT_STARTED);
+
+        revisions(NEW, NEW, false);
+        assertThat(step(true, false, StepName.ADR_INDEX).state()).isEqualTo(State.OK);
+    }
+
     private void failedIndex() {
         candidate("INCOMPLETE");
     }
@@ -122,9 +136,14 @@ class RepositoryFollowUpServiceTest {
     }
 
     private void revisions(String observed, String ingested) {
+        revisions(observed, ingested, true);
+    }
+
+    private void revisions(String observed, String ingested, boolean indexLate) {
         when(freshness.latest(projectId, sourceId)).thenReturn(Optional.of(new ProjectFreshnessResponse("v", null,
                 projectId, new ProjectFreshnessResponse.Source(sourceId, "repo", "main", "origin/main", observed, ingested),
-                NOW, null, null, null, null)));
+                NOW, null, null, null, null,
+                indexLate ? List.of(FreshnessDelay.ADR_INDEX) : List.of())));
     }
 
     private Step step(boolean observes, boolean safeMode, StepName name) {

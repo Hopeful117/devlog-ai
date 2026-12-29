@@ -27,12 +27,15 @@ const stale: ProjectFreshnessResponse = {
   checkedAt: '2026-08-09T00:00:00Z',
   status: 'STALE',
   guidance: 'REFRESH_RECOMMENDED',
+  behind: ['IMPORT', 'ANALYSIS'],
   source: {
     id: 'source-1',
     name: 'Core',
     defaultBranch: 'main',
     requestedRevision: 'origin/main',
     currentRevision: 'a'.repeat(40),
+    ingestedRevision: 'c'.repeat(40),
+    indexedRevision: null,
   },
   baseline: {
     analysisId: 'analysis-1',
@@ -80,8 +83,36 @@ describe('ProjectFreshnessSection', () => {
   it('shows the last result to a reader without check or refresh', async () => {
     latest.mockReturnValue(of(stale));
     const element = (await render(false)).nativeElement as HTMLElement;
-    expect(element.textContent).toContain('STALE');
+    expect(element.textContent).toContain('Out of date');
     expect(element.querySelector('button')).toBeNull();
+  });
+
+  it('shows the four revisions and names what is late', async () => {
+    latest.mockReturnValue(
+      of({
+        ...stale,
+        status: 'PARTIALLY_FRESH',
+        behind: ['ANALYSIS', 'ADR_INDEX'],
+        source: { ...stale.source, indexedRevision: 'd'.repeat(40) },
+      }),
+    );
+    const text = ((await render()).nativeElement as HTMLElement).textContent;
+    for (const letter of ['a', 'b', 'c', 'd']) expect(text).toContain(letter.repeat(12));
+    expect(text).toContain('Partly up to date');
+    expect(text).toContain('The last analysis is older than the repository.');
+    expect(text).toContain('The search index is behind the repository.');
+    expect(text).not.toContain('The import is behind');
+  });
+
+  it('gives every status its own words', async () => {
+    const component = (await render()).componentInstance;
+    const words = (['CURRENT', 'PARTIALLY_FRESH', 'STALE', 'NO_BASELINE', 'UNKNOWN'] as const).map(
+      (status) => component.statusText({ ...stale, status }),
+    );
+    expect(new Set(words).size).toBe(5);
+    expect(component.indexed(stale)).toBe('Index not enabled');
+    expect(component.indexed({ ...stale, behind: ['ADR_INDEX'] })).toBe('Not indexed');
+    expect(component.delays({ ...stale, behind: ['ANALYSIS'], baseline: null })).toEqual([]);
   });
 
   it('offers check and refresh to the owner', async () => {
@@ -101,7 +132,7 @@ describe('ProjectFreshnessSection', () => {
     expect(check).toHaveBeenCalledTimes(1);
     pending.next(stale);
     fixture.detectChanges();
-    expect(fixture.nativeElement.textContent).toContain('STALE');
+    expect(fixture.nativeElement.textContent).toContain('Out of date');
     expect(fixture.nativeElement.textContent).toContain('6 / 6');
     expect(fixture.nativeElement.textContent).toContain('Refresh understanding');
   });
