@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.followup.SourceFollowUp.Action;
 import com.hopeful117.devlogai.followup.SourceFollowUp.State;
 import com.hopeful117.devlogai.followup.SourceFollowUp.Step;
 import com.hopeful117.devlogai.followup.SourceFollowUp.StepName;
+import com.hopeful117.devlogai.projectfreshness.FreshnessDelay;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
@@ -82,23 +83,22 @@ public class RepositoryFollowUpService {
     }
 
     private SourceFollowUp followUp(UUID projectId, Source source) {
-        ProjectFreshnessResponse.Source revisions = freshness.latest(projectId, source.getId())
-                .map(ProjectFreshnessResponse::source).orElse(null);
+        ProjectFreshnessResponse state = freshness.latest(projectId, source.getId()).orElse(null);
+        ProjectFreshnessResponse.Source revisions = state == null ? null : state.source();
         String observed = revisions == null ? null : revisions.currentRevision();
         String ingested = revisions == null ? null : revisions.ingestedRevision();
         return new SourceFollowUp(source.getId(), source.getName(), List.of(
                 observation(source.getId(), observed),
                 imported(projectId, source.getId(), observed, ingested),
-                adrIndex(projectId, source.getId(), ingested)));
+                adrIndex(projectId, source.getId(), observed, ingested,
+                        state != null && !state.behind().contains(FreshnessDelay.ADR_INDEX))));
     }
 
     private Step observation(UUID sourceId, String observed) {
         if (!observes) return Step.of(StepName.OBSERVE, State.DISABLED);
         return observationFailures.find(sourceId).map(failure -> {
-            // The step is tried at a fixed interval: attention comes after the time of the growing delays.
-            boolean lasts = failure.since().plus(RetrySchedule.window()).isBefore(clock.instant());
             return failed(StepName.OBSERVE, failure.code(), failure.since(), failure.attempts(),
-                    failure.lastFailedAt().plus(observationInterval), lasts);
+                    failure.lastFailedAt().plus(observationInterval), failure.needsAttention(clock.instant()));
         }).orElseGet(() -> Step.of(StepName.OBSERVE, observed == null ? State.WAITING : State.OK));
     }
 
@@ -122,15 +122,18 @@ public class RepositoryFollowUpService {
                 : Step.of(StepName.IMPORT, State.ATTENTION, FollowUpCode.IMPORT_NEEDED, Action.IMPORT_AGAIN);
     }
 
-    private Step adrIndex(UUID projectId, UUID sourceId, String ingested) {
+    private Step adrIndex(UUID projectId, UUID sourceId, String observed, String ingested, boolean upToDate) {
         if (!indexes) return Step.of(StepName.ADR_INDEX, State.DISABLED);
         if (ingested == null) return Step.of(StepName.ADR_INDEX, State.WAITING);
         if (vectorSpace.expectedKey().isEmpty()) return notConfigured();
         RetrievalCorpusGeneration candidate = generations
                 .findCandidate(projectId, sourceId, DocumentCorpus.ADR).orElse(null);
         if (candidate == null) {
-            return generations.findActive(projectId, sourceId, DocumentCorpus.ADR).isPresent()
-                    ? Step.of(StepName.ADR_INDEX, State.OK)
+            if (upToDate) return Step.of(StepName.ADR_INDEX, State.OK);
+            // An existing index follows the import, so it is the import that must catch up first.
+            return !ingested.equalsIgnoreCase(observed)
+                    && generations.findActive(projectId, sourceId, DocumentCorpus.ADR).isPresent()
+                    ? Step.of(StepName.ADR_INDEX, State.WAITING)
                     : Step.of(StepName.ADR_INDEX, State.ATTENTION, FollowUpCode.INDEX_NOT_STARTED, Action.START_INDEX);
         }
         if ("INCOMPLETE".equals(candidate.getStatus())) {

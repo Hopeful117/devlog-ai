@@ -6,6 +6,7 @@ import com.hopeful117.devlogai.engineeringcontext.mapper.EngineeringContextContr
 import com.hopeful117.devlogai.project.service.ProjectService;
 import com.hopeful117.devlogai.projectcontext.ProjectContextProvider;
 import com.hopeful117.devlogai.projectcontext.RepositoryContextAdapter;
+import com.hopeful117.devlogai.projectfreshness.AnsweredRevision;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -34,7 +35,7 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
         var repositoryContext = repositoryContextAdapter.buildDocumentaryContext(
                 project.getId(), intent, projectContext, files, storyId, question, revision);
         var context = mapper.toDocumentaryContract(projectContext, repositoryContext, intent, files, storyId,
-                freshnessService.summary(project.getId()));
+                AnsweredRevision.state(freshnessService.summary(project.getId()), repositoryContext));
         return new DocumentaryEngineeringContext(DocumentaryEngineeringContext.Execution.STRICT, revision,
                 repositoryContext.revisionScope().resolvedRevision(), context);
     }
@@ -67,7 +68,7 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
                 intent,
                 files,
                 storyId,
-                freshnessService.summary(projectId)
+                AnsweredRevision.state(freshnessService.summary(projectId), repositoryContext)
         );
     }
 
@@ -118,7 +119,7 @@ public class EngineeringContextFacadeImpl implements EngineeringContextFacade {
                 ? repositoryContextAdapter.buildRepositoryContext(project.getId(), intent, projectContext, files, storyId)
                 : repositoryContextAdapter.buildRepositoryContext(
                         project.getId(), intent, projectContext, files, storyId, question);
-        var freshness = freshnessService.summary(project.getId());
+        var freshness = AnsweredRevision.state(freshnessService.summary(project.getId()), repositoryContext);
         EngineeringContext context = mapper.toContract(
                 projectContext, repositoryContext, intent, files, storyId, freshness);
         var references = repositoryContext.evidence().stream()

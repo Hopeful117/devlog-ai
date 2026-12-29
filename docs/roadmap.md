@@ -421,8 +421,8 @@ states how current it is. The human validated its design the same day and author
 [0318](stories/0318-explicit-import-catch-up/story.md), which was implemented and accepted on 2026-12-28. Nothing is released
 or activated. The design of the second Story, [0319](stories/0319-visible-failures-bounded-retry/story.md), and the
 ADR-062 amendment were accepted on 2026-12-28. The Story was accepted on 2026-12-29.
-[Story 0320](stories/0320-one-freshness-state/story.md) proposes the design of S3, one freshness state shared by the
-agent and the interface. It awaits validation, with a proposed ADR-062 amendment.
+[Story 0320](stories/0320-one-freshness-state/story.md) is S3, one freshness state shared by the agent and the
+interface. Its design and a second ADR-062 amendment were accepted on 2026-12-29. It is implemented and awaits acceptance.
 
 The two remaining deferred Phase 10 obligations do not change.
 

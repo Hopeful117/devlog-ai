@@ -391,7 +391,10 @@ def main() -> int:
                         "storyId": None,
                     })
                     metadata = context.get("metadata", {})
-                    repository_revision = metadata.get("freshness", {}).get("repositoryRevision", "")
+                    freshness = metadata.get("freshness", {})
+                    # Story 0320: the revision of the answer; repositoryRevision is the repository head.
+                    repository_revision = (freshness.get("answerRevision")
+                                           or freshness.get("repositoryRevision", ""))
                     context_available = isinstance(context, dict) and bool(metadata.get("contextDigest"))
                     baseline_capture = capture_envelope(
                         scenario_id, question, "DIRECT_CONTEXT_OAUTH",

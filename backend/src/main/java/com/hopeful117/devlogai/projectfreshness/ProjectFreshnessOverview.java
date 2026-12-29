@@ -17,11 +17,13 @@ public record ProjectFreshnessOverview(
         boolean truncated,
         ProjectFreshnessStatus status,
         ProjectRefreshGuidance guidance,
+        List<FreshnessDelay> behind,
         List<SourceFollowUp> followUp
 ) {
     static ProjectFreshnessOverview of(ProjectFreshnessSummary summary, List<SourceFollowUp> followUp) {
         return new ProjectFreshnessOverview(summary.version(), summary.projectId(), summary.checkedSources(),
                 summary.uncheckedSourceCount(), summary.truncated(), summary.status(), summary.guidance(),
+                summary.behind(),
                 List.copyOf(followUp));
     }
 }

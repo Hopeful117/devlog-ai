@@ -11,7 +11,9 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.EnumSet;
 import java.util.List;
 
 @Service
@@ -21,6 +23,8 @@ public class ProjectFreshnessService {
     private final SourceRepository sources;
     private final WorkspaceManager workspaces;
     private final ProjectFreshnessPersistenceService persistence;
+    private final ProjectFreshnessClassifier classifier;
+    private final FollowedRepositoryState followed;
 
     public ProjectFreshnessResponse check(UUID projectId, UUID sourceId) {
         if (!projects.existsById(projectId)) throw new EntityNotFoundException("Project", projectId);
@@ -31,8 +35,8 @@ public class ProjectFreshnessService {
         }
         try {
             var revision = workspaces.resolveCurrentRevision(source);
-            return persistence.save(projectId, sourceId, revision.requestedRevision(),
-                    revision.resolvedRevision(), Instant.now());
+            return complete(persistence.save(projectId, sourceId, revision.requestedRevision(),
+                    revision.resolvedRevision(), Instant.now()));
         } catch (RuntimeException failure) {
             if (failure instanceof EntityNotFoundException || failure instanceof IllegalArgumentException) {
                 throw failure;
@@ -42,7 +46,30 @@ public class ProjectFreshnessService {
     }
 
     public Optional<ProjectFreshnessResponse> latest(UUID projectId, UUID sourceId) {
-        return persistence.latest(projectId, sourceId);
+        return persistence.latest(projectId, sourceId).map(this::complete);
+    }
+
+    /** Adds to the stored revisions what only the observation failures and the ADR index can tell (Story 0320). */
+    private ProjectFreshnessResponse complete(ProjectFreshnessResponse stored) {
+        var source = stored.source();
+        Set<FreshnessDelay> delays = EnumSet.noneOf(FreshnessDelay.class);
+        if (followed.observationNeedsAttention(source.id())) delays.add(FreshnessDelay.OBSERVATION);
+        String indexed = null;
+        if (followed.adrIndexEnabled()) {
+            indexed = followed.adrIndexedRevision(stored.projectId(), source.id(), source.ingestedRevision())
+                    .orElse(null);
+            if (indexed == null || !indexed.equalsIgnoreCase(source.currentRevision())) {
+                delays.add(FreshnessDelay.ADR_INDEX);
+            }
+        }
+        var classification = classifier.classify(stored.baseline() != null, source.currentRevision(),
+                stored.baseline() == null ? null : stored.baseline().analyzedRevision(),
+                source.ingestedRevision(), delays);
+        return new ProjectFreshnessResponse(stored.version(), stored.id(), stored.projectId(),
+                new ProjectFreshnessResponse.Source(source.id(), source.name(), source.defaultBranch(),
+                        source.requestedRevision(), source.currentRevision(), source.ingestedRevision(), indexed),
+                stored.checkedAt(), classification.status(), classification.guidance(), stored.baseline(),
+                stored.review(), classification.behind());
     }
 
     /**
@@ -117,7 +144,7 @@ public class ProjectFreshnessService {
         int maximum = 10;
         List<ProjectFreshnessResponse> checked = active.stream().limit(maximum)
                 .map(source -> persistence.latest(projectId, source.getId()))
-                .flatMap(Optional::stream).toList();
+                .flatMap(Optional::stream).map(this::complete).toList();
         int considered = Math.min(active.size(), maximum);
         return new ProjectFreshnessSummary(ProjectFreshnessSummary.PROJECTION_VERSION,
                 projectId, checked, considered - checked.size(), active.size() > maximum);

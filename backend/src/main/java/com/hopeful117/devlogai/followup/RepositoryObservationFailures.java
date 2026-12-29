@@ -41,5 +41,10 @@ public class RepositoryObservationFailures {
     }
 
     public record Failure(FollowUpCode code, int attempts, Instant since, Instant lastFailedAt) {
+
+        /** The step is tried at a fixed interval: attention comes after the time of the growing delays. */
+        boolean needsAttention(Instant now) {
+            return since.plus(RetrySchedule.window()).isBefore(now);
+        }
     }
 }

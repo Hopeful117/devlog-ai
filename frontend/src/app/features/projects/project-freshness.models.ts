@@ -1,4 +1,7 @@
-export type ProjectFreshnessStatus = 'NO_BASELINE' | 'CURRENT' | 'STALE' | 'UNKNOWN';
+export type ProjectFreshnessStatus =
+  'NO_BASELINE' | 'CURRENT' | 'PARTIALLY_FRESH' | 'STALE' | 'UNKNOWN';
+/** What is late compared with the repository. Computed by Core, never here. */
+export type FreshnessDelay = 'OBSERVATION' | 'IMPORT' | 'ANALYSIS' | 'ADR_INDEX';
 export type ProjectRefreshGuidance =
   'ESTABLISH_BASELINE' | 'REFRESH_NOT_NEEDED' | 'REFRESH_RECOMMENDED' | 'VERIFY_BASELINE';
 
@@ -9,12 +12,15 @@ export interface ProjectFreshnessResponse {
   readonly checkedAt: string;
   readonly status: ProjectFreshnessStatus;
   readonly guidance: ProjectRefreshGuidance;
+  readonly behind: readonly FreshnessDelay[];
   readonly source: {
     readonly id: string;
     readonly name: string;
     readonly defaultBranch: string | null;
     readonly requestedRevision: string;
     readonly currentRevision: string;
+    readonly ingestedRevision: string | null;
+    readonly indexedRevision: string | null;
   };
   readonly baseline: {
     readonly analysisId: string;

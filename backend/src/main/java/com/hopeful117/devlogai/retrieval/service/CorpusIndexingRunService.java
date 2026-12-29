@@ -182,6 +182,17 @@ public class CorpusIndexingRunService {
                 .filter(this::currentConfiguration).isPresent();
     }
 
+    /**
+     * Story 0320: latest known revision whose corpus content the active index covers. That is the imported
+     * revision when its content is the same, otherwise the revision the index was built on.
+     */
+    @Transactional(readOnly = true)
+    public Optional<String> coveredRevision(DocumentCorpus corpus, UUID projectId, UUID sourceId, String imported) {
+        return generationRepository.findActive(projectId, sourceId, corpus).filter(this::currentConfiguration)
+                .map(active -> imported != null && sameContent(active, imported)
+                        ? imported : active.getTargetRevision());
+    }
+
     public boolean indexable(DocumentCorpus corpus) {
         return corpusPolicy.indexable().contains(corpus);
     }

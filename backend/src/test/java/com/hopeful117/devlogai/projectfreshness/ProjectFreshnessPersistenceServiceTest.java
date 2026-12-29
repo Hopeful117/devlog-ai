@@ -61,7 +61,7 @@ class ProjectFreshnessPersistenceServiceTest {
     }
 
     @Test
-    void shouldRecordAnObservedBaselineAsCurrentWithoutProbing() {
+    void shouldRecordAnObservedBaselineWithoutProbingOrClaimingTheImport() {
         UUID projectId = UUID.randomUUID();
         UUID sourceId = UUID.randomUUID();
         Project project = Project.builder().id(projectId).build();
@@ -80,7 +80,8 @@ class ProjectFreshnessPersistenceServiceTest {
         ProjectFreshnessResponse saved = service.recordObservation(projectId, sourceId,
                 baselineAnalysis, "A".repeat(40), checkedAt);
 
-        assertEquals(ProjectFreshnessStatus.CURRENT, saved.status());
+        assertEquals(ProjectFreshnessStatus.PARTIALLY_FRESH, saved.status());
+        assertEquals(List.of(FreshnessDelay.IMPORT), saved.behind());
         assertEquals(ProjectRefreshGuidance.REFRESH_NOT_NEEDED, saved.guidance());
         assertEquals("a".repeat(40), saved.source().currentRevision());
         assertEquals("a".repeat(40), saved.baseline().analyzedRevision());
@@ -89,7 +90,7 @@ class ProjectFreshnessPersistenceServiceTest {
         var captor = org.mockito.ArgumentCaptor.forClass(ProjectSourceFreshness.class);
         verify(freshness).save(captor.capture());
         ProjectSourceFreshness entity = captor.getValue();
-        assertEquals(ProjectFreshnessStatus.CURRENT, entity.getStatus());
+        assertEquals(ProjectFreshnessStatus.PARTIALLY_FRESH, entity.getStatus());
         assertEquals("origin/main", entity.getRequestedRevision());
         assertEquals(entity.getCurrentRevision(), entity.getBaselineRevision());
     }

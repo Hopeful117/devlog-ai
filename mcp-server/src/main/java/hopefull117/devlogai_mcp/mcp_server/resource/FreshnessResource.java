@@ -28,9 +28,9 @@ public class FreshnessResource {
     @McpResource(
             uri = "devlog://projects/{projectSlug}/freshness",
             name = "project-freshness",
-            description = "Reads the freshness projection of a project: per-source "
-                    + "observed repository revision, knowledge baseline revision and "
-                    + "freshness status (CURRENT, STALE, NO_BASELINE, UNKNOWN)",
+            description = "Reads the freshness of a project: status (CURRENT, PARTIALLY_FRESH, STALE, "
+                    + "NO_BASELINE, UNKNOWN), what is late in behind (OBSERVATION, IMPORT, ANALYSIS, "
+                    + "ADR_INDEX) and, per source, the repository, imported, analyzed and indexed revisions",
             mimeType = "application/json"
     )
     public String getFreshness(String projectSlug) {

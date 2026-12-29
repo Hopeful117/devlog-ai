@@ -53,7 +53,7 @@ describe('ProjectFollowUpSection', () => {
   it('says when everything is up to date and starts nothing', async () => {
     getOverview.mockReturnValue(overview(ok('OBSERVE'), ok('IMPORT'), ok('ADR_INDEX')));
     const element = (await render()).nativeElement as HTMLElement;
-    expect(element.textContent).toContain('Up to date.');
+    expect(element.textContent).toContain('Nothing needs attention.');
     expect(element.querySelector('button')).toBeNull();
     expect(importHistory).not.toHaveBeenCalled();
     expect(startAdrIndex).not.toHaveBeenCalled();
@@ -101,7 +101,7 @@ describe('ProjectFollowUpSection', () => {
     fixture.componentInstance.run('import', 'source-1');
     expect(importHistory).toHaveBeenCalledWith('source-1');
     fixture.detectChanges();
-    expect(element.textContent).toContain('Up to date.');
+    expect(element.textContent).toContain('Nothing needs attention.');
   });
 
   it('gives a reader the explanation without a button', async () => {
@@ -114,7 +114,9 @@ describe('ProjectFollowUpSection', () => {
       }),
     );
     const element = (await render(false)).nativeElement as HTMLElement;
-    expect(element.textContent).toContain('The index was never built. Start the index.');
+    expect(element.textContent).toContain(
+      'No index was started for this version. Start the index.',
+    );
     expect(element.querySelector('button')).toBeNull();
   });
 
@@ -153,7 +155,7 @@ describe('ProjectFollowUpSection', () => {
     element.querySelector('button')?.click();
     fixture.detectChanges();
     expect(element.querySelector('[role="alert"]')).not.toBeNull();
-    expect(element.textContent).toContain('The index was never built.');
+    expect(element.textContent).toContain('No index was started for this version.');
 
     getOverview.mockReturnValue(throwError(() => new HttpErrorResponse({ status: 0 })));
     fixture.componentInstance.run('import', 'source-1');

@@ -384,7 +384,8 @@ Repository freshness is checked only on explicit request. Use
 `POST /api/v1/projects/{projectId}/freshness-checks` with `{"sourceId":"<uuid>"}` to fetch the
 Source's current default commit and compare it with the latest completed default-revision
 `describe-project/v1` understanding for that exact Source. The versioned result is `CURRENT`,
-`STALE`, `NO_BASELINE`, or `UNKNOWN`; only equal complete Git object IDs can produce `CURRENT`.
+`PARTIALLY_FRESH`, `STALE`, `NO_BASELINE`, or `UNKNOWN`, with `behind` naming what is late. `CURRENT`
+requires the import, the analysis and, when enabled, the ADR index to match that commit.
 `GET /api/v1/projects/{projectId}/freshness-checks/latest?sourceId=<uuid>` reads the last successful
 explicit result without contacting Git. A resolution failure returns
 `503 SOURCE_REVISION_UNAVAILABLE` and preserves existing knowledge and the previous successful

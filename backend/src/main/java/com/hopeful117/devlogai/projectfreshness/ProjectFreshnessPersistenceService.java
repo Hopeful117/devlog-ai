@@ -141,8 +141,10 @@ class ProjectFreshnessPersistenceService {
         entity.setProject(project);
         entity.setSource(source);
         entity.setBaselineAnalysis(baselineAnalysis);
-        entity.setStatus(ProjectFreshnessStatus.CURRENT);
-        entity.setGuidance(ProjectRefreshGuidance.REFRESH_NOT_NEEDED);
+        var classification = classifier.classify(true, normalizedCurrent, normalizedCurrent,
+                entity.getIngestedRevision());
+        entity.setStatus(classification.status());
+        entity.setGuidance(classification.guidance());
         entity.setRequestedRevision(requestedRevisionLabel(source));
         entity.setCurrentRevision(normalizedCurrent);
         entity.setBaselineRevision(normalizedCurrent);
@@ -182,15 +184,11 @@ class ProjectFreshnessPersistenceService {
                 projectId, sourceId, PageRequest.of(0, 1)).stream().findFirst();
         String rawBaseline = baseline.map(snapshot -> snapshot.getResolvedRevisions()
                 .get(sourceId.toString())).map(String::valueOf).orElse(null);
-        var classification = classifier.classify(baseline.isPresent(),
-                value.getCurrentRevision(), rawBaseline, value.getIngestedRevision());
         ProjectSourceFreshness corrected = ProjectSourceFreshness.builder()
                 .id(value.getId())
                 .project(value.getProject())
                 .source(value.getSource())
                 .baselineAnalysis(baseline.map(ProjectProfileSnapshot::getAnalysis).orElse(null))
-                .status(classification.status())
-                .guidance(classification.guidance())
                 .requestedRevision(value.getRequestedRevision())
                 .currentRevision(value.getCurrentRevision())
                 .baselineRevision(GitCommitIdentity.normalize(rawBaseline).orElse(null))
@@ -225,11 +223,14 @@ class ProjectFreshnessPersistenceService {
                         proposals.countByAnalysisIdAndStatus(analysisId, ProposalStatus.ACCEPTED),
                         proposals.countByAnalysisIdAndStatus(analysisId, ProposalStatus.REJECTED));
         Source source = value.getSource();
+        // Computed at each read: the stored status may predate the current rules (Story 0320).
+        var classification = classifier.classify(analysis != null, value.getCurrentRevision(),
+                value.getBaselineRevision(), value.getIngestedRevision());
         return new ProjectFreshnessResponse(ProjectFreshnessResponse.PROJECTION_VERSION,
                 value.getId(), value.getProject().getId(),
                 new ProjectFreshnessResponse.Source(source.getId(), source.getName(),
                         source.getDefaultBranch(), value.getRequestedRevision(),
-                        value.getCurrentRevision(), value.getIngestedRevision()), value.getCheckedAt(), value.getStatus(),
-                value.getGuidance(), baseline, counts);
+                        value.getCurrentRevision(), value.getIngestedRevision()), value.getCheckedAt(),
+                classification.status(), classification.guidance(), baseline, counts, classification.behind());
     }
 }

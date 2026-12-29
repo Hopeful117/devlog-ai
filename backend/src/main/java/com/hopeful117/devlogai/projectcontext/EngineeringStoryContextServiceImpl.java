@@ -3,6 +3,7 @@ package com.hopeful117.devlogai.projectcontext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.projectcontext.projection.AgentContextProjectionService;
 import com.hopeful117.devlogai.projectcontext.projection.AgentEngineeringStoryContext;
+import com.hopeful117.devlogai.projectfreshness.AnsweredRevision;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -41,7 +42,7 @@ public class EngineeringStoryContextServiceImpl implements EngineeringStoryConte
                         projectId, storyDescription, snapshot);
         EngineeringStoryContext result = new EngineeringStoryContext(
                 snapshot, Instant.now(), projectId, repositoryContext,
-                freshnessService.summary(projectId));
+                AnsweredRevision.state(freshnessService.summary(projectId), repositoryContext));
         log.info("Engineering Story Context completed projectId={} mode=full snapshotMs={} contextMs={} candidates={} selected={} contextDigest={} totalMs={}",
                 projectId, snapshotMillis, elapsedMillis(contextStarted),
                 repositoryContext.candidateCount(), repositoryContext.evidence().size(),
@@ -63,7 +64,7 @@ public class EngineeringStoryContextServiceImpl implements EngineeringStoryConte
         long projectionStarted = System.nanoTime();
         AgentEngineeringStoryContext result = projectionService.project(
                 projectId, snapshot, repositoryContext, Instant.now(),
-                freshnessService.summary(projectId));
+                AnsweredRevision.state(freshnessService.summary(projectId), repositoryContext));
         var projected = result.repositoryContext();
         log.info("Engineering Story Context completed projectId={} mode=agent snapshotMs={} contextMs={} projectionMs={} candidates={} selected={} canonicalBytes={} contextDigest={} projectionDigest={} totalMs={}",
                 projectId, snapshotMillis, contextMillis,

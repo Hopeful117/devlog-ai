@@ -428,3 +428,20 @@ def test_freshness_accepts_core_revision_mismatch_for_pinned_executions() -> Non
     })
 
     assert freshness.revision_mismatch == {"evidenceRevision": "a" * 40, "freshnessRevision": "b" * 40}
+
+
+def test_freshness_accepts_what_core_reports_late_and_tasks_without_it() -> None:
+    """Story 0320: behind is a closed list, absent from older tasks."""
+    from app.schemas.story_context_agent_projection import StoryAgentFreshness
+
+    older = {
+        "sourceRevision": {"kind": "PROJECT_REVISION", "project": "devlog-ai", "revision": "a" * 40},
+        "state": "STALE",
+        "status": "PARTIALLY_FRESH",
+    }
+
+    assert StoryAgentFreshness.model_validate(older).behind is None
+    current = StoryAgentFreshness.model_validate({**older, "behind": ["ANALYSIS", "ADR_INDEX"]})
+    assert current.behind == ["ANALYSIS", "ADR_INDEX"]
+    with pytest.raises(ValidationError):
+        StoryAgentFreshness.model_validate({**older, "behind": ["OTHER"]})

@@ -35,7 +35,10 @@ final class ProjectFreshnessAggregation {
         for (ProjectFreshnessResponse source : checkedSources) {
             ProjectFreshnessStatus status = source == null || source.status() == null
                     ? ProjectFreshnessStatus.UNKNOWN : source.status();
-            if (worst == null || SEVERITY.get(status) > SEVERITY.get(worst)) {
+            // Among sources of the same status, one that needs a new analysis decides the guidance.
+            if (worst == null || SEVERITY.get(status) > SEVERITY.get(worst)
+                    || (status == worst && source != null
+                            && source.guidance() == ProjectRefreshGuidance.REFRESH_RECOMMENDED)) {
                 worst = status;
                 guidance = source == null || source.guidance() == null
                         ? defaultGuidance(status) : source.guidance();

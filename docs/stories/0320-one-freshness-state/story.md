@@ -2,12 +2,13 @@
 
 ## Status
 
-**DESIGN PROPOSED — awaiting the human project owner's validation.** Nothing is implemented.
-This does not authorize code, activation, indexing, a provider call, release or installation. Not registered in DevLog.
+**IMPLEMENTED — awaiting the human project owner's acceptance.** Design validated and implementation authorized on
+2026-12-29, with D1 to D4 accepted as proposed. This does not authorize activation, indexing on the installation,
+release or installation. Not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S3, defect P6.
 - **Architecture:** [ADR-062, amendment D13 to D15](../../decisions/ADR-062.md#amendment--one-freshness-state-2026-12-29),
-  proposed with this Story.
+  accepted with this Story.
 - **Depends on:** [Story 0319](../0319-visible-failures-bounded-retry/story.md), accepted.
 - **Base revision:** `dec7de00` (`origin/main`).
 - **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`. No DevLog tool is available in this session. Every statement below
@@ -51,6 +52,9 @@ The second computation mixes the two today. It is removed.
 An index built on an older revision with **identical ADR content** covers the imported revision. The existing
 `CorpusDigestService` comparison decides. When that comparison is unavailable, the index counts as late.
 
+Existing field names are kept: `currentRevision`, `ingestedRevision` and `analyzedRevision` in the freshness summary,
+`observedRevision` and `contextRevision` in `get_engineering_context`. Only the missing ones are new.
+
 The result is a status and a closed list, `behind`, that names what is late:
 
 | `behind` | Condition |
@@ -68,11 +72,15 @@ The result is a status and a closed list, `behind`, that names what is late:
 | `NO_BASELINE` | No analysis yet | `NOT_ESTABLISHED` |
 | `UNKNOWN` | A revision needed for the comparison cannot be read | `UNKNOWN` |
 
+A repository that was never checked is `UNKNOWN`, as Story 0238 defined; `get_engineering_context` said `NO_BASELINE`.
 `NO_BASELINE` and `UNKNOWN` take precedence and still list what is late. Several repositories are combined by the
 existing Story 0238 rules, with every late item kept.
 
 The status is computed when read, from the stored revisions. The stored status column is no longer the source of an
 answer. No migration is needed.
+
+The guidance keeps its meaning: it says whether a new **analysis** is needed. A late import or index alone gives
+`REFRESH_NOT_NEEDED`.
 
 ### Warnings
 
@@ -157,6 +165,13 @@ does not touch the kept installation.
 - **First read slower.** The ADR content comparison reads the local Git tree, with a 5-second limit and a cache.
 - **A stopped detector.** When observation is disabled, DevLog cannot know that the repository moved. The answer keeps
   showing when the repository was last checked. S4 addresses this.
+
+## Verification
+
+- Core rules: every combination of delays, pinned and unpinned answers, warnings for every status.
+- Real Git and PostgreSQL, fake embeddings: import, index, unchanged ADR content, late import, unreachable repository.
+- MCP over HTTP, Python schema with old and new tasks, interface tests, and the section seen with simulated data.
+- Not checked: the installed application and the real embedding provider.
 
 ## Out of Scope
 

@@ -17,7 +17,11 @@ import {
   switchMap,
 } from 'rxjs';
 import { RequestError, toRequestError } from '../../core/http/request-error';
-import { ProjectFreshnessResponse } from './project-freshness.models';
+import {
+  FreshnessDelay,
+  ProjectFreshnessResponse,
+  ProjectFreshnessStatus,
+} from './project-freshness.models';
 import { ProjectFreshnessService } from './project-freshness.service';
 import { SourceSummary } from './source.models';
 
@@ -31,6 +35,21 @@ type FreshnessView =
       readonly error: RequestError;
       readonly previous?: ProjectFreshnessResponse;
     };
+
+const STATUS_TEXT: Record<ProjectFreshnessStatus, string> = {
+  CURRENT: 'Up to date',
+  PARTIALLY_FRESH: 'Partly up to date',
+  STALE: 'Out of date',
+  NO_BASELINE: 'Not analyzed yet',
+  UNKNOWN: 'State unknown',
+};
+
+const DELAY_TEXT: Record<FreshnessDelay, string> = {
+  OBSERVATION: 'The repository has not been checked successfully for a while.',
+  IMPORT: 'The import is behind the repository.',
+  ANALYSIS: 'The last analysis is older than the repository.',
+  ADR_INDEX: 'The search index is behind the repository.',
+};
 
 @Component({
   selector: 'app-project-freshness-section',
@@ -101,6 +120,21 @@ export class ProjectFreshnessSection implements OnChanges {
 
   requestRefresh(): void {
     if (this.selectedSourceId) this.refreshRequested.emit(this.selectedSourceId);
+  }
+
+  statusText(data: ProjectFreshnessResponse): string {
+    return STATUS_TEXT[data.status];
+  }
+
+  delays(data: ProjectFreshnessResponse): readonly string[] {
+    return data.behind
+      .filter((delay) => delay !== 'ANALYSIS' || data.baseline)
+      .map((delay) => DELAY_TEXT[delay]);
+  }
+
+  indexed(data: ProjectFreshnessResponse): string {
+    if (data.source.indexedRevision) return this.short(data.source.indexedRevision);
+    return data.behind.includes('ADR_INDEX') ? 'Not indexed' : 'Index not enabled';
   }
 
   short(revision: string | null | undefined): string {

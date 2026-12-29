@@ -100,6 +100,8 @@ class StoryAgentFreshness(ContractModel):
     # a revision-pinned execution makes this a normal, honest state.
     revision_mismatch: dict[str, str] | None = Field(default=None, alias="revisionMismatch")
     warnings: list[str] | None = None
+    # Story 0320: what is late. Absent from tasks created before that Story.
+    behind: list[Literal["OBSERVATION", "IMPORT", "ANALYSIS", "ADR_INDEX"]] | None = None
 
 class StoryAgentAccounting(ContractModel):
     candidate_count: StrictInt = Field(alias="candidateCount", ge=0, le=2**31 - 1)

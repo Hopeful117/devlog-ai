@@ -2,7 +2,7 @@
   <div>
     <p class="eyebrow">Repository freshness</p>
     <h2 id="freshness-title">Check project understanding</h2>
-    <p>Compare the current Git commit with the latest completed understanding.</p>
+    <p>Compare the repository with what DevLog imported, analyzed and indexed.</p>
   </div>
 
   @if (compatibleSources.length === 0) {
@@ -39,16 +39,25 @@
         </p>
       } @else {
         <div class="freshness-result" aria-live="polite" [attr.data-status]="view.data.status">
-          <h3>{{ view.data.status.replaceAll('_', ' ') }}</h3>
+          <h3>{{ statusText(view.data) }}</h3>
+          @for (delay of delays(view.data); track delay) {
+            <p>{{ delay }}</p>
+          }
           <p>
             Checked {{ view.data.checkedAt | date: 'medium' }}. This result is valid as of that
             time.
           </p>
           <dl>
             <div>
-              <dt>Current commit</dt>
+              <dt>Repository commit</dt>
               <dd [title]="view.data.source.currentRevision">
                 {{ short(view.data.source.currentRevision) }}
+              </dd>
+            </div>
+            <div>
+              <dt>Imported commit</dt>
+              <dd [title]="view.data.source.ingestedRevision || ''">
+                {{ short(view.data.source.ingestedRevision) }}
               </dd>
             </div>
             <div>
@@ -56,6 +65,10 @@
               <dd [title]="view.data.baseline?.analyzedRevision || ''">
                 {{ short(view.data.baseline?.analyzedRevision) }}
               </dd>
+            </div>
+            <div>
+              <dt>Indexed commit</dt>
+              <dd [title]="view.data.source.indexedRevision || ''">{{ indexed(view.data) }}</dd>
             </div>
             <div>
               <dt>Pending review</dt>

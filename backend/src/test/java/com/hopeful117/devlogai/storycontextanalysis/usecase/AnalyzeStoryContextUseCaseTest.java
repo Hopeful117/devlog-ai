@@ -1426,7 +1426,8 @@ class AnalyzeStoryContextUseCaseTest {
                                 new ProjectFreshnessResponse.Source(UUID.randomUUID(), "GitHub", "main",
                                         "origin/main", PROJECT_REVISION, PROJECT_REVISION),
                                 null, ProjectFreshnessStatus.PARTIALLY_FRESH,
-                                ProjectRefreshGuidance.REFRESH_RECOMMENDED, null, null)), 0, false);
+                                ProjectRefreshGuidance.REFRESH_RECOMMENDED, null, null,
+                                List.of(com.hopeful117.devlogai.projectfreshness.FreshnessDelay.ANALYSIS))), 0, false);
         CanonicalEngineeringContext canonical = new CanonicalEngineeringContext(
                 engineeringContext(), repositoryContext(), CONTEXT_DIGEST, "engineering-context-v2",
                 new ContextRequestEcho(PROJECT_SLUG, INTENT_ID, List.of(CANONICAL_REFERENCE), null),
@@ -1441,6 +1442,7 @@ class AnalyzeStoryContextUseCaseTest {
         Map<?, ?> freshness = (Map<?, ?>) projection.get("freshness");
         assertEquals("PARTIALLY_FRESH", freshness.get("status"));
         assertEquals("STALE", freshness.get("state"));
+        assertEquals(List.of("ANALYSIS"), freshness.get("behind"));
         assertFalse(freshness.containsKey("guidance"));
         assertEquals("CONSISTENT", freshness.get("revisionConsistency"));
     }

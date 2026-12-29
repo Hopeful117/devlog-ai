@@ -1,7 +1,7 @@
 <section class="follow-up" aria-labelledby="follow-up-title">
   <div>
     <p class="eyebrow">Automatic follow-up</p>
-    <h2 id="follow-up-title">Is DevLog up to date?</h2>
+    <h2 id="follow-up-title">Following the repository</h2>
   </div>
 
   @if (view$ | async; as view) {
@@ -41,7 +41,7 @@
               }
             </div>
           } @empty {
-            <p role="status">Up to date.</p>
+            <p role="status">Nothing needs attention.</p>
           }
         </div>
       } @empty {
