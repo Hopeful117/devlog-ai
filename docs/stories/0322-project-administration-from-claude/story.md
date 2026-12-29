@@ -2,10 +2,11 @@
 
 ## Status
 
-**MERGED AND PUBLISHED, AWAITING ACCEPTANCE on 2026-12-29.** The human project owner validated D1 to D4 as proposed and
+**ACCEPTED by the human project owner on 2026-12-29.** The owner validated D1 to D4 as proposed and
 authorized the implementation, the merge and the publication the same day. [ADR-095](../../decisions/ADR-095.md) is
 accepted. The update was [rehearsed on a disposable copy](../../investigations/repetition-v116-ops-42.md) with the published
-versions. Not registered in DevLog. Updating the kept installation, enabling the setting and acceptance are not given.
+versions, then [installed and enabled](../../investigations/mise-a-jour-v116-ops-42.md) with the owner's agreement. The owner
+deleted `test-ee-validation` from Claude through the DevLog dialog. Not registered in DevLog.
 
 **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`, no DevLog tool in this session. Everything below comes from the repository
 at `9d7ea02f` and from a read-only inventory of the kept installation.

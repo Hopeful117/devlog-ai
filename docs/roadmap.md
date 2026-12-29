@@ -427,8 +427,9 @@ interface. Its design and a second ADR-062 amendment were accepted on 2026-12-29
 the follow-up, and measure it. Its design was validated on 2026-12-29 and the installation was updated to V115 the same
 day. Activation is authorized without `test-ee-validation`, an obsolete project that must be removed first.
 [Story 0322](stories/0322-project-administration-from-claude/story.md) lets the owner do so from Claude or the shell
-([ADR-095](decisions/ADR-095.md), accepted on 2026-12-29). It is merged and published;
-the kept installation is not updated yet and acceptance is pending.
+([ADR-095](decisions/ADR-095.md), accepted on 2026-12-29). It is installed
+and enabled on the kept installation, and was accepted the same day. The obsolete project is deleted and the seven-day trial of the
+follow-up started on 2026-12-29.
 
 The two remaining deferred Phase 10 obligations do not change.
 
