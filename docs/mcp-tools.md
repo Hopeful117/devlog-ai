@@ -84,7 +84,9 @@ analysis with `get_project_baseline_status`.
 
 `get_project_baseline_status(projectSlug, analysisId)` returns a bounded
 projection of that analysis (id, type, intent, status, timestamps) and the Core
-project freshness summary. An analysis that belongs to another project is
+project freshness summary. Its `followUp` list says, for each repository, whether
+observation, import and ADR indexing are up to date, and otherwise the cause, the
+next automatic attempt and what a person can do. An analysis that belongs to another project is
 rejected as not found. Both tools refuse unauthenticated calls. Proposals
 produced by the analysis still require human review through the proposal tools.
 

@@ -2,7 +2,7 @@
 
 ## Status
 
-**DESIGN VALIDATED AND IMPLEMENTATION AUTHORIZED — 2026-12-28.** The human project owner accepted D1 to D5 as proposed.
+**ACCEPTED by the human project owner on 2026-12-29.** Design validated and implementation authorized on 2026-12-28. The human project owner accepted D1 to D5 as proposed.
 This does not authorize activation, indexing on the installation, release or installation. Not registered in DevLog.
 
 - **Epic:** [Mémoire toujours à jour](../../epics/living-project-memory/epic.md), Story S2.
@@ -66,7 +66,8 @@ The detector still creates the jobs. Before creating one, it reads the previous 
 until its next attempt is due. A series is made of the failed jobs that started from the current ingested revision, so
 any success ends it. A failed job records its code, attempt number and next attempt.
 
-Only Git's explicit "not an ancestor" answer counts as divergence. Any other failure of that check is passing.
+Only Git's explicit "not an ancestor" answer counts as divergence, or an old revision that a full copy of the
+repository no longer holds. Any other failure of that check is passing.
 
 ### Index
 
@@ -86,16 +87,20 @@ Each failure stores a code from a closed list. Raw messages, paths and addresses
 The Git reader of the index recognizes these causes from the exit code and error output it already captures. What it
 does not recognize becomes `INTERNAL`.
 
+Four more codes explain a step that waits or was never started: `EMBEDDING_QUOTA_SUSPENDED`,
+`EMBEDDING_NOT_CONFIGURED`, `IMPORT_NEEDED` and `INDEX_NOT_STARTED`.
+
 ### Where it is shown
 
-The freshness summary gains one additive block per source, `followUp`, with one entry for each step:
+The freshness summary served to clients gains one additive list, `followUp`, with one entry per source and step. The
+summary placed in AI contexts does not change.
 
 | Field | Content |
 |---|---|
 | `step` | `OBSERVE`, `IMPORT` or `ADR_INDEX` |
 | `state` | `OK`, `RUNNING`, `WAITING`, `RETRYING`, `ATTENTION` or `DISABLED` |
-| `code`, `since`, `attempts`, `nextAttemptAt` | Present when the step is not `OK` |
-| `action` | `NONE`, `IMPORT_AGAIN`, `START_INDEX`, `CHECK_ACCESS`, `CHECK_CONFIGURATION` or `REVIEW_HISTORY` |
+| `code`, `since`, `attempts`, `nextAttemptAt` | The last failure, when known. A step that only waits may have a `code` alone |
+| `action` | `NONE`, `IMPORT_AGAIN`, `START_INDEX`, `CHECK_ACCESS`, `CHECK_CONFIGURATION`, `REVIEW_HISTORY` or `REVIEW_CONTENT` |
 
 `ATTENTION` means that DevLog no longer expects to succeed alone. The block reaches agents through
 `get_project_baseline_status` and the freshness resource, which already return this summary. The project page shows a
@@ -106,9 +111,10 @@ The existing `status` and `guidance` do not change. Making them agree with every
 ### Data
 
 One migration adds nullable columns: failure code and next attempt on `repository_sync_jobs`; failure code, attempt and
-next attempt on `retrieval_corpus_generations`; last observation failure on `project_source_freshness`. Older rows stay
-valid: an old failure without a code is shown as `INTERNAL`. An old failed ADR index gets its first automatic retry
-only after a new import or an explicit start, so **installing this version sends nothing by itself**.
+next attempt on `retrieval_corpus_generations`. A small table, `repository_observation_failures`, holds the last failed
+observation, because the first one can fail before a freshness row exists. Older rows stay valid: an old failure
+without a code is shown as `INTERNAL`. An old failed ADR index gets its first automatic retry only after a new import
+or an explicit start, so **installing this version sends nothing by itself**.
 
 ## Decisions accepted on 2026-12-28
 
@@ -156,3 +162,16 @@ Repairing a rewritten history, notifications, one consistent status everywhere (
 installation (S4), Story semantic search, and any publication or installation.
 
 **Effort:** M, about the double of Story 0318: one migration, three backend areas and one screen.
+
+## Implementation notes
+
+- **Recovery-safe mode** now also stops the detector. Before, an enabled detector turned scheduling back on, and all
+  scheduled work with it.
+- **ADR backfill at startup** no longer restarts a failed index: a restart of Core is not a new attempt. It still builds
+  a missing index.
+- **Without the detector**, a failed import shows `ATTENTION` at once, because nothing would retry it.
+- **A repeated observation failure** shows `ATTENTION` after about ten and a half hours. The detector keeps trying.
+- **A suspended quota** that only a person can lift shows `ATTENTION`, not `WAITING`.
+
+Known limit: a document that the import refuses, such as a Story without a valid title, is `INTERNAL`. The page does not
+name the document; the log does.

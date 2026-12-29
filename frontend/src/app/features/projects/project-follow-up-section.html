@@ -1,0 +1,52 @@
+<section class="follow-up" aria-labelledby="follow-up-title">
+  <div>
+    <p class="eyebrow">Automatic follow-up</p>
+    <h2 id="follow-up-title">Is DevLog up to date?</h2>
+  </div>
+
+  @if (view$ | async; as view) {
+    @if (view.state === 'loading') {
+      <p role="status">Loading…</p>
+    } @else if (view.state === 'working') {
+      <p role="status" aria-live="polite">Working…</p>
+    } @else if (view.state === 'error') {
+      <p role="alert">{{ view.error.message }}</p>
+    } @else {
+      @if (view.error) {
+        <p role="alert">{{ view.error.message }}</p>
+      }
+      @for (source of view.sources; track source.sourceId) {
+        <div class="follow-up-source">
+          <h3>{{ source.sourceName }}</h3>
+          @for (step of notable(source); track step.step) {
+            <div class="follow-up-step" [attr.data-state]="step.state">
+              <p>
+                <strong>{{ label(step) }}</strong> {{ sentence(step) }} {{ advice(step) }}
+              </p>
+              @if (step.since || step.nextAttemptAt) {
+                <small>
+                  @if (step.since) {
+                    Since {{ step.since | date: 'medium' }}, {{ step.attempts }} failed
+                    {{ step.attempts === 1 ? 'attempt' : 'attempts' }}.
+                  }
+                  @if (step.nextAttemptAt) {
+                    Next attempt around {{ step.nextAttemptAt | date: 'medium' }}.
+                  }
+                </small>
+              }
+              @if (canWrite && command(step); as kind) {
+                <button type="button" class="secondary-button" (click)="run(kind, source.sourceId)">
+                  {{ kind === 'import' ? 'Import history' : 'Start index' }}
+                </button>
+              }
+            </div>
+          } @empty {
+            <p role="status">Up to date.</p>
+          }
+        </div>
+      } @empty {
+        <p role="status">No active Git repository is connected.</p>
+      }
+    }
+  }
+</section>

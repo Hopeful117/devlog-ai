@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.repositoryobservation;
 
+import com.hopeful117.devlogai.followup.FailureClassifier;
+import com.hopeful117.devlogai.followup.RepositoryObservationFailures;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.repositorysync.RepositorySyncJob;
@@ -13,8 +15,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
 
 /**
@@ -47,6 +52,8 @@ public class ScheduledRepositoryChangeDetector {
     private final ProjectFreshnessService freshnessService;
     private final RepositoryRevisionProbe revisionProbe;
     private final RepositorySyncJobRepository syncJobRepository;
+    private final RepositoryObservationFailures observationFailures;
+    private final Clock clock;
 
     @Scheduled(
             fixedDelayString = "${devlog.repository-observation.interval:300s}",
@@ -65,7 +72,7 @@ public class ScheduledRepositoryChangeDetector {
         try {
             UUID projectId = source.getProject().getId();
             previous = previousObservedRevision(projectId, source);
-            String observed = revisionProbe.probeHead(source);
+            String observed = probe(source);
             ProjectFreshnessResponse recorded = freshnessService.recordObservedRevision(
                     projectId, source.getId(), observed);
             boolean changed = previous == null || !previous.equalsIgnoreCase(observed);
@@ -97,6 +104,35 @@ public class ScheduledRepositoryChangeDetector {
         }
     }
 
+    private String probe(Source source) {
+        String observed;
+        try {
+            observed = revisionProbe.probeHead(source);
+        } catch (RuntimeException failure) {
+            observationFailures.record(source.getId(), FailureClassifier.classify(failure), clock.instant());
+            throw failure;
+        }
+        observationFailures.clear(source.getId());
+        return observed;
+    }
+
+    /**
+     * Story 0319: position of the next job in its series, or empty while no attempt is due. A series
+     * holds the failed jobs that started from the current ingested revision, so any success ends it.
+     */
+    private OptionalInt dueAttempt(UUID projectId, Source source, String ingested, String observed) {
+        RepositorySyncJob last = syncJobRepository
+                .findTopByProjectIdAndSourceIdOrderByCreatedAtDesc(projectId, source.getId()).orElse(null);
+        if (last == null || !last.failedFrom(ingested)) return OptionalInt.of(1);
+        if (last.getFailureCode() != null && last.getFailureCode().lasting()
+                && observed.equalsIgnoreCase(last.getToRevision())) {
+            return OptionalInt.empty();
+        }
+        Instant next = last.getNextAttemptAt();
+        return next != null && clock.instant().isBefore(next)
+                ? OptionalInt.empty() : OptionalInt.of(last.getAttempt() + 1);
+    }
+
     private void scheduleSyncIfBehind(Source source, UUID projectId, String observed) {
         String ingested = ingestedRevision(projectId, source);
         boolean behind = observed != null
@@ -106,6 +142,8 @@ public class ScheduledRepositoryChangeDetector {
                         RepositorySyncJob.SyncStatus.RUNNING))) {
             return;
         }
+        OptionalInt attempt = dueAttempt(projectId, source, ingested, observed);
+        if (attempt.isEmpty()) return;
         boolean initialImport = ingested == null;
         RepositorySyncJob job = RepositorySyncJob.builder()
                 .project(source.getProject())
@@ -116,7 +154,7 @@ public class ScheduledRepositoryChangeDetector {
                         ? RepositorySyncJob.SyncReason.INITIAL_IMPORT
                         : RepositorySyncJob.SyncReason.REPOSITORY_CHANGE_DETECTED)
                 .status(RepositorySyncJob.SyncStatus.PENDING)
-                .attempt(0)
+                .attempt(attempt.getAsInt())
                 .build();
         syncJobRepository.save(job);
         log.info("Repository sync job scheduled for source {}: {} -> {}",

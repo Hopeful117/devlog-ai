@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.retrieval.entity;
 
+import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -103,4 +104,21 @@ public class RetrievalCorpusGeneration {
 
     @Column(name = "last_error")
     private String lastError;
+
+    /** Story 0319. NULL when the generation did not fail, or failed before that Story. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "failure_code", length = 40)
+    private FollowUpCode failureCode;
+
+    /** Tries of the same revision, the explicit or first one included; NULL for older rows. */
+    @Column(name = "attempt")
+    private Integer attempt;
+
+    /** When Core starts this failed generation again by itself; NULL when it does not. */
+    @Column(name = "next_attempt_at")
+    private Instant nextAttemptAt;
+
+    /** First failure of the series, kept across automatic retries. */
+    @Column(name = "failing_since")
+    private Instant failingSince;
 }

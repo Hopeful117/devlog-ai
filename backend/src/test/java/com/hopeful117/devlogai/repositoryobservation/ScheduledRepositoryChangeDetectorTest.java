@@ -35,13 +35,14 @@ class ScheduledRepositoryChangeDetectorTest {
     @Mock ProjectFreshnessService freshnessService;
     @Mock RepositoryRevisionProbe probe;
     @Mock RepositorySyncJobRepository syncJobRepository;
+    @Mock com.hopeful117.devlogai.followup.RepositoryObservationFailures observationFailures;
 
     private ScheduledRepositoryChangeDetector detector;
 
     @BeforeEach
     void setUp() {
         detector = new ScheduledRepositoryChangeDetector(sources, freshnessService, probe,
-                syncJobRepository);
+                syncJobRepository, observationFailures, java.time.Clock.systemUTC());
     }
 
     @Test

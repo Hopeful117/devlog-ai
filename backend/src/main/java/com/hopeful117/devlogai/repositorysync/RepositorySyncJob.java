@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.repositorysync;
 
+import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus;
 import com.hopeful117.devlogai.source.entity.Source;
@@ -48,6 +49,7 @@ public class RepositorySyncJob {
     @Column(nullable = false, length = 20)
     private SyncStatus status;
 
+    /** Position in a series of failures: the first try is 1. Rows older than Story 0319 hold 0. */
     private int attempt = 1;
 
     @Column(nullable = false, updatable = false)
@@ -61,8 +63,23 @@ public class RepositorySyncJob {
     @Column(name = "failure", columnDefinition = "TEXT")
     private String failure;
 
+    /** NULL for a job that did not fail, or that failed before Story 0319. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "failure_code", length = 40)
+    private FollowUpCode failureCode;
+
+    /** Earliest time of the next automatic attempt; NULL after a lasting failure. */
+    @Column(name = "next_attempt_at")
+    private Instant nextAttemptAt;
+
     public boolean isCompleted() {
         return SyncStatus.COMPLETED.equals(status) || SyncStatus.FAILED.equals(status);
+    }
+
+    /** Whether this job failed while the given revision, possibly none, was the ingested one. */
+    public boolean failedFrom(String ingestedRevision) {
+        return status == SyncStatus.FAILED && (fromRevision == null
+                ? ingestedRevision == null : fromRevision.equalsIgnoreCase(ingestedRevision));
     }
 
     public boolean isRunning() {

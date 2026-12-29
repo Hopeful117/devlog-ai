@@ -27,14 +27,14 @@ class RecoverySafeSchedulingConfigurationTest {
     }
 
     @Test
-    void recoveryModeAlsoRequiresRepositoryObservationSchedulingToBeDisabled() {
+    void recoverySafeModeAlsoStopsRepositoryObservation() {
         new ApplicationContextRunner()
                 .withUserConfiguration(
                         RecoverySafeSchedulingConfiguration.class,
                         RepositoryObservationConfiguration.class)
                 .withPropertyValues(
                         "devlog.recovery.safe-mode=true",
-                        "devlog.repository-observation.enabled=false")
+                        "devlog.repository-observation.enabled=true")
                 .run(context ->
                         assertThat(context).doesNotHaveBean(ScheduledAnnotationBeanPostProcessor.class));
     }

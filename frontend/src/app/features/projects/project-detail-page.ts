@@ -27,6 +27,7 @@ import { InsightService } from '../insights/insight.service';
 import { canWriteProject, ProjectDetail } from './project.models';
 import { ProjectAnalysesSection } from '../analyses/project-analyses-section';
 import { ProjectUnderstandingSection } from './project-understanding-section';
+import { ProjectFollowUpSection } from './project-follow-up-section';
 import { ProjectFreshnessSection } from './project-freshness-section';
 import { ProjectService } from './project.service';
 import { SourceSummary } from './source.models';
@@ -63,6 +64,7 @@ type ProjectActionState =
     DashboardCard,
     ProjectAnalysesSection,
     ProjectUnderstandingSection,
+    ProjectFollowUpSection,
     ProjectFreshnessSection,
     ProjectEngineeringEventsSection,
     ProjectMaintenanceSection,

@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.repositoryobservation;
 
 import com.hopeful117.devlogai.RecoverySafeSchedulingConfiguration;
+import com.hopeful117.devlogai.followup.RepositoryObservationFailures;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.repositorysync.RepositorySyncJobRepository;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -13,31 +14,21 @@ import static org.mockito.Mockito.mock;
 
 /**
  * Kill-switch contract (mission §36): when automatic observation is disabled,
- * no scheduling infrastructure may exist in the context at all.
+ * the detector does not exist.
  */
 class RepositoryObservationConfigurationTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(RepositoryObservationConfiguration.class);
 
+    /** Story 0319: otherwise recovery-safe mode would let every scheduled task run. */
     @Test
-    void enablesSchedulingOnlyWhenObservationIsEnabled() {
-        runner.withPropertyValues("devlog.repository-observation.enabled=true")
-                .run(context -> assertThat(context)
-                        .hasSingleBean(ScheduledAnnotationBeanPostProcessor.class));
-    }
-
-    @Test
-    void introducesNoSchedulingWhenDisabled() {
-        runner.withPropertyValues("devlog.repository-observation.enabled=false")
-                .run(context -> assertThat(context)
-                        .doesNotHaveBean(ScheduledAnnotationBeanPostProcessor.class));
-    }
-
-    @Test
-    void introducesNoSchedulingWhenUnconfigured() {
-        runner.run(context -> assertThat(context)
-                .doesNotHaveBean(ScheduledAnnotationBeanPostProcessor.class));
+    void neverEnablesSchedulingByItself() {
+        for (String enabled : new String[]{"true", "false"}) {
+            runner.withPropertyValues("devlog.repository-observation.enabled=" + enabled)
+                    .run(context -> assertThat(context)
+                            .doesNotHaveBean(ScheduledAnnotationBeanPostProcessor.class));
+        }
     }
 
     /** Core enables scheduling elsewhere too, so the switch must remove the detector itself. */
@@ -51,7 +42,9 @@ class RepositoryObservationConfigurationTest {
                 .withBean(SourceRepository.class, () -> mock(SourceRepository.class))
                 .withBean(ProjectFreshnessService.class, () -> mock(ProjectFreshnessService.class))
                 .withBean(RepositoryRevisionProbe.class, () -> mock(RepositoryRevisionProbe.class))
-                .withBean(RepositorySyncJobRepository.class, () -> mock(RepositorySyncJobRepository.class));
+                .withBean(RepositorySyncJobRepository.class, () -> mock(RepositorySyncJobRepository.class))
+                .withBean(RepositoryObservationFailures.class, () -> mock(RepositoryObservationFailures.class))
+                .withBean(java.time.Clock.class, java.time.Clock::systemUTC);
 
         core.withPropertyValues("devlog.repository-observation.enabled=false")
                 .run(context -> assertThat(context)

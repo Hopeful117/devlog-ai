@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.collection.workspace.GitCommandException;
 import com.hopeful117.devlogai.collection.workspace.GitCommandExecutor;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
+import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.history.dto.HistoryImportResult;
 import com.hopeful117.devlogai.history.service.ProjectHistoryService;
 import com.hopeful117.devlogai.repositorysync.RepositorySyncJobStateService.SyncTarget;
@@ -118,7 +119,7 @@ class RepositorySyncJobExecutorTest {
 
         verify(checkpoints, never()).advance(any(), any(), any());
         verify(state, never()).markCompleted(jobId);
-        verify(state).markFailed(eq(jobId), contains("RuntimeException"));
+        verify(state).markFailed(eq(jobId), eq(FollowUpCode.INTERNAL), contains("RuntimeException"));
     }
 
     @Test
@@ -132,13 +133,13 @@ class RepositorySyncJobExecutorTest {
         when(workspaceManager.synchronize(any(), eq(TO))).thenReturn(
                 new SynchronizedWorkspace(sourceId, workspacePath, TO));
         when(git.execute(any(), any())).thenThrow(
-                new GitCommandException("merge-base failed"));
+                new GitCommandException("merge-base failed", 1));
 
         executor.executePendingJobs();
 
         verify(historyService, never()).importHistory(any(com.hopeful117.devlogai.source.entity.Source.class), any(com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace.class));
         verify(checkpoints, never()).advance(any(), any(), any());
-        verify(state).markFailed(eq(jobId), contains("not an ancestor"));
+        verify(state).markFailed(eq(jobId), eq(FollowUpCode.HISTORY_DIVERGED), contains("not an ancestor"));
     }
 
     @Test
@@ -157,7 +158,7 @@ class RepositorySyncJobExecutorTest {
 
         org.mockito.ArgumentCaptor<String> failure =
                 org.mockito.ArgumentCaptor.forClass(String.class);
-        verify(state).markFailed(eq(jobId), failure.capture());
+        verify(state).markFailed(eq(jobId), any(), failure.capture());
         org.assertj.core.api.Assertions.assertThat(failure.getValue())
                 .contains("[redacted]")
                 .doesNotContain("secret-token")
@@ -174,7 +175,7 @@ class RepositorySyncJobExecutorTest {
 
         verifyNoInteractions(workspaceManager, historyService, checkpoints);
         verify(state, never()).markCompleted(any());
-        verify(state, never()).markFailed(any(), anyString());
+        verify(state, never()).markFailed(any(), any(), anyString());
     }
 
     @Test
@@ -215,7 +216,7 @@ class RepositorySyncJobExecutorTest {
         executor.executePendingJobs();
 
         verify(state, never()).markCompleted(jobId);
-        verify(state).markFailed(eq(jobId), contains("not an ancestor"));
+        verify(state).markFailed(eq(jobId), eq(FollowUpCode.HISTORY_DIVERGED), contains("not an ancestor"));
     }
 
     private UUID givenImportedJob() {

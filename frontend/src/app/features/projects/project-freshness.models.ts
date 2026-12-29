@@ -28,3 +28,35 @@ export interface ProjectFreshnessResponse {
     readonly rejected: number;
   };
 }
+
+export type FollowUpStepName = 'OBSERVE' | 'IMPORT' | 'ADR_INDEX';
+export type FollowUpState = 'OK' | 'RUNNING' | 'WAITING' | 'RETRYING' | 'ATTENTION' | 'DISABLED';
+export type FollowUpAction =
+  | 'NONE'
+  | 'IMPORT_AGAIN'
+  | 'START_INDEX'
+  | 'CHECK_ACCESS'
+  | 'CHECK_CONFIGURATION'
+  | 'REVIEW_HISTORY'
+  | 'REVIEW_CONTENT';
+
+/** How Core follows one repository. `code` belongs to a closed list and never holds raw error text. */
+export interface FollowUpStep {
+  readonly step: FollowUpStepName;
+  readonly state: FollowUpState;
+  readonly code: string | null;
+  readonly since: string | null;
+  readonly attempts: number | null;
+  readonly nextAttemptAt: string | null;
+  readonly action: FollowUpAction;
+}
+
+export interface SourceFollowUp {
+  readonly sourceId: string;
+  readonly sourceName: string;
+  readonly steps: readonly FollowUpStep[];
+}
+
+export interface ProjectFreshnessOverview {
+  readonly followUp: readonly SourceFollowUp[];
+}

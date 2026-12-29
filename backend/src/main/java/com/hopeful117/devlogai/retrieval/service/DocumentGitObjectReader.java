@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.retrieval.service;
 
+import com.hopeful117.devlogai.followup.CodedFailureException;
+import com.hopeful117.devlogai.followup.FailureClassifier;
+import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
 
 import java.io.ByteArrayOutputStream;
@@ -134,7 +137,8 @@ public final class DocumentGitObjectReader {
             if (!repository.startsWith(root)
                     || Files.isSymbolicLink(repository)
                     || !Files.isDirectory(repository, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IllegalStateException("Existing repository workspace is unavailable");
+                throw new CodedFailureException(
+                        FollowUpCode.REVISION_MISSING, "Existing repository workspace is unavailable");
             }
             Path realRepository = repository.toRealPath();
             if (!realRepository.startsWith(root)) {
@@ -155,7 +159,7 @@ public final class DocumentGitObjectReader {
     private byte[] execute(Path repository, List<String> arguments, int outputLimit, Duration remaining) {
         Duration timeout = remaining.compareTo(commandTimeout) < 0 ? remaining : commandTimeout;
         if (timeout.isZero() || timeout.isNegative()) {
-            throw new IllegalStateException("Git read deadline exceeded");
+            throw new CodedFailureException(FollowUpCode.GIT_TIMEOUT, "Git read deadline exceeded");
         }
         Process process = null;
         ExecutorService readers = Executors.newVirtualThreadPerTaskExecutor();
@@ -179,7 +183,7 @@ public final class DocumentGitObjectReader {
             stderr = readers.submit(() -> capture(started.getErrorStream(), MAX_ERROR_OUTPUT_BYTES));
             if (!started.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
                 // Killed with its descendants in the finally block, while they are still linked to it.
-                throw new IllegalStateException("Git read timed out");
+                throw new CodedFailureException(FollowUpCode.GIT_TIMEOUT, "Git read timed out");
             }
             CapturedOutput output = awaitOutput(stdout, deadline);
             CapturedOutput error = awaitOutput(stderr, deadline);
@@ -187,7 +191,8 @@ public final class DocumentGitObjectReader {
                 throw new IllegalStateException("Git output limit exceeded");
             }
             if (started.exitValue() != 0) {
-                throw new IllegalStateException("Git object operation failed");
+                throw new CodedFailureException(
+                        FailureClassifier.fromGitOutput(text(error.bytes())), "Git object operation failed");
             }
             return output.bytes();
         } catch (IOException failure) {
@@ -195,7 +200,10 @@ public final class DocumentGitObjectReader {
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("Git read was interrupted", failure);
-        } catch (ExecutionException | TimeoutException failure) {
+        } catch (TimeoutException failure) {
+            throw new CodedFailureException(
+                    FollowUpCode.GIT_TIMEOUT, "Git output could not be read completely", failure);
+        } catch (ExecutionException failure) {
             throw new IllegalStateException("Git output could not be read completely", failure);
         } finally {
             if (process != null) {

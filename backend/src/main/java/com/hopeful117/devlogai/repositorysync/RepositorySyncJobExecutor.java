@@ -4,6 +4,9 @@ import com.hopeful117.devlogai.collection.workspace.GitCommandException;
 import com.hopeful117.devlogai.collection.workspace.GitCommandExecutor;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
+import com.hopeful117.devlogai.followup.CodedFailureException;
+import com.hopeful117.devlogai.followup.FailureClassifier;
+import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.history.dto.HistoryImportResult;
 import com.hopeful117.devlogai.history.service.ProjectHistoryService;
 import lombok.RequiredArgsConstructor;
@@ -96,9 +99,10 @@ public class RepositorySyncJobExecutor {
                             Math.min(12, workspace.resolvedRevision().length())));
         } catch (RuntimeException failure) {
             String sanitized = sanitize(failure);
-            state.markFailed(jobId, sanitized);
-            log.warn("Repository synchronization job {} failed for source {}: {}",
-                    jobId, target.sourceId(), sanitized);
+            FollowUpCode code = FailureClassifier.classify(failure);
+            state.markFailed(jobId, code, sanitized);
+            log.warn("Repository synchronization job {} failed for source {} ({}): {}",
+                    jobId, target.sourceId(), code, sanitized);
         }
     }
 
@@ -107,6 +111,9 @@ public class RepositorySyncJobExecutor {
      * is not an ancestor of its immutable target indicates rewritten history.
      * The job fails safely; checkpoints are preserved and no persisted history
      * is deleted. Full repair workflows remain out of scope.
+     *
+     * <p>Any other failure of the check, such as a timeout, is not divergence (Story 0319). The target
+     * was just resolved in a full clone, so a fromRevision that Git does not know cannot be its ancestor.</p>
      */
     private void verifyAncestry(java.nio.file.Path workspacePath,
             String fromRevision, String toRevision) {
@@ -117,7 +124,10 @@ public class RepositorySyncJobExecutor {
             git.execute(workspacePath,
                     List.of("merge-base", "--is-ancestor", fromRevision, toRevision));
         } catch (GitCommandException exception) {
-            throw new RepositorySyncDivergenceException(fromRevision, toRevision);
+            boolean notAncestor = Integer.valueOf(1).equals(exception.getExitCode())
+                    || FailureClassifier.classify(exception) == FollowUpCode.REVISION_MISSING;
+            if (notAncestor) throw new RepositorySyncDivergenceException(fromRevision, toRevision);
+            throw exception;
         }
     }
 
@@ -132,9 +142,9 @@ public class RepositorySyncJobExecutor {
      * Signals unsupported repository divergence without leaking repository
      * identity or credentials into persisted failure details.
      */
-    static class RepositorySyncDivergenceException extends RuntimeException {
+    static class RepositorySyncDivergenceException extends CodedFailureException {
         RepositorySyncDivergenceException(String fromRevision, String toRevision) {
-            super("Repository history diverged: ingested revision "
+            super(FollowUpCode.HISTORY_DIVERGED, "Repository history diverged: ingested revision "
                     + abbreviate(fromRevision) + " is not an ancestor of target "
                     + abbreviate(toRevision)
                     + "; manual repair is required before synchronization can continue");

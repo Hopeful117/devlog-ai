@@ -1,6 +1,9 @@
 package com.hopeful117.devlogai.retrieval.job;
 
 import com.hopeful117.devlogai.decision.repository.DecisionRepository;
+import com.hopeful117.devlogai.followup.CodedFailureException;
+import com.hopeful117.devlogai.followup.FailureClassifier;
+import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.insight.entity.InsightStatus;
 import com.hopeful117.devlogai.insight.repository.InsightRepository;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
@@ -64,7 +67,8 @@ public class RetrievalIndexingQueueProcessorDelegate {
                     return;
                 }
                 if (result == IndexingResult.EMBEDDING_FAILED) {
-                    throw new IllegalStateException("Document embedding failed or was incompatible");
+                    throw new CodedFailureException(FollowUpCode.EMBEDDING_FAILED,
+                            "Document embedding failed or was incompatible");
                 }
                 entry.setStatus(result == IndexingResult.STALE ? "STALE" : "DONE");
                 entry.setClaimedAt(null);
@@ -118,13 +122,13 @@ public class RetrievalIndexingQueueProcessorDelegate {
                 log.warn("Queue entry marked FAILED after {} attempts sourceType={} sourceId={}",
                         MAX_ATTEMPTS, entry.getSourceType(), entry.getSourceId());
                 if (inventoryJob(entry)) {
-                    corpusRunService.markInventoryFailure(entry, entry.getLastError());
+                    corpusRunService.markInventoryFailure(entry, FailureClassifier.classify(e), entry.getLastError());
                 } else if (documentJob(entry)) {
                     // Saved first: finalization reads the jobs, and would otherwise leave the
                     // generation IN_PROGRESS for ever when its last document fails.
                     queueRepository.save(entry);
-                    corpusRunService.finalizeCoverage(
-                            entry.getProjectId(), entry.getSourceRepositoryId(), entry.getGenerationId());
+                    corpusRunService.finalizeCoverage(entry.getProjectId(), entry.getSourceRepositoryId(),
+                            entry.getGenerationId(), FailureClassifier.classify(e));
                 }
             } else {
                 entry.setStatus("PENDING");

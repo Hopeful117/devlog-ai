@@ -33,6 +33,23 @@ describe('ProjectFreshnessService', () => {
     request.flush(null, { status: 204, statusText: 'No Content' });
   });
 
+  it('reads the follow-up and uses the existing import and index routes', () => {
+    service.getOverview('project/id').subscribe();
+    service.importHistory('source/id').subscribe();
+    service.startAdrIndex('project-id', 'source-id').subscribe();
+    const base = 'http://core.test/api/v1';
+    expect(
+      http.expectOne(`${base}/projects/project%2Fid/freshness-checks/summary`).request.method,
+    ).toBe('GET');
+    expect(
+      http.expectOne(`${base}/project-history/repositories/source%2Fid/imports`).request.method,
+    ).toBe('POST');
+    expect(
+      http.expectOne(`${base}/projects/project-id/sources/source-id/retrieval/adr/backfill`).request
+        .method,
+    ).toBe('POST');
+  });
+
   it('checks freshness through the exact individual Source payload', () => {
     service.check('project-id', 'source-id').subscribe();
     const request = http.expectOne('http://core.test/api/v1/projects/project-id/freshness-checks');
