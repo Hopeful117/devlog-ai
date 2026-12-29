@@ -111,6 +111,8 @@ public class ProjectAdministrationService {
             case UNFOLLOW_SOURCE -> repository.active();
             case ARCHIVE -> !"ARCHIVED".equals(project.status());
             case REACTIVATE -> !"ACTIVE".equals(project.status());
+            case OPEN_TO_AGENT -> !project.agentAccess();
+            case CLOSE_TO_AGENT -> project.agentAccess();
             case DELETE -> true;
         };
     }
@@ -128,6 +130,8 @@ public class ProjectAdministrationService {
             case ARCHIVE, REACTIVATE -> db.update(
                     "UPDATE projects SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                     plan.operation() == ProjectOperation.ARCHIVE ? "ARCHIVED" : "ACTIVE", project.id());
+            case OPEN_TO_AGENT -> db.update("INSERT INTO project_agent_access (project_id) VALUES (?)", project.id());
+            case CLOSE_TO_AGENT -> db.update("DELETE FROM project_agent_access WHERE project_id = ?", project.id());
             case DELETE -> deleteRows(project.id());
         }
         UUID operationId = UUID.randomUUID();
@@ -184,6 +188,7 @@ public class ProjectAdministrationService {
                 SELECT p.id, p.slug, p.name, p.status,
                        EXISTS (SELECT 1 FROM project_memberships m
                                 WHERE m.project_id = p.id AND m.role = 'PROJECT_OWNER') AS has_owner,
+                       EXISTS (SELECT 1 FROM project_agent_access a WHERE a.project_id = p.id) AS agent_access,
                        (SELECT count(*) FROM insights i WHERE i.project_id = p.id)
                      + (SELECT count(*) FROM decisions d WHERE d.project_id = p.id)
                      + (SELECT count(*) FROM engineering_events e WHERE e.project_id = p.id) AS knowledge
@@ -191,6 +196,7 @@ public class ProjectAdministrationService {
                 """ + (lock ? "FOR UPDATE OF p" : ""), (row, index) -> new ProjectOverview(
                 row.getObject("id", UUID.class), row.getString("slug"), row.getString("name"),
                 row.getString("status"), row.getBoolean("has_owner"), row.getLong("knowledge"),
+                row.getBoolean("agent_access"),
                 repositories(row.getObject("id", UUID.class), row.getString("status"))), slug);
         if (found.isEmpty()) {
             throw new ProjectAdministrationRefusedException("no project has this slug. It may already be deleted.");
@@ -257,11 +263,15 @@ public class ProjectAdministrationService {
 
     private static String digest(ProjectOperation operation, ProjectOverview project,
                                  ProjectOverview.Repository repository, Map<String, Long> rows) {
-        String state = "%s|%s|%s|%s|%s|%s|%s|%s".formatted(operation, project.id(), project.status(), project.name(),
-                project.acceptedKnowledge(),
+        String state = "%s|%s|%s|%s|%s|%s|%s|%s|%s".formatted(operation, project.id(), project.status(), project.name(),
+                project.acceptedKnowledge(), project.agentAccess(),
                 project.repositories().stream().map(item -> item.id() + "=" + item.active())
                         .collect(Collectors.joining(",")),
                 repository == null ? "" : repository.id(), new TreeMap<>(rows));
+        return sha256(state);
+    }
+
+    static String sha256(String state) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(state.getBytes(StandardCharsets.UTF_8)));

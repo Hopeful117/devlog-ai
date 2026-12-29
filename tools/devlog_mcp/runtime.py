@@ -201,6 +201,7 @@ DIALOG_TOOLS = frozenset({
     "archive_project",
     "decide_proposals",
     "delete_project",
+    "register_project",
     "set_project_source_active",
 })
 DIALOG_LEASE_SECONDS = 240 + DEFAULT_RENEWAL_MARGIN_SECONDS

@@ -39,6 +39,18 @@ public class ProjectAdministrationController {
         return service.submit(request, principal(httpRequest));
     }
 
+    @PostMapping("/creations/preview")
+    public ProjectCreationPlan previewCreation(@Valid @RequestBody ClientProjectCreationRequest request,
+                                               HttpServletRequest httpRequest) {
+        return service.previewCreation(request, principal(httpRequest));
+    }
+
+    @PostMapping("/creations")
+    public ProjectCreationResult create(@Valid @RequestBody ClientProjectCreationRequest request,
+                                        HttpServletRequest httpRequest) {
+        return service.create(request, principal(httpRequest));
+    }
+
     private AuthenticatedPrincipal principal(HttpServletRequest request) {
         return principalResolver.resolve(request).orElseThrow(UnauthenticatedPrincipalException::new);
     }

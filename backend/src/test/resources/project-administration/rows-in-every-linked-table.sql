@@ -116,3 +116,4 @@ UPDATE copied_operation SET confirmed_ambiguous_operation_id = operation_id;
 UPDATE copied_operation SET operation_id = '00000000-0000-4000-8000-0000000000b1', ai_task_id = NULL, query_understanding_execution_id = NULL;
 INSERT INTO story_context_operations SELECT * FROM copied_operation;
 UPDATE query_understanding_executions SET story_context_operation_id = (SELECT operation_id FROM story_context_operations WHERE ai_task_id IS NOT NULL);
+INSERT INTO project_agent_access (project_id) VALUES ('35a2864c-314e-4367-eb16-84bfe126a967');

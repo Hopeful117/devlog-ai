@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -63,7 +64,7 @@ public class CoreProjectAuthorizationService {
             return false;
         }
         if (isConfiguredAgent(principal) && hasNoGrantMetadata(principal)) {
-            return agentProjectSlugs.contains(project.getSlug());
+            return isOpenToAgent(project);
         }
         if (hasPartialDelegation(principal)) {
             return false;
@@ -148,7 +149,7 @@ public class CoreProjectAuthorizationService {
 
     /**
      * Story 0270 A3b: true only for the configured MCP agent principal (non-delegated
-     * {@code AI_AGENT}) on a project listed in {@code devlog.security.mcp.agent-projects}.
+     * {@code AI_AGENT}) on a project open to it: see {@link #agentProjectSlugs}.
      * Unlike {@link #isAuthorized}, project readers and unknown agents never qualify.
      */
     public boolean isConfiguredAgentFor(AuthenticatedPrincipal principal, UUID projectId) {
@@ -157,7 +158,7 @@ public class CoreProjectAuthorizationService {
             return false;
         }
         return projectRepository.findById(projectId)
-                .map(project -> agentProjectSlugs.contains(project.getSlug()))
+                .map(this::isOpenToAgent)
                 .orElse(false);
     }
 
@@ -168,7 +169,7 @@ public class CoreProjectAuthorizationService {
      */
     public boolean canSubmitClientConfirmedDecisions(AuthenticatedPrincipal principal, Project project) {
         return isConfiguredAgent(principal) && hasNoGrantMetadata(principal)
-                && agentProjectSlugs.contains(project.getSlug())
+                && isOpenToAgent(project)
                 && clientDecisionProjectSlugs.contains(project.getSlug());
     }
 
@@ -184,8 +185,16 @@ public class CoreProjectAuthorizationService {
         return isConfiguredAgent(principal) && hasNoGrantMetadata(principal);
     }
 
+    /** The configured list, plus the projects opened in Core itself (ADR-096 D3). */
     public Set<String> agentProjectSlugs() {
-        return agentProjectSlugs;
+        Set<String> slugs = new HashSet<>(agentProjectSlugs);
+        slugs.addAll(projectRepository.findSlugsOpenedToAgent());
+        return slugs;
+    }
+
+    private boolean isOpenToAgent(Project project) {
+        return agentProjectSlugs.contains(project.getSlug())
+                || projectRepository.findSlugsOpenedToAgent().contains(project.getSlug());
     }
 
     /** Story 0270 A5-D2: the configured, non-delegated MCP agent principal (no project scope). */

@@ -12,20 +12,24 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.mcp.annotation.McpTool;
 import org.springframework.ai.mcp.annotation.McpToolParam;
 import org.springframework.ai.mcp.annotation.context.McpSyncRequestContext;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
+import static hopefull117.devlogai_mcp.mcp_server.tool.ConfirmationDialog.quote;
 import static hopefull117.devlogai_mcp.mcp_server.tool.ConfirmationDialog.quoted;
 import static hopefull117.devlogai_mcp.mcp_server.tool.ConfirmationDialog.singleLine;
 
 /**
- * Lists, follows, archives and deletes projects (ADR-095). As for proposals, the dialog text is built here from data
+ * Lists, adds, follows, archives and deletes projects (ADR-095, ADR-096). As for proposals, the dialog text is built here from data
  * read from Core, and only an explicit confirmation leads to a change. A deletion also needs the slug to be typed.
  */
 @Component
@@ -42,6 +46,8 @@ public class ProjectAdministrationTool {
 
     @McpTool(
             name = "list_projects",
+            annotations = @McpTool.McpAnnotations(
+                    readOnlyHint = true, destructiveHint = false, idempotentHint = true, openWorldHint = false),
             description = "Lists the DevLog projects: slug, status, whether they have an owner, how much accepted "
                     + "knowledge they hold, and their repositories with their id and whether each is followed "
                     + "(when the installation's automatic follow-up is on). "
@@ -55,6 +61,75 @@ public class ProjectAdministrationTool {
         } catch (Exception exception) {
             throw refusal(exception, () -> CoreCallPolicy.map(
                     exception, "Projects not found", false, "listing the projects"));
+        }
+    }
+
+    @McpTool(
+            name = "register_project",
+            description = "Adds a project with its public Git repository, after the user confirms it in a dialog that "
+                    + "DevLog opens in the client. The project belongs to the installation's owner and becomes "
+                    + "readable by this client at once. Only https addresses on github.com, gitlab.com and "
+                    + "bitbucket.org are accepted. "
+                    + "Call it only when the user asked for it, and not again after a refusal unless they ask."
+    )
+    public String registerProject(
+            @McpToolParam(description = "Name of the project, at most 100 characters", required = true)
+            String name,
+            @McpToolParam(description = "Address of the repository, e.g. https://github.com/owner/repo", required = true)
+            String repositoryUrl,
+            @McpToolParam(description = "One-line description, at most 160 characters", required = false)
+            @Nullable String description,
+            @McpToolParam(description = "Branch to follow; the repository's default branch when absent", required = false)
+            @Nullable String defaultBranch,
+            McpSyncRequestContext requestContext
+    ) {
+        if (name == null || name.isBlank() || repositoryUrl == null || repositoryUrl.isBlank()) {
+            throw ResourceSupport.invalidParams("name and repositoryUrl are required");
+        }
+        if (!ConfirmationDialog.available(requestContext)) {
+            return dialogUnavailable();
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("name", name);
+        body.put("repositoryUrl", repositoryUrl);
+        body.put("description", description);
+        body.put("branch", defaultBranch);
+        body.put("clientConfirmed", false);
+        JsonNode plan;
+        try {
+            plan = objectMapper.readTree(adminClient.previewProjectCreation(bearerToken(requestContext), body));
+        } catch (Exception exception) {
+            throw refusal(exception, () -> CoreCallPolicy.map(
+                    exception, "Project not found", false, "preparing the confirmation"));
+        }
+        for (String field : List.of("name", "slug", "repositoryUrl", "branch", "revision", "digest")) {
+            if (plan.path(field).asText("").isBlank()) {
+                throw CoreCallPolicy.coreConflict("DevLog did not return the project to confirm. Nothing was changed.");
+            }
+        }
+        String refusal = ask(creationDialog(plan), boxForm("I confirm this addition",
+                        "The project can be deleted later. What was sent to the embedding provider cannot be recalled."),
+                answer -> Boolean.TRUE.equals(answer.get(CONFIRM)) ? null : boxNotTicked(), requestContext);
+        if (refusal != null) {
+            return refusal;
+        }
+        // Submit what was shown, not what was asked: Core normalised it.
+        for (String field : List.of("name", "repositoryUrl", "branch", "digest")) {
+            body.put(field, plan.path(field).asText());
+        }
+        body.put("description", plan.path("description").isTextual() ? plan.path("description").asText() : null);
+        body.put("clientConfirmed", true);
+        try {
+            JsonNode result = objectMapper.readTree(
+                    adminClient.createConfirmedProject(bearerToken(requestContext), body));
+            return objectMapper.writeValueAsString(Map.of("status", "DONE", "result", result, "next",
+                    result.path("followed").asBoolean()
+                            ? "The first import starts by itself within about five minutes."
+                            : "The automatic follow-up is off: use sync_project_history to import the repository."));
+        } catch (Exception exception) {
+            throw refusal(exception, () -> CoreCallPolicy.mapMutation(
+                    exception, "Project not found", "project creation",
+                    "Use list_projects: the project is there or nothing was created."));
         }
     }
 
@@ -122,18 +197,37 @@ public class ProjectAdministrationTool {
 
     private String confirmed(Map<String, Object> request, McpSyncRequestContext context) {
         if (!ConfirmationDialog.available(context)) {
-            return unchanged("DIALOG_UNAVAILABLE", "This client cannot show the confirmation dialog. "
-                    + "On the installation's machine, use \"compose.sh projects\".");
+            return dialogUnavailable();
         }
         JsonNode plan = preview(request, context);
         if (!plan.path("changes").asBoolean()) {
             return unchanged("ALREADY_DONE", "The project is already in this state.");
         }
         boolean deletion = "DELETE".equals(request.get("operation"));
+        String refusal = ask(dialog((String) request.get("operation"), plan),
+                deletion ? slugForm() : boxForm("I confirm this change", "It can be reversed later."),
+                answer -> {
+                    if (!deletion) {
+                        return Boolean.TRUE.equals(answer.get(CONFIRM)) ? null : boxNotTicked();
+                    }
+                    return answer.get(SLUG) instanceof String typed
+                            && typed.strip().equals(plan.at("/project/slug").asText()) ? null
+                            : unchanged("SLUG_MISMATCH", "The slug typed by the user is not the slug of the project.");
+                }, context);
+        if (refusal != null) {
+            return refusal;
+        }
+        request.put("digest", plan.path("digest").asText());
+        return submit(request, context);
+    }
+
+    /** Null once the user has confirmed; otherwise the answer that says why nothing was changed. */
+    @Nullable
+    private String ask(String text, Map<String, Object> form, Function<Map<String, Object>, String> check,
+                       McpSyncRequestContext context) {
         McpSchema.ElicitResult answer;
         try {
-            answer = context.elicit(McpSchema.ElicitFormRequest.builder(
-                    dialog((String) request.get("operation"), plan), deletion ? slugForm() : boxForm()).build());
+            answer = context.elicit(McpSchema.ElicitFormRequest.builder(text, form).build());
         } catch (RuntimeException failure) {
             // Timeout, disconnection or malformed answer: none of them is a confirmation.
             log.warn("Project confirmation ended without an answer: {}", failure.getClass().getSimpleName());
@@ -143,15 +237,16 @@ public class ProjectAdministrationTool {
         if (answer == null || answer.action() != McpSchema.ElicitResult.Action.ACCEPT) {
             return unchanged("REFUSED", "The user declined or closed the dialog.");
         }
-        Object value = answer.content() == null ? null : answer.content().get(deletion ? SLUG : CONFIRM);
-        if (deletion && !(value instanceof String typed && typed.strip().equals(plan.at("/project/slug").asText()))) {
-            return unchanged("SLUG_MISMATCH", "The slug typed by the user is not the slug of the project.");
-        }
-        if (!deletion && !Boolean.TRUE.equals(value)) {
-            return unchanged("BOX_NOT_TICKED", "The user submitted the dialog without ticking the box.");
-        }
-        request.put("digest", plan.path("digest").asText());
-        return submit(request, context);
+        return check.apply(answer.content() == null ? Map.of() : answer.content());
+    }
+
+    private String boxNotTicked() {
+        return unchanged("BOX_NOT_TICKED", "The user submitted the dialog without ticking the box.");
+    }
+
+    private String dialogUnavailable() {
+        return unchanged("DIALOG_UNAVAILABLE", "This client cannot show the confirmation dialog. "
+                + "On the installation's machine, use \"compose.sh projects\".");
     }
 
     private JsonNode preview(Map<String, Object> request, McpSyncRequestContext context) {
@@ -230,9 +325,34 @@ public class ProjectAdministrationTool {
         return text.toString();
     }
 
-    private static Map<String, Object> boxForm() {
-        return form(CONFIRM, Map.of("type", "boolean", "title", "I confirm this change",
-                "description", "It can be reversed later.", "default", false));
+    /** The address is shown whole: Core limits its length and characters. */
+    private static String creationDialog(JsonNode plan) {
+        StringBuilder text = new StringBuilder("DevLog — ADD a project\nProject: ")
+                .append(quoted(plan.path("name").asText())).append(" (").append(singleLine(plan.path("slug").asText()))
+                .append(")\n");
+        if (plan.path("description").isTextual()) {
+            text.append("Description: ").append(quoted(plan.path("description").asText())).append('\n');
+        }
+        text.append("Repository: ").append(quote(singleLine(plan.path("repositoryUrl").asText())))
+                .append("\nBranch: ").append(quoted(plan.path("branch").asText())).append(", currently at ")
+                .append(singleLine(plan.path("revision").asText()), 0, 12).append("\nOwner: the owner of ");
+        List<String> owned = new ArrayList<>();
+        plan.path("ownerProjects").forEach(slug -> owned.add(singleLine(slug.asText())));
+        text.append(String.join(", ", owned)).append("\n\nClaude will be able to read this project.\n");
+        if (plan.path("decisionsOpen").asBoolean()) {
+            text.append("Claude will also be able to submit decisions that you confirm: this slug is in a setting.\n");
+        }
+        text.append(plan.path("followed").asBoolean() ? "The repository will be followed.\n"
+                : "The automatic follow-up is off: nothing is imported by itself.\n");
+        if (plan.path("adrExtractsSent").asBoolean()) {
+            text.append("Extracts of its ADRs may be sent to the embedding provider.\n");
+        }
+        return text.toString();
+    }
+
+    private static Map<String, Object> boxForm(String title, String description) {
+        return form(CONFIRM, Map.of("type", "boolean", "title", title,
+                "description", description, "default", false));
     }
 
     private static Map<String, Object> slugForm() {

@@ -352,7 +352,9 @@ if [[ "${1:-}" == projects ]]; then
   projects_usage() {
     printf 'Usage from an installed standalone:\n' >&2
     printf '  %s projects list\n' "$0" >&2
+    printf '  %s projects add NAME REPOSITORY_URL [BRANCH]\n' "$0" >&2
     printf '  %s projects source SLUG REPOSITORY_ID follow|unfollow\n' "$0" >&2
+    printf '  %s projects agent SLUG open|close\n' "$0" >&2
     printf '  %s projects archive|reactivate|delete SLUG\n' "$0" >&2
     exit 1
   }
@@ -366,11 +368,41 @@ if [[ "${1:-}" == projects ]]; then
     # stdin stays for the operator's answers.
     "${compose[@]}" exec -T core java -jar /app/app.jar projects "$1" "$installation_id" "${@:2}" </dev/null
   }
+  projects_ask() {
+    local answer=
+    printf '%s' "$1" >&2
+    IFS= read -r answer || true
+    if [[ "$answer" != "$2" ]]; then
+      printf '\nNothing was changed: the confirmation does not match.\n' >&2
+      exit 1
+    fi
+  }
+  if [[ "${2:-}" == add && ( $# == 4 || $# == 5 ) ]]; then
+    # Story 0323. An older Core answers with its own usage, before anything is asked.
+    projects_plan=$(projects_core plan-creation "$3" "$4" "${5:--}") || exit 1
+    projects_slug=$(sed -n 's/^slug=\([a-z0-9][a-z0-9-]*\)$/\1/p' <<<"$projects_plan")
+    projects_branch=$(sed -n 's/^branch=\([A-Za-z0-9_][A-Za-z0-9._/+#@-]*\)$/\1/p' <<<"$projects_plan")
+    projects_digest=$(sed -n '$s/^digest=\([0-9a-f]\{64\}\)$/\1/p' <<<"$projects_plan")
+    if [[ -z "$projects_slug" || -z "$projects_branch" || -z "$projects_digest" ]]; then
+      printf 'Nothing was changed: Core returned no usable plan.\n' >&2
+      exit 1
+    fi
+    sed '/^slug=/,$d' <<<"$projects_plan"
+    projects_ask "Type the project slug to confirm: " "$projects_slug"
+    projects_core apply-creation "$3" "$4" "$projects_branch" "$projects_digest"
+    exit
+  fi
   projects_repository=-
   case "${2:-}:$#:${5:-}" in
     list:2:) projects_core list; exit ;;
     source:5:follow) projects_operation=FOLLOW_SOURCE projects_repository=$4 ;;
     source:5:unfollow) projects_operation=UNFOLLOW_SOURCE projects_repository=$4 ;;
+    agent:4:)
+      case "$4" in
+        open) projects_operation=OPEN_TO_AGENT ;;
+        close) projects_operation=CLOSE_TO_AGENT ;;
+        *) projects_usage ;;
+      esac ;;
     archive:3:) projects_operation=ARCHIVE ;;
     reactivate:3:) projects_operation=REACTIVATE ;;
     delete:3:) projects_operation=DELETE ;;
@@ -394,15 +426,6 @@ if [[ "${1:-}" == projects ]]; then
   if [[ "$projects_operation" == DELETE ]]; then
     printf 'This deletes the project permanently. The Git repository itself is not touched.\n'
   fi
-  projects_ask() {
-    local answer=
-    printf '%s' "$1" >&2
-    IFS= read -r answer || true
-    if [[ "$answer" != "$2" ]]; then
-      printf '\nNothing was changed: the confirmation does not match.\n' >&2
-      exit 1
-    fi
-  }
   projects_ask "Type the project slug to confirm: " "$projects_slug"
   projects_confirmed=()
   if [[ "$projects_operation" == DELETE && "$projects_knowledge" != 0 ]]; then

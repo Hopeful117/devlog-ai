@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.projectadministration;
 
 import ch.qos.logback.classic.Level;
+import com.hopeful117.devlogai.collection.workspace.ProcessGitCommandExecutor;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -9,10 +10,12 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.PrintStream;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 /**
  * Operator entrance to {@link ProjectAdministrationService}, local to the Core container (ADR-095 D3): {@code list},
@@ -23,7 +26,7 @@ public final class ProjectAdministrationCommand {
     public static final String NAME = "projects";
     static final String PRINCIPAL = "standalone-operator";
     private static final String KNOWLEDGE_CONFIRMED = "--accepted-knowledge-confirmed";
-    private static final Set<String> MODES = Set.of("list", "plan", "apply");
+    private static final Set<String> MODES = Set.of("list", "plan", "apply", "plan-creation", "apply-creation");
 
     private ProjectAdministrationCommand() {
     }
@@ -40,7 +43,8 @@ public final class ProjectAdministrationCommand {
             String installation = env.getOrDefault("DEVLOG_STANDALONE_INSTALLATION_ID", "");
             if (args.length < 3 || !NAME.equals(args[0]) || !MODES.contains(args[1])) {
                 throw refused("usage: projects list|plan|apply INSTALLATION [OPERATION SLUG SOURCE_ID|- [DIGEST ["
-                        + KNOWLEDGE_CONFIRMED + "]]]");
+                        + KNOWLEDGE_CONFIRMED + "]]] | plan-creation|apply-creation INSTALLATION NAME URL BRANCH|- "
+                        + "[DIGEST]");
             }
             if (!installation.matches("devlog-[0-9a-f]{16}") || !installation.equals(args[2])) {
                 throw refused("this is not the expected standalone installation.");
@@ -49,9 +53,15 @@ public final class ProjectAdministrationCommand {
             TransactionTemplate transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
             ProjectAdministrationService service = new ProjectAdministrationService(
                     new JdbcTemplate(source), required(env, "COLLECTION_WORKSPACE_ROOT"));
+            if (args[1].endsWith("-creation")) {
+                create(args, env, out, new JdbcTemplate(source), transactions);
+                return 0;
+            }
+            Set<String> listed = Arrays.stream(env.getOrDefault("KEYCLOAK_MCP_AGENT_PROJECTS", "").split(","))
+                    .map(String::strip).collect(Collectors.toSet());
             if ("list".equals(args[1])) {
                 requireCount(args, 3, 3);
-                printList(out, transactions.execute(status -> service.list(null)));
+                printList(out, transactions.execute(status -> service.list(null)), listed);
                 return 0;
             }
             boolean apply = "apply".equals(args[1]);
@@ -63,7 +73,7 @@ public final class ProjectAdministrationCommand {
             ProjectOperation operation = operation(args[3]);
             UUID repository = "-".equals(args[5]) ? null : uuid(args[5]);
             if (!apply) {
-                printPlan(out, transactions.execute(status -> service.plan(operation, args[4], repository)));
+                printPlan(out, transactions.execute(status -> service.plan(operation, args[4], repository)), listed);
                 return 0;
             }
             ProjectOperationResult result = transactions.execute(status -> service.apply(operation, args[4],
@@ -78,10 +88,49 @@ public final class ProjectAdministrationCommand {
         return 1;
     }
 
-    private static void printList(PrintStream out, List<ProjectOverview> projects) {
+    /** The remote is read before the transaction. The operator may use any https host (ADR-096 D4). */
+    private static void create(String[] args, Map<String, String> env, PrintStream out, JdbcTemplate db,
+                               TransactionTemplate transactions) {
+        boolean apply = "apply-creation".equals(args[1]);
+        requireCount(args, apply ? 7 : 6, apply ? 7 : 6);
+        ProjectCreationService service = new ProjectCreationService(db, new ProcessGitCommandExecutor(),
+                required(env, "COLLECTION_WORKSPACE_ROOT"),
+                Boolean.parseBoolean(env.getOrDefault("REPOSITORY_OBSERVATION_ENABLED", "true")),
+                Boolean.parseBoolean(env.getOrDefault("RETRIEVAL_ADR_INDEXING_ENABLED", "false")),
+                env.getOrDefault("KEYCLOAK_MCP_CLIENT_DECISION_PROJECTS", ""));
+        ProjectCreation creation = new ProjectCreation(args[3], null, args[4], "-".equals(args[5]) ? null : args[5]);
+        if (!apply) {
+            printCreation(out, service.plan(creation, true));
+            return;
+        }
+        ProjectCreationResult result = transactions.execute(status ->
+                service.apply(creation, true, args[6], AdministrationChannel.SHELL, PRINCIPAL));
+        out.printf("%s: created (operation %s).%n%s%n", result.projectSlug(), result.operationId(), result.followed()
+                ? "The first import starts at the next pass of the follow-up, in about five minutes."
+                : "The automatic follow-up is off: ask Claude to synchronise the history of this project.");
+    }
+
+    /** The last three lines are read by compose.sh. */
+    private static void printCreation(PrintStream out, ProjectCreationPlan plan) {
+        out.printf("Operation: CREATE%nProject: %s (%s)%nRepository: %s%nBranch: %s, currently at %s%n"
+                        + "Owner: the owner of %s%nClaude will be able to read this project.%n",
+                line(plan.name()), plan.slug(), plan.repositoryUrl(), plan.branch(), plan.revision().substring(0, 12),
+                String.join(", ", plan.ownerProjects()));
+        if (plan.decisionsOpen()) {
+            out.println("Claude will also be able to submit decisions that you confirm: this slug is in a setting.");
+        }
+        out.println(plan.followed() ? "The repository will be followed." : "The automatic follow-up is off.");
+        if (plan.adrExtractsSent()) {
+            out.println("Extracts of its ADRs may be sent to the embedding provider.");
+        }
+        out.printf("slug=%s%nbranch=%s%ndigest=%s%n", plan.slug(), plan.branch(), plan.digest());
+    }
+
+    private static void printList(PrintStream out, List<ProjectOverview> projects, Set<String> listed) {
         for (ProjectOverview project : projects) {
-            out.printf("%s  [%s]%s  accepted knowledge: %d%n", line(project.slug()), project.status(),
-                    project.hasOwner() ? "" : "  no owner", project.acceptedKnowledge());
+            out.printf("%s  [%s]%s%s  accepted knowledge: %d%n", line(project.slug()), project.status(),
+                    project.hasOwner() ? "" : "  no owner",
+                    project.agentAccess() || listed.contains(project.slug()) ? "  open to Claude" : "", project.acceptedKnowledge());
             project.repositories().forEach(item -> out.printf("    %s  %s  %s%n", item.id(),
                     item.followed() ? "followed    " : "not followed", line(item.url())));
         }
@@ -89,7 +138,7 @@ public final class ProjectAdministrationCommand {
     }
 
     /** The last three lines are read by compose.sh. */
-    private static void printPlan(PrintStream out, ProjectOperationPlan plan) {
+    private static void printPlan(PrintStream out, ProjectOperationPlan plan, Set<String> listed) {
         out.printf("Operation: %s%nProject: %s (%s), %s%s%n", plan.operation(), line(plan.project().name()),
                 line(plan.project().slug()), plan.project().status(), plan.project().hasOwner() ? "" : ", no owner");
         plan.project().repositories().stream()
@@ -100,6 +149,10 @@ public final class ProjectAdministrationCommand {
                 out.printf("  %s: %d%n", label, count);
             }
         });
+        if (plan.operation().operatorOnly() && listed.contains(plan.project().slug())) {
+            out.println("Note: this project is also in KEYCLOAK_MCP_AGENT_PROJECTS. It stays open to Claude until you "
+                    + "edit that setting and recreate Core.");
+        }
         out.printf("accepted-knowledge=%d%nchanges=%s%ndigest=%s%n",
                 plan.project().acceptedKnowledge(), plan.changes(), plan.digest());
     }

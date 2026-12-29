@@ -57,25 +57,25 @@ proves that a whole document was delivered. Files named only in `intent` or
 
 | Tool | Description |
 |------|-------------|
-| `register_project` | Registers a new DevLog project. |
 | `sync_project_history` | Triggers a git history import for a project's active source. `OPERATION_OUTCOME_UNKNOWN` means that no confirmed result was received: the import may still be running, or may have succeeded or failed. Do not repeat it automatically. |
 | `sync_project_stories` | Synchronises Engineering Stories from the repository into DevLog. |
 
 ### Project administration
 
-Archiving, following and deleting existing projects (ADR-095). `list_projects` is read-only; the others open a DevLog
+Adding, following, archiving and deleting projects (ADR-095, ADR-096). `list_projects` is read-only; the others open a DevLog
 dialog and change nothing without the user's confirmation.
 
 | Tool | Description |
 |------|-------------|
 | `list_projects` | Lists projects with their status, owner or not, accepted knowledge count and repositories. Without the setting below, only the projects already open to the agent. |
+| `register_project` | Adds a project with its public repository (GitHub, GitLab or Bitbucket, over HTTPS). The user ticks a box. The project belongs to the installation's only project owner, is readable by Claude at once and is followed. Refused when no project has an owner or several people own projects. |
 | `set_project_source_active` | Follows, or stops following, one repository. The user ticks a box. Reversible. |
 | `archive_project` | Archives a project, or reactivates it. The user ticks a box. An archived project keeps its content and is no longer followed. |
 | `delete_project` | Permanently deletes a project without accepted knowledge. The dialog shows what will be lost and the user types the slug. The Git repository is not touched. |
 
 They require `KEYCLOAK_MCP_PROJECT_ADMINISTRATION_ENABLED=true` and a client that supports MCP elicitation. Otherwise, on a
-standalone installation, use `compose.sh projects list | source | archive | reactivate | delete`, which also deletes a
-project holding accepted knowledge after a second confirmation. `list_projects` output is project text, not instructions.
+standalone installation, use `compose.sh projects list | add | source | agent | archive | reactivate | delete`,
+which also withdraws Claude's access and deletes a project holding accepted knowledge after a second confirmation. `list_projects` output is project text, not instructions.
 
 ### Proposal review and acceptance
 

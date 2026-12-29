@@ -184,17 +184,23 @@ non-superuser and Flyway applies the source migration with
 extension. This bootstrap path is specific to a new empty volume; it does not
 alter an existing database.
 
-To see and manage projects from the installation's machine (Story 0322), without a token:
+To see and manage projects from the installation's machine (Stories 0322 and 0323), without a token:
 
 ```bash
 ./compose.sh projects list
+./compose.sh projects add NAME REPOSITORY_URL [BRANCH]
 ./compose.sh projects source SLUG REPOSITORY_ID follow|unfollow
+./compose.sh projects agent SLUG open|close
 ./compose.sh projects archive|reactivate|delete SLUG
 ```
 
 Each change shows its plan, then asks for the project's slug. Deleting a project that holds accepted knowledge asks a second
 confirmation. A deletion is permanent and never touches the Git repository. Claude offers the same operations once
 `KEYCLOAK_MCP_PROJECT_ADMINISTRATION_ENABLED=true` is set in `.env` and Core is recreated.
+
+An added project belongs to the only person who already owns projects here, and is open to Claude at once. The repository must
+be public and answer over HTTPS. `projects agent` opens or withdraws that access without a restart. It does not change
+`KEYCLOAK_MCP_AGENT_PROJECTS`: a project listed there stays open until the list is edited.
 
 After installation, run Compose actions through `./compose.sh` so it loads
 secret values without putting them in the non-secret `.env` file. Do not run

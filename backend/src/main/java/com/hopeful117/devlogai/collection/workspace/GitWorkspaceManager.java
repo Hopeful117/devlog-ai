@@ -125,7 +125,7 @@ public class GitWorkspaceManager implements WorkspaceManager, RepositoryStatePor
     }
 
     private ResolvedSourceRevision resolveCurrent(Source source, Path workspace) {
-        git.execute(workspace, List.of("remote", "set-url", ORIGIN, source.getRepositoryUrl()));
+        git.execute(workspace, List.of("remote", "set-url", "--", ORIGIN, source.getRepositoryUrl()));
         git.execute(workspace, List.of("fetch", "--prune", ORIGIN));
         String requested = requestedRevision(source, null);
         String resolved = resolveRevision(workspace, requested, null);
@@ -162,7 +162,7 @@ public class GitWorkspaceManager implements WorkspaceManager, RepositoryStatePor
             Path workspace,
             String targetRevision
     ) {
-        git.execute(workspace, List.of("remote", "set-url", ORIGIN, source.getRepositoryUrl()));
+        git.execute(workspace, List.of("remote", "set-url", "--", ORIGIN, source.getRepositoryUrl()));
         git.execute(workspace, List.of("fetch", "--prune", ORIGIN));
         git.execute(workspace, List.of("clean", "-fdx"));
 
@@ -216,7 +216,7 @@ public class GitWorkspaceManager implements WorkspaceManager, RepositoryStatePor
         git.execute(
                 workspaceRoot,
                 List.of(
-                        "clone", "--no-checkout", "--origin", ORIGIN,
+                        "clone", "--no-checkout", "--origin", ORIGIN, "--",
                         source.getRepositoryUrl(), workspace.toString()
                 )
         );

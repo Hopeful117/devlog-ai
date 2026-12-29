@@ -1604,7 +1604,7 @@ class RuntimeTests(unittest.TestCase):
                 Path(directory), Writer(), runtime.TokenLease("token", time.time() + 3600)
             )
             session.child = Child()
-            raw = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"register_project"}}\n'
+            raw = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sync_project_history"}}\n'
             session.forward(raw, json.loads(raw))
             with patch.object(session.stop_requested, "wait") as wait:
                 self.assertFalse(session.retry_rate_limited(message))
@@ -1901,7 +1901,7 @@ class RuntimeTests(unittest.TestCase):
                 Path(directory), Writer(), runtime.TokenLease("token", time.time() + 3600),
             )
             session.child = child
-            raw = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"register_project"}}\n'
+            raw = b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sync_project_history"}}\n'
             session.forward(raw, json.loads(raw))
             failure = {"jsonrpc": "2.0", "id": 1, "error": {
                 "code": -32600, "message": "Authentication is required"
