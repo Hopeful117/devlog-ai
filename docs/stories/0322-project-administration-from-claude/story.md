@@ -2,8 +2,9 @@
 
 ## Status
 
-**DESIGN PROPOSED on 2026-12-29.** Requested by the human project owner the same day. No code is authorized. Requires
-[ADR-095](../../decisions/ADR-095.md), also proposed. Not registered in DevLog.
+**IMPLEMENTED, AWAITING HUMAN REVIEW on 2026-12-29.** The human project owner validated D1 to D4 as proposed and authorized the
+implementation the same day. [ADR-095](../../decisions/ADR-095.md) is accepted. Not registered in DevLog. Merge, publication,
+installation, enabling the setting and acceptance are not given.
 
 **DevLog preflight:** `DEVLOG_CONTEXT_ERROR`, no DevLog tool in this session. Everything below comes from the repository
 at `9d7ea02f` and from a read-only inventory of the kept installation.
@@ -32,7 +33,7 @@ remove it. The causes are listed in ADR-095.
 
 ### From the shell
 
-`compose.sh projects list | source | archive | delete`, with the same effects. `delete` prints the inventory and requires
+`compose.sh projects list | source | archive | reactivate | delete`, with the same effects. `delete` prints the inventory and requires
 the slug. It also accepts a project with accepted knowledge, after a second explicit confirmation.
 
 ### In Core
@@ -46,7 +47,7 @@ Proposed as 0323, not written yet. `register_project` would work from Claude wit
 questions of its own: who owns the new project, and how the agent gets access to it without a restart. Separating it lets
 the deletion, which blocks the follow-up, arrive first.
 
-## Decisions to validate
+## Decisions, validated on 2026-12-29
 
 1. **D1 — Trust.** *Proposed:* accept ADR-095: Claude may administer projects after a DevLog dialog, once the setting is on.
 2. **D2 — Deletion from Claude.** *Proposed:* only projects without accepted knowledge. Others are archived from Claude,
@@ -66,6 +67,27 @@ the deletion, which blocks the follow-up, arrive first.
 7. An archived project produces no observation, import or index; reactivating it resumes them.
 8. Project names and descriptions cannot add lines to the dialog.
 9. On a disposable installation, a project like `test-ee-validation` is deleted from Claude, and another from the shell.
+
+## Implementation record, 2026-12-29
+
+- **Core:** `projectadministration/` holds the one service, the client endpoints under `/api/v1/project-administration` and
+  the shell command. `V116` adds the append-only `project_administration_operations`. The web routes for archiving,
+  deleting and following now use the same service and leave a record too.
+- **MCP:** `ProjectAdministrationTool`, with the dialog helpers shared with `decide_proposals`. The launcher starts these
+  calls with a token that outlives the dialog, as it already does for `decide_proposals`.
+- **Shell:** `compose.sh projects`. It refuses to run on an installed version whose Core does not know the command.
+- **Criterion 5:** a fixture puts a row in each of the 53 tables linked to a project. The test fails if a later migration
+  adds a linked table and forgets it. Append-only ownership receipts are kept after a deletion.
+- **Criterion 9:** done on a disposable installation with Core and the MCP server built from this branch, Keycloak and the
+  published images of the other services. The dialogs were answered by a scripted client, not by Claude Code itself.
+
+Choices made while implementing:
+
+- `projects reactivate` is a shell command of its own, next to `archive`.
+- The digest ignores the MCP telemetry tables: the call that asks for the deletion may itself add rows there.
+- A call that would change nothing opens no dialog and leaves no record.
+- With the setting off, `list_projects` still shows the projects already open to the agent.
+- The local copy of a deleted repository is reported, not removed.
 
 ## Risks
 

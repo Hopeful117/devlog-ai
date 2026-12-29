@@ -33,12 +33,13 @@ public interface RetrievalCorpusGenerationRepository extends JpaRepository<Retri
                 projectId, sourceRepositoryId, corpus, Role.CANDIDATE);
     }
 
-    /** Failed ADR candidates of active sources whose automatic retry is due (Story 0319). */
+    /** Failed ADR candidates of followed sources (active, project not archived) whose automatic retry is due (Story 0319). */
     @Query("""
             select new com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository$DueRetry(
                        g.projectId, g.sourceRepositoryId, g.generationId)
               from RetrievalCorpusGeneration g, Source s
              where s.id = g.sourceRepositoryId and s.active = true
+               and s.project.status <> com.hopeful117.devlogai.project.entity.ProjectStatus.ARCHIVED
                and g.corpus = com.hopeful117.devlogai.repositorycontext.DocumentCorpus.ADR
                and g.role = com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration$Role.CANDIDATE
                and g.status = 'INCOMPLETE' and g.nextAttemptAt <= :now

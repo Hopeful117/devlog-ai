@@ -59,7 +59,7 @@ class AdrIndexingAdminServiceTest {
         assertThat(result.targetRevision()).isEqualTo(REVISION);
         assertThat(result.status()).isEqualTo("ACCEPTED");
         verify(runs).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
-        verify(sources, never()).findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        verify(sources, never()).findFollowedByType(
                 SourceType.GIT_REPOSITORY);
     }
 

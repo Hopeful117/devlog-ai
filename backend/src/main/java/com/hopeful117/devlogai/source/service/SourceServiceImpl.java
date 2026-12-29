@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.source.service;
 
+import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationService;
+import com.hopeful117.devlogai.projectadministration.ProjectOperation;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
@@ -23,6 +26,7 @@ public class SourceServiceImpl implements SourceService {
     private final SourceRepository sourceRepository;
     private final ProjectRepository projectRepository;
     private final SourceMapper sourceMapper;
+    private final ProjectAdministrationService administration;
 
     @Override
     @Transactional
@@ -53,8 +57,11 @@ public class SourceServiceImpl implements SourceService {
 
     @Override
     @Transactional
-    public SourceResponse setActive(UUID id, boolean active) {
+    public SourceResponse setActive(UUID id, boolean active, AuthenticatedPrincipal owner) {
         Source source = findSource(id);
+        administration.applyForOwner(active ? ProjectOperation.FOLLOW_SOURCE : ProjectOperation.UNFOLLOW_SOURCE,
+                source.getProject().getSlug(), id, owner.principalId());
+        // The entity was loaded before that change: keep it, and the response, in step with it.
         source.setActive(active);
         return sourceMapper.toResponse(sourceRepository.save(source));
     }

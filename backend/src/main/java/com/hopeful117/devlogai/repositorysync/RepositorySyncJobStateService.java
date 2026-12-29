@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.repositorysync;
 
 import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.followup.RetrySchedule;
+import com.hopeful117.devlogai.project.entity.ProjectStatus;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -47,7 +48,7 @@ class RepositorySyncJobStateService {
         }
         Source source = sources.findWithProjectById(job.getSource().getId())
                 .orElseThrow(() -> new EntityNotFoundException("Source", job.getSource().getId()));
-        if (!source.isActive()) {
+        if (!source.isActive() || source.getProject().getStatus() == ProjectStatus.ARCHIVED) {
             return null;
         }
         job.setStatus(RepositorySyncJob.SyncStatus.RUNNING);

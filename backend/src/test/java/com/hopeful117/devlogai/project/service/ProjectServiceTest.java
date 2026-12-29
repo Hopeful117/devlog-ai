@@ -16,6 +16,8 @@ import com.hopeful117.devlogai.authorization.ProjectMembership;
 import com.hopeful117.devlogai.authorization.ProjectMembershipRepository;
 import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
 import com.hopeful117.devlogai.authorization.ProjectRole;
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationService;
+import com.hopeful117.devlogai.projectadministration.ProjectOperation;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
 import com.hopeful117.devlogai.shared.service.SlugService;
@@ -52,6 +54,9 @@ class ProjectServiceTest {
 
     @Mock
     private ProjectOwnershipGrantRecorder grantRecorder;
+
+    @Mock
+    private ProjectAdministrationService administration;
 
     @Mock
     private ProjectMembershipRepository memberships;
@@ -97,8 +102,7 @@ class ProjectServiceTest {
         assertThrows(EntityNotFoundException.class, () -> projectService.delete(slug, human));
         verify(projectRepository, never()).save(any(Project.class));
         verify(projectRepository, never()).saveAndFlush(any(Project.class));
-        verify(projectRepository, never()).delete(any(Project.class));
-        verify(projectRepository, never()).flush();
+        verifyNoInteractions(administration);
     }
 
     @Test
@@ -426,23 +430,12 @@ class ProjectServiceTest {
         when(projectRepository.findBySlug(any(String.class)))
                 .thenReturn(Optional.of(project));
 
-        when(projectRepository.save(project))
-                .thenReturn(project);
-
-
         // Act
         projectService.archive(slug, human);
 
 
         // Assert
-        assertEquals(ProjectStatus.ARCHIVED, project.getStatus());
-
-
-        verify(projectRepository)
-                .findBySlug(slug);
-
-        verify(projectRepository)
-                .save(project);
+        verify(administration).applyForOwner(ProjectOperation.ARCHIVE, slug, null, human.principalId());
     }
     @Test
     void shouldThrowExceptionWhenArchivingUnknownProject() {
@@ -465,14 +458,13 @@ class ProjectServiceTest {
     }
 
     @Test
-    void shouldDeleteProjectAndFlush() {
+    void shouldDeleteProject() {
         Project project = Project.builder().id(UUID.randomUUID()).slug("devlog-ai").build();
         when(projectRepository.findBySlug("devlog-ai")).thenReturn(Optional.of(project));
 
         projectService.delete("devlog-ai", human);
 
-        verify(projectRepository).delete(project);
-        verify(projectRepository).flush();
+        verify(administration).applyForOwner(ProjectOperation.DELETE, "devlog-ai", null, human.principalId());
     }
 
     @Test
@@ -481,8 +473,7 @@ class ProjectServiceTest {
 
         assertThrows(EntityNotFoundException.class, () -> projectService.delete("unknown", human));
 
-        verify(projectRepository, never()).delete(any());
-        verify(projectRepository, never()).flush();
+        verifyNoInteractions(administration);
     }
 
 }

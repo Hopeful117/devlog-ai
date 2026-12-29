@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai;
 
+import com.hopeful117.devlogai.projectadministration.ProjectAdministrationCommand;
 import com.hopeful117.devlogai.provisioning.FirstProjectCommand;
 import com.hopeful117.devlogai.provisioning.ProjectOwnerRecoveryCommand;
 import com.hopeful117.devlogai.provisioning.ProjectOwnershipAssignmentCommand;
@@ -45,6 +46,9 @@ public class DevlogAiBackendApplication {
 		}
 		if (args.length > 0 && PersonalInstallationBaselineCommand.NAME.equals(args[0])) {
 			System.exit(PersonalInstallationBaselineCommand.run(args));
+		}
+		if (args.length > 0 && ProjectAdministrationCommand.NAME.equals(args[0])) {
+			System.exit(ProjectAdministrationCommand.run(args));
 		}
 		SpringApplication.run(DevlogAiBackendApplication.class, args);
 	}

@@ -129,7 +129,7 @@ class AdrIndexingAdminControllerWebMvcTest extends ControllerWebMvcTestSupport {
                 .andExpect(jsonPath("$.status").value("ACCEPTED"));
 
         verify(runs).schedule(DocumentCorpus.ADR, PROJECT_ID, SOURCE_ID, REVISION, true);
-        verify(sources, never()).findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        verify(sources, never()).findFollowedByType(
                 SourceType.GIT_REPOSITORY);
     }
 

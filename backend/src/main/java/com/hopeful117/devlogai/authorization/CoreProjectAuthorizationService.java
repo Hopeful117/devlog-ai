@@ -22,6 +22,7 @@ public class CoreProjectAuthorizationService {
     private final String agentPrincipalId;
     private final Set<String> agentProjectSlugs;
     private final Set<String> clientDecisionProjectSlugs;
+    private final boolean clientProjectAdministration;
 
     public CoreProjectAuthorizationService(
             ProjectRepository projectRepository,
@@ -31,18 +32,30 @@ public class CoreProjectAuthorizationService {
         this(projectRepository, membershipRepository, agentPrincipalId, agentProjects, "");
     }
 
+    public CoreProjectAuthorizationService(
+            ProjectRepository projectRepository,
+            ProjectMembershipRepository membershipRepository,
+            String agentPrincipalId,
+            String agentProjects,
+            String clientDecisionProjects) {
+        this(projectRepository, membershipRepository, agentPrincipalId, agentProjects, clientDecisionProjects, false);
+    }
+
     @Autowired
     public CoreProjectAuthorizationService(
             ProjectRepository projectRepository,
             ProjectMembershipRepository membershipRepository,
             @Value("${devlog.security.mcp.agent-principal-id:}") String agentPrincipalId,
             @Value("${devlog.security.mcp.agent-projects:}") String agentProjects,
-            @Value("${devlog.security.mcp.client-decision-projects:}") String clientDecisionProjects) {
+            @Value("${devlog.security.mcp.client-decision-projects:}") String clientDecisionProjects,
+            @Value("${devlog.security.mcp.project-administration-enabled:false}")
+            boolean clientProjectAdministration) {
         this.projectRepository = projectRepository;
         this.membershipRepository = membershipRepository;
         this.agentPrincipalId = agentPrincipalId == null ? "" : agentPrincipalId.trim();
         this.agentProjectSlugs = parseProjectSlugs(agentProjects);
         this.clientDecisionProjectSlugs = parseProjectSlugs(clientDecisionProjects);
+        this.clientProjectAdministration = clientProjectAdministration;
     }
 
     public boolean isAuthorized(AuthenticatedPrincipal principal, Project project, String requiredScope) {
@@ -157,6 +170,22 @@ public class CoreProjectAuthorizationService {
         return isConfiguredAgent(principal) && hasNoGrantMetadata(principal)
                 && agentProjectSlugs.contains(project.getSlug())
                 && clientDecisionProjectSlugs.contains(project.getSlug());
+    }
+
+    /**
+     * ADR-095 D1: the configured agent, once the installation enabled it. It covers every project, including
+     * those without an owner, because the setting stands for the installation's operator, not for a membership.
+     */
+    public boolean canAdministerProjects(AuthenticatedPrincipal principal) {
+        return clientProjectAdministration && isConfiguredAgentWithoutGrant(principal);
+    }
+
+    public boolean isConfiguredAgentWithoutGrant(AuthenticatedPrincipal principal) {
+        return isConfiguredAgent(principal) && hasNoGrantMetadata(principal);
+    }
+
+    public Set<String> agentProjectSlugs() {
+        return agentProjectSlugs;
     }
 
     /** Story 0270 A5-D2: the configured, non-delegated MCP agent principal (no project scope). */

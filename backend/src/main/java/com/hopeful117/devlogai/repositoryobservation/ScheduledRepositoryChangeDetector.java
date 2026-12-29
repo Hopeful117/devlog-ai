@@ -60,7 +60,7 @@ public class ScheduledRepositoryChangeDetector {
             initialDelayString = "${devlog.repository-observation.initial-delay:30s}"
     )
     public void detectRepositoryChanges() {
-        List<Source> eligible = sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        List<Source> eligible = sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY);
         for (Source source : eligible) {
             observeQuietly(source);

@@ -155,6 +155,7 @@ tests/test_retry.py
 tests/test_service_auth.py
 tests/test_story0134_human_runtime_review.py
 tests/test_story0184_bounded_behavioral_baseline.py
+tests/test_story_abstention_measurement.py
 tests/test_story_context_abstention_confidence.py
 tests/test_story_context_agent_projection_v1.py
 tests/test_story_context_agent_protocol_v1.py
@@ -167,6 +168,7 @@ tests/test_story_context_response_quality.py
 tests/test_story_context_runtime_loss.py
 tests/test_story_context_specificity.py
 tests/test_story_context_specificity_live.py
+tests/test_story_retrieval_measurement.py
 tests/test_task_processing_authorization.py
 tests/test_typed_architecture_overview.py
 tests/test_v3_design_c.py

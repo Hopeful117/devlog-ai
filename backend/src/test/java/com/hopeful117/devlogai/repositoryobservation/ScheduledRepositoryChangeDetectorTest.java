@@ -49,7 +49,7 @@ class ScheduledRepositoryChangeDetectorTest {
     void recordsObservationsForEveryEligibleSource() {
         Source first = eligibleSource("first");
         Source second = eligibleSource("second");
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(first, second));
         when(freshnessService.latest(first.getProject().getId(), first.getId()))
                 .thenReturn(Optional.empty());
@@ -72,7 +72,7 @@ class ScheduledRepositoryChangeDetectorTest {
     void isolatesProbeFailuresAndPreservesPreviousCheckpoints() {
         Source failing = eligibleSource("failing");
         Source healthy = eligibleSource("healthy");
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(failing, healthy));
         when(freshnessService.latest(healthy.getProject().getId(), healthy.getId()))
                 .thenReturn(Optional.empty());
@@ -92,7 +92,7 @@ class ScheduledRepositoryChangeDetectorTest {
     @Test
     void repeatedCyclesRemainIdempotent() {
         Source source = eligibleSource("stable");
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(source));
         when(freshnessService.latest(source.getProject().getId(), source.getId()))
                 .thenReturn(Optional.empty());
@@ -113,7 +113,7 @@ class ScheduledRepositoryChangeDetectorTest {
     @Test
     void schedulesInitialImportJobWhenNoRevisionHasBeenIngested() {
         Source source = eligibleSource("initial");
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(source));
         when(freshnessService.latest(source.getProject().getId(), source.getId()))
                 .thenReturn(Optional.empty());
@@ -142,7 +142,7 @@ class ScheduledRepositoryChangeDetectorTest {
         UUID projectId = source.getProject().getId();
         String ingested = "1".repeat(40);
         String observed = "f".repeat(40);
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(source));
         when(freshnessService.latest(projectId, source.getId())).thenReturn(
                 Optional.of(freshnessResponse(source.getId(), ingested)));
@@ -166,7 +166,7 @@ class ScheduledRepositoryChangeDetectorTest {
     @Test
     void doesNotDuplicateJobsWhenOneIsAlreadyScheduledOrRunning() {
         Source source = eligibleSource("guarded");
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(source));
         when(freshnessService.latest(source.getProject().getId(), source.getId()))
                 .thenReturn(Optional.empty());
@@ -186,7 +186,7 @@ class ScheduledRepositoryChangeDetectorTest {
         Source source = eligibleSource("caught-up");
         UUID projectId = source.getProject().getId();
         String revision = "7".repeat(40);
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(source));
         when(freshnessService.latest(projectId, source.getId())).thenReturn(
                 Optional.of(freshnessResponse(source.getId(), revision)));
@@ -205,7 +205,7 @@ class ScheduledRepositoryChangeDetectorTest {
         Source source = eligibleSource("behind-stable");
         UUID projectId = source.getProject().getId();
         String head = "4".repeat(40);
-        when(sources.findByTypeAndActiveTrueOrderByProjectIdAscCreatedAtAscIdAsc(
+        when(sources.findFollowedByType(
                 SourceType.GIT_REPOSITORY)).thenReturn(List.of(source));
         // previous observation == HEAD (no change), but nothing ingested yet
         when(freshnessService.latest(projectId, source.getId())).thenReturn(

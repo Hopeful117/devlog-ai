@@ -1075,6 +1075,7 @@ def main() -> None:
                 raise MaintenanceError("released Compose runtime cannot use the recovery profile")
             released_runtime(root, verify_volumes=command in MUTATING_COMMANDS | {
                 "exec", "provision-first-project", "assign-project-owner", "recover-project-owner",
+                "projects",
                 "personal-project-owner",
                 "personal-project-owner:plan", "personal-project-owner:enroll",
                 "personal-project-owner:apply", "personal-project-owner:reconcile",
