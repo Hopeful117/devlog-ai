@@ -472,6 +472,27 @@ class RepositoryContextEngineTest {
     }
 
     @Test
+    void missingRequestedFilesSurviveAFullDiagnosticsBudget() {  // Story 0325 D2
+        RepositoryEvidence commitDiff = evidence(
+                RepositoryContextLayer.COMMIT_DIFF, "CHANGED_FILE", "diff:abc123:src/App.java", 85);
+        List<String> collectorWarnings = new java.util.ArrayList<>();
+        for (int index = 0; index < 20; index++) collectorWarnings.add("QUESTION_DISCOVERY_COUNTER_" + index);
+        List<String> missing = java.util.stream.IntStream.range(0, 40)
+                .mapToObj(index -> "docs/missing-" + index + ".md").toList();
+        RepositoryContextEngine engine = engine(List.of(commitDiff), List.of(commitDiff), collectorWarnings);
+
+        RepositoryContext context = engine.build(
+                mock(AnalysisContext.class), mock(IntentDefinition.class), null, List.of(), List.of(),
+                new RepositoryRevisionScope(UUID.randomUUID(), UUID.randomUUID(), "abc123",
+                        java.nio.file.Path.of("/workspace"), "SOURCE_CURRENT_REVISION", null, missing));
+
+        assertEquals(RepositoryContextEngine.MAX_NAMED_MISSING_FILES, context.warnings().stream()
+                .filter(value -> value.startsWith("REQUESTED_FILE_NOT_FOUND:")).count());
+        assertTrue(context.warnings().contains("REQUESTED_FILE_NOT_FOUND:docs/missing-0.md"));
+        assertTrue(context.warnings().contains("REQUESTED_FILES_NOT_FOUND_OMITTED=8"));
+    }
+
+    @Test
     void captureReceivesTheRequestQuestionAndTheAdrTrace() {  // Story 0272 D2
         RepositoryEvidence commitDiff = evidence(
                 RepositoryContextLayer.COMMIT_DIFF, "CHANGED_FILE", "diff:abc123:src/App.java", 85);

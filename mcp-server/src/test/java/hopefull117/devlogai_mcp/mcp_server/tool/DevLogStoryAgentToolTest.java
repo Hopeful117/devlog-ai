@@ -564,7 +564,7 @@ class DevLogStoryAgentToolTest {
                 .findFirst().orElseThrow();
         assertThat(revisionDescription)
                 .contains("A revision mentioned only in question or guidance is not used")
-                .contains("baseline analysis revision")
+                .contains("current revision of the source")
                 .contains("ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_REVISION_MISMATCH");
     }
 }

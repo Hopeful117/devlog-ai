@@ -75,6 +75,24 @@ class DevLogStoryAgentServiceTest {
     }
 
     @Test
+    void aFailedContextPreparationSubmitsNoTask() {  // Story 0325 D3
+        when(digestService.canonicalJson(any())).thenReturn("canonical");
+        when(digestService.sha256(any())).thenReturn("hash");
+        StoryContextOperationService.Operation operation = operation("RESERVED", null, "NOT_STARTED");
+        when(operationService.acquire(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(new StoryContextOperationService.AcquireResult("OWNED", operation, null));
+        when(operationService.read(operation.operationId())).thenReturn(operation);
+        when(analyzeStoryContextUseCase.prepare(any(), any(), any(), any(), any()))
+                .thenThrow(new IllegalStateException("fetch failed"));
+
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                () -> serviceWithOperation().execute(request(), principal()));
+
+        verify(analyzeStoryContextUseCase, never()).executePrepared(
+                any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
     void sameOperationReplayReturnsExistingTaskBeforeQueryUnderstandingOrSubmission() {
         UUID taskId = UUID.randomUUID();
         when(digestService.canonicalJson(any())).thenReturn("canonical");

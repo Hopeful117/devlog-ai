@@ -3,7 +3,6 @@ package com.hopeful117.devlogai.projectcontext;
 import com.hopeful117.devlogai.analysis.context.AnalysisContext;
 import com.hopeful117.devlogai.analysis.entity.AnalysisStatus;
 import com.hopeful117.devlogai.analysis.entity.AnalysisType;
-import com.hopeful117.devlogai.analysis.repository.AnalysisRepository;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.history.entity.CommitParent;
@@ -32,6 +31,10 @@ import com.hopeful117.devlogai.source.repository.SourceRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -87,7 +90,6 @@ public class RepositoryContextAdapter {
     private final ProjectFreshnessService freshnessService;
     private final SourceRepository sourceRepository;
     private final WorkspaceManager workspaceManager;
-    private final AnalysisRepository analysisRepository;
 
     public RepositoryContext buildRepositoryContext(
             UUID projectId, String storyDescription) {
@@ -202,7 +204,8 @@ public class RepositoryContextAdapter {
             var scope = new RepositoryRevisionScope(projectId, source.getId(), checkout.resolvedRevision(),
                     checkout.path(), requestedRevision != null ? RepositoryRevisionScope.SOURCE_REQUESTED
                     : target != null ? RepositoryRevisionScope.SOURCE_STORY_TARGET
-                    : RepositoryRevisionScope.SOURCE_CURRENT_REVISION, storyId);
+                    : RepositoryRevisionScope.SOURCE_CURRENT_REVISION, storyId,
+                    missingRequestedFiles(checkout, files));
             context = checkout.readPinned(
                     () -> repositoryContextService.buildDocumentary(
                             syntheticContext, intent, guidance, validatedInsights, scope, question, checkout),
@@ -210,7 +213,7 @@ public class RepositoryContextAdapter {
                             source.getId(), null); });
         } else {
             context = buildHistoricalContext(projectId, currentStory, snapshot, requestedRevision, terms, question,
-                    syntheticContext, intent, guidance, validatedInsights, enrichedSelectionText, enrichedGuidance);
+                    syntheticContext, intent, guidance, validatedInsights, enrichedSelectionText, enrichedGuidance, files);
         }
 
         if (storyId != null) {
@@ -225,11 +228,11 @@ public class RepositoryContextAdapter {
             UUID projectId, ProjectContextSnapshot.EngineeringStorySnapshot currentStory, ProjectContextSnapshot snapshot,
             String requestedRevision, List<String> terms, String question, AnalysisContext syntheticContext,
             IntentDefinition intent, UserGuidance guidance, List<Insight> validatedInsights,
-            String enrichedSelectionText, UserGuidance enrichedGuidance
+            String enrichedSelectionText, UserGuidance enrichedGuidance, List<String> files
     ) {
         RepositoryRevisionScope revisionScope = resolveRevisionScope(
-                projectId, currentStory, snapshot, requestedRevision,
-                terms.isEmpty() && question != null && !question.isBlank());
+                projectId, currentStory, requestedRevision,
+                terms.isEmpty() && question != null && !question.isBlank(), files);
         if (terms.isEmpty() && (question == null || question.isBlank())) {
             return revisionScope == null
                     ? repositoryContextService.build(
@@ -251,7 +254,7 @@ public class RepositoryContextAdapter {
 
     private RepositoryRevisionScope resolveRevisionScope(
             UUID projectId, ProjectContextSnapshot.EngineeringStorySnapshot story,
-            ProjectContextSnapshot snapshot, String pinnedRevision, boolean questionDriven) {
+            String pinnedRevision, boolean questionDriven, List<String> files) {
         boolean pinned = pinnedRevision != null && !pinnedRevision.isBlank();
         if (story == null && !pinned && !questionDriven) return null;
 
@@ -265,19 +268,18 @@ public class RepositoryContextAdapter {
                         "Requested revision is not an exact commit of the active source: " + requested);
             }
             return new RepositoryRevisionScope(projectId, source.getId(), revision,
-                    workspace.path(), RepositoryRevisionScope.SOURCE_REQUESTED, storyId(story));
+                    workspace.path(), RepositoryRevisionScope.SOURCE_REQUESTED, storyId(story),
+                    missingRequestedFiles(workspace, files));
         }
-        String requestedRevision = firstNonBlank(
-                story == null ? null : story.targetCommit(), analysisTargetRevision(snapshot));
-        SynchronizedWorkspace workspace = workspaceManager.synchronize(source, requestedRevision);
-        String revision = workspace.resolvedRevision();
-        String revisionSource = story != null && story.targetCommit() != null && !story.targetCommit().isBlank()
-                ? RepositoryRevisionScope.SOURCE_STORY_TARGET
-                : requestedRevision != null
-                        ? RepositoryRevisionScope.SOURCE_ANALYSIS_TARGET
-                        : RepositoryRevisionScope.SOURCE_CURRENT_REVISION;
-        return new RepositoryRevisionScope(projectId, source.getId(), revision,
-                workspace.path(), revisionSource, storyId(story));
+        // Story 0325 D1: without a Story target commit, answer at the current revision of the source.
+        String storyTarget = story == null || story.targetCommit() == null || story.targetCommit().isBlank()
+                ? null : story.targetCommit();
+        SynchronizedWorkspace workspace = workspaceManager.synchronize(source, storyTarget);
+        return new RepositoryRevisionScope(projectId, source.getId(), workspace.resolvedRevision(),
+                workspace.path(), storyTarget != null
+                        ? RepositoryRevisionScope.SOURCE_STORY_TARGET
+                        : RepositoryRevisionScope.SOURCE_CURRENT_REVISION,
+                storyId(story), missingRequestedFiles(workspace, files));
     }
 
     private Source singleSource(UUID projectId) {
@@ -298,13 +300,43 @@ public class RepositoryContextAdapter {
         return story == null ? null : story.id();
     }
 
-    private String analysisTargetRevision(ProjectContextSnapshot snapshot) {
-        if (snapshot.latestProjectProfile() == null
-                || snapshot.latestProjectProfile().analysisId() == null) return null;
-        return analysisRepository.findById(snapshot.latestProjectProfile().analysisId())
-                .map(analysis -> analysis.getTargetRevision())
-                .filter(value -> value != null && !value.isBlank())
-                .orElse(null);
+    /**
+     * Story 0325 D2: the requested paths that the checked-out revision does not hold, in request order.
+     * The working tree is cleaned and reset to that revision, so it is the file list of the revision.
+     */
+    private static List<String> missingRequestedFiles(SynchronizedWorkspace workspace, List<String> files) {
+        if (files == null || files.isEmpty()) return List.of();
+        return workspace.readPinned(
+                () -> files.stream()
+                        .filter(Objects::nonNull)
+                        .map(String::strip)
+                        .filter(value -> !value.isBlank())
+                        .distinct()
+                        .filter(value -> !existsInRevision(workspace.path(), value))
+                        .toList(),
+                () -> {
+                    throw new com.hopeful117.devlogai.projectfreshness.SourceRevisionUnavailableException(
+                            workspace.sourceId(), null);
+                });
+    }
+
+    /** Never follows a symbolic link and never looks outside the workspace. */
+    private static boolean existsInRevision(Path workspace, String requested) {
+        try {
+            Path root = workspace.toAbsolutePath().normalize();
+            Path target = root.resolve(requested.replace('\\', '/')).normalize();
+            if (!target.startsWith(root)) return false;
+            if (target.equals(root)) return true;
+            Path current = root;
+            for (Path part : root.relativize(target)) {
+                if (Files.isSymbolicLink(current) && !current.equals(root)) return false;
+                if (current.equals(root) && ".git".equals(part.toString())) return false;
+                current = current.resolve(part);
+            }
+            return Files.exists(current, LinkOption.NOFOLLOW_LINKS);
+        } catch (InvalidPathException exception) {
+            return false;
+        }
     }
 
     private String firstNonBlank(String first, String second) {

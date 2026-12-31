@@ -77,7 +77,7 @@ class RepositoryContextAdapterStoryAwareCandidateTest {
     void setUp() {
         adapter = new RepositoryContextAdapter(projectContextProvider, repositoryContextService,
                 insightRepository, factRepository, observationRepository, commitRepository,
-                freshnessService, sourceRepository, workspaceManager, analysisRepository);
+                freshnessService, sourceRepository, workspaceManager);
         when(insightRepository.findByProjectIdAndStatusInOrderByCreatedAtDescIdDesc(
                 PROJECT_ID, List.of(InsightStatus.ACTIVE))).thenReturn(List.of());
         lenient().when(repositoryContextService.build(any(), any(), any(), anyList()))
@@ -218,25 +218,88 @@ class RepositoryContextAdapterStoryAwareCandidateTest {
     }
 
     @Test
-    void storyContextUsesBaselineAnalysisRevisionBeforeCurrentRevision() {
-        UUID sourceId = UUID.fromString("50000000-0000-0000-0000-000000000116");
-        String baselineRevision = "b".repeat(40);
-        var source = Source.builder().id(sourceId).build();
-        var workspace = new SynchronizedWorkspace(sourceId,
-                java.nio.file.Path.of("/tmp/workspace"), baselineRevision);
-        var analysis = org.mockito.Mockito.mock(Analysis.class);
-        when(analysis.getTargetRevision()).thenReturn(baselineRevision);
-        when(sourceRepository.findByProjectIdAndActiveTrueOrderByCreatedAtAscIdAsc(PROJECT_ID))
-                .thenReturn(List.of(source));
-        when(analysisRepository.findById(ANALYSIS_ID)).thenReturn(java.util.Optional.of(analysis));
-        when(workspaceManager.synchronize(source, baselineRevision)).thenReturn(workspace);
-        when(repositoryContextService.build(any(), any(), any(), anyList(), anyList(), any()))
-                .thenReturn(emptyRepositoryContext());
+    void theAnalysisBaselineNeverSelectsTheAnsweredRevision() {  // Story 0325 D1
+        adapter.buildRepositoryContext(PROJECT_ID, "Prepare Story", snapshot(), List.of(), STORY_ID);
 
-        adapter.buildRepositoryContext(PROJECT_ID, "Prepare Story", snapshot(),
-                List.of(), STORY_ID);
+        ArgumentCaptor<RepositoryRevisionScope> captor =
+                ArgumentCaptor.forClass(RepositoryRevisionScope.class);
+        verify(repositoryContextService).build(
+                any(), any(), any(), anyList(), anyList(), captor.capture());
+        assertEquals("c".repeat(40), captor.getValue().resolvedRevision());
+        assertEquals(RepositoryRevisionScope.SOURCE_CURRENT_REVISION, captor.getValue().revisionSource());
+        verify(analysisRepository, org.mockito.Mockito.never()).findById(any());
+    }
 
-        verify(workspaceManager).synchronize(source, baselineRevision);
+    @Test
+    void anUnreachableSourceFailsWithoutFallingBackToAnOlderRevision() {  // Story 0325 D3
+        var failure = new IllegalStateException("fetch failed");
+        when(workspaceManager.synchronize(any(), org.mockito.ArgumentMatchers.isNull())).thenThrow(failure);
+
+        assertEquals(failure, assertThrows(IllegalStateException.class,
+                () -> adapter.buildRepositoryContext(
+                        PROJECT_ID, "Prepare Story", snapshot(), List.of(), STORY_ID)));
+        org.mockito.Mockito.verifyNoInteractions(repositoryContextService);
+    }
+
+    @Test
+    void absentRequestedFilesAreCarriedByTheRevisionScope(  // Story 0325 D2
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws java.io.IOException {
+        java.nio.file.Path root = java.nio.file.Files.createDirectory(temp.resolve("repository"));
+        java.nio.file.Path outside = java.nio.file.Files.createDirectory(temp.resolve("outside"));
+        java.nio.file.Files.writeString(outside.resolve("secret.txt"), "x");
+        java.nio.file.Files.createDirectories(root.resolve("docs"));
+        java.nio.file.Files.createDirectories(root.resolve(".git"));
+        java.nio.file.Files.writeString(root.resolve(".git/config"), "x");
+        java.nio.file.Files.writeString(root.resolve("docs/present.md"), "x");
+        java.nio.file.Files.createSymbolicLink(root.resolve("link"), outside);
+        when(workspaceManager.synchronize(any(), org.mockito.ArgumentMatchers.isNull())).thenReturn(
+                new SynchronizedWorkspace(DEFAULT_SOURCE_ID, root, "c".repeat(40)));
+        List<String> files = new ArrayList<>(List.of(
+                "docs/present.md", "docs", "link", "docs/absent.md", "../outside/secret.txt",
+                "link/secret.txt", ".git/config", "docs/absent.md"));
+        for (int index = 0; index < 12; index++) files.add("docs/more-" + index + ".md");
+
+        adapter.buildRepositoryContext(PROJECT_ID, "Question", storylessSnapshot(),
+                files, null, "question?");
+
+        ArgumentCaptor<RepositoryRevisionScope> captor =
+                ArgumentCaptor.forClass(RepositoryRevisionScope.class);
+        verify(repositoryContextService).build(
+                any(), any(), any(), anyList(), anyList(), captor.capture(), eq("question?"));
+        List<String> expected = new ArrayList<>(List.of(
+                "docs/absent.md", "../outside/secret.txt", "link/secret.txt", ".git/config"));
+        for (int index = 0; index < 12; index++) expected.add("docs/more-" + index + ".md");
+        assertEquals(expected, captor.getValue().missingRequestedFiles());
+    }
+
+    @Test
+    void aPinnedRevisionAlsoReportsAbsentAndUnreadablePaths() {  // Story 0325 D2
+        String pinned = "d".repeat(40);
+        when(workspaceManager.synchronize(any(), eq(pinned))).thenReturn(new SynchronizedWorkspace(
+                DEFAULT_SOURCE_ID, java.nio.file.Path.of("/tmp/workspace-0325-none"), pinned));
+
+        adapter.buildRepositoryContext(PROJECT_ID, "Question", storylessSnapshot(),
+                List.of("docs/absent.md", "bad\0path"), null, "question?", pinned);
+
+        ArgumentCaptor<RepositoryRevisionScope> captor =
+                ArgumentCaptor.forClass(RepositoryRevisionScope.class);
+        verify(repositoryContextService).build(
+                any(), any(), any(), anyList(), anyList(), captor.capture(), eq("question?"));
+        assertEquals(List.of("docs/absent.md", "bad\0path"), captor.getValue().missingRequestedFiles());
+    }
+
+    @Test
+    void aWorkspaceThatMovedIsNotReadForPresence(  // Story 0325 D2
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws java.io.IOException {
+        java.nio.file.Files.createDirectories(root.resolve(".git"));
+        java.nio.file.Files.writeString(root.resolve(".git/HEAD"), "e".repeat(40));
+        when(workspaceManager.synchronize(any(), org.mockito.ArgumentMatchers.isNull())).thenReturn(
+                new SynchronizedWorkspace(DEFAULT_SOURCE_ID, root, "c".repeat(40),
+                        new java.util.concurrent.locks.ReentrantLock()));
+
+        assertThrows(com.hopeful117.devlogai.projectfreshness.SourceRevisionUnavailableException.class,
+                () -> adapter.buildRepositoryContext(PROJECT_ID, "Question", storylessSnapshot(),
+                        List.of("docs/a.md"), null, "question?"));
     }
 
     @Test
