@@ -43,6 +43,8 @@ public class RepositoryContextEngine implements RepositoryContextService {
     static final String VERSION = "repository-context-engine-v1";
     /** Story 0271 D2: upper bound on collector diagnostic warnings per request. */
     static final int MAX_COLLECTOR_DIAGNOSTICS = 8;
+    /** Story 0325 D2: absent requested files named one by one; the rest are counted. */
+    static final int MAX_NAMED_MISSING_FILES = 32;
     // Exact types: a new collector or replacement has to be audited before admission.
     private static final Set<Class<?>> DOCUMENTARY_COLLECTORS = Set.of(
             CurrentAnalysisContextCollector.class, DeterministicKnowledgeContextCollector.class,
@@ -278,6 +280,7 @@ public class RepositoryContextEngine implements RepositoryContextService {
         warnings.addAll(symbolEnrichment.warnings());
         warnings.addAll(contentEnrichment.warnings());
         warnings.addAll(collectorDiagnostics);
+        addMissingFileWarnings(request.revisionScope(), warnings);
         String digest = digest(contextPlan, selected, byLayer, diagnostics,
                 selection, warnings);
         RepositoryContext repositoryContext = new RepositoryContext(VERSION, contextPlan.primaryProfile(),
@@ -331,6 +334,17 @@ public class RepositoryContextEngine implements RepositoryContextService {
         List<RepositoryEvidence> fused = queryUnderstandingFusion.fuse(originalRanked, enrichedRanked);
         return compose(originalRequest, fused, fused, collectorDiagnostics,
                 traces.isEmpty() ? DiscoveryTraces.NONE : traces.getFirst());
+    }
+
+    /** Not a collector diagnostic: it must never compete for the bounded diagnostic slots. */
+    private void addMissingFileWarnings(RepositoryRevisionScope scope, List<String> warnings) {
+        if (scope == null) return;
+        List<String> missing = scope.missingRequestedFiles();
+        missing.stream().limit(MAX_NAMED_MISSING_FILES)
+                .forEach(path -> warnings.add("REQUESTED_FILE_NOT_FOUND:" + path));
+        if (missing.size() > MAX_NAMED_MISSING_FILES) {
+            warnings.add("REQUESTED_FILES_NOT_FOUND_OMITTED=" + (missing.size() - MAX_NAMED_MISSING_FILES));
+        }
     }
 
     private record DiscoveryTraces(AdrDiscoveryTrace adr, StoryDiscoveryTrace story) {

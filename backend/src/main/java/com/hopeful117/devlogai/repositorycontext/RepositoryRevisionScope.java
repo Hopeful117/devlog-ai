@@ -1,6 +1,7 @@
 package com.hopeful117.devlogai.repositorycontext;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -18,11 +19,17 @@ public record RepositoryRevisionScope(
         String resolvedRevision,
         Path workspacePath,
         String revisionSource,
-        UUID storyId
+        UUID storyId,
+        List<String> missingRequestedFiles
 ) {
     public RepositoryRevisionScope(UUID projectId, UUID sourceId, String resolvedRevision,
+                                   Path workspacePath, String revisionSource, UUID storyId) {
+        this(projectId, sourceId, resolvedRevision, workspacePath, revisionSource, storyId, List.of());
+    }
+
+    public RepositoryRevisionScope(UUID projectId, UUID sourceId, String resolvedRevision,
                                    Path workspacePath, String revisionSource) {
-        this(projectId, sourceId, resolvedRevision, workspacePath, revisionSource, null);
+        this(projectId, sourceId, resolvedRevision, workspacePath, revisionSource, null, List.of());
     }
 
     public RepositoryRevisionScope {
@@ -39,6 +46,7 @@ public record RepositoryRevisionScope(
         if (workspacePath != null) {
             workspacePath = workspacePath.toAbsolutePath().normalize();
         }
+        missingRequestedFiles = missingRequestedFiles == null ? List.of() : List.copyOf(missingRequestedFiles);
     }
 
     public static final String SOURCE_REQUESTED = "REQUESTED_REVISION";

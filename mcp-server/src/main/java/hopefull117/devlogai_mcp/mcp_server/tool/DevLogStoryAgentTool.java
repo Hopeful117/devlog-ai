@@ -136,7 +136,7 @@ public class DevLogStoryAgentTool {
             @McpArg(description = "Caller-provided idempotency key required for safe resumption", required = true) String idempotencyKey,
              @McpArg(description = "Optional full commit SHA pinning the repository revision of this execution. "
                      + "A revision mentioned only in question or guidance is not used. Without it, a run "
-                     + "without a Story target commit analyses at the baseline analysis revision; pin the "
+                     + "without a Story target commit analyses at the current revision of the source; pin the "
                      + "revision named by an ADR_SEMANTIC_DISCOVERY_OMITTED:COVERAGE_REVISION_MISMATCH "
                      + "warning to enable semantic ADR discovery", required = false)
              @Nullable String revision,

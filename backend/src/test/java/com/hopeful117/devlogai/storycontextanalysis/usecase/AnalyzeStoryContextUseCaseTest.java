@@ -1108,6 +1108,31 @@ class AnalyzeStoryContextUseCaseTest {
     }
 
     @Test
+    void aMissingRequestedFileWarningReachesTheModelProjection() {  // Story 0325 D2
+        String warning = "REQUESTED_FILE_NOT_FOUND:docs/absent.md";
+        RepositoryContext base = repositoryContext();
+        RepositoryContext withWarning = new RepositoryContext(
+                base.contextVersion(), base.profile(), base.activeProfileKeys(), base.contextPlanVersion(),
+                base.contextIntelligenceExplanations(), base.evidence(), base.selectedByLayer(),
+                base.diagnostics(), base.budget(), base.usedTokens(), base.candidateCount(),
+                base.discardedCount(), base.truncated(), base.selectionDecisions(), List.of(warning),
+                base.contextDigest(), base.candidates(), base.revisionScope());
+        CanonicalEngineeringContext canonical = new CanonicalEngineeringContext(
+                engineeringContext(), withWarning, CONTEXT_DIGEST, "engineering-context-v2",
+                new ContextRequestEcho(PROJECT_SLUG, INTENT_ID, List.of("docs/absent.md"), null),
+                Map.of(),
+                Map.of("candidateCount", 0, "selectedCount", 0, "discardedCount", 0,
+                        "usedTokens", base.usedTokens(), "budget", base.budget().maximumTokens()),
+                Map.of(), List.of());
+
+        Map<String, Object> projection = StoryContextAgentProjectionV1.build(
+                canonical, PROJECT_SLUG, null, INTENT_ID, List.of("docs/absent.md"), null, new ObjectMapper());
+
+        Map<?, ?> accounting = (Map<?, ?>) projection.get("accounting");
+        assertEquals(List.of(Map.of("code", "CONTEXT_WARNING", "message", warning)), accounting.get("warnings"));
+    }
+
+    @Test
     void pinnedScopeWinsOverFreshnessForRevisionlessSelectedEvidenceAfterTruncatedDocumentCandidate() {
         String pinnedRevision = "d5a12ce57b6f4dfbb3b65d888dffc2f5c60d1cf8";
         String freshnessRevision = "4e0391d71861193e6f6e5ba312b1e8070bdbe060";

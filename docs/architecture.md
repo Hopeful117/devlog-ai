@@ -343,6 +343,8 @@ checks.
 Automatic observation DOES NOT mean automatic synchronization: DevLog knowledge intentionally
 remains at its baseline revision (`contextRevision = X`, `repositoryRevision = Y`,
 `freshness = STALE`, or `PARTIALLY_FRESH` once the import has caught up) until a synchronization/understanding action explicitly advances it.
+Repository evidence of a Story Context request without a pinned or Story revision
+is nevertheless read at the current revision (Story 0325).
 STALE is an observation, never a command. Detection can be disabled with
 `devlog.repository-observation.enabled=false`; interval is configurable through
 `devlog.repository-observation.interval`. The probe performs no clone, fetch, checkout or

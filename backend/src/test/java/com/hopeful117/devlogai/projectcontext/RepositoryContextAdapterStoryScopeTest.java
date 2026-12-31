@@ -9,7 +9,6 @@ import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
-import com.hopeful117.devlogai.analysis.repository.AnalysisRepository;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessStatus;
 import com.hopeful117.devlogai.projectfreshness.ProjectRefreshGuidance;
@@ -53,7 +52,6 @@ class RepositoryContextAdapterStoryScopeTest {
     @Mock ProjectFreshnessService freshnessService;
     @Mock SourceRepository sourceRepository;
     @Mock WorkspaceManager workspaceManager;
-    @Mock AnalysisRepository analysisRepository;
 
     private RepositoryContextAdapter adapter;
 
@@ -62,7 +60,7 @@ class RepositoryContextAdapterStoryScopeTest {
         adapter = new RepositoryContextAdapter(projectContextProvider,
                 repositoryContextService, insightRepository, factRepository,
                 observationRepository, commitRepository, freshnessService,
-                sourceRepository, workspaceManager, analysisRepository);
+                sourceRepository, workspaceManager);
     }
 
     @Test

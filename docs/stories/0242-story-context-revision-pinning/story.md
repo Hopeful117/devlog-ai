@@ -40,6 +40,8 @@ Consequences observed in the gate:
    - `revisionSource=REQUESTED_REVISION`.
    - The workspace must resolve to exactly the requested commit, otherwise the
      request fails closed.
+   - *Superseded in part by [Story 0325](../0325-story-context-current-revision/story.md): the analysis target
+     revision no longer takes part in this priority.*
 3. **Submission identity** includes the requested revision, so the same request
    at another revision never reuses an earlier task.
 4. **Investigation actions** rebuild context at the task's pinned revision
