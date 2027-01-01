@@ -36,6 +36,12 @@ from app.services.provider_identity import engine_provider
 
 
 def build_llm_provider(settings: Settings) -> LlmProvider:
+    provider = _build_llm_provider(settings)
+    provider.story_context_output_ceiling = settings.llm_story_context_output_ceiling
+    return provider
+
+
+def _build_llm_provider(settings: Settings) -> LlmProvider:
     if settings.llm_provider is None:
         return UnconfiguredLlmProvider()
     if settings.llm_provider == "mock":

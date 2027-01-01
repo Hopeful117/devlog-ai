@@ -934,6 +934,7 @@ async def test_chatgpt_invalid_plan_retains_usage_and_is_eligible_for_bounded_re
     from app.providers.chatgpt import OpenAiChatGptProvider
     from app.services.interaction_trace import InteractionTraceCollector
     from app.schemas.story_context_investigation import InvestigationDecisionResponse
+    from app.schemas.story_context_investigation import InvestigationDecisionResponse
 
     class Resolver:
         def resolve_for_task(self, task_id, provider):
@@ -2024,6 +2025,7 @@ async def test_v3_logical_deadline_interrupts_openai_backoff_before_allowed_retr
     from app.providers.openai import OpenAiLlmProvider
     from app.schemas.story_context_investigation import InvestigationDecisionResponse
     from app.services.interaction_trace import InteractionTraceCollector
+    from app.schemas.story_context_investigation import InvestigationDecisionResponse
 
     now, advance, _ = _virtual_operation_clock(monkeypatch)
     calls = []
@@ -2063,6 +2065,7 @@ async def test_v3_chatgpt_refresh_and_stream_share_deadline(monkeypatch, expire_
     from app.providers.chatgpt import OpenAiChatGptProvider
     from app.schemas.story_context_investigation import InvestigationDecisionResponse
     from app.services.interaction_trace import InteractionTraceCollector
+    from app.schemas.story_context_investigation import InvestigationDecisionResponse
 
     now, advance, expire = _virtual_operation_clock(monkeypatch)
     calls = []
@@ -2298,3 +2301,46 @@ async def test_story0284_absent_opt_in_keeps_one_shot_path_and_cannot_dispatch_a
     assert len(callback.results) == 1
     assert callback.results[0].status.value == "COMPLETED"
     assert callback.results[0].investigation_protocol is None
+
+
+@pytest.mark.asyncio
+async def test_cut_answer_with_usage_keeps_provider_incomplete_status(monkeypatch):
+    from app.providers.chatgpt import ChatGptProviderError
+    from app.services.interaction_trace import InteractionTraceCollector
+    from app.schemas.story_context_investigation import InvestigationDecisionResponse
+    from app.providers.chatgpt import OpenAiChatGptProvider
+
+    request = _investigation_request()
+    provider = OpenAiChatGptProvider(
+        resolver=SimpleNamespace(resolve_for_task=lambda *_: SimpleNamespace(
+            access_token="fixture-token", access_token_expires_at=None,
+            scopes=["openid", "profile", "email"],
+        )),
+        endpoint="https://api.openai.com/v1/responses",
+        model="fixture-model", timeout_seconds=1, token_endpoint=None,
+        client_id=None, resource=None, max_output_tokens=2000,
+    )
+
+    async def fake_stream(access_token, body, prompt, timeout_seconds=None):
+        raise ChatGptProviderError(
+            "incomplete", status="RESPONSE.INCOMPLETE", reason="max_output_tokens",
+            usage={"input_tokens": 10, "output_tokens": 2000, "total_tokens": 2010},
+        )
+
+    monkeypatch.setattr("app.providers.chatgpt.required_scopes_granted", lambda scopes: True)
+    monkeypatch.setattr(provider, "_stream", fake_stream)
+    traces = InteractionTraceCollector(provider, request)
+
+    with pytest.raises(ChatGptProviderError):
+        await traces.generate_and_validate(
+            StoryContextAnalysisPromptBuilder().build_investigation(request),
+            InvestigationDecisionResponse, lambda _decision: None,
+        )
+
+    trace = traces.traces[0]
+    assert trace.validation_status == "PROVIDER_FAILED"
+    assert trace.failure_category == "PROVIDER_INCOMPLETE"
+    assert trace.execution_phase == "PROVIDER"
+    assert (trace.input_tokens, trace.output_tokens, trace.total_tokens) == (10, 2000, 2010)
+    assert trace.measurement_status == "EXACT"
+    assert trace.raw_model_response is None

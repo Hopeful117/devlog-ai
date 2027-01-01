@@ -180,3 +180,20 @@ async def test_configuration_test_rejects_provider_authentication_mismatch(tmp_p
                                 model="claude-opus-5-5", credential_handle="handle")
     assert result == {"status": "CONFIGURATION_INVALID", "diagnosticCode": "UNSUPPORTED_CONFIGURATION"}
     await client.aclose()
+
+
+@pytest.mark.parametrize(("value", "story_ceiling", "general"), [
+    (None, 32_768, 2_500), ("", 32_768, 2_500), ("4000", 4_000, 4_000),
+])
+def test_story_context_ceiling_applies_only_when_explicit(monkeypatch, value, story_ceiling, general):
+    if value is None:
+        monkeypatch.delenv("LLM_MAX_OUTPUT_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("LLM_MAX_OUTPUT_TOKENS", value)
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+
+    settings = Settings.from_environment()
+
+    assert settings.llm_story_context_output_ceiling == story_ceiling
+    assert settings.llm_max_output_tokens == general

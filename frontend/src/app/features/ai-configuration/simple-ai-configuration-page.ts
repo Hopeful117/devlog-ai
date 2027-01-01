@@ -13,10 +13,11 @@ import {
   ApiKeyEnrollmentResponse,
 } from './ai-configuration.models';
 import { AiConfigurationService } from './ai-configuration.service';
+import { OutputAllowancePanel } from './output-allowance-panel';
 
 @Component({
   selector: 'app-simple-ai-configuration-page',
-  imports: [FormsModule],
+  imports: [FormsModule, OutputAllowancePanel],
   templateUrl: './simple-ai-configuration-page.html',
   styleUrl: './simple-ai-configuration-page.scss',
 })

@@ -1,5 +1,6 @@
 package com.hopeful117.devlogai.shared.exception.handler;
 
+import com.hopeful117.devlogai.installationsetting.AllowanceForbiddenException;
 import com.hopeful117.devlogai.ai.engine.dto.AiTaskConflictResponse;
 import com.hopeful117.devlogai.ai.engine.exception.AiTaskResultConflictException;
 import com.hopeful117.devlogai.ai.engine.exception.InvalidAiTaskResultException;
@@ -68,6 +69,13 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiErrorResponse> handleProposalBatchRefused(
             ProposalBatchRefusedException exception, HttpServletRequest request) {
         return response(HttpStatus.CONFLICT, ApiErrorCode.PROPOSAL_BATCH_REFUSED,
+                exception.getMessage(), request);
+    }
+
+    @ExceptionHandler(AllowanceForbiddenException.class)
+    public ResponseEntity<ApiErrorResponse> handleAllowanceForbidden(
+            AllowanceForbiddenException exception, HttpServletRequest request) {
+        return response(HttpStatus.FORBIDDEN, ApiErrorCode.INSTALLATION_SETTING_FORBIDDEN,
                 exception.getMessage(), request);
     }
 
