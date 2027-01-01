@@ -264,6 +264,26 @@ class ProjectCreationPostgresIntegrationTest {
         assertThat(authorization.isConfiguredAgentFor(AGENT, reused)).isFalse();
     }
 
+    /** Story 0329 D2: roots given when the project is added. */
+    @Test
+    void storesOnlyTheRootsThatDifferFromTheDefaultOnes() {
+        var request = new ProjectCreation("Tool", null, URL, "trunk", "docs/architecture/adr/", "docs/stories");
+        remote(HEAD + "\trefs/heads/trunk");
+        ProjectCreationPlan plan = creation.plan(request, false);
+
+        assertThat(plan.adrRoot()).isEqualTo("docs/architecture/adr");
+        assertThat(plan.storyRoot()).isNull();
+        assertThat(plan.adrExtractsSent()).as("a chosen ADR root waits for an explicit start").isFalse();
+
+        creation.apply(request, false, plan.digest(), CLIENT_CONFIRMED, "agent");
+
+        assertThat(db.queryForMap("SELECT adr_root, story_root FROM sources"))
+                .containsEntry("adr_root", "docs/architecture/adr").containsEntry("story_root", null);
+        assertThatThrownBy(() -> creation.plan(
+                new ProjectCreation("Other", null, URL, null, "../adr", null), false))
+                .isInstanceOf(ProjectAdministrationRefusedException.class);
+    }
+
     @Test
     void saysWhenASettingAlreadyOpensDecisions() {
         assertThat(creation.plan(request("Decided", URL, null), false).decisionsOpen()).isTrue();

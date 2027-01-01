@@ -3,12 +3,15 @@ package com.hopeful117.devlogai.retrieval.activation;
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.retrieval.quota.EmbeddingQuotaScopeService;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalCorpusGeneration;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.service.AdrIndexingAdminService;
 import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
@@ -42,6 +45,13 @@ public class AdrIndexingStatusService {
         this.runService = runService;
     }
 
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
+
     public AdrIndexingStatusResponse status(AuthenticatedPrincipal principal, UUID projectId, UUID sourceId) {
         return status(DocumentCorpus.ADR, principal, projectId, sourceId);
     }
@@ -50,9 +60,13 @@ public class AdrIndexingStatusService {
             UUID projectId, UUID sourceId) {
         UUID repositoryId = adminService.requireOwnedSource(corpus, principal, projectId, sourceId).getId();
 
+        // Story 0329: a generation of another root is not reported: nothing uses it.
+        DocumentRoots roots = documentRoots.rootsFor(repositoryId);
         var active = generationRepository.findActive(projectId, repositoryId, corpus)
+                .filter(generation -> generation.builtFor(corpus, roots))
                 .map(AdrIndexingStatusService::coverage).orElse(null);
         var coverage = generationRepository.findCandidate(projectId, repositoryId, corpus)
+                .filter(generation -> generation.builtFor(corpus, roots))
                 .map(AdrIndexingStatusService::coverage).orElse(active);
 
         Map<String, Long> queue = new LinkedHashMap<>();

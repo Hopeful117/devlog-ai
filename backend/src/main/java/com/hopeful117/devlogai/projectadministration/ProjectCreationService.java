@@ -3,6 +3,8 @@ package com.hopeful117.devlogai.projectadministration;
 import com.hopeful117.devlogai.authorization.ProjectOwnershipGrantRecorder;
 import com.hopeful117.devlogai.collection.workspace.GitCommandException;
 import com.hopeful117.devlogai.collection.workspace.GitCommandExecutor;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
 import com.hopeful117.devlogai.shared.service.SlugServiceImpl;
 import com.hopeful117.devlogai.source.entity.GitProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -91,10 +93,10 @@ public class ProjectCreationService {
                 """, project, plan.name(), plan.slug(), plan.description());
         db.update("""
                 INSERT INTO sources (id, project_id, type, name, repository_url, default_branch, provider, active,
-                                     created_at, updated_at)
-                VALUES (?, ?, 'GIT_REPOSITORY', ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                                     created_at, updated_at, adr_root, story_root)
+                VALUES (?, ?, 'GIT_REPOSITORY', ?, ?, ?, ?, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?)
                 """, source, project, repositoryName(plan.repositoryUrl()), plan.repositoryUrl(), plan.branch(),
-                provider(plan.repositoryUrl()).name());
+                provider(plan.repositoryUrl()).name(), plan.adrRoot(), plan.storyRoot());
         UUID membership = UUID.randomUUID();
         db.update("INSERT INTO project_memberships (id, principal_id, project_id, role) "
                 + "VALUES (?, ?, ?, 'PROJECT_OWNER')", membership, state.owner(), project);
@@ -135,7 +137,22 @@ public class ProjectCreationService {
             throw refused("this branch name is not accepted.");
         }
         return new ProjectCreation(name, description.isEmpty() ? null : description,
-                url.endsWith("/") ? url.substring(0, url.length() - 1) : url, branch);
+                url.endsWith("/") ? url.substring(0, url.length() - 1) : url, branch,
+                root(request.adrRoot(), DocumentCorpus.ADR),
+                root(request.storyRoot(), DocumentCorpus.ENGINEERING_STORY));
+    }
+
+    /** Null for the default root, so that only a chosen one is stored. Symbolic links are refused when read. */
+    private static String root(String requested, DocumentCorpus corpus) {
+        if (requested == null || requested.isBlank()) {
+            return null;
+        }
+        try {
+            String root = DocumentRoots.normalize(requested);
+            return root.equals(corpus.root()) ? null : root;
+        } catch (IllegalArgumentException invalid) {
+            throw refused(invalid.getMessage() + ".");
+        }
     }
 
     private State state(ProjectCreation creation) {
@@ -174,10 +191,13 @@ public class ProjectCreationService {
         // Free texts are single lines, so a line break cannot be forged between two fields.
         String digest = ProjectAdministrationService.sha256(String.join("\n", "CREATE", creation.name(), state.slug(),
                 String.valueOf(creation.description()), creation.repositoryUrl(), branch, state.owner(),
-                followUp + "|" + adrIndexing + "|" + decisions));
+                followUp + "|" + adrIndexing + "|" + decisions,
+                String.valueOf(creation.adrRoot()), String.valueOf(creation.storyRoot())));
         return new ProjectCreationPlan(creation.name(), state.slug(), creation.description(),
                 creation.repositoryUrl(), branch, revision, state.ownerProjects(), followUp,
-                followUp && adrIndexing, decisions, digest);
+                // Story 0329 D5: nothing of a configured ADR root is sent before an explicit start.
+                followUp && adrIndexing && creation.adrRoot() == null, decisions, digest,
+                creation.adrRoot(), creation.storyRoot());
     }
 
     /** One read of the remote's references: no clone. Returns the branch and its revision. */

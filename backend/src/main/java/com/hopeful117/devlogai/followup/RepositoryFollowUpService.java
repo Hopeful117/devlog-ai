@@ -9,6 +9,7 @@ import com.hopeful117.devlogai.projectfreshness.FreshnessDelay;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessResponse;
 import com.hopeful117.devlogai.projectfreshness.ProjectFreshnessService;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.repositorysync.RepositorySyncJob;
 import com.hopeful117.devlogai.repositorysync.RepositorySyncJobRepository;
 import com.hopeful117.devlogai.retrieval.config.AdrIndexingTriggerProperties;
@@ -20,6 +21,7 @@ import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -72,6 +74,13 @@ public class RepositoryFollowUpService {
         this.observationInterval = observationInterval;
         this.indexes = adrIndexing.enabled();
         this.safeMode = safeMode;
+    }
+
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
     }
 
     @Transactional(readOnly = true)
@@ -130,12 +139,14 @@ public class RepositoryFollowUpService {
         if (ingested == null) return Step.of(StepName.ADR_INDEX, State.WAITING);
         if (vectorSpace.expectedKey().isEmpty()) return notConfigured();
         RetrievalCorpusGeneration candidate = generations
-                .findCandidate(projectId, sourceId, DocumentCorpus.ADR).orElse(null);
+                .findCandidate(projectId, sourceId, DocumentCorpus.ADR)
+                .filter(generation -> generation.builtFor(DocumentCorpus.ADR, documentRoots.rootsFor(sourceId))).orElse(null);
         if (candidate == null) {
             if (upToDate) return Step.of(StepName.ADR_INDEX, State.OK);
             // An existing index follows the import, so it is the import that must catch up first.
             return !ingested.equalsIgnoreCase(observed)
-                    && generations.findActive(projectId, sourceId, DocumentCorpus.ADR).isPresent()
+                    && generations.findActive(projectId, sourceId, DocumentCorpus.ADR)
+                            .filter(generation -> generation.builtFor(DocumentCorpus.ADR, documentRoots.rootsFor(sourceId))).isPresent()
                     ? Step.of(StepName.ADR_INDEX, State.WAITING)
                     : Step.of(StepName.ADR_INDEX, State.ATTENTION, FollowUpCode.INDEX_NOT_STARTED, Action.START_INDEX);
         }

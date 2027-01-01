@@ -2,6 +2,8 @@ package com.hopeful117.devlogai.retrieval.collector;
 
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
@@ -236,6 +238,13 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
         }
     }
 
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
+
     private boolean semanticEnabled(DocumentCorpus corpus) {
         return switch (corpus) {
             case ADR -> adrSemanticEnabled;
@@ -301,11 +310,13 @@ public class SemanticRetrievalContextCollector implements RepositoryContextColle
     }
 
     private Usability usableGeneration(DocumentCorpus corpus, RepositoryRevisionScope scope, String model) {
-        var active = generationRepository.findActive(
-                scope.projectId(), scope.sourceId(), corpus).orElse(null);
+        // Story 0329: an index of another root is no index of this corpus.
+        DocumentRoots roots = documentRoots.rootsFor(scope.sourceId());
+        var active = generationRepository.findActive(scope.projectId(), scope.sourceId(), corpus)
+                .filter(generation -> generation.builtFor(corpus, roots)).orElse(null);
         if (active == null) {
-            boolean building = generationRepository.findCandidate(
-                    scope.projectId(), scope.sourceId(), corpus).isPresent();
+            boolean building = generationRepository.findCandidate(scope.projectId(), scope.sourceId(), corpus)
+                    .filter(generation -> generation.builtFor(corpus, roots)).isPresent();
             return Usability.omitted(building ? AdrOmission.COVERAGE_NOT_COMPLETE : AdrOmission.COVERAGE_ABSENT);
         }
         String vectorSpaceId = vectorSpaceResolver.expectedKey().orElse(null);

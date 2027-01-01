@@ -16,34 +16,36 @@ import java.util.regex.Pattern;
  * It covers repository documents only; it is not a model for other DevLog knowledge.
  */
 public enum DocumentCorpus {
-    ADR("docs/decisions", "ADR", "ADR_DOCUMENT", Pattern.compile("docs/decisions/ADR-(\\d{3,})\\.md"),
+    /** Story 0329 D3: {@code ADR-NNN.md} or {@code ADR-NNN-slug.md}, directly under the root. */
+    ADR("docs/decisions", "ADR", "ADR_DOCUMENT", "ADR-(\\d{3,})(?:-[^/@\\p{Cc}]+)?\\.md",
             Pattern.compile("(?s)(?:.*/)?ADR-\\d{3,}\\.md"),
             AdrMarkdownChunker.VERSION, AdrMarkdownChunker::chunk, "ADR-"),
-    ENGINEERING_STORY("docs/stories", "STORY", "STORY_DOCUMENT",
-            Pattern.compile("docs/stories/(\\d{4,})-[^/]+/story\\.md"), null,
+    ENGINEERING_STORY("docs/stories", "STORY", "STORY_DOCUMENT", "(\\d{4,})-[^/]+/story\\.md", null,
             StoryMarkdownChunker.VERSION, StoryMarkdownChunker::chunk, "Story ");
 
     private final String root;
     private final String reasonPrefix;
     private final String evidenceKind;
-    private final Pattern path;
+    /** The document path relative to the root of the corpus. */
+    private final Pattern name;
     private final Pattern claimed;
     private final String chunkerVersion;
     private final BiFunction<String, String, List<DocumentChunk>> chunker;
     private final String titlePrefix;
 
-    DocumentCorpus(String root, String reasonPrefix, String evidenceKind, Pattern path, Pattern claimed,
+    DocumentCorpus(String root, String reasonPrefix, String evidenceKind, String name, Pattern claimed,
             String chunkerVersion, BiFunction<String, String, List<DocumentChunk>> chunker, String titlePrefix) {
         this.root = root;
         this.reasonPrefix = reasonPrefix;
         this.evidenceKind = evidenceKind;
-        this.path = path;
-        this.claimed = claimed == null ? path : claimed;
+        this.name = Pattern.compile(name);
+        this.claimed = claimed;
         this.chunkerVersion = chunkerVersion;
         this.chunker = chunker;
         this.titlePrefix = titlePrefix;
     }
 
+    /** The default root; a source may configure another one (Story 0329). */
     public String root() {
         return root;
     }
@@ -57,19 +59,30 @@ public enum DocumentCorpus {
         return evidenceKind;
     }
 
-    /** The document number, or empty when the path does not belong to this corpus. */
+    /** The document number, or empty when the path does not belong to this corpus under its default root. */
     public Optional<String> documentNumber(String relativePath) {
-        if (relativePath == null) return Optional.empty();
-        Matcher matcher = path.matcher(relativePath);
+        return documentNumber(root, relativePath);
+    }
+
+    /** The document number, or empty when the path does not belong to this corpus under {@code root}. */
+    public Optional<String> documentNumber(String root, String relativePath) {
+        if (relativePath == null || !relativePath.startsWith(root + "/")) return Optional.empty();
+        Matcher matcher = name.matcher(relativePath.substring(root.length() + 1));
         return matcher.matches() ? Optional.of(matcher.group(1)) : Optional.empty();
+    }
+
+    /** {@link #claims(String, String)} under the default root. */
+    public boolean claims(String relativePath) {
+        return claims(root, relativePath);
     }
 
     /**
      * Whether a Git entry under the root presents itself as a document of this corpus. A claimed
      * entry that is not a regular file at an eligible path refuses the whole inventory.
      */
-    public boolean claims(String relativePath) {
-        return claimed.matcher(relativePath).matches();
+    public boolean claims(String root, String relativePath) {
+        return documentNumber(root, relativePath).isPresent()
+                || claimed != null && claimed.matcher(relativePath).matches();
     }
 
     /** Version bound to every chunk hash and index generation of this corpus. */

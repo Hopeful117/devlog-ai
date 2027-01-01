@@ -70,6 +70,7 @@ dialog and change nothing without the user's confirmation.
 | `list_projects` | Lists projects with their status, owner or not, accepted knowledge count and repositories. Without the setting below, only the projects already open to the agent. |
 | `register_project` | Adds a project with its public repository (GitHub, GitLab or Bitbucket, over HTTPS). The user ticks a box. The project belongs to the installation's only project owner, is readable by Claude at once and is followed. Refused when no project has an owner or several people own projects. |
 | `set_project_source_active` | Follows, or stops following, one repository. The user ticks a box. Reversible. |
+| `set_source_document_roots` | Sets where one repository keeps its ADRs and Engineering Stories (defaults `docs/decisions` and `docs/stories`). The user ticks a box. Never starts an embedding. `register_project` accepts the same two roots. |
 | `archive_project` | Archives a project, or reactivates it. The user ticks a box. An archived project keeps its content and is no longer followed. |
 | `delete_project` | Permanently deletes a project without accepted knowledge. The dialog shows what will be lost and the user types the slug. The Git repository is not touched. |
 

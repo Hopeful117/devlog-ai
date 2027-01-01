@@ -97,6 +97,30 @@ class ProjectAdministrationToolTest {
     }
 
     @Test
+    void documentRootsAreShownThenSubmittedOnlyOnceConfirmed() {
+        Map<String, Object> plan = new java.util.HashMap<>(Map.of("operation", "SET_DOCUMENT_ROOTS",
+                "changes", true, "digest", "digest-1", "inventory", Map.of(),
+                "project", Map.of("name", "Obsolete test", "slug", "obsolete", "hasOwner", false,
+                        "repositories", List.of()),
+                "repository", Map.of("id", SOURCE, "url", "https://example.test/one.git",
+                        "adrRoot", "docs/decisions", "storyRoot", "docs/stories"),
+                "newAdrRoot", "docs/architecture/adr"));
+        plan.put("newStoryRoot", null);
+        org.mockito.Mockito.doReturn(json.writeValueAsString(plan)).when(core).previewProjectOperation(any(), any());
+        answer(ElicitResult.Action.ACCEPT, Map.of("confirm", true));
+
+        assertThat(tool.setSourceDocumentRoots("obsolete", SOURCE, "docs/architecture/adr/", null, client))
+                .contains("\"status\":\"DONE\"");
+
+        assertThat(shown().message()).contains("docs/decisions", "docs/architecture/adr", "embedding");
+        assertThat(submitted()).containsEntry("operation", "SET_DOCUMENT_ROOTS").containsEntry("sourceId", SOURCE)
+                .containsEntry("adrRoot", "docs/architecture/adr").containsEntry("storyRoot", null)
+                .containsEntry("digest", "digest-1").containsEntry("clientConfirmed", true);
+        assertThatThrownBy(() -> tool.setSourceDocumentRoots("obsolete", SOURCE, " ", null, client))
+                .isInstanceOf(McpError.class);
+    }
+
+    @Test
     void anyOtherAnswerChangesNothing() {
         for (ElicitResult answer : new ElicitResult[]{
                 new ElicitResult(ElicitResult.Action.DECLINE, null),
@@ -172,7 +196,7 @@ class ProjectAdministrationToolTest {
             return new ElicitResult(ElicitResult.Action.ACCEPT, Map.of("confirm", true));
         });
 
-        assertThat(tool.registerProject(" Tool ", "https://github.com/me/tool/", null, null, client))
+        assertThat(tool.registerProject(" Tool ", "https://github.com/me/tool/", null, null, null, null, client))
                 .contains("\"status\":\"DONE\"", "within about five minutes");
 
         ArgumentCaptor<Map<String, Object>> body = ArgumentCaptor.captor();
@@ -221,7 +245,7 @@ class ProjectAdministrationToolTest {
         assertThatThrownBy(this::register).isInstanceOf(McpError.class).hasMessage("Private.");
         org.mockito.Mockito.doReturn("{}").when(core).previewProjectCreation(any(), any());
         assertThatThrownBy(this::register).hasMessageContaining("Nothing was changed");
-        assertThatThrownBy(() -> tool.registerProject("Tool", " ", null, null, client)).isInstanceOf(McpError.class);
+        assertThatThrownBy(() -> tool.registerProject("Tool", " ", null, null, null, null, client)).isInstanceOf(McpError.class);
         verify(client, never()).elicit(any(McpSchema.ElicitRequest.class));
 
         creation("Tool", true);
@@ -233,7 +257,7 @@ class ProjectAdministrationToolTest {
     }
 
     private String register() {
-        return tool.registerProject("Tool", "https://github.com/me/tool", null, null, client);
+        return tool.registerProject("Tool", "https://github.com/me/tool", null, null, null, null, client);
     }
 
     private void creation(String name, boolean followed) {

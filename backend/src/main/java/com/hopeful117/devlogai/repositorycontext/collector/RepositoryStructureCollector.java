@@ -8,6 +8,8 @@ import com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReade
 import com.hopeful117.devlogai.collection.collector.SecureRepositoryScanner;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
@@ -19,6 +21,7 @@ import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
@@ -595,12 +598,25 @@ public class RepositoryStructureCollector implements RepositoryContextCollector 
         return null;
     }
 
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
+
+    private String adrRoot(ContextRequest request) {
+        var scope = request.revisionScope();
+        return scope == null ? DocumentCorpus.ADR.root()
+                : documentRoots.rootsFor(scope.sourceId()).root(DocumentCorpus.ADR);
+    }
+
     private boolean discoverable(String path, ContextRequest request, boolean scoped) {
         boolean requested = matchesRequestedFile(path, request);
         if (scoped && !requested) return false;
         if (isSourceFile(path) || isTestFile(path)) return true;
         return requested && path.toLowerCase(java.util.Locale.ROOT).endsWith(".md")
-                && !path.matches("docs/decisions/ADR-[0-9]{3,}\\.md");
+                && DocumentCorpus.ADR.documentNumber(adrRoot(request), path).isEmpty();
     }
 
     private void recordDiscoveryOutcome(

@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.projectadministration;
 
 import com.hopeful117.devlogai.authorization.AuthenticatedPrincipal;
 import com.hopeful117.devlogai.authorization.CoreProjectAuthorizationService;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -29,8 +30,10 @@ public class ClientProjectAdministrationService {
     /** Everything that can be refused is refused here, before the user is asked to confirm. */
     public ProjectOperationPlan preview(ClientProjectOperationRequest request, AuthenticatedPrincipal principal) {
         requireAllowed(request, principal);
-        ProjectOperationPlan plan =
-                administration.plan(request.operation(), request.projectSlug(), request.sourceId());
+        ProjectOperationPlan plan = request.setsRoots()
+                ? administration.planRoots(request.projectSlug(), request.sourceId(),
+                        new DocumentRoots(request.adrRoot(), request.storyRoot()))
+                : administration.plan(request.operation(), request.projectSlug(), request.sourceId());
         if (request.operation() == ProjectOperation.DELETE) {
             ProjectAdministrationService.requireNoAcceptedKnowledge(plan);
         }
@@ -40,6 +43,11 @@ public class ClientProjectAdministrationService {
     public ProjectOperationResult submit(ClientProjectOperationRequest request, AuthenticatedPrincipal principal) {
         requireAllowed(request, principal);
         requireConfirmed(request.clientConfirmed());
+        if (request.setsRoots()) {
+            return administration.applyRoots(request.projectSlug(), request.sourceId(),
+                    new DocumentRoots(request.adrRoot(), request.storyRoot()), request.digest(),
+                    AdministrationChannel.CLIENT_CONFIRMED, principal.principalId());
+        }
         return administration.apply(request.operation(), request.projectSlug(), request.sourceId(),
                 request.digest(), false, AdministrationChannel.CLIENT_CONFIRMED, principal.principalId());
     }

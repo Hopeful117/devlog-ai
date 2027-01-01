@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.repositorycontext;
 
 import com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReader;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -17,6 +18,11 @@ public class StoryDocumentDiscoveryIndex {
 
     public StoryDocumentDiscoveryIndex(SecureRepositoryContentReader contentReader) {
         this.index = new CorpusLexicalIndex(DocumentCorpus.ENGINEERING_STORY, contentReader);
+    }
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        index.setDocumentRoots(documentRoots);
     }
 
     public SearchResult search(RepositoryRevisionScope scope, SynchronizedWorkspace workspace, String question) {
