@@ -91,7 +91,6 @@ class StoryContextSubmissionServiceTest {
         when(aiTaskService.createForStoryContextAnalysisEntity(any(), eq(AiTaskType.STORY_CONTEXT_ANALYSIS),
                 any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(task);
         when(aiTaskRepository.save(any(AiTask.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        when(aiTaskRepository.findById(taskId)).thenReturn(java.util.Optional.of(task));
         when(authorizationService.authorizeAndIssue(any(), eq(task))).thenReturn(
                 new AiTaskExecutionAuthorizationService.AuthorizedExecution(
                          AiCredentialBinding.builder().id(bindingId).build(), "anthropic", "claude-opus-5-5",
@@ -112,9 +111,8 @@ class StoryContextSubmissionServiceTest {
         assertEquals("anthropic", prompt.getValue().provider());
         assertEquals("claude-opus-5-5", prompt.getValue().modelIdentifier());
         assertEquals(Map.of("maxOutputTokens", 6000), prompt.getValue().allowedParameters());
-        assertEquals("external-job-1", task.getExternalJobId());
-        assertNotNull(task.getAiEngineAcceptedAt());
-        assertNotNull(task.getAiEngineSubmissionDurationMs());
+        verify(aiTaskRepository).recordSubmissionAccepted(eq(task.getId()), eq("external-job-1"),
+                any(Instant.class), org.mockito.ArgumentMatchers.anyLong());
     }
 
     @Test
@@ -179,8 +177,8 @@ class StoryContextSubmissionServiceTest {
 
         assertThrows(AIEngineCommunicationException.class, () -> fixture.submit(Map.of()));
 
-        assertEquals("AI Engine timed out", fixture.task().getAiEngineSubmissionError());
-        assertNotNull(fixture.task().getAiEngineSubmissionDurationMs());
+        org.mockito.Mockito.verify(aiTaskRepository).recordSubmissionFailure(
+                eq(fixture.task().getId()), org.mockito.ArgumentMatchers.anyLong(), eq("AI Engine timed out"));
     }
 
     @Test
