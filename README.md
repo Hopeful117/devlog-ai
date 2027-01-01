@@ -230,7 +230,7 @@ Main settings:
 | `LLM_API_KEY`                | empty          | Required for API-key providers      |
 | `CHATGPT_OAUTH_ENABLED`      | `true`         | Enables the runtime ChatGPT OAuth provider |
 | `LLM_TIMEOUT_SECONDS`        | `30`           | LLM request timeout                 |
-| `LLM_MAX_OUTPUT_TOKENS`      | `2500`         | Shared per-generation output ceiling |
+| `LLM_MAX_OUTPUT_TOKENS`      | unset          | Per-generation output ceiling. Unset: 6000 for Story Context in Core, 2500 for other AI Engine uses |
 | `CORE_CALLBACK_MAX_ATTEMPTS` | `5`            | Maximum callback attempts           |
 | `BACKEND_LOG_LEVEL_APP`      | `INFO`         | Application log level               |
 | `AI_ENGINE_LOG_LEVEL`        | `INFO`         | AI Engine log level                 |
@@ -242,11 +242,10 @@ Main settings:
 Core authorization and AI Engine provider requests. Story Context fails closed
 when this ceiling is absent, invalid, or below the active completion policy's
 minimum (2,048 tokens for REDUCED, 4,096 for STANDARD, and 8,192 for COMPLEX
-under the current policy). The 2,500 default permits REDUCED Story Context and
-keeps the provider request at or below that ceiling; STANDARD and COMPLEX
-requests fail closed unless a compatible higher value is explicitly configured
-through the same variable. This is a per-generation ceiling, not a cumulative
-task budget.
+under the current policy). The 6,000 default permits REDUCED and STANDARD Story
+Context and keeps the provider request at or below that ceiling; COMPLEX
+requests fail closed unless a compatible higher value is explicitly configured.
+This is a per-generation ceiling, not a cumulative task budget.
 
 The installation operator can replace Core's ceiling at run time, from the
 `settings/ai` page or the `set_story_context_output_allowance` MCP tool (from 256
