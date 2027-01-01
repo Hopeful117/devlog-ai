@@ -42,3 +42,15 @@ those fixes.
 ## Documentation
 
 `README.md`, `AGENTS.md` §15, `docs/architecture.md`, `tools/standalone/README.md`, `.env.example`.
+
+## Measurement and default (D1), 2027-01-01
+
+On the installation, five questions cut at 2500 were replayed on the same revisions. At 2500, 4 of 5 were cut. At 6000,
+set from Claude after the dialog, 5 of 5 completed and passed grounding, with 2001 to 5308 output tokens and 37 to 152 s
+(one answer needed the corrective retry for an invalid format). The two original `trading-os` requests also completed.
+The answers stay thin (`NOT_ESTABLISHED`, low confidence): the retained passages do not carry the requested decisions.
+
+The owner then asked for the default change: Core's `story-context.output-token-ceiling` and the Compose default of the
+Core service move from 2500 to 6000. Other AI Engine uses keep 2500. STANDARD Story Context (minimum 4096) is therefore
+admitted by default; COMPLEX (8192) still is not. The two frontend test guides no longer set the variable, which would
+cap the AI Engine below Core's default.
