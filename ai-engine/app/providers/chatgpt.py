@@ -30,8 +30,13 @@ logger = logging.getLogger(__name__)
 class ChatGptProviderError(RuntimeError):
     """Bounded provider failure without remote response disclosure."""
 
-    def __init__(self, message: str, *, status: str = "FAILED", reason: str | None = None) -> None:
+    def __init__(
+        self, message: str, *, status: str = "FAILED", reason: str | None = None,
+        usage: dict | None = None,
+    ) -> None:
         super().__init__(message)
+        # Token counts only; never any provider content.
+        self.usage = usage
         self.provider_status = status
         self.incomplete_reason = reason
         incomplete = status == "RESPONSE.INCOMPLETE"
@@ -92,7 +97,10 @@ class OpenAiChatGptProvider:
                 credential = await self._refresh(task_id, credential, request)
             if not required_scopes_granted(credential.scopes):
                 raise ChatGptProviderError("ChatGPT plan authorization is incomplete")
-            effective_tokens = effective_output_tokens(request, self._max_output_tokens)
+            effective_tokens = effective_output_tokens(
+                request, self._max_output_tokens,
+                getattr(self, "story_context_output_ceiling", None),
+            )
             logger.info(
                 "Sending ChatGPT provider request",
                 extra={
@@ -237,6 +245,8 @@ class OpenAiChatGptProvider:
                             chunks.append(data.get("delta", ""))
                         elif received_type in {"response.failed", "response.incomplete", "error"}:
                             reason = self._incomplete_reason(data)
+                            usage = (self._usage(data)
+                                     if received_type == "response.incomplete" else None)
                             logger.warning(
                                 "ChatGPT provider response incomplete",
                                 extra={
@@ -244,30 +254,38 @@ class OpenAiChatGptProvider:
                                     "provider": "openai_chatgpt",
                                     "providerStatus": received_type.upper(),
                                     "incompleteReason": reason,
+                                    "outputTokens": (usage or {}).get("output_tokens"),
+                                    "reasoningTokens": (usage or {}).get("reasoning_tokens"),
                                 },
                             )
                             raise ChatGptProviderError(
                                 self._incomplete_response_message(received_type, data),
-                                status=received_type.upper(), reason=reason,
+                                status=received_type.upper(), reason=reason, usage=usage,
                             )
                         elif received_type == "response.completed":
                             completed = True
-                            response = data.get("response") if isinstance(data.get("response"), dict) else data
-                            usage = response.get("usage") if isinstance(response, dict) else None
-                            if isinstance(usage, dict):
-                                details = usage.get("output_tokens_details")
-                                self._last_usage = {
-                                    "input_tokens": self._non_negative_int(usage.get("input_tokens")),
-                                    "output_tokens": self._non_negative_int(usage.get("output_tokens")),
-                                    "total_tokens": self._non_negative_int(usage.get("total_tokens")),
-                                    "reasoning_tokens": self._non_negative_int(
-                                        details.get("reasoning_tokens") if isinstance(details, dict) else None
-                                    ),
-                                }
+                            self._last_usage = self._usage(data) or {}
                         event_type, data_lines = None, []
         if not completed:
             raise ChatGptProviderError("ChatGPT response did not complete")
         return "".join(chunks)
+
+    @classmethod
+    def _usage(cls, data: dict) -> dict | None:
+        """Token counts of a terminal event, or None when the provider sent none."""
+        response = data.get("response") if isinstance(data.get("response"), dict) else data
+        usage = response.get("usage") if isinstance(response, dict) else None
+        if not isinstance(usage, dict):
+            return None
+        details = usage.get("output_tokens_details")
+        return {
+            "input_tokens": cls._non_negative_int(usage.get("input_tokens")),
+            "output_tokens": cls._non_negative_int(usage.get("output_tokens")),
+            "total_tokens": cls._non_negative_int(usage.get("total_tokens")),
+            "reasoning_tokens": cls._non_negative_int(
+                details.get("reasoning_tokens") if isinstance(details, dict) else None
+            ),
+        }
 
     @staticmethod
     def _non_negative_int(value: object) -> int | None:

@@ -279,7 +279,8 @@ class InteractionTraceCollector:
                 if isinstance(error, ValidationError):
                     status = "PARSING_FAILED"
                     failure_category = _failure_category(error)
-                elif measured_usage is not None:
+                elif measured_usage is not None and incomplete_reason is None \
+                        and provider_status is None:
                     status = "PARSING_FAILED"
                     execution_phase = "PARSING"
                     failure_category = getattr(error, "failure_category", "FORMAT_ERROR")

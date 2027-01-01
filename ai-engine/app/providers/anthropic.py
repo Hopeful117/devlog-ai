@@ -88,7 +88,10 @@ class AnthropicLlmProvider:
         started_at = datetime.now(timezone.utc)
         remaining = reserve_provider_attempt(request, retry=retry)
         tool_name = "structured_output"
-        max_output_tokens = effective_output_tokens(request, self._max_output_tokens)
+        max_output_tokens = effective_output_tokens(
+                request, self._max_output_tokens,
+                getattr(self, "story_context_output_ceiling", None),
+            )
         logger.info(
             "Sending Anthropic provider request",
             extra={

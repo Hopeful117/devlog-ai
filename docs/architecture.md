@@ -228,6 +228,13 @@ Together, they provide both temporal understanding and operational context.
 
 
 
+## Installation Settings
+
+One setting is stored for the whole installation: the Story Context output allowance, as an append-only history
+(`story_context_allowance_changes`). The latest value takes precedence over `story-context.output-token-ceiling`.
+The enrolled installation operator changes it; the MCP agent principal may, after a client-side confirmation, when
+project administration is enabled. Project roles give no right over it.
+
 ## Agent Operating Model
 
 DevLog AI follows a hybrid passive/active operating model.

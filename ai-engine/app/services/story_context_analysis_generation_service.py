@@ -590,7 +590,9 @@ class StoryContextAnalysisGenerationService:
         )
 
     def _effective_investigation_allowance(self, authorized: int) -> int:
-        provider_limit = getattr(getattr(self, "_provider", None), "_max_output_tokens", None)
+        provider = getattr(self, "_provider", None)
+        provider_limit = (getattr(provider, "story_context_output_ceiling", None)
+                          or getattr(provider, "_max_output_tokens", None))
         if isinstance(provider_limit, int) and not isinstance(provider_limit, bool) and provider_limit > 0:
             return min(authorized, provider_limit)
         return authorized

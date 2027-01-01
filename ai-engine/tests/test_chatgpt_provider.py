@@ -369,3 +369,63 @@ def test_provider_error_message_is_bounded() -> None:
         "ChatGPT provider request failed "
         "(HTTP 400; code=invalid_request_error, type=invalid_request)"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("usage_json", "expected"), [
+    (
+        ',"usage":{"input_tokens":12,"output_tokens":2500,"total_tokens":2512,'
+        '"output_tokens_details":{"reasoning_tokens":400}}',
+        {"input_tokens": 12, "output_tokens": 2500, "total_tokens": 2512, "reasoning_tokens": 400},
+    ),
+    ("", None),
+])
+async def test_incomplete_response_carries_token_counts_when_sent(monkeypatch, usage_json, expected):
+    event = (
+        'data: {"type":"response.incomplete","response":'
+        '{"incomplete_details":{"reason":"max_output_tokens"}' + usage_json + "}}"
+    )
+
+    class IncompleteResponse(StreamResponse):
+        async def aiter_lines(self):
+            for line in (event, ""):
+                yield line
+
+    class IncompleteContext(StreamContext):
+        async def __aenter__(self):
+            return IncompleteResponse()
+
+    class IncompleteClient(FakeClient):
+        def stream(self, method, url, *, headers, json):
+            return IncompleteContext()
+
+    monkeypatch.setattr("app.providers.chatgpt.httpx.AsyncClient", IncompleteClient)
+    provider = OpenAiChatGptProvider(
+        resolver=None, endpoint="https://api.openai.com/v1/responses",
+        model="test", timeout_seconds=1, token_endpoint=None,
+        client_id=None, resource=None, max_output_tokens=2000,
+    )
+
+    with pytest.raises(ChatGptProviderError) as captured:
+        request = InsightPromptBuilder().build(prompt_request())
+        await provider._stream("fixture-token", {"store": False}, request)
+
+    assert captured.value.usage == expected
+    assert captured.value.failure_category == "PROVIDER_INCOMPLETE"
+
+
+def test_story_context_ceiling_replaces_the_general_ceiling_only_for_story_context():
+    from app.providers.base import effective_output_tokens
+
+    def prompt(intent):
+        return SimpleNamespace(
+            generation_parameters={"maxOutputTokens": 6_000}, intent_id=intent,
+            traceability=SimpleNamespace(ai_task_id="task"), evaluation_budget=None,
+        )
+
+    story = prompt("engineering-story-context-analysis")
+    assert effective_output_tokens(story, 2_500, 32_768) == 6_000
+    assert effective_output_tokens(story, 2_500, 4_000) == 4_000
+    assert effective_output_tokens(story, 2_500) == 2_500
+    other = prompt("another-intent")
+    assert effective_output_tokens(other, 2_500, 32_768) == effective_output_tokens(other, 2_500)

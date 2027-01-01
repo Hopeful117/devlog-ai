@@ -178,4 +178,13 @@ public interface DevlogAdminClient {
     String resumeEmbeddingQuotaAuthenticated(
             @RequestHeader("Authorization") String authorization,
             @RequestBody Map<String, Object> request);
+
+    // --- Story 0327: installation settings ---
+
+    @GetExchange("/installation-settings/story-context-output-allowance")
+    String getOutputAllowance(@RequestHeader("Authorization") String authorization);
+
+    @PostExchange("/installation-settings/story-context-output-allowance/client-confirmed-changes")
+    String changeConfirmedOutputAllowance(
+            @RequestHeader("Authorization") String authorization, @RequestBody Map<String, Object> request);
 }

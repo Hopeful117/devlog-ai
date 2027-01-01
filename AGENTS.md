@@ -498,6 +498,8 @@ This section applies to **all agent types** (Claude Code, Claude claude, custom 
 | `sync_project_history` | Trigger a git history import for a project's active source | Bearer token (required — unauthenticated calls rejected) |
 | `get_engineering_context` | Retrieve structured `EngineeringContext` for a project + intent | Bearer token via `McpSyncRequestContext` transport context |
 | `analyze_story_context` | Submit a Story-scoped context analysis task | Bearer token via `McpSyncRequestContext` transport context |
+| `get_story_context_output_allowance` | Read the installation's Story Context answer allowance | Bearer token via `McpSyncRequestContext` transport context |
+| `set_story_context_output_allowance` | Change it, only after the user confirms in a dialog; needs the project administration setting | Bearer token via `McpSyncRequestContext` transport context |
 
 ### Available MCP Resources (`devlog://…`)
 

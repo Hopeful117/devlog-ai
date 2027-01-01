@@ -46,11 +46,15 @@ async def credential_io(request: "Prompt", operation, *args):
     return await asyncio.to_thread(operation, *args)
 
 
-def effective_output_tokens(request: "Prompt", fallback: int) -> int:
+def effective_output_tokens(
+    request: "Prompt", fallback: int, story_context_ceiling: int | None = None,
+) -> int:
     """Use Core's allowance for Story Context instead of a local fallback."""
     value = request.generation_parameters.get("maxOutputTokens")
     task_id = request.traceability.ai_task_id
     if request.intent_id == STORY_CONTEXT_INTENT:
+        if story_context_ceiling is not None:
+            fallback = story_context_ceiling
         if isinstance(value, bool) or not isinstance(value, int) or not 256 <= value <= 32_768:
             logger.warning(
                 "Story Context output allowance rejected",

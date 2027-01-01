@@ -1,0 +1,49 @@
+<section class="panel" aria-labelledby="allowance-title">
+  <p class="eyebrow">Installation setting</p>
+  <h2 id="allowance-title">Story Context answer length</h2>
+  <p>
+    Maximum output tokens for one answer, for all projects. A higher value uses more of your
+    provider quota; below 2048 every request is refused. A lower limit saved in an AI configuration
+    still applies.
+  </p>
+
+  @if (allowance(); as current) {
+    @if (current.operator) {
+      <form (ngSubmit)="save()" novalidate>
+        <label for="output-allowance">Tokens</label>
+        <input
+          id="output-allowance"
+          name="allowance"
+          type="number"
+          [min]="current.minimum"
+          [max]="current.maximum"
+          [ngModel]="draft()"
+          (ngModelChange)="draft.set($event)"
+        />
+        <button type="submit" [disabled]="busy() || !valid()">Save</button>
+      </form>
+    } @else {
+      <p>Current value: {{ current.value ?? 'unavailable' }} tokens.</p>
+      <p class="field-hint">Only the installation operator can change it.</p>
+    }
+  }
+
+  <p role="status">{{ notice() }}</p>
+  @if (error()) {
+    <p role="alert">{{ error() }}</p>
+  }
+
+  @if (history().length) {
+    <h3>Changes</h3>
+    <ul>
+      @for (change of history(); track $index) {
+        <li>
+          {{ change.changedAt | date: 'medium' }}: {{ change.oldValue ?? '—' }} →
+          {{ change.newValue }} ({{
+            change.actorKind === 'OPERATOR' ? 'operator' : 'agent, confirmed in the client'
+          }})
+        </li>
+      }
+    </ul>
+  }
+</section>

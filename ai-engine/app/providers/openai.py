@@ -71,7 +71,10 @@ class OpenAiLlmProvider:
     ) -> ProviderGenerationResult:
         started_at = datetime.now(timezone.utc)
         remaining = reserve_provider_attempt(request, retry=retry)
-        effective_tokens = effective_output_tokens(request, self._max_output_tokens)
+        effective_tokens = effective_output_tokens(
+                request, self._max_output_tokens,
+                getattr(self, "story_context_output_ceiling", None),
+            )
         logger.info(
             "Sending OpenAI provider request",
             extra={

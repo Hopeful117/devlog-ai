@@ -3,6 +3,7 @@ import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
 import { AiConfigurationService } from './ai-configuration.service';
+import { OutputAllowanceService } from './output-allowance.service';
 import { SimpleAiConfigurationPage } from './simple-ai-configuration-page';
 
 const catalog = {
@@ -105,7 +106,14 @@ describe('SimpleAiConfigurationPage', () => {
     };
     TestBed.configureTestingModule({
       imports: [SimpleAiConfigurationPage],
-      providers: [provideRouter([]), { provide: AiConfigurationService, useValue: service }],
+      providers: [
+        provideRouter([]),
+        {
+          provide: OutputAllowanceService,
+          useValue: { get: () => of(null), history: () => of([]) },
+        },
+        { provide: AiConfigurationService, useValue: service },
+      ],
     });
     const fixture = TestBed.createComponent(SimpleAiConfigurationPage);
     fixture.detectChanges();

@@ -248,6 +248,12 @@ requests fail closed unless a compatible higher value is explicitly configured
 through the same variable. This is a per-generation ceiling, not a cumulative
 task budget.
 
+The installation operator can replace Core's ceiling at run time, from the
+`settings/ai` page or the `set_story_context_output_allowance` MCP tool (from 256
+to 32768, all projects, from the next request). The stored value takes precedence
+over the variable in Core, and every change is kept. The AI Engine applies the
+variable to Story Context only when it is set.
+
 ### Authentication and credentials
 
 Local application authentication is provided by Keycloak. The Compose realm is imported from
