@@ -2,8 +2,8 @@
 
 ## Status
 
-**DRAFT on 2027-01-01.** The project owner decided (Story 0328, D5) that this subject has its own Story. D1 to D6 below
-are proposals to validate. No implementation is authorized. Not registered in DevLog.
+**DRAFT on 2027-01-01.** The project owner decided (Story 0328, D5) that this subject has its own Story, and validated
+D1 to D6 as recommended on 2027-01-01. No implementation is authorized. Not registered in DevLog.
 
 **DevLog preflight:** run `f305f02c` (revision `81d6b7f5`, confidence `LOW`) retained `DocumentCorpus.java` and ADR-080
 only, and did not establish the other constraints. The analysis below comes from the repository at `81d6b7f5` and from
@@ -64,9 +64,9 @@ Configurable roots alone would not be enough for `trading-os`:
 - ADR-080 D20: a corpus has its own recorded human authorization before content is sent to an embedding provider.
 - ADR-096: project administration from Claude is confirmed by the user.
 
-## Decisions to Validate
+## Decisions
 
-Each states the recommended choice first.
+D1 to D6 are validated. The ADR-080 amendment of D6 is not written yet.
 
 - **D1 — Where the roots live.** Core stores one optional ADR root and one optional Story root **per repository source**,
   because indexes are keyed by source. Defaults: `docs/decisions` and `docs/stories`. A root is a relative directory
