@@ -2,7 +2,7 @@
 
 ## Status
 
-**DRAFT on 2027-01-01.** The project owner validated D1, D2 and D3 and asked for this Story. D4 and D5 are proposals.
+**DRAFT on 2027-01-01.** The project owner validated D1 to D5 and asked for this Story.
 No implementation is authorized. Not registered in DevLog.
 
 **DevLog preflight:** run `0cdd8a3f` (revision `81d6b7f5`, confidence `LOW`) retained only the one requested source
@@ -51,9 +51,9 @@ A **requested file** is a file named in the request, or under a directory named 
 - **D3 — Partial text (validated).** A requested file without supported units is delivered whole when it fits, else as
   ranges of whole lines. This amends Story 0283 AC-5, complete units only, for requested files only. A partial file is
   marked partial.
-- **D4 — Ceilings unchanged (proposed).** The 12000-character passage ceiling, the token budget, the 6 enriched files
+- **D4 — Ceilings unchanged (validated).** The 12000-character passage ceiling, the token budget, the 6 enriched files
   and the provider input limit stay. Raising the character ceiling alone would not change the 622-character case.
-- **D5 — Separate Story (proposed).** Configurable ADR and Story roots per project: `DocumentCorpus` fixes
+- **D5 — Separate Story (validated).** Configurable ADR and Story roots per project: `DocumentCorpus` fixes
   `docs/decisions` and `docs/stories`, so `trading-os` (`docs/architecture/...`) gets no question-driven discovery of
   either. Deduced from the code, not replayed.
 
