@@ -2,8 +2,8 @@
 
 ## Status
 
-**DRAFT on 2027-01-01.** The project owner validated D1 to D5 and asked for this Story.
-No implementation is authorized. Not registered in DevLog.
+**IMPLEMENTED on 2027-01-01, awaiting review.** The project owner validated D1 to D5, asked for this Story, then
+authorized its implementation the same day. Not registered in DevLog. See `implementation-report.md`.
 
 **DevLog preflight:** run `0cdd8a3f` (revision `81d6b7f5`, confidence `LOW`) retained only the one requested source
 file and established no governing decision. The analysis below comes from the repository at `81d6b7f5` and from two

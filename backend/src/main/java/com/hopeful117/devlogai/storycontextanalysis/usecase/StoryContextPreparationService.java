@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.engineeringcontext.CanonicalEngineeringContext;
 import com.hopeful117.devlogai.engineeringcontext.EngineeringContextFacade;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.repositorycontext.RequestedFilesOnly;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
@@ -54,14 +55,14 @@ public class StoryContextPreparationService {
         }
         List<String> requestedFiles = files == null ? List.of() : List.copyOf(files);
         String pinnedRevision = revision == null || revision.isBlank() ? null : revision.strip();
-        CanonicalEngineeringContext canonical = pinnedRevision != null
+        CanonicalEngineeringContext canonical = RequestedFilesOnly.during(() -> pinnedRevision != null
                 ? engineeringContextFacade.getCanonicalEngineeringContext(
                 projectSlug, intent, requestedFiles, storyId, question, pinnedRevision, queryTerms)
                 : question == null
                 ? engineeringContextFacade.getCanonicalEngineeringContext(
                         projectSlug, intent, requestedFiles, storyId)
                 : engineeringContextFacade.getCanonicalEngineeringContext(
-                        projectSlug, intent, requestedFiles, storyId, question, queryTerms);
+                        projectSlug, intent, requestedFiles, storyId, question, queryTerms));
         if (canonical == null) {
             throw new IllegalStateException("Canonical EngineeringContext is required for Story Context Analysis");
         }
@@ -91,14 +92,14 @@ public class StoryContextPreparationService {
 
         List<String> requestedFiles = files == null ? List.of() : List.copyOf(files);
         String pinnedRevision = revision == null || revision.isBlank() ? null : revision.strip();
-        CanonicalEngineeringContext canonical = pinnedRevision != null
+        CanonicalEngineeringContext canonical = RequestedFilesOnly.during(() -> pinnedRevision != null
                 ? engineeringContextFacade.getCanonicalEngineeringContext(
                         projectSlug, intent, requestedFiles, storyId, question, pinnedRevision)
                 : question == null
                 ? engineeringContextFacade.getCanonicalEngineeringContext(
                         projectSlug, intent, requestedFiles, storyId)
                 : engineeringContextFacade.getCanonicalEngineeringContext(
-                        projectSlug, intent, requestedFiles, storyId, question);
+                        projectSlug, intent, requestedFiles, storyId, question));
         if (canonical == null) {
             throw new IllegalStateException("Canonical EngineeringContext is required for Story Context Analysis");
         }

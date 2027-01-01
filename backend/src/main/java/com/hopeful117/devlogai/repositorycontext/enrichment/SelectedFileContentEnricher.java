@@ -8,6 +8,7 @@ import com.hopeful117.devlogai.repositorycontext.ContextRequest;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContext;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidence;
 import com.hopeful117.devlogai.repositorycontext.RepositoryEvidenceContent;
+import com.hopeful117.devlogai.repositorycontext.RequestedFilesOnly;
 import com.hopeful117.devlogai.repositorycontext.selection.EvidenceSelector;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
@@ -40,6 +41,7 @@ public class SelectedFileContentEnricher {
     private final WorkspaceManager workspaceManager;
     private final QuestionAwarePassageLocator passageLocator =
             new QuestionAwarePassageLocator();
+    private final RepositoryPassageUnits passageUnits = new RepositoryPassageUnits();
 
     public SelectedFileContentEnricher(
             RepositoryContentPolicy policy,
@@ -64,8 +66,18 @@ public class SelectedFileContentEnricher {
         LinkedHashSet<String> warnings = new LinkedHashSet<>();
 
         boolean questionAware = request.question() != null && !request.question().isBlank();
+        // Story 0328: the agent projection removes this text; it takes no slot, character or token.
+        boolean requestedOnly = questionAware && RequestedFilesOnly.active()
+                && request.guidance() != null && !request.guidance().priorities().isEmpty();
+        if (requestedOnly) {
+            selection.selected().stream()
+                    .filter(value -> ELIGIBLE_KINDS.contains(value.kind()) && !requestedFile(value, request))
+                    .filter(this::hasBody)
+                    .forEach(value -> enriched.put(value.reference(), value.withContent(null)));
+        }
         List<RepositoryEvidence> eligible = selection.selected().stream()
                 .filter(value -> ELIGIBLE_KINDS.contains(value.kind()))
+                .filter(value -> !requestedOnly || requestedFile(value, request))
                 .filter(value -> !"CONFIG_FILE".equals(value.kind())
                         || requestedInObjective(value, request)
                         || requestedFile(value, request))
@@ -76,19 +88,24 @@ public class SelectedFileContentEnricher {
                         request);
         List<SelectedContentAllocationPolicy.Allocation> exact = questionAware
                 ? allocations.stream().filter(value -> exactTarget(value.evidence(), request))
-                        .sorted(Comparator.comparingInt(
-                                (SelectedContentAllocationPolicy.Allocation value) -> value.evidence().relevanceScore())
-                                .reversed().thenComparing(value -> value.evidence().reference()))
+                        // A file named itself precedes the files of a named directory.
+                        .sorted(Comparator.comparing((SelectedContentAllocationPolicy.Allocation value) ->
+                                        !namedFile(value.evidence(), request))
+                                .thenComparing(value -> value.evidence().relevanceScore(), Comparator.reverseOrder())
+                                .thenComparing(value -> value.evidence().reference()))
                         .toList()
                 : List.of();
         Map<String, RepositoryEvidence> postponed = new java.util.LinkedHashMap<>();
         if (!exact.isEmpty()) {
             for (RepositoryEvidence item : eligible) {
-                if (hasBody(item) && !admitted(item) && !exactTarget(item, request)) {
-                    postponed.put(item.reference(), item);
+                if (hasBody(item) && !admitted(item)) {
+                    // A requested body is read again below; any other one gets what is left.
+                    if (!exactTarget(item, request)) postponed.put(item.reference(), item);
                     enriched.put(item.reference(), item.withContent(null));
                 }
             }
+            exact = exact.stream().map(value -> withEvidence(value,
+                    enriched.getOrDefault(value.evidence().reference(), value.evidence()))).toList();
         }
         List<RepositoryEvidence> initial = selection.selected().stream()
                 .map(item -> enriched.getOrDefault(item.reference(), item)).toList();
@@ -100,32 +117,7 @@ public class SelectedFileContentEnricher {
                 initial, initialTokens, reservedMetadataTokens,
                 request.budget().maximumTokens(), questionAware,
                 policy.getMaxTotalCharacters());
-        Map<String, SecureRepositoryContentReader.ReadResult> exactReads = new HashMap<>();
-        for (var allocation : exact) {
-            RepositoryEvidence original = allocation.evidence();
-            state.releaseMetadata(metadataTokenDelta(allocation));
-            RepositoryEvidence updated = enrichEvidence(allocation, request, state, workspaces,
-                    1, exactReads, true);
-            replaceContent(original, updated, request, state, enriched, warnings);
-        }
-        // All exact targets have had one opportunity. Retry space-limited
-        // targets before adding complementary units to any admitted target.
-        for (var allocation : exact) {
-            RepositoryEvidence current = enriched.get(allocation.evidence().reference());
-            if (!admitted(current) && isBudgetLoss(current)) {
-                replaceContent(current, enrichEvidence(withEvidence(allocation, current), request,
-                        state, workspaces, 1, exactReads, true), request, state, enriched, warnings);
-            }
-        }
-        for (var allocation : exact) {
-            RepositoryEvidence current = enriched.get(allocation.evidence().reference());
-            if (!admitted(current)) continue;
-            RepositoryEvidence complementary = enrichEvidence(withEvidence(allocation, current), request,
-                    state, workspaces, 1, exactReads, false);
-            if (admitted(complementary) && preservesRanges(current, complementary)) {
-                replaceContent(current, complementary, request, state, enriched, warnings);
-            }
-        }
+        deliverRequestedFiles(exact, request, state, workspaces, enriched, warnings);
         List<SelectedContentAllocationPolicy.Allocation> other = allocations.stream()
                 .filter(value -> !questionAware || !exactTarget(value.evidence(), request))
                 .sorted(Comparator.comparing(value ->
@@ -212,6 +204,121 @@ public class SelectedFileContentEnricher {
                 selected, decisions, finalUsedTokens), List.copyOf(warnings));
     }
 
+    /**
+     * Story 0328: requested files are served before anything else. They share the passage ceiling
+     * equally, the smallest first so that what it leaves goes to the others; the per-file ceiling
+     * does not apply to them.
+     */
+    private void deliverRequestedFiles(
+            List<SelectedContentAllocationPolicy.Allocation> requested, ContextRequest request,
+            BudgetState state, Map<String, Optional<SynchronizedWorkspace>> workspaces,
+            Map<String, RepositoryEvidence> enriched, LinkedHashSet<String> warnings
+    ) {
+        List<RequestedSource> sources = new ArrayList<>();
+        int slots = policy.getMaxEnrichedFiles() - state.enrichedFiles;
+        for (var allocation : requested) {
+            RepositoryEvidence evidence = allocation.evidence();
+            String revision = evidence.extractionMetadata().get("resolvedRevision");
+            String refusal = "ENRICHED_FILE_LIMIT";
+            RepositoryEvidenceContent.Status status = RepositoryEvidenceContent.Status.SKIPPED;
+            if (sources.size() < slots) {
+                Optional<SynchronizedWorkspace> workspace = workspace(evidence, request, revision, workspaces);
+                if (workspace.isEmpty()) {
+                    status = RepositoryEvidenceContent.Status.UNAVAILABLE;
+                    refusal = "WORKSPACE_UNAVAILABLE";
+                } else {
+                    var read = readPinned(workspace.orElseThrow(), evidence.provenance().originatingFile());
+                    if (read.status() == SecureRepositoryContentReader.ReadResult.Status.COMPLETE
+                            && !read.text().isBlank()) {
+                        sources.add(new RequestedSource(allocation, read.text(),
+                                read.text().split("\\R", -1)));
+                        continue;
+                    }
+                    status = status(read.status());
+                    refusal = read.reason();
+                }
+            }
+            state.releaseMetadata(metadataTokenDelta(allocation));
+            replaceContent(evidence, evidence.withContent(content(status, null, refusal, revision, allocation)),
+                    request, state, enriched, warnings);
+        }
+
+        int characters = Math.max(0, Math.min(
+                policy.getMaxTotalCharacters() - state.usedCharacters, state.passageCharactersAvailable()));
+        sources.sort(Comparator.comparingInt((RequestedSource value) ->
+                        RequestedFilePassages.wholeLength(value.lines()))
+                .thenComparing(value -> value.allocation().evidence().reference()));
+        for (int index = 0; index < sources.size(); index++) {
+            var source = sources.get(index);
+            int remaining = sources.size() - index;
+            state.releaseMetadata(metadataTokenDelta(source.allocation()));
+            int taken = serve(source, request, state, characters / remaining, remaining, enriched, warnings);
+            RepositoryEvidence current = enriched.get(source.allocation().evidence().reference());
+            // One complete unit can exceed an equal share; the file then takes what it needs first.
+            if (!admitted(current) && remaining > 1) {
+                taken = serve(new RequestedSource(withEvidence(source.allocation(), current),
+                        source.text(), source.lines()), request, state, characters, 1, enriched, warnings);
+            }
+            characters -= taken;
+        }
+    }
+
+    /** Delivers one requested file and returns the characters it took from the shared ceiling. */
+    private int serve(
+            RequestedSource source, ContextRequest request, BudgetState state, int characterShare,
+            int remainingFiles, Map<String, RepositoryEvidence> enriched, LinkedHashSet<String> warnings
+    ) {
+        RepositoryEvidence evidence = source.allocation().evidence();
+        RepositoryEvidence updated = deliver(source, request, state, characterShare, remainingFiles);
+        replaceContent(evidence, updated, request, state, enriched, warnings);
+        RepositoryEvidence stored = enriched.get(evidence.reference());
+        return admitted(stored) ? stored.content().text().length() : 0;
+    }
+
+    private RepositoryEvidence deliver(
+            RequestedSource source, ContextRequest request, BudgetState state, int characterShare,
+            int remainingFiles
+    ) {
+        var allocation = source.allocation();
+        RepositoryEvidence evidence = allocation.evidence();
+        String revision = evidence.extractionMetadata().get("resolvedRevision");
+        int available = request.budget().maximumTokens() - state.usedTokens - state.reservedMetadataTokens;
+        int allowedTokens = request.budget().maximumTokens() - state.usedTokens
+                - state.reservedMetadataTokens + evidence.estimatedTokens();
+        int tokenShare = Math.max(0, available / remainingFiles - metadataTokenDelta(allocation));
+        int share = (int) Math.min(characterShare, Math.min(Integer.MAX_VALUE, tokenShare * 4L));
+        String path = evidence.provenance().originatingFile();
+        var units = passageUnits.identify(
+                path.toLowerCase(java.util.Locale.ROOT), source.text(), source.lines());
+        RepositoryEvidenceContent.PassageRange evicted = null;
+        while (share > 0) {
+            var chosen = locateUnits(path, source.text(), request, share, false).passages();
+            var delivery = RequestedFilePassages.of(source.lines(), units, chosen, share);
+            if (delivery.passages().isEmpty()) break;
+            RepositoryEvidenceContent value = content(
+                    delivery.whole() ? RepositoryEvidenceContent.Status.COMPLETE
+                            : RepositoryEvidenceContent.Status.TRUNCATED,
+                    joinedText(delivery.passages()),
+                    delivery.whole() ? null : "REQUESTED_FILE_PARTIAL", revision, allocation);
+            RepositoryEvidence updated = evidence.withContent(
+                    withPassage(value, admittedRange(delivery.passages(), revision)));
+            int excess = updated.estimatedTokens() - allowedTokens;
+            if (excess <= 0) return updated;
+            var range = admittedRange(delivery.passages(), revision);
+            evicted = new RepositoryEvidenceContent.PassageRange(
+                    range.startLine(), range.endLine(), revision, "PASSAGE_EVICTED", "CONTENT_TOKEN_LIMIT",
+                    List.of("PASSAGE_LOCALIZED", "PASSAGE_EVICTED"), range.segments());
+            share = Math.min(share - 1, value.text().length() - excess * 4);
+        }
+        boolean tokenBound = tokenShare * 4L <= characterShare || evicted != null;
+        RepositoryEvidenceContent rejected = content(RepositoryEvidenceContent.Status.SKIPPED, null,
+                tokenBound ? "CONTENT_TOKEN_LIMIT" : "CONTENT_CHARACTER_LIMIT", revision, allocation);
+        return evidence.withContent(evicted == null ? rejected : withPassage(rejected, evicted));
+    }
+
+    private record RequestedSource(
+            SelectedContentAllocationPolicy.Allocation allocation, String text, String[] lines) {}
+
     private List<RepositoryEvidence> suppressDuplicateFileBodies(
             List<RepositoryEvidence> eligible, Map<String, RepositoryEvidence> enriched,
             LinkedHashSet<String> warnings
@@ -247,10 +354,15 @@ public class SelectedFileContentEnricher {
 
     private record FileIdentity(String source, String path, String revision) {}
 
-    private boolean exactTarget(RepositoryEvidence evidence, ContextRequest request) {
+    private boolean namedFile(RepositoryEvidence evidence, ContextRequest request) {
         String path = evidence.provenance() == null ? null : evidence.provenance().originatingFile();
         return path != null && request.guidance() != null && request.guidance().priorities().stream()
                 .map(value -> value.replace('\\', '/')).anyMatch(path::equals);
+    }
+
+    /** Story 0328: a file named in the request, or under a directory named in it. */
+    private boolean exactTarget(RepositoryEvidence evidence, ContextRequest request) {
+        return requestedFile(evidence, request);
     }
 
     /**
@@ -358,7 +470,10 @@ public class SelectedFileContentEnricher {
         if (request.question() == null || request.question().isBlank() || !exactTarget(evidence, request)) return;
         List<String> paths = request.guidance().priorities().stream()
                 .map(path -> path.replace('\\', '/')).toList();
-        int index = paths.indexOf(evidence.provenance().originatingFile());
+        String file = evidence.provenance().originatingFile().replace('\\', '/');
+        int index = java.util.stream.IntStream.range(0, paths.size())
+                .filter(value -> file.equals(paths.get(value)) || file.startsWith(paths.get(value) + "/"))
+                .findFirst().orElse(-1);
         String prefix = "QUESTION_TARGET_" + index + "_UNSTORED_CONTENT=";
         warnings.removeIf(value -> value.startsWith(prefix));
         if (reason != null) warnings.add(prefix + reason);
