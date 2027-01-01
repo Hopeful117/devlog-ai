@@ -201,6 +201,10 @@ confirmation. A deletion is permanent and never touches the Git repository. Clau
 The same setting lets Claude change the Story Context answer allowance after a confirmation dialog
 (`set_story_context_output_allowance`). Without it, only the enrolled installation operator can, from the `settings/ai` page.
 
+It also lets Claude change where a repository keeps its ADRs and Engineering Stories (`set_source_document_roots`, or
+`adrRoot` and `storyRoot` when a project is added); the defaults are `docs/decisions` and `docs/stories`. Changing a root
+sends nothing to the embedding provider until an index is started.
+
 An added project belongs to the only person who already owns projects here, and is open to Claude at once. The repository must
 be public and answer over HTTPS. `projects agent` opens or withdraws that access without a restart. It does not change
 `KEYCLOAK_MCP_AGENT_PROJECTS`: a project listed there stays open until the list is edited.
