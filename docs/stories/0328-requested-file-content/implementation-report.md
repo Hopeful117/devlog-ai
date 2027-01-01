@@ -45,3 +45,10 @@ New tests: `RequestedFileDeliveryTest`, `StoryContextPreparationScopeTest`.
 - No deployed agent run: the effect on answers is not observed.
 - AI engine and frontend suites not run; neither was changed and the passage segment format is the same.
 - The default budget of 6000 tokens may bind before the character ceiling.
+
+## Correction after the first real run (2027-01-01)
+
+The first run on the permanent installation failed with `PROMPT_CONSTRUCTION_FAILED` before any provider call: the AI
+engine accepted projected passages only with status `COMPLETE`, and a partially delivered requested file is `TRUNCATED`.
+The AI engine now also accepts `TRUNCATED` with reason `REQUESTED_FILE_PARTIAL`. The claim above that neither suite
+needed to run was wrong: the passage format was unchanged but its status rule was not.

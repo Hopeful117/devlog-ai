@@ -320,7 +320,11 @@ class StoryContextAgentProjectionV1(ContractModel):
             source = authorized.get("source", {})
             if source.get("revision") not in (None, revision):
                 raise ValueError("projected passage source revision does not match scope")
-            if content.get("status") != "COMPLETE" or not item.get("kind"):
+            # A requested file larger than its share is delivered as ranges and stays
+            # marked partial (Story 0328). No other partial content carries a passage.
+            partial_requested_file = (content.get("status") == "TRUNCATED"
+                                      and content.get("reason") == "REQUESTED_FILE_PARTIAL")
+            if not (content.get("status") == "COMPLETE" or partial_requested_file) or not item.get("kind"):
                 raise ValueError("projected passage must retain complete artifact identity")
             passage_count += 1
         if self.contract_version == "story-context-agent-projection/v3" and passage_count == 0:
