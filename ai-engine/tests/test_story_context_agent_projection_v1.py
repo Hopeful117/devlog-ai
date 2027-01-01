@@ -208,6 +208,32 @@ def test_v3_passage_requires_authorized_trust_and_exact_pinned_range():
         StoryContextAgentProjectionV1.model_validate(wrong_revision)
 
 
+def test_v3_accepts_the_passage_of_a_partially_delivered_requested_file():
+    value = _passage_projection()
+    content = value["context"]["repositoryEvidence"][0]["content"]
+    content.update(status="TRUNCATED", reason="REQUESTED_FILE_PARTIAL")
+    value["projectionDigest"] = _projection_digest(value)
+    parsed = StoryContextAgentProjectionV1.model_validate(value)
+    kept = parsed.context["repositoryEvidence"][0]["content"]
+    assert (kept["status"], kept["reason"]) == ("TRUNCATED", "REQUESTED_FILE_PARTIAL")
+
+
+@pytest.mark.parametrize("status, reason", [
+    ("TRUNCATED", None),
+    ("TRUNCATED", "CONTENT_REALLOCATED_FOR_PASSAGE_BUDGET"),
+    ("SKIPPED", "REQUESTED_FILE_PARTIAL"),
+])
+def test_v3_still_rejects_other_incomplete_passages(status, reason):
+    value = _passage_projection()
+    content = value["context"]["repositoryEvidence"][0]["content"]
+    content["status"] = status
+    if reason:
+        content["reason"] = reason
+    value["projectionDigest"] = _projection_digest(value)
+    with pytest.raises(ValidationError, match="complete artifact identity"):
+        StoryContextAgentProjectionV1.model_validate(value)
+
+
 def test_v3_complementary_passage_segments_are_ordered_and_bound_to_single_text():
     text = "persist snapshot\nvalidate digest"
     value = _passage_projection()
