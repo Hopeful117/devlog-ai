@@ -13,6 +13,7 @@ import com.hopeful117.devlogai.repositorycontext.DocumentBudgetPolicy;
 import com.hopeful117.devlogai.repositorycontext.DocumentPriorityComparator;
 import com.hopeful117.devlogai.repositorycontext.DocumentCandidate;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.repositorycontext.DocumentReference;
 import com.hopeful117.devlogai.repositorycontext.DocumentReferenceExtractor;
 import com.hopeful117.devlogai.repositorycontext.DocumentStatus;
@@ -34,6 +35,10 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.beans.factory.annotation.Autowired;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -124,6 +129,13 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     private final RetrievalFusionService retrievalFusionService;
     /** Story 0311: optional channel; absent or disabled leaves this collector unchanged. */
     private StoryLexicalDiscovery storyDiscovery;
+
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
 
     @Autowired(required = false)
     void setStoryDiscovery(StoryLexicalDiscovery storyDiscovery) {
@@ -283,9 +295,12 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             refs = referenceExtractor.extract("");
         }
 
+        // Story 0329: every path below is judged against the ADR root of this source.
+        String adrRoot = documentRoots.rootsFor(scope.sourceId()).root(DocumentCorpus.ADR);
+
         // Build ADR document candidates
         for (String adrNumber : refs.adrNumbers()) {
-            String adrPath = resolveAdrPath(adrNumber);
+            String adrPath = resolveAdrPath(resolved.workspace, adrRoot, adrNumber, warnings);
             if (adrPath != null) {
                 String normalizedPath = normalizePath(adrPath);
                 DocumentReference docRef = new DocumentReference(scope.sourceId(), normalizedPath, scope.resolvedRevision());
@@ -391,6 +406,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
             boolean semanticRan = semanticDiscovery != null && semanticDiscovery.omission() == null;
             AdrDocumentDiscoveryIndex.SearchResult discovery =
                     adrDiscoveryIndex.search(scope, resolved.workspace, request.question());
+            warnings.addAll(discovery.warnings());
             if (!discovery.complete()) {
                 log.warn("Question-driven ADR discovery omitted for project/source/revision {} / {} / {}: {}",
                         scope.projectId(), scope.sourceId(), scope.resolvedRevision(),
@@ -442,10 +458,8 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                     ? List.<SemanticRetrievalContextCollector.AdrCandidate>of()
                     : semanticDiscovery.candidates()) {
                 String normalizedPath = normalizePath(hit.path());
-                if (!normalizedPath.startsWith("docs/decisions/ADR-")
-                        || !normalizedPath.endsWith(".md")) {
-                    continue;
-                }
+                Optional<String> semanticNumber = DocumentCorpus.ADR.documentNumber(adrRoot, normalizedPath);
+                if (semanticNumber.isEmpty()) continue;
                 UUID expectedId = RepositoryDocumentInventory.canonicalSourceId(
                         scope.projectId(), scope.sourceId(), normalizedPath);
                 if (!expectedId.equals(hit.sourceId())) continue;
@@ -462,8 +476,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                 if (existing >= 0) {
                     docCandidates.set(existing, docCandidates.get(existing).withQuestionDiscovery(0));
                 } else if (seenReferences.add(evidenceRef)) {
-                    String fileName = normalizedPath.substring(normalizedPath.lastIndexOf('/') + 1);
-                    String adrNumber = fileName.substring("ADR-".length(), fileName.length() - ".md".length());
+                    String adrNumber = semanticNumber.get();
                     docCandidates.add(new DocumentCandidate(
                             "ADR_DOCUMENT", normalizedPath, "ADR-" + adrNumber,
                             RepositoryContextLayer.ADR, evidenceRef, occurredAt,
@@ -561,7 +574,7 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
                             .toList(),
                     adrOnly(admissionReasons, docCandidates), semanticFloorApplied,
                     lexicalEligiblePaths, lexicalCutoffApplied,
-                    adrOnly(admissionShares, docCandidates), adrRanges(admittedExcerpts)));
+                    adrOnly(admissionShares, docCandidates), adrRanges(adrRoot, admittedExcerpts)));
         }
         if (discoveredStories != null) {
             storyTraceOut.set(storyTrace(discoveredStories, admissionReasons, admittedExcerpts));
@@ -842,9 +855,9 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
     }
 
     private static Map<String, List<AdrDiscoveryTrace.CharRange>> adrRanges(
-            Map<String, List<AdrDiscoveryTrace.CharRange>> ranges) {
+            String adrRoot, Map<String, List<AdrDiscoveryTrace.CharRange>> ranges) {
         Map<String, List<AdrDiscoveryTrace.CharRange>> result = new LinkedHashMap<>(ranges);
-        result.keySet().removeIf(path -> DocumentCorpus.ADR.documentNumber(path).isEmpty());
+        result.keySet().removeIf(path -> DocumentCorpus.ADR.documentNumber(adrRoot, path).isEmpty());
         return result;
     }
 
@@ -969,12 +982,43 @@ public class DocumentBodyCollector implements RepositoryContextCollector {
         }
     }
 
-    private String resolveAdrPath(String adrNumber) {
+    /**
+     * The ADR file of a number, with or without a slug (Story 0329 D3). Without such a file, the plain name:
+     * reading it reports the absence. A number carried by several files gives none.
+     */
+    private String resolveAdrPath(SynchronizedWorkspace workspace, String adrRoot, String adrNumber,
+                                  List<String> warnings) {
         String padded = adrNumber;
         while (padded.length() < 3) {
             padded = "0" + padded;
         }
-        return "docs/decisions/ADR-" + padded + ".md";
+        String plain = adrRoot + "/ADR-" + padded + ".md";
+        List<String> files = adrFiles(workspace, adrRoot, padded);
+        if (files.size() > 1) {
+            String warning = DocumentCorpus.ADR.reasonPrefix() + "_DUPLICATE_NUMBER:" + padded;
+            if (!warnings.contains(warning)) warnings.add(warning);
+            return null;
+        }
+        return files.isEmpty() ? plain : files.getFirst();
+    }
+
+    /** Direct children of the ADR root carrying this number; none when the root crosses a symbolic link. */
+    private static List<String> adrFiles(SynchronizedWorkspace workspace, String adrRoot, String number) {
+        if (workspace == null || workspace.path() == null) return List.of();
+        Path directory = workspace.path();
+        for (String segment : adrRoot.split("/")) {
+            directory = directory.resolve(segment);
+            if (Files.isSymbolicLink(directory)) return List.of();
+        }
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) return List.of();
+        try (var entries = Files.list(directory)) {
+            return entries.map(entry -> adrRoot + "/" + entry.getFileName())
+                    .filter(path -> DocumentCorpus.ADR.documentNumber(adrRoot, path).filter(number::equals).isPresent())
+                    .sorted()
+                    .toList();
+        } catch (IOException | UncheckedIOException unavailable) {
+            return List.of();
+        }
     }
 
     private Map<String, String> buildExtractionMeta(

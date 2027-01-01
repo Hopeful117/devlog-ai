@@ -1,5 +1,8 @@
 package com.hopeful117.devlogai.projectadministration;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
+import com.hopeful117.devlogai.retrieval.service.DocumentGitObjectReader;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -10,11 +13,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -36,6 +41,7 @@ public class ProjectAdministrationService {
             "project_owner_recovery_changes", "project_ownership_grant_changes", "ownership_recovery_authorizations");
     private static final Map<String, String> SHOWN = shownTables();
     private static final String OTHER = "other technical records";
+    private static final Duration GIT_TIMEOUT = Duration.ofSeconds(5);
 
     private final JdbcTemplate db;
     private final Path workspaceRoot;
@@ -58,6 +64,91 @@ public class ProjectAdministrationService {
     @Transactional(readOnly = true)
     public ProjectOperationPlan plan(ProjectOperation operation, String slug, UUID sourceId) {
         return plan(operation, slug, sourceId, false);
+    }
+
+    /** Story 0329: what setting the roots of a repository would change. A null root is left as it is. */
+    @Transactional(readOnly = true)
+    public ProjectOperationPlan planRoots(String slug, UUID sourceId, DocumentRoots requested) {
+        return planRoots(slug, sourceId, requested, false);
+    }
+
+    /**
+     * Story 0329: never starts an index. The index being built for a root that is replaced is abandoned; the
+     * complete one is kept and unused.
+     */
+    @Transactional
+    public ProjectOperationResult applyRoots(String slug, UUID sourceId, DocumentRoots requested, String digest,
+                                             AdministrationChannel channel, String principalId) {
+        ProjectOperationPlan plan = planRoots(slug, sourceId, requested, true);
+        if (!plan.digest().equals(digest)) {
+            throw new ProjectAdministrationRefusedException(
+                    "the project changed since it was shown. Ask again to see its current state.");
+        }
+        return execute(plan, channel, principalId);
+    }
+
+    private ProjectOperationPlan planRoots(String slug, UUID sourceId, DocumentRoots requested, boolean lock) {
+        if (requested.adr() == null && requested.stories() == null) {
+            throw new ProjectAdministrationRefusedException("no document root was given.");
+        }
+        ProjectOverview project = overview(slug, lock);
+        ProjectOverview.Repository repository = repository(project, sourceId);
+        String adr = changedRoot(repository, DocumentCorpus.ADR, requested.adr(), repository.adrRoot());
+        String stories = changedRoot(repository, DocumentCorpus.ENGINEERING_STORY, requested.stories(),
+                repository.storyRoot());
+        String digest = sha256(String.join("\n",
+                digest(ProjectOperation.SET_DOCUMENT_ROOTS, project, repository, Map.of()),
+                repository.adrRoot(), repository.storyRoot(), String.valueOf(adr), String.valueOf(stories)));
+        return new ProjectOperationPlan(ProjectOperation.SET_DOCUMENT_ROOTS, project, repository, Map.of(),
+                adr != null || stories != null, digest, adr, stories);
+    }
+
+    /** The normalized root when it differs from the one in effect, otherwise null. */
+    private String changedRoot(ProjectOverview.Repository repository, DocumentCorpus corpus, String requested,
+                               String current) {
+        if (requested == null) {
+            return null;
+        }
+        String root;
+        try {
+            root = DocumentRoots.normalize(requested);
+        } catch (IllegalArgumentException invalid) {
+            throw new ProjectAdministrationRefusedException(invalid.getMessage() + ".");
+        }
+        if (root.equals(current)) {
+            return null;
+        }
+        requireNoSymbolicLink(repository.id(), corpus, root);
+        return root;
+    }
+
+    /**
+     * Looks at the imported revision of the local copy. Without one, there is nothing to look at: every read of
+     * the repository refuses a symbolic link too.
+     */
+    private void requireNoSymbolicLink(UUID sourceId, DocumentCorpus corpus, String root) {
+        List<String> imported = db.queryForList("""
+                SELECT ingested_revision FROM project_source_freshness
+                 WHERE source_id = ? AND ingested_revision IS NOT NULL
+                """, String.class, sourceId);
+        if (imported.isEmpty() || !Files.isDirectory(workspaceRoot.resolve(sourceId.toString()))) {
+            return;
+        }
+        DocumentGitObjectReader git = new DocumentGitObjectReader(workspaceRoot.toString());
+        try {
+            var commit = git.resolve(sourceId, imported.getFirst(), GIT_TIMEOUT);
+            git.regularDirectory(commit, corpus, root, GIT_TIMEOUT);
+        } catch (IllegalStateException unsafe) {
+            throw new ProjectAdministrationRefusedException(
+                    "the root \"" + root + "\" cannot be used: it is not a plain directory of the repository "
+                            + "(a symbolic link, or a file), or the local copy could not be read.");
+        }
+    }
+
+    private static ProjectOverview.Repository repository(ProjectOverview project, UUID sourceId) {
+        return project.repositories().stream().filter(item -> item.id().equals(sourceId)).findFirst()
+                .orElseThrow(() -> new ProjectAdministrationRefusedException(
+                        "this repository does not belong to the project."));
     }
 
     /** Applies an operation shown to a person, unless the project changed since: {@code digest} is mandatory. */
@@ -94,10 +185,11 @@ public class ProjectAdministrationService {
     private ProjectOperationPlan plan(ProjectOperation operation, String slug, UUID sourceId, boolean lock) {
         ProjectOverview project = overview(slug, lock);
         ProjectOverview.Repository repository = null;
+        if (operation == ProjectOperation.SET_DOCUMENT_ROOTS) {
+            throw new ProjectAdministrationRefusedException("the document roots are set from Claude.");
+        }
         if (operation.concernsSource()) {
-            repository = project.repositories().stream().filter(item -> item.id().equals(sourceId)).findFirst()
-                    .orElseThrow(() -> new ProjectAdministrationRefusedException(
-                            "this repository does not belong to the project."));
+            repository = repository(project, sourceId);
         }
         Map<String, Long> rows = operation == ProjectOperation.DELETE ? rowsByTable(project.id()) : Map.of();
         return new ProjectOperationPlan(operation, project, repository, inventory(rows),
@@ -114,6 +206,7 @@ public class ProjectAdministrationService {
             case OPEN_TO_AGENT -> !project.agentAccess();
             case CLOSE_TO_AGENT -> project.agentAccess();
             case DELETE -> true;
+            case SET_DOCUMENT_ROOTS -> throw new IllegalStateException("roots have their own plan");
         };
     }
 
@@ -133,6 +226,7 @@ public class ProjectAdministrationService {
             case OPEN_TO_AGENT -> db.update("INSERT INTO project_agent_access (project_id) VALUES (?)", project.id());
             case CLOSE_TO_AGENT -> db.update("DELETE FROM project_agent_access WHERE project_id = ?", project.id());
             case DELETE -> deleteRows(project.id());
+            case SET_DOCUMENT_ROOTS -> setRoots(plan);
         }
         UUID operationId = UUID.randomUUID();
         db.update("""
@@ -144,6 +238,37 @@ public class ProjectAdministrationService {
                 json(plan.inventory()));
         return new ProjectOperationResult(plan.operation(), project.slug(), operationId, true,
                 plan.operation() == ProjectOperation.DELETE ? remainingCopies(project) : List.of());
+    }
+
+    /** The column is written only for a root that changes: a never configured one stays NULL. */
+    private void setRoots(ProjectOperationPlan plan) {
+        UUID source = plan.repository().id();
+        db.update("""
+                UPDATE sources SET adr_root = COALESCE(?, adr_root), story_root = COALESCE(?, story_root),
+                       updated_at = CURRENT_TIMESTAMP
+                 WHERE id = ?
+                """, plan.newAdrRoot(), plan.newStoryRoot(), source);
+        if (plan.newAdrRoot() != null) {
+            abandonCandidate(source, DocumentCorpus.ADR);
+        }
+        if (plan.newStoryRoot() != null) {
+            abandonCandidate(source, DocumentCorpus.ENGINEERING_STORY);
+        }
+    }
+
+    /** The checkpoint row is locked first, as by every writer of a generation. */
+    private void abandonCandidate(UUID source, DocumentCorpus corpus) {
+        db.queryForList("SELECT 1 FROM project_source_freshness WHERE source_id = ? FOR UPDATE", source);
+        db.update("""
+                UPDATE retrieval_indexing_queue SET status = 'STALE', last_error = 'Generation was superseded'
+                 WHERE status = 'PENDING' AND generation_id IN
+                       (SELECT generation_id FROM retrieval_corpus_generations
+                         WHERE source_repository_id = ? AND corpus = ? AND role = 'CANDIDATE')
+                """, source, corpus.name());
+        db.update("""
+                UPDATE retrieval_corpus_generations SET role = 'SUPERSEDED'
+                 WHERE source_repository_id = ? AND corpus = ? AND role = 'CANDIDATE'
+                """, source, corpus.name());
     }
 
     /**
@@ -206,11 +331,14 @@ public class ProjectAdministrationService {
 
     private List<ProjectOverview.Repository> repositories(UUID project, String status) {
         return db.query("""
-                SELECT id, name, repository_url, active FROM sources WHERE project_id = ? ORDER BY created_at, id
+                SELECT id, name, repository_url, active, adr_root, story_root FROM sources WHERE project_id = ? ORDER BY created_at, id
                 """, (row, index) -> new ProjectOverview.Repository(
                 row.getObject("id", UUID.class), row.getString("name"),
                 row.getString("repository_url").replaceFirst("://[^/@]*@", "://"),
-                row.getBoolean("active"), row.getBoolean("active") && !"ARCHIVED".equals(status)), project);
+                row.getBoolean("active"), row.getBoolean("active") && !"ARCHIVED".equals(status),
+                Objects.requireNonNullElse(row.getString("adr_root"), DocumentCorpus.ADR.root()),
+                Objects.requireNonNullElse(row.getString("story_root"), DocumentCorpus.ENGINEERING_STORY.root())),
+                project);
     }
 
     /** Every table holding rows of a project carries its {@code project_id}, or belongs to a row that does. */

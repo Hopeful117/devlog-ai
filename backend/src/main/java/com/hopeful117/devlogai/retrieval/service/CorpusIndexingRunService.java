@@ -3,6 +3,8 @@ package com.hopeful117.devlogai.retrieval.service;
 import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.followup.RetrySchedule;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlan;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkPlanner;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunkRepository;
@@ -15,6 +17,7 @@ import com.hopeful117.devlogai.retrieval.repository.RetrievalDocumentRepository;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalIndexingQueueRepository;
 import com.hopeful117.devlogai.retrieval.space.VectorSpaceIdentityResolver;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -39,13 +42,33 @@ public class CorpusIndexingRunService {
     private final CorpusDigestService digestService;
     private final CorpusIndexingPolicy corpusPolicy;
     private final Clock clock;
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
 
     @Value("${devlog.retrieval.embedding.default-model:text-embedding-3-small}")
     private String configuredModel;
 
+    /** The automatic start of an ADR index: on import and by the backfill. */
     @Transactional
     public UUID schedule(UUID projectId, UUID sourceId, String targetRevision, boolean retryFailed) {
+        if (awaitsExplicitStart(DocumentCorpus.ADR, projectId, sourceId)) return null;
         return schedule(DocumentCorpus.ADR, projectId, sourceId, targetRevision, retryFailed);
+    }
+
+    /**
+     * Story 0329 D5: once a root has been configured, nothing is sent from it until someone starts its index,
+     * even on a followed repository.
+     */
+    private boolean awaitsExplicitStart(DocumentCorpus corpus, UUID projectId, UUID sourceId) {
+        DocumentRoots roots = documentRoots.rootsFor(sourceId);
+        return roots.configured(corpus) && generationRepository.findActive(projectId, sourceId, corpus)
+                .filter(generation -> generation.builtFor(corpus, roots)).isEmpty()
+                && generationRepository.findCandidate(projectId, sourceId, corpus)
+                        .filter(generation -> generation.builtFor(corpus, roots)).isEmpty();
     }
 
     /**
@@ -89,6 +112,7 @@ public class CorpusIndexingRunService {
                 .projectId(projectId)
                 .sourceRepositoryId(sourceId)
                 .corpus(corpus)
+                .documentRoot(documentRoots.rootsFor(sourceId).root(corpus))
                 .role(Role.CANDIDATE)
                 .targetRevision(targetRevision)
                 .embeddingModel(configuredModel)
@@ -136,6 +160,7 @@ public class CorpusIndexingRunService {
                 .filter(candidate -> candidate.getRole() == Role.CANDIDATE
                         && candidate.getCorpus() == DocumentCorpus.ADR
                         && "INCOMPLETE".equals(candidate.getStatus())
+                        && candidate.builtFor(DocumentCorpus.ADR, documentRoots.rootsFor(sourceId))
                         && candidate.getNextAttemptAt() != null
                         && !candidate.getNextAttemptAt().isAfter(clock.instant()))
                 .orElse(null);
@@ -410,9 +435,11 @@ public class CorpusIndexingRunService {
         return vectorSpaceResolver.expectedKey().isPresent();
     }
 
-    /** Story 0268 D3, 0269 D1: another model, vector space or chunker requires a new generation. */
+    /** Story 0268 D3, 0269 D1, 0329: another model, vector space, chunker or root requires a new generation. */
     private boolean currentConfiguration(RetrievalCorpusGeneration generation) {
-        return configuredModel.equals(generation.getEmbeddingModel())
+        return generation.builtFor(generation.getCorpus(),
+                        documentRoots.rootsFor(generation.getSourceRepositoryId()))
+                && configuredModel.equals(generation.getEmbeddingModel())
                 && generation.getCorpus().chunkerVersion().equals(generation.getChunkerVersion())
                 && vectorSpaceResolver.expectedKey()
                         .map(expected -> expected.equals(generation.getVectorSpaceId()))

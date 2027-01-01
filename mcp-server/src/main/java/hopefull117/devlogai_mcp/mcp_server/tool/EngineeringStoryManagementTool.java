@@ -53,7 +53,8 @@ public class EngineeringStoryManagementTool {
             name = "register_engineering_story",
             description = "Registers a new Engineering Story in a DevLog project. "
                     + "Requires human approval (tool-call confirmation). "
-                    + "The storyPath must be the docs/stories/NNNN-… path relative to the repository root."
+                    + "The storyPath is relative to the repository root, under the Story root of the repository "
+                    + "(docs/stories/NNNN-… unless configured otherwise)."
     )
     public String registerEngineeringStory(
             @McpToolParam(description = "Slug identifying the DevLog project", required = true)

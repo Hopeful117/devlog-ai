@@ -98,6 +98,28 @@ class ClientProjectAdministrationServiceTest {
     }
 
     @Test
+    void settingDocumentRootsNeedsTheSettingAndAConfirmation() {
+        var source = java.util.UUID.randomUUID();
+        var unconfirmed = new ClientProjectOperationRequest(ProjectOperation.SET_DOCUMENT_ROOTS, "test", source,
+                "digest", false, "docs/architecture/adr", null);
+        var confirmed = new ClientProjectOperationRequest(ProjectOperation.SET_DOCUMENT_ROOTS, "test", source,
+                "digest", true, "docs/architecture/adr", null);
+        var roots = new com.hopeful117.devlogai.repositorycontext.DocumentRoots("docs/architecture/adr", null);
+
+        assertThatThrownBy(() -> service(false).submit(confirmed, AGENT)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> service(true).submit(unconfirmed, AGENT))
+                .isInstanceOf(ProjectAdministrationRefusedException.class);
+        verifyNoInteractions(administration);
+
+        service(true).preview(unconfirmed, AGENT);
+        service(true).submit(confirmed, AGENT);
+
+        verify(administration).planRoots("test", source, roots);
+        verify(administration).applyRoots("test", source, roots, "digest",
+                AdministrationChannel.CLIENT_CONFIRMED, AGENT.principalId());
+    }
+
+    @Test
     void theAgentCannotChangeItsOwnAccess() {
         for (ProjectOperation operation : List.of(ProjectOperation.OPEN_TO_AGENT, ProjectOperation.CLOSE_TO_AGENT)) {
             assertThatThrownBy(() -> service(true).preview(request(operation, false), AGENT))

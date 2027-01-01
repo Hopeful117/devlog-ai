@@ -203,6 +203,7 @@ DIALOG_TOOLS = frozenset({
     "delete_project",
     "register_project",
     "set_project_source_active",
+    "set_source_document_roots",
     "set_story_context_output_allowance",
 })
 DIALOG_LEASE_SECONDS = 240 + DEFAULT_RENEWAL_MARGIN_SECONDS

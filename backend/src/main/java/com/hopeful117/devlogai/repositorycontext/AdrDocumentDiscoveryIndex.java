@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.repositorycontext;
 
 import com.hopeful117.devlogai.collection.collector.SecureRepositoryContentReader;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.List;
@@ -21,13 +22,19 @@ public class AdrDocumentDiscoveryIndex {
         this.index = new CorpusLexicalIndex(DocumentCorpus.ADR, contentReader);
     }
 
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        index.setDocumentRoots(documentRoots);
+    }
+
     /** Searches the exact project/source/revision inventory. */
     public SearchResult search(RepositoryRevisionScope scope, SynchronizedWorkspace workspace, String question) {
         CorpusLexicalIndex.SearchResult result = index.search(scope, workspace, question);
         return new SearchResult(result.hits().stream()
                 .map(hit -> new Hit(hit.path(), hit.number(), hit.relevance(), hit.matchedTerms()))
                 .toList(), result.complete(), result.omissionReason(), result.indexBuilt(),
-                result.indexedDocumentCount(), result.questionTerms());
+                result.indexedDocumentCount(), result.questionTerms(),
+                result.warnings());
     }
 
     /** Distinct non-stop-word question terms, as used for scoring (Story 0275 D1). */
@@ -54,10 +61,17 @@ public class AdrDocumentDiscoveryIndex {
             String omissionReason,
             boolean indexBuilt,
             int indexedDocumentCount,
-            int questionTerms
+            int questionTerms,
+            List<String> warnings
     ) {
         public SearchResult {
             hits = List.copyOf(hits);
+            warnings = List.copyOf(warnings);
+        }
+
+        public SearchResult(List<Hit> hits, boolean complete, String omissionReason,
+                            boolean indexBuilt, int indexedDocumentCount, int questionTerms) {
+            this(hits, complete, omissionReason, indexBuilt, indexedDocumentCount, questionTerms, List.of());
         }
 
         public SearchResult(List<Hit> hits, boolean complete, String omissionReason,

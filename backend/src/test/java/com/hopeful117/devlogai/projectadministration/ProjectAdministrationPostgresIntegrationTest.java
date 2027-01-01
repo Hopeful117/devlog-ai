@@ -1,5 +1,7 @@
 package com.hopeful117.devlogai.projectadministration;
 
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
+import com.hopeful117.devlogai.retrieval.RetrievalTestCorpus;
 import com.hopeful117.devlogai.retrieval.repository.RetrievalCorpusGenerationRepository;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
@@ -304,6 +306,65 @@ class ProjectAdministrationPostgresIntegrationTest {
 
     private long records() {
         return db.queryForObject("SELECT count(*) FROM project_administration_operations", Long.class);
+    }
+
+    /** Story 0329 D1 and D2. */
+    @Test
+    void setsTheDocumentRootsOfARepositoryOnceShownAndAbandonsTheIndexBeingBuilt() throws Exception {
+        insertEveryLinkedRow();
+        db.update("UPDATE retrieval_corpus_generations SET role = 'CANDIDATE', status = 'IN_PROGRESS', "
+                + "corpus = 'ADR'");
+        db.update("UPDATE retrieval_indexing_queue SET status = 'PENDING', generation_id = "
+                + "(SELECT generation_id FROM retrieval_corpus_generations LIMIT 1)");
+        UUID source = LINKED_SOURCE;
+        var requested = new DocumentRoots("docs/architecture/adr/", "docs/stories");
+
+        ProjectOperationPlan plan = administration.planRoots("linked-project", source, requested);
+
+        assertThat(plan.changes()).isTrue();
+        assertThat(plan.repository().adrRoot()).isEqualTo("docs/decisions");
+        assertThat(plan.newAdrRoot()).isEqualTo("docs/architecture/adr");
+        assertThat(plan.newStoryRoot()).as("the root in effect is not a change").isNull();
+        assertThatThrownBy(() -> administration.applyRoots("linked-project", source,
+                new DocumentRoots("docs/other", null), plan.digest(), CLIENT_CONFIRMED, "agent"))
+                .hasMessageContaining("changed since");
+
+        ProjectOperationResult result = administration.applyRoots(
+                "linked-project", source, requested, plan.digest(), CLIENT_CONFIRMED, "agent");
+
+        assertThat(result.changed()).isTrue();
+        assertThat(db.queryForMap("SELECT adr_root, story_root FROM sources WHERE id = ?", source))
+                .containsEntry("adr_root", "docs/architecture/adr").containsEntry("story_root", null);
+        assertThat(db.queryForList("SELECT role FROM retrieval_corpus_generations", String.class))
+                .containsOnly("SUPERSEDED");
+        assertThat(db.queryForList("SELECT status FROM retrieval_indexing_queue", String.class)).containsOnly("STALE");
+        assertThat(db.queryForObject("SELECT operation FROM project_administration_operations WHERE operation_id = ?",
+                String.class, result.operationId())).isEqualTo("SET_DOCUMENT_ROOTS");
+        assertThat(administration.planRoots("linked-project", source, requested).changes()).isFalse();
+    }
+
+    @Test
+    void refusesARootOutsideTheRepositoryOrThroughASymbolicLinkWhenItIsSet() throws Exception {
+        UUID project = project("linked", "ACTIVE");
+        UUID source = source(project);
+        Path repository = RetrievalTestCorpus.repository(workspaces, source);
+        RetrievalTestCorpus.write(repository, "real/adr/ADR-001.md", "# ADR-001");
+        Files.createSymbolicLink(repository.resolve("linked"), Path.of("real"));
+        String revision = RetrievalTestCorpus.commit(repository);
+        db.update("INSERT INTO project_source_freshness (id, project_id, source_id, status, guidance, "
+                + "requested_revision, current_revision, ingested_revision, checked_at) VALUES "
+                + "(?, ?, ?, 'CURRENT', 'REFRESH_NOT_NEEDED', 'origin/main', ?, ?, now())",
+                UUID.randomUUID(), project, source, revision, revision);
+
+        for (String root : List.of("../up", "/etc", "linked/adr", "linked")) {
+            assertThatThrownBy(() -> administration.planRoots("linked", source, new DocumentRoots(root, null)))
+                    .as(root).isInstanceOf(ProjectAdministrationRefusedException.class);
+        }
+        assertThat(administration.planRoots("linked", source, new DocumentRoots("real/adr", null)).changes()).isTrue();
+        assertThatThrownBy(() -> administration.planRoots("linked", source, DocumentRoots.DEFAULT))
+                .hasMessageContaining("no document root");
+        assertThatThrownBy(() -> administration.plan(ProjectOperation.SET_DOCUMENT_ROOTS, "linked", source))
+                .isInstanceOf(ProjectAdministrationRefusedException.class);
     }
 
     private UUID project(String slug, String status) {

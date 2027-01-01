@@ -3,6 +3,7 @@ package com.hopeful117.devlogai.repositorycontext.collector;
 import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.repositorycontext.DocumentCandidate;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.repositorycontext.DocumentReference;
 import com.hopeful117.devlogai.repositorycontext.RepositoryContextLayer;
 import com.hopeful117.devlogai.repositorycontext.RepositoryRevisionScope;
@@ -17,6 +18,7 @@ import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -115,6 +117,13 @@ public class StoryLexicalDiscovery {
         this.maxSemanticDistance = distance;
     }
 
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
+
     boolean enabled() {
         return enabled;
     }
@@ -177,8 +186,9 @@ public class StoryLexicalDiscovery {
         String semanticWarning = DocumentBodyCollector.semanticOmissionWarning(WARNING_SEMANTIC_OMITTED, semantic);
         if (semanticWarning != null) warnings.add(semanticWarning);
         List<AdrCandidate> semanticHits = new ArrayList<>();
+        String storyRoot = documentRoots.rootsFor(scope.sourceId()).root(DocumentCorpus.ENGINEERING_STORY);
         for (AdrCandidate hit : semantic == null ? List.<AdrCandidate>of() : semantic.candidates()) {
-            var number = DocumentCorpus.ENGINEERING_STORY.documentNumber(hit.path());
+            var number = DocumentCorpus.ENGINEERING_STORY.documentNumber(storyRoot, hit.path());
             if (number.isEmpty() || !RepositoryDocumentInventory.canonicalSourceId(
                     scope.projectId(), scope.sourceId(), hit.path()).equals(hit.sourceId())) continue;
             DocumentCandidate candidate = candidate(scope, hit.path(), number.get(), 0, occurredAt);

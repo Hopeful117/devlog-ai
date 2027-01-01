@@ -555,6 +555,44 @@ class CorpusGenerationLifecyclePostgresIntegrationTest {
         assertThat(documentCalls).hasValue(0);
     }
 
+    // --- configured roots (Story 0329 AC-4, rules 2 and 4) ---
+
+    @Test
+    void changingTheRootStopsTheIndexAndSendsNothingUntilAnExplicitStart() {
+        Scope scope = scope();
+        writeAdrs(scope, 2);
+        RetrievalTestCorpus.write(scope.repository(), "docs/architecture/adr/ADR-001-vector.md",
+                "# ADR-001 vector space\n\n## Decision\n\nvector identity elsewhere\n");
+        String revision = commitAndImport(scope);
+        UUID old = index(ADR, scope, revision);
+        int calls = documentCalls.get();
+        jdbc.update("UPDATE sources SET adr_root = 'docs/architecture/adr' WHERE id = ?", scope.sourceId());
+
+        assertThat(search(scope, revision).omission()).isEqualTo(AdrOmission.COVERAGE_ABSENT);
+        // The import and the backfill, which start an index by themselves.
+        assertThat(runService.schedule(scope.projectId(), scope.sourceId(), revision, false)).isNull();
+        assertThat(pendingJobs()).isZero();
+        assertThat(documentCalls).hasValue(calls);
+
+        UUID started = index(ADR, scope, revision);
+
+        assertThat(started).isNotEqualTo(old);
+        assertThat(documentCalls.get() - calls).isEqualTo(1);
+        assertThat(hits(search(scope, revision))).singleElement().asString()
+                .startsWith("docs/architecture/adr/ADR-001-vector.md ");
+        // Once started, later imports follow it again.
+        RetrievalTestCorpus.write(scope.repository(), "docs/architecture/adr/ADR-002.md", "# ADR-002\n\nmore\n");
+        String next = commitAndImport(scope);
+        assertThat(runService.schedule(scope.projectId(), scope.sourceId(), next, false))
+                .isNotNull().isNotEqualTo(started);
+        drain();
+
+        // Going back to the default root also waits for a start.
+        jdbc.update("UPDATE sources SET adr_root = 'docs/decisions' WHERE id = ?", scope.sourceId());
+        assertThat(search(scope, next).omission()).isEqualTo(AdrOmission.COVERAGE_ABSENT);
+        assertThat(runService.schedule(scope.projectId(), scope.sourceId(), next, false)).isNull();
+    }
+
     // --- helpers ---
 
     private Scope scope() {

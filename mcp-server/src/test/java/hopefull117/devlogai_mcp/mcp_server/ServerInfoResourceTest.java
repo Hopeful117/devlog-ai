@@ -66,6 +66,7 @@ class ServerInfoResourceTest {
                 "resume_embedding_quota",
                 "search_project_history",
                 "set_project_source_active",
+                "set_source_document_roots",
                 "set_story_context_output_allowance",
                  "start_adr_indexing",
                  "start_story_implementation",

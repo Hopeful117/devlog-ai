@@ -4,6 +4,7 @@ import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.story.entity.StoryStatus;
@@ -18,7 +19,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -86,16 +86,68 @@ class StoryCatalogSynchronizationServiceTest {
     }
 
     @Test
-    void rejectsAPathAndHeadingNumberMismatch() throws Exception {
+    void skipsAPathAndHeadingNumberMismatch() throws Exception {
         write("docs/stories/0223-agentic-quality-real-story-pilot/story.md",
                 "# Story 0222 - Wrong number\n");
+
+        StoryCatalogSynchronizationResult result = synchronize();
+
+        assertThat(result.createdCount()).isZero();
+        assertThat(result.warnings()).singleElement().asString().contains("number mismatch");
+    }
+
+    /** Story 0329 AC-7. */
+    @Test
+    void completesWithATitlelessAndADuplicatedStoryAndReportsEachSkippedPath() throws Exception {
+        write("docs/stories/0001-first-steps/story.md", "# Story\n");
+        write("docs/stories/0002-one/story.md", "# Story 0002 - One\n");
+        write("docs/stories/0002-two/story.md", "# Story 0002 - Two\n");
+        write("docs/stories/0003-fine/story.md", "# Story 0003 - Fine\n");
+
+        StoryCatalogSynchronizationResult result = synchronize();
+
+        assertThat(result.createdCount()).isEqualTo(2);
+        assertThat(result.skippedCount()).isEqualTo(2);
+        assertThat(result.warnings()).containsExactly(
+                "Skipped duplicate Story number 2: docs/stories/0002-one/story.md",
+                "Skipped duplicate Story number 2: docs/stories/0002-two/story.md");
+        var saved = org.mockito.ArgumentCaptor.forClass(EngineeringStory.class);
+        verify(stories, org.mockito.Mockito.times(2)).save(saved.capture());
+        assertThat(saved.getAllValues()).extracting(EngineeringStory::getTitle)
+                .containsExactly("Story 0001 - first steps", "Story 0003 - Fine");
+    }
+
+    @Test
+    void scansTheConfiguredRootAndWarnsWhenItIsAbsent() throws Exception {
+        write("docs/stories/0001-default/story.md", "# Story 0001 - Default\n");
+        service.setDocumentRoots(ignored -> new DocumentRoots(null, "docs/architecture/stories"));
+
+        assertThat(synchronize().warnings())
+                .containsExactly("Configured Story root does not exist: docs/architecture/stories");
+
+        write("docs/architecture/stories/0002-custom/story.md", "# Story 0002 - Custom\n");
+        StoryCatalogSynchronizationResult result = synchronize();
+
+        assertThat(result.createdCount()).isEqualTo(1);
+        assertThat(result.warnings()).isEmpty();
+    }
+
+    @Test
+    void neverReadsAStoryRootBehindASymbolicLink() throws Exception {
+        write("outside/0001-first/story.md", "# Story 0001 - Outside\n");
+        Files.createDirectories(workspace.resolve("docs"));
+        Files.createSymbolicLink(workspace.resolve("docs/stories"), workspace.resolve("outside"));
+
+        StoryCatalogSynchronizationResult result = synchronize();
+
+        assertThat(result.createdCount()).isZero();
+        assertThat(result.warnings()).singleElement().asString().contains("symbolic link");
+    }
+
+    private StoryCatalogSynchronizationResult synchronize() {
         Project project = Project.builder().id(UUID.randomUUID()).build();
         when(stories.findByProject_Id(project.getId())).thenReturn(List.of());
-
-        assertThatThrownBy(() -> service.synchronize(
-                project, new SynchronizedWorkspace(UUID.randomUUID(), workspace, "abc123")))
-                .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("Story number mismatch");
+        return service.synchronize(project, new SynchronizedWorkspace(UUID.randomUUID(), workspace, "abc123"));
     }
 
     @Test

@@ -1,11 +1,14 @@
 package com.hopeful117.devlogai.retrieval.service;
 
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.retrieval.chunking.DocumentChunk;
 import com.hopeful117.devlogai.source.entity.Source;
 import com.hopeful117.devlogai.source.entity.SourceType;
 import com.hopeful117.devlogai.source.repository.SourceRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -25,13 +28,21 @@ public class RepositoryDocumentInventory {
 
     private final SourceRepository sources;
     private final DocumentGitObjectReader gitReader;
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
 
     public Inventory inventory(DocumentCorpus corpus, UUID projectId, UUID repositoryId, String revision) {
         long started = System.nanoTime();
         requireEligibleSource(projectId, repositoryId);
         DocumentGitObjectReader.Commit commit = gitReader.resolve(repositoryId, revision, remaining(started));
+        DocumentRoots roots = documentRoots.rootsFor(repositoryId);
+        String root = roots.root(corpus);
         List<DocumentGitObjectReader.TreeEntry> entries =
-                gitReader.listEntries(commit, corpus, remaining(started));
+                gitReader.listEntries(commit, corpus, root, roots.configured(corpus), remaining(started));
 
         List<DocumentFile> documents = new java.util.ArrayList<>(entries.size());
         java.util.Map<UUID, List<DocumentChunk>> chunks = new java.util.LinkedHashMap<>();
@@ -43,7 +54,7 @@ public class RepositoryDocumentInventory {
                 throw new IllegalStateException(corpus.reasonPrefix() + " inventory byte limit exceeded");
             }
             String content = decode(contentBytes, entry.path());
-            String number = corpus.documentNumber(entry.path()).orElseThrow(
+            String number = corpus.documentNumber(root, entry.path()).orElseThrow(
                     () -> new IllegalStateException(corpus.reasonPrefix() + " Git entry name is invalid"));
             UUID sourceId = canonicalSourceId(projectId, repositoryId, entry.path());
             documents.add(new DocumentFile(entry.path(), number, sha256(content), sourceId));
@@ -60,9 +71,11 @@ public class RepositoryDocumentInventory {
 
     public DocumentFileContent readDocument(DocumentCorpus corpus, UUID projectId, UUID repositoryId,
             String revision, DocumentFile file) {
+        DocumentRoots roots = documentRoots.rootsFor(repositoryId);
+        String root = roots.root(corpus);
         if (file == null
                 || file.path() == null
-                || !corpus.documentNumber(file.path()).equals(java.util.Optional.ofNullable(file.number()))
+                || !corpus.documentNumber(root, file.path()).equals(java.util.Optional.ofNullable(file.number()))
                 || file.number() == null
                 || file.contentHash() == null
                 || !file.contentHash().matches("[0-9a-f]{64}")
@@ -72,7 +85,8 @@ public class RepositoryDocumentInventory {
         requireEligibleSource(projectId, repositoryId);
         long started = System.nanoTime();
         DocumentGitObjectReader.Commit commit = gitReader.resolve(repositoryId, revision, remaining(started));
-        DocumentGitObjectReader.TreeEntry entry = gitReader.listEntries(commit, corpus, remaining(started)).stream()
+        DocumentGitObjectReader.TreeEntry entry = gitReader
+                .listEntries(commit, corpus, root, roots.configured(corpus), remaining(started)).stream()
                 .filter(candidate -> candidate.path().equals(file.path()))
                 .findFirst()
                 .orElseThrow(() -> new IllegalStateException(

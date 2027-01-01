@@ -2,6 +2,7 @@ package com.hopeful117.devlogai.retrieval.entity;
 
 import com.hopeful117.devlogai.followup.FollowUpCode;
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -50,6 +51,15 @@ public class RetrievalCorpusGeneration {
     @Enumerated(EnumType.STRING)
     @Column(name = "role", nullable = false, length = 20)
     private Role role;
+
+    /** Story 0329: root the generation was built for; NULL for rows built on the default root. */
+    @Column(name = "document_root", length = 255)
+    private String documentRoot;
+
+    /** Whether this generation was built for the root now in effect for its corpus. */
+    public boolean builtFor(DocumentCorpus scope, DocumentRoots roots) {
+        return (documentRoot == null ? scope.root() : documentRoot).equals(roots.root(scope));
+    }
 
     @Column(name = "target_revision", nullable = false, length = 64)
     private String targetRevision;

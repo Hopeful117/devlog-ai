@@ -4,6 +4,9 @@ import com.hopeful117.devlogai.collection.workspace.SynchronizedWorkspace;
 import com.hopeful117.devlogai.collection.workspace.WorkspaceManager;
 import com.hopeful117.devlogai.project.entity.Project;
 import com.hopeful117.devlogai.project.repository.ProjectRepository;
+import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRoots;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.shared.exception.ConflictException;
 import com.hopeful117.devlogai.shared.exception.EntityNotFoundException;
 import com.hopeful117.devlogai.source.entity.Source;
@@ -11,19 +14,21 @@ import com.hopeful117.devlogai.source.repository.SourceRepository;
 import com.hopeful117.devlogai.story.entity.EngineeringStory;
 import com.hopeful117.devlogai.story.entity.StoryStatus;
 import com.hopeful117.devlogai.story.repository.EngineeringStoryRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -31,8 +36,9 @@ import java.util.regex.Pattern;
 @Service
 public class StoryCatalogSynchronizationServiceImpl implements StoryCatalogSynchronizationService {
 
-    private static final Pattern STORY_DIRECTORY = Pattern.compile(
-            "^docs/stories/(\\d+)-[^/]+/story\\.md$");
+    /** Relative to the Story root of the source. */
+    private static final Pattern STORY_DIRECTORY = Pattern.compile("(\\d{1,9})-([^/]+)/story\\.md");
+    private static final int MAX_TITLE_CHARACTERS = 255;
     private static final Pattern STORY_TITLE = Pattern.compile(
             "(?m)^#\\s+(?:Story|Engineering Story)(?:\\s+(\\d+))?\\s*(?:-|—|:)\\s*(.+?)\\s*$");
 
@@ -40,6 +46,12 @@ public class StoryCatalogSynchronizationServiceImpl implements StoryCatalogSynch
     private final SourceRepository sourceRepository;
     private final WorkspaceManager workspaceManager;
     private final EngineeringStoryRepository storyRepository;
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
 
     public StoryCatalogSynchronizationServiceImpl(
             ProjectRepository projectRepository,
@@ -80,8 +92,9 @@ public class StoryCatalogSynchronizationServiceImpl implements StoryCatalogSynch
             throw new IllegalArgumentException("A project with an id is required");
         }
 
+        DocumentRoots roots = documentRoots.rootsFor(workspace.sourceId());
         RepositoryCatalog catalog = workspace.readPinned(
-                () -> new RepositoryCatalog(discover(workspace.path()), discoverWarnings(workspace.path())),
+                () -> discover(workspace.path(), roots),
                 () -> {
                     throw new ConflictException(
                             "The source checkout moved to another revision during synchronization");
@@ -133,68 +146,88 @@ public class StoryCatalogSynchronizationServiceImpl implements StoryCatalogSynch
                 created, updated, unchanged, warnings.size(), warnings);
     }
 
-    private List<DiscoveredStory> discover(Path workspace) {
-        Map<Integer, DiscoveredStory> discovered = new LinkedHashMap<>();
-        try (var paths = Files.walk(workspace)) {
-            paths.filter(Files::isRegularFile)
-                    .map(workspace::relativize)
-                    .map(path -> path.toString().replace('\\', '/'))
-                    .filter(path -> STORY_DIRECTORY.matcher(path).matches())
+    /**
+     * Story 0329 D4: a Story that cannot be registered is skipped with a warning and never fails the catalog.
+     * Every Story sharing a number is skipped: nothing tells which one is meant.
+     */
+    private RepositoryCatalog discover(Path workspace, DocumentRoots roots) {
+        String root = roots.root(DocumentCorpus.ENGINEERING_STORY);
+        Path directory = workspace;
+        for (String segment : root.split("/")) {
+            directory = directory.resolve(segment);
+            if (Files.isSymbolicLink(directory)) {
+                return new RepositoryCatalog(List.of(),
+                        List.of("Story root crosses a symbolic link and is not read: " + root));
+            }
+        }
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            // The default root is often absent; a configured one is expected to be there.
+            return new RepositoryCatalog(List.of(), roots.configured(DocumentCorpus.ENGINEERING_STORY)
+                    ? List.of("Configured Story root does not exist: " + root) : List.of());
+        }
+
+        List<String> paths;
+        try (var files = Files.walk(directory)) {
+            paths = files.filter(path -> path.getFileName().toString().equals("story.md"))
+                    .filter(path -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                    .map(path -> workspace.relativize(path).toString().replace('\\', '/'))
                     .sorted()
-                    .forEach(path -> {
-                        DiscoveredStory story = parse(path, workspace.resolve(path));
-                        if (discovered.put(story.storyNumber(), story) != null) {
-                            throw new IllegalArgumentException(
-                                    "Duplicate repository Story number: " + story.storyNumber());
-                        }
-                    });
+                    .toList();
         } catch (IOException exception) {
             throw new UncheckedIOException("Unable to scan repository Story catalog", exception);
         }
-        return discovered.values().stream()
-                .sorted(Comparator.comparingInt(DiscoveredStory::storyNumber))
-                .toList();
-    }
 
-    private List<String> discoverWarnings(Path workspace) {
         List<String> warnings = new ArrayList<>();
-        try (var paths = Files.walk(workspace)) {
-            paths.filter(Files::isRegularFile)
-                    .map(workspace::relativize)
-                    .map(path -> path.toString().replace('\\', '/'))
-                    .filter(path -> path.startsWith("docs/stories/") && path.endsWith("/story.md"))
-                    .filter(path -> !STORY_DIRECTORY.matcher(path).matches())
-                    .sorted()
-                    .forEach(path -> warnings.add("Skipped non-numbered Story path: " + path));
-        } catch (IOException exception) {
-            throw new UncheckedIOException("Unable to inspect repository Story warnings", exception);
+        Map<Integer, List<String>> numbered = new TreeMap<>();
+        for (String path : paths) {
+            Matcher matcher = STORY_DIRECTORY.matcher(path.substring(root.length() + 1));
+            if (!matcher.matches()) {
+                warnings.add("Skipped non-numbered Story path: " + path);
+            } else if (!Files.isRegularFile(workspace.resolve(path), LinkOption.NOFOLLOW_LINKS)) {
+                warnings.add("Skipped Story that is not a regular file: " + path);
+            } else {
+                numbered.computeIfAbsent(Integer.parseInt(matcher.group(1)), ignored -> new ArrayList<>()).add(path);
+            }
         }
-        return warnings;
+
+        List<DiscoveredStory> stories = new ArrayList<>();
+        numbered.forEach((number, files) -> {
+            if (files.size() > 1) {
+                files.forEach(path -> warnings.add("Skipped duplicate Story number " + number + ": " + path));
+                return;
+            }
+            parse(number, root, files.getFirst(), workspace.resolve(files.getFirst()), warnings)
+                    .ifPresent(stories::add);
+        });
+        return new RepositoryCatalog(stories, warnings);
     }
 
-    private DiscoveredStory parse(String relativePath, Path path) {
-        Matcher directory = STORY_DIRECTORY.matcher(relativePath);
-        if (!directory.matches()) {
-            throw new IllegalArgumentException("Invalid repository Story path: " + relativePath);
-        }
-        int pathNumber = Integer.parseInt(directory.group(1));
+    private Optional<DiscoveredStory> parse(
+            int pathNumber, String root, String relativePath, Path path, List<String> warnings) {
         String content;
         try {
             content = Files.readString(path);
         } catch (IOException exception) {
-            throw new UncheckedIOException("Unable to read repository Story: " + relativePath, exception);
+            warnings.add("Skipped unreadable Story: " + relativePath);
+            return Optional.empty();
         }
         Matcher title = STORY_TITLE.matcher(content);
-        if (!title.find()) {
-            throw new IllegalArgumentException("Story has no canonical title heading: " + relativePath);
+        String heading;
+        if (title.find()) {
+            String titleNumber = title.group(1);
+            if (titleNumber != null && !titleNumber.replaceFirst("^0+(?!$)", "").equals(Integer.toString(pathNumber))) {
+                warnings.add("Skipped Story number mismatch in " + relativePath + ": path=" + pathNumber
+                        + ", heading=" + titleNumber);
+                return Optional.empty();
+            }
+            heading = title.group(0).substring(2).trim();
+        } else {
+            Matcher directory = STORY_DIRECTORY.matcher(relativePath.substring(root.length() + 1));
+            directory.matches();
+            heading = "Story " + directory.group(1) + " - " + directory.group(2).replace('-', ' ').strip();
         }
-        String titleNumber = title.group(1);
-        if (titleNumber != null && pathNumber != Integer.parseInt(titleNumber)) {
-            throw new IllegalArgumentException(
-                    "Story number mismatch in " + relativePath + ": path=" + pathNumber
-                            + ", heading=" + titleNumber);
-        }
-        return new DiscoveredStory(pathNumber, title.group(0).substring(2).trim(), relativePath);
+        if (heading.length() > MAX_TITLE_CHARACTERS) heading = heading.substring(0, MAX_TITLE_CHARACTERS);
+        return Optional.of(new DiscoveredStory(pathNumber, heading, relativePath));
     }
 
     private record RepositoryCatalog(List<DiscoveredStory> stories, List<String> warnings) {}

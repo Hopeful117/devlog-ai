@@ -14,7 +14,11 @@ public record ProjectOverview(UUID id, String slug, String name, String status, 
         return new ProjectOverview(id, slug, name, status, hasOwner, acceptedKnowledge, access, repositories);
     }
 
-    /** {@code followed}: active, on a project that is not archived. The installation may still pause all follow-up. */
-    public record Repository(UUID id, String name, String url, boolean active, boolean followed) {
+    /**
+     * {@code followed}: active, on a project that is not archived. The installation may still pause all follow-up.
+     * {@code adrRoot} and {@code storyRoot} are the document roots in effect (Story 0329).
+     */
+    public record Repository(UUID id, String name, String url, boolean active, boolean followed,
+                             String adrRoot, String storyRoot) {
     }
 }

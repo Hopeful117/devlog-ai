@@ -63,6 +63,13 @@ public class Source {
     @Column(nullable = false)
     private boolean active;
 
+    /** Story 0329: NULL until configured; see {@code DocumentRoots}. */
+    @Column(name = "adr_root", length = 255)
+    private String adrRoot;
+
+    @Column(name = "story_root", length = 255)
+    private String storyRoot;
+
     private Instant lastSynchronizedAt;
 
     @CreatedDate

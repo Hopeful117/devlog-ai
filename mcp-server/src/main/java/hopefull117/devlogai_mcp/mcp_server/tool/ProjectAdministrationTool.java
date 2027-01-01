@@ -37,6 +37,7 @@ import static hopefull117.devlogai_mcp.mcp_server.tool.ConfirmationDialog.single
 public class ProjectAdministrationTool {
     private static final String CONFIRM = "confirm";
     private static final String SLUG = "slug";
+    private static final String SET_DOCUMENT_ROOTS = "SET_DOCUMENT_ROOTS";
     private static final Logger log = LoggerFactory.getLogger(ProjectAdministrationTool.class);
 
     private final DevlogAdminClient adminClient;
@@ -81,6 +82,11 @@ public class ProjectAdministrationTool {
             @Nullable String description,
             @McpToolParam(description = "Branch to follow; the repository's default branch when absent", required = false)
             @Nullable String defaultBranch,
+            @McpToolParam(description = "Directory of its ADRs when it is not docs/decisions", required = false)
+            @Nullable String adrRoot,
+            @McpToolParam(description = "Directory of its Engineering Stories when it is not docs/stories",
+                    required = false)
+            @Nullable String storyRoot,
             McpSyncRequestContext requestContext
     ) {
         if (name == null || name.isBlank() || repositoryUrl == null || repositoryUrl.isBlank()) {
@@ -94,6 +100,8 @@ public class ProjectAdministrationTool {
         body.put("repositoryUrl", repositoryUrl);
         body.put("description", description);
         body.put("branch", defaultBranch);
+        body.put("adrRoot", adrRoot);
+        body.put("storyRoot", storyRoot);
         body.put("clientConfirmed", false);
         JsonNode plan;
         try {
@@ -118,6 +126,8 @@ public class ProjectAdministrationTool {
             body.put(field, plan.path(field).asText());
         }
         body.put("description", plan.path("description").isTextual() ? plan.path("description").asText() : null);
+        body.put("adrRoot", text(plan, "adrRoot"));
+        body.put("storyRoot", text(plan, "storyRoot"));
         body.put("clientConfirmed", true);
         try {
             JsonNode result = objectMapper.readTree(
@@ -150,6 +160,37 @@ public class ProjectAdministrationTool {
     ) {
         Map<String, Object> request = request(active ? "FOLLOW_SOURCE" : "UNFOLLOW_SOURCE", projectSlug);
         request.put("sourceId", support.requireUuid(sourceId, "sourceId").toString());
+        return confirmed(request, requestContext);
+    }
+
+    @McpTool(
+            name = "set_source_document_roots",
+            description = "Sets where one repository of a project keeps its ADRs and Engineering Stories, after the "
+                    + "user confirms it in a dialog that DevLog opens in the client. The defaults are docs/decisions "
+                    + "and docs/stories; give them to go back. Nothing is sent to the embedding provider: a semantic "
+                    + "index of a new root starts only with start_adr_indexing or start_story_indexing. "
+                    + "Call it only when the user asked for it, and not again after a refusal unless they ask."
+    )
+    public String setSourceDocumentRoots(
+            @McpToolParam(description = "Slug of the project (from list_projects)", required = true)
+            String projectSlug,
+            @McpToolParam(description = "UUID of the repository (from list_projects)", required = true)
+            String sourceId,
+            @McpToolParam(description = "Directory of the ADRs, relative to the repository root, e.g. "
+                    + "docs/architecture/adr; unchanged when absent", required = false)
+            @Nullable String adrRoot,
+            @McpToolParam(description = "Directory of the Engineering Stories, e.g. docs/architecture/stories; "
+                    + "unchanged when absent", required = false)
+            @Nullable String storyRoot,
+            McpSyncRequestContext requestContext
+    ) {
+        if ((adrRoot == null || adrRoot.isBlank()) && (storyRoot == null || storyRoot.isBlank())) {
+            throw ResourceSupport.invalidParams("adrRoot or storyRoot is required");
+        }
+        Map<String, Object> request = request(SET_DOCUMENT_ROOTS, projectSlug);
+        request.put("sourceId", support.requireUuid(sourceId, "sourceId").toString());
+        request.put("adrRoot", adrRoot == null || adrRoot.isBlank() ? null : adrRoot);
+        request.put("storyRoot", storyRoot == null || storyRoot.isBlank() ? null : storyRoot);
         return confirmed(request, requestContext);
     }
 
@@ -216,6 +257,11 @@ public class ProjectAdministrationTool {
                 }, context);
         if (refusal != null) {
             return refusal;
+        }
+        if (SET_DOCUMENT_ROOTS.equals(request.get("operation"))) {
+            // Submit what was shown, not what was asked: Core normalised it.
+            request.put("adrRoot", text(plan, "newAdrRoot"));
+            request.put("storyRoot", text(plan, "newStoryRoot"));
         }
         request.put("digest", plan.path("digest").asText());
         return submit(request, context);
@@ -300,6 +346,7 @@ public class ProjectAdministrationTool {
             case "UNFOLLOW_SOURCE" -> "STOP FOLLOWING a repository";
             case "ARCHIVE" -> "ARCHIVE a project: its repositories are no longer followed, its content is kept";
             case "REACTIVATE" -> "REACTIVATE a project: its active repositories are followed again";
+            case SET_DOCUMENT_ROOTS -> "CHANGE where a repository keeps its documents";
             default -> "DELETE a project PERMANENTLY";
         }).append("\nProject: ").append(quoted(project.path("name").asText("")))
                 .append(" (").append(singleLine(project.path("slug").asText(""))).append(")\n");
@@ -312,6 +359,12 @@ public class ProjectAdministrationTool {
                 text.append("Repository: ").append(quoted(repository.path("url").asText(""))).append('\n');
             }
         }
+        if (SET_DOCUMENT_ROOTS.equals(operation)) {
+            appendRoot(text, "ADRs", only.path("adrRoot"), text(plan, "newAdrRoot"));
+            appendRoot(text, "Engineering Stories", only.path("storyRoot"), text(plan, "newStoryRoot"));
+            text.append("\nSearches by words use the new directory at once. Nothing is sent to the embedding "
+                    + "provider until you ask to start an index.\n");
+        }
         if ("DELETE".equals(operation)) {
             text.append("\nDevLog will lose:\n");
             for (Map.Entry<String, JsonNode> entry : plan.path("inventory").properties()) {
@@ -323,6 +376,19 @@ public class ProjectAdministrationTool {
             text.append("The Git repository itself is not deleted.\n");
         }
         return text.toString();
+    }
+
+    private static void appendRoot(StringBuilder text, String label, JsonNode current, @Nullable String changed) {
+        text.append(label).append(": ").append(quoted(current.asText("")));
+        if (changed != null) {
+            text.append(" -> ").append(quote(singleLine(changed)));
+        }
+        text.append('\n');
+    }
+
+    @Nullable
+    private static String text(JsonNode plan, String field) {
+        return plan.path(field).isTextual() ? plan.path(field).asText() : null;
     }
 
     /** The address is shown whole: Core limits its length and characters. */
@@ -341,6 +407,13 @@ public class ProjectAdministrationTool {
         text.append(String.join(", ", owned)).append("\n\nClaude will be able to read this project.\n");
         if (plan.path("decisionsOpen").asBoolean()) {
             text.append("Claude will also be able to submit decisions that you confirm: this slug is in a setting.\n");
+        }
+        if (plan.path("adrRoot").isTextual()) {
+            text.append("ADRs: ").append(quote(singleLine(plan.path("adrRoot").asText()))).append('\n');
+        }
+        if (plan.path("storyRoot").isTextual()) {
+            text.append("Engineering Stories: ").append(quote(singleLine(plan.path("storyRoot").asText())))
+                    .append('\n');
         }
         text.append(plan.path("followed").asBoolean() ? "The repository will be followed.\n"
                 : "The automatic follow-up is off: nothing is imported by itself.\n");

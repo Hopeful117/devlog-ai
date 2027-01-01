@@ -1,12 +1,14 @@
 package com.hopeful117.devlogai.retrieval.job;
 
 import com.hopeful117.devlogai.repositorycontext.DocumentCorpus;
+import com.hopeful117.devlogai.repositorycontext.DocumentRootsResolver;
 import com.hopeful117.devlogai.retrieval.chunking.ChunkedDocumentIndexingService;
 import com.hopeful117.devlogai.retrieval.entity.RetrievalIndexingQueueEntry;
 import com.hopeful117.devlogai.retrieval.service.CorpusIndexingRunService;
 import com.hopeful117.devlogai.retrieval.service.RepositoryDocumentInventory;
 import com.hopeful117.devlogai.retrieval.service.IndexingResult;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 @Component
@@ -16,6 +18,12 @@ public class CorpusIndexingQueueWorker {
     private final RepositoryDocumentInventory inventory;
     private final CorpusIndexingRunService runService;
     private final ChunkedDocumentIndexingService chunkedIndexingService;
+    private DocumentRootsResolver documentRoots = DocumentRootsResolver.DEFAULTS;
+
+    @Autowired
+    public void setDocumentRoots(DocumentRootsResolver documentRoots) {
+        this.documentRoots = documentRoots;
+    }
 
     public void processInventory(RetrievalIndexingQueueEntry job) {
         var result = inventory.inventory(corpus(job),
@@ -31,7 +39,9 @@ public class CorpusIndexingQueueWorker {
     public IndexingResult processDocument(RetrievalIndexingQueueEntry job) {
         DocumentCorpus corpus = corpus(job);
         var file = new RepositoryDocumentInventory.DocumentFile(
-                job.getSourcePath(), corpus.documentNumber(job.getSourcePath()).orElse(null),
+                job.getSourcePath(), corpus.documentNumber(
+                        documentRoots.rootsFor(job.getSourceRepositoryId()).root(corpus), job.getSourcePath())
+                        .orElse(null),
                 job.getContentHash(), job.getSourceId());
         var content = inventory.readDocument(corpus,
                 job.getProjectId(), job.getSourceRepositoryId(), job.getTargetRevision(), file);
