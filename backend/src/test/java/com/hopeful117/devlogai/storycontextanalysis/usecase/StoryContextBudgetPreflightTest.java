@@ -26,7 +26,7 @@ class StoryContextBudgetPreflightTest {
 
         assertTrue(result.accepted());
         assertEquals("AUTHORIZED", result.outcome());
-        assertEquals(1_048_576, result.capacity());
+        assertEquals(922_000, result.capacity());
         assertTrue(result.inputEstimate() > 0);
     }
 
@@ -36,7 +36,25 @@ class StoryContextBudgetPreflightTest {
                 Map.of("maxOutputTokens", 4_096)));
 
         assertTrue(result.accepted());
-        assertEquals(1_048_576, result.capacity());
+        assertEquals(272_000, result.capacity());
+    }
+
+    @Test
+    void scalesTheInputEstimateByTheMeasuredSafetyFactor() {
+        assertEquals(6_556, StoryContextBudgetPreflight.estimateInputTokens(1));
+        // Task 435977c4: the unscaled estimate was 72,905 and the provider counted 98,526.
+        assertEquals(116_648, StoryContextBudgetPreflight.estimateInputTokens(275_236));
+    }
+
+    @Test
+    void rejectsAPromptAboveTheModelInputLimitBeforeProviderInvocation() {
+        // 660,000 characters stay under 272,000 tokens unscaled, not once the safety factor applies.
+        var result = preflight.check(prompt("chatgpt", "gpt-5.6-luna",
+                Map.of("context", "x".repeat(660_000)), Map.of()));
+
+        assertTrue(!result.accepted());
+        assertEquals("BUDGET_OUTPUT_ALLOWANCE_INSUFFICIENT", result.code());
+        assertTrue(result.inputEstimate() < result.capacity());
     }
 
     @Test
@@ -57,7 +75,7 @@ class StoryContextBudgetPreflightTest {
         var constrained = new StoryContextBudgetPreflight(new AiProviderCatalogService() {
             @Override
             public Integer contextCapacityTokens(String providerId, String modelIdentifier) {
-                return 5_000;
+                return 10_000;
             }
         }, new ObjectMapper(), StoryContextTestPolicy.resolver(),
                 new StoryContextOutputTokenCeiling("32768"));
