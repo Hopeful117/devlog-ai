@@ -72,11 +72,13 @@ public class AiProviderCatalogService {
                 "deterministic-v1", AiCatalogLifecycleStatus.STABLE));
         register(result, provider(
                 "openai", "OpenAI", List.of(AiAuthenticationMethod.API_KEY),
-                 List.of(model("gpt-5.6-luna", "GPT-5.6 Luna", 1_048_576)),
+                 // Maximum input tokens published for the API model.
+                 List.of(model("gpt-5.6-luna", "GPT-5.6 Luna", 922_000)),
                 "gpt-5.6-luna", AiCatalogLifecycleStatus.STABLE));
         register(result, provider(
                 "openai_chatgpt", "ChatGPT", List.of(AiAuthenticationMethod.OAUTH),
-                 List.of(model("gpt-5.6-luna", "GPT-5.6 Luna", 1_048_576)),
+                 // No official limit is published for ChatGPT plan access: a prudent, unverified bound.
+                 List.of(model("gpt-5.6-luna", "GPT-5.6 Luna", 272_000)),
                 "gpt-5.6-luna", AiCatalogLifecycleStatus.EXPERIMENTAL));
         register(result, provider(
                 "gemini", "Gemini", List.of(AiAuthenticationMethod.API_KEY),

@@ -15,7 +15,13 @@ import java.util.Map;
 public final class StoryContextBudgetPreflight {
     private static final int SAFETY_MARGIN_TOKENS = 256;
     private static final int PROMPT_POLICY_OVERHEAD_TOKENS = 4_096;
-    public static final String PROMPT_POLICY_VERSION = "story-context-prompt-budget-v1";
+    /**
+     * 1.6 as a ratio. The provider counted 1.24 to 1.57 times the unscaled estimate on 224 measured
+     * generations: Core serializes its request, not the prompt, and four characters per token is optimistic.
+     */
+    private static final int SAFETY_FACTOR_NUMERATOR = 8;
+    private static final int SAFETY_FACTOR_DENOMINATOR = 5;
+    public static final String PROMPT_POLICY_VERSION = "story-context-prompt-budget-v2";
 
     private final AiProviderCatalogService catalog;
     private final ObjectMapper objectMapper;
@@ -80,8 +86,7 @@ public final class StoryContextBudgetPreflight {
         try {
             int serializedCharacters = objectMapper.writeValueAsString(
                     prompt.withAllowedParameters(output.parameters())).length();
-            inputEstimate = Math.max(1,
-                    (serializedCharacters + 3) / 4 + PROMPT_POLICY_OVERHEAD_TOKENS);
+            inputEstimate = estimateInputTokens(serializedCharacters);
         } catch (Exception exception) {
             return Result.rejected("BUDGET_INPUT_MEASUREMENT_UNKNOWN", "Prompt input size could not be measured",
                     -1, output.value(), capacity, policy, complexity,
@@ -103,6 +108,13 @@ public final class StoryContextBudgetPreflight {
                 policy.getMinimumOutputTokens(), policy.getPolicyVersion(), complexity,
                 policy.getMeasurementCertainty(), policy.getTargetOutputTokens(),
                 output.parameters(), output.source());
+    }
+
+    static int estimateInputTokens(int serializedCharacters) {
+        long unscaled = (serializedCharacters + 3L) / 4 + PROMPT_POLICY_OVERHEAD_TOKENS;
+        long scaled = (unscaled * SAFETY_FACTOR_NUMERATOR + SAFETY_FACTOR_DENOMINATOR - 1)
+                / SAFETY_FACTOR_DENOMINATOR;
+        return (int) Math.min(Integer.MAX_VALUE, scaled);
     }
 
     private static OutputLimit maxOutputTokens(Map<String, Object> parameters,
