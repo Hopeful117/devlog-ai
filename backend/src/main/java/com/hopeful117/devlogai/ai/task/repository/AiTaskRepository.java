@@ -3,8 +3,10 @@ package com.hopeful117.devlogai.ai.task.repository;
 import com.hopeful117.devlogai.ai.task.entity.AiTask;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
+import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
@@ -19,6 +21,30 @@ import com.hopeful117.devlogai.storycontextanalysis.service.SnapshotIdentity;
 public interface AiTaskRepository extends JpaRepository<AiTask, UUID> {
 
     Optional<AiTask> findByCorrelationId(UUID correlationId);
+
+    /*
+     * Dispatch metadata is written column by column: the engine's callback may already have ended the task,
+     * and saving the whole entity would restore the state read before it.
+     */
+    @Transactional
+    @Modifying
+    @Query("""
+            update AiTask task set task.externalJobId = :externalJobId, task.aiEngineAcceptedAt = :acceptedAt,
+                task.aiEngineSubmissionDurationMs = :durationMs, task.aiEngineSubmissionError = null
+            where task.id = :id
+            """)
+    int recordSubmissionAccepted(@Param("id") UUID id, @Param("externalJobId") String externalJobId,
+            @Param("acceptedAt") Instant acceptedAt, @Param("durationMs") long durationMs);
+
+    @Transactional
+    @Modifying
+    @Query("""
+            update AiTask task set task.aiEngineSubmissionDurationMs = :durationMs,
+                task.aiEngineSubmissionError = :error
+            where task.id = :id
+            """)
+    int recordSubmissionFailure(@Param("id") UUID id, @Param("durationMs") long durationMs,
+            @Param("error") String error);
 
     @Query("select task.analysis.project.id from AiTask task where task.correlationId = :correlationId")
     Optional<UUID> findProjectIdByCorrelationId(@Param("correlationId") UUID correlationId);

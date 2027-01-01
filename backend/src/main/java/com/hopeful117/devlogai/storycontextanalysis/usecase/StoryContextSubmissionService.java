@@ -51,6 +51,8 @@ public class StoryContextSubmissionService {
     private StoryContextOperationService operationService;
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.transaction.PlatformTransactionManager transactionManager;
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
     private static final String INTENT_VERSION = "v1";
     private static final String INVESTIGATION_PROTOCOL_VERSION = "story-context-agent-protocol/v3";
     private static final int MAX_INVESTIGATION_STEPS = 100;
@@ -254,22 +256,17 @@ public class StoryContextSubmissionService {
                 operationService.beginDispatch(operationLease);
             }
             aiTaskService.submit(task.getId(), new SubmitAiTaskRequest(null));
+            // From here the engine's callback owns the task's state. A copy left in the request's persistence
+            // context (open-in-view) would be flushed over it by the next transaction.
+            if (entityManager != null) entityManager.detach(task);
             long dispatchStartedAt = System.nanoTime();
             try {
                 var submission = aiEngineClient.submit(prompt);
-                AiTask submittedTask = aiTaskRepository.findById(task.getId())
-                        .orElseThrow(() -> new IllegalStateException("Submitted AI task disappeared"));
-                submittedTask.setExternalJobId(submission.externalJobId());
-                submittedTask.setAiEngineAcceptedAt(submission.acceptedAt());
-                submittedTask.setAiEngineSubmissionDurationMs(elapsedMillis(dispatchStartedAt));
-                submittedTask.setAiEngineSubmissionError(null);
-                aiTaskRepository.save(submittedTask);
+                aiTaskRepository.recordSubmissionAccepted(task.getId(), submission.externalJobId(),
+                        submission.acceptedAt(), elapsedMillis(dispatchStartedAt));
             } catch (RuntimeException exception) {
-                AiTask latestTask = aiTaskRepository.findById(task.getId())
-                        .orElseThrow(() -> new IllegalStateException("Submitted AI task disappeared"));
-                latestTask.setAiEngineSubmissionDurationMs(elapsedMillis(dispatchStartedAt));
-                latestTask.setAiEngineSubmissionError(boundedMessage(exception.getMessage()));
-                aiTaskRepository.save(latestTask);
+                aiTaskRepository.recordSubmissionFailure(task.getId(), elapsedMillis(dispatchStartedAt),
+                        boundedMessage(exception.getMessage()));
                 throw exception;
             }
             if (operationLease != null) operationService.dispatchAccepted(operationLease);

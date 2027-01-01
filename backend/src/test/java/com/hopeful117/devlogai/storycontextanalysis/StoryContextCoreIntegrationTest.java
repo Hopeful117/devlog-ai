@@ -121,6 +121,7 @@ class StoryContextCoreIntegrationTest {
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("pgvector/pgvector:pg17");
 
     @Autowired private AnalyzeStoryContextUseCase useCase;
+    @Autowired private com.hopeful117.devlogai.ai.engine.service.AiTaskResultService resultService;
     @Autowired private DevLogStoryAgentService storyAgentService;
     @Autowired private QueryUnderstandingExecutionService queryUnderstanding;
     @Autowired private QueryUnderstandingExecutionRepository queryUnderstandingRepository;
@@ -152,6 +153,7 @@ class StoryContextCoreIntegrationTest {
         aiEngineClient.submitCount = 0;
         aiEngineClient.queryUnderstandingCount = 0;
         aiEngineClient.externalCallInsideTransaction = false;
+        aiEngineClient.duringSubmit = null;
     }
 
     @Test
@@ -268,6 +270,44 @@ class StoryContextCoreIntegrationTest {
                         && task.getContextSnapshot().get("scope") instanceof Map<?, ?> scope
                         && fixture.projectSlug.equals(scope.get("projectSlug")))
                 .count()).isEqualTo(2);
+    }
+
+    @Test
+    void failureCallbackReceivedDuringSubmissionIsNotOverwritten(@TempDir Path workspace) throws Exception {
+        Fixture fixture = fixture(workspace, false);
+        ReflectionTestUtils.setField(queryUnderstanding, "enabled", false);
+        // The engine can report a failure before its submission response reaches Core.
+        // A separate thread stands for the callback's own HTTP request.
+        aiEngineClient.duringSubmit = request -> java.util.concurrent.CompletableFuture.runAsync(() -> {
+            AiTask task = aiTaskRepository.findById(request.aiTaskId()).orElseThrow();
+            Map<String, Object> snapshot = task.getContextSnapshot();
+            @SuppressWarnings("unchecked")
+            Map<String, Object> scope = (Map<String, Object>) snapshot.get("scope");
+            @SuppressWarnings("unchecked")
+            Map<String, Object> freshness = (Map<String, Object>) snapshot.get("freshness");
+            PromptExecutionMetadata metadata = new PromptExecutionMetadata(
+                    "story-context-analysis-prompt-v1", PROVIDER, MODEL, "a".repeat(64),
+                    task.getContextDigest(), null, task.getProjectionDigest(),
+                    String.valueOf(snapshot.get("projectionVersion")), scope, freshness,
+                    String.valueOf(snapshot.get("groundingDigest")));
+            resultService.handle(task.getCorrelationId(), new AiTaskResultRequest(
+                    task.getCorrelationId(), Q1_EXTERNAL_JOB_ID.toString(), AiTaskResultStatus.FAILED,
+                    Instant.now(), List.of(),
+                    new com.hopeful117.devlogai.ai.engine.dto.AiTaskResultError(
+                            "PROMPT_CONSTRUCTION_FAILED", "Prompt could not be constructed"),
+                    metadata, null, null));
+        }).orTimeout(30, TimeUnit.SECONDS).join();
+        RestClient rest = RestClient.builder().baseUrl("http://localhost:" + localServerPort).build();
+
+        Map<?, ?> submitted = submitRest(rest, "/api/v1/story-context-agent/projects/" + fixture.projectSlug
+                + "/tasks?storyId=" + fixture.story.getId(), fixture.projectId, "rest-early-failure");
+
+        AiTask task = aiTaskRepository.findById(UUID.fromString(submitted.get("aiTaskId").toString())).orElseThrow();
+        assertThat(task.getStatus()).isEqualTo(AiTaskStatus.FAILED);
+        assertThat(task.getFailureCode()).isEqualTo("PROMPT_CONSTRUCTION_FAILED");
+        assertThat(task.getTerminalCallbackDigest()).isNotBlank();
+        assertThat(task.getExternalJobId()).isEqualTo(Q1_EXTERNAL_JOB_ID.toString());
+        assertThat(task.getAiEngineAcceptedAt()).isNotNull();
     }
 
     @Test
@@ -1909,6 +1949,7 @@ class StoryContextCoreIntegrationTest {
         private int queryUnderstandingCount;
         private boolean externalCallInsideTransaction;
         private QueryUnderstandingResponse queryUnderstandingResponse;
+        private java.util.function.Consumer<PromptRequest> duringSubmit;
 
         @Override
         public QueryUnderstandingResponse understandQuery(
@@ -1927,6 +1968,7 @@ class StoryContextCoreIntegrationTest {
                             .isActualTransactionActive();
             lastRequest = request;
             submitCount++;
+            if (duringSubmit != null) duringSubmit.accept(request);
             return new AiTaskSubmissionResponse(request.correlationId(), true,
                     Q1_EXTERNAL_JOB_ID.toString(), Instant.now());
         }
