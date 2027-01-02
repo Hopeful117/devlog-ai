@@ -29,6 +29,14 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
 
     private static final int CORE_KNOWLEDGE_MINIMUM_FLOOR = 10;
 
+    private static final String ADR_DOCUMENT = "ADR_DOCUMENT";
+    private static final String STORY_DOCUMENT = "STORY_DOCUMENT";
+    /** Story 0330: admission order of the document floor, one entry per guaranteed place. */
+    private static final List<String> DOCUMENT_FLOOR =
+            List.of(ADR_DOCUMENT, STORY_DOCUMENT, ADR_DOCUMENT);
+    /** Story 0330: documents reserved by the floor use at most this fraction of the token budget. */
+    private static final int DOCUMENT_FLOOR_TOKEN_DIVISOR = 3;
+
     @Override
     public SelectionResult select(List<RepositoryEvidence> ranked, ContextRequest request) {
         Deduplication deduplication = deduplicate(ranked, request);
@@ -42,6 +50,7 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
         boolean questionAware = request.question() != null && !request.question().isBlank();
         if (questionAware) selectCoreKnowledgeFloor(candidates, request, state);
         selectRequestedFiles(candidates, request, state, questionAware);
+        if (questionAware) selectDocumentFloor(candidates, request, policy, state);
         selectDiverseEvidence(candidates, request, policy, state);
         if (!questionAware) selectCoreKnowledgeFloor(candidates, request, state);
         selectKnowledgeFloor(candidates, request, policy, state);
@@ -70,6 +79,39 @@ public class BudgetedDiverseEvidenceSelector implements EvidenceSelector {
         if (canonical != null && !categoryCeilingReached(canonical, state)
                 && fits(canonical, state, request)) {
             add(canonical, "SELECTED_BY_EXPLICIT_DOCUMENTARY_STORY", state);
+        }
+    }
+
+    /**
+     * Story 0330: repository documents have no other reserved place. Their
+     * collector already admits a few of them for the question, then every
+     * reserved pass fills the item budget before the ordinary rank pass reaches
+     * them. Guarantees up to two ADR documents and one Story document that clear
+     * the relevance, category, item and token gates. Documents already selected
+     * count towards these places and towards the token bound.
+     */
+    private void selectDocumentFloor(List<RepositoryEvidence> candidates,
+            ContextRequest request, EvidencePrecisionPolicy policy, SelectionState state) {
+        int tokenBound = request.budget().maximumTokens() / DOCUMENT_FLOOR_TOKEN_DIVISOR;
+        int documentTokens = state.selected.stream()
+                .filter(value -> DOCUMENT_FLOOR.contains(value.kind()))
+                .mapToInt(RepositoryEvidence::estimatedTokens).sum();
+        Map<String, Integer> places = new HashMap<>();
+        for (String kind : DOCUMENT_FLOOR) {
+            int place = places.merge(kind, 1, Integer::sum);
+            if (state.kindCounts.getOrDefault(kind, 0) >= place) continue;
+            int remaining = tokenBound - documentTokens;
+            RepositoryEvidence candidate = candidates.stream()
+                    .filter(value -> value.kind().equals(kind))
+                    .filter(value -> !state.selectedReferences.contains(value.reference()))
+                    .filter(value -> value.relevanceScore() >= policy.minimumRelevanceScore())
+                    .filter(value -> value.estimatedTokens() <= remaining)
+                    .filter(value -> !categoryCeilingReached(value, state))
+                    .filter(value -> fits(value, state, request))
+                    .findFirst().orElse(null);
+            if (candidate == null) continue;
+            add(candidate, "SELECTED_BY_DOCUMENT_FLOOR", state);
+            documentTokens += candidate.estimatedTokens();
         }
     }
 
