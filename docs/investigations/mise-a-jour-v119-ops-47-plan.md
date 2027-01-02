@@ -1,7 +1,7 @@
 # Préparation de la mise à jour vers V119 et ops-47
 
-Préparé le 2027-01-02 à la demande du propriétaire. **Rien n'est publié ni installé.** Source : `origin/main` `9de73f08`
-(PR 522, estimation des jetons, et 523, Story 0329). L'installation conservée est en V118 avec ops-46.
+Préparé le 2027-01-02 à la demande du propriétaire. **Installé le 2027-01-02** (voir « Résultat »). Préparé depuis `origin/main` `9de73f08`
+(PR 522, estimation des jetons, et 523, Story 0329). L'installation conservée était alors en V118 avec ops-46.
 
 ## État installé
 
@@ -54,3 +54,30 @@ Un échec aux étapes 2 à 6 arrête le parcours pour revue.
   `dlrestore-…` : n'enlever que ceux qu'on a créés, identifiés par leur dossier de travail Compose.
 - Elle occupe les ports 18084 et 18092 : la répétition sur copie doit retirer les siens.
 - Disque : 50 Go libres ; une sauvegarde prend environ 2,3 Go.
+
+## Résultat (2027-01-02)
+
+| Élément | Valeur |
+|---|---|
+| Application | `v0.0.0-dev.53223753255`, source `a90c8526` |
+| Candidate | `6e622bfdec1b462f10bf0aab840ca1f92a36ac179a9a90827802d86e83bded9f` |
+| Manifeste de version | `4bec7fe27ee311132a574cd3af7a17fd7d4db2e802f66a215f20ac88a4e4563d` |
+| Gestionnaire | ops-47, `ec5dc57555b8516d74bca2d18035bf506941c0562474fef243447bde7ae1599a` |
+| Mise à jour | Réussie : cinq services sains, V119, aucune table avec moins de lignes, aucune erreur de Core ni du moteur IA |
+
+- `succession_check.py` réussi (301 s) ; `continuity_check.py` réussi avec l'archive publiée, 26 transitions.
+- Répétition sur copie réussie. La copie a été complétée à la main : `.env` avec les références d'images de l'installation
+  conservée, les trois fichiers SQLite du moteur IA, `provider_credentials` avec ses colonnes ajoutées après coup.
+- Story 0329 sur `trading-os` (`42f3e848`) : 119 ADR éligibles ; 301 Stories enregistrées, 27 ignorées (12 sans numéro
+  simple, 15 en double).
+- Story 0329, cible documentaire **non atteinte** : cinq `ADR_DOCUMENT` sous `docs/architecture/adr` sont candidats, aucun
+  n'est retenu parmi les 60 éléments ; aucun `STORY_DOCUMENT` (`story-lexical.enabled=false`). Les index sémantiques de
+  `trading-os` n'étaient pas démarrés.
+- Index ADR de `trading-os` lancé ensuite avec l'accord du propriétaire : `COMPLETE`, 119/119 documents, 361/361
+  fragments, aucun échec, environ 13 minutes avec des suspensions sur la limite de débit. Même question
+  rejouée ensuite (tâche `c3bc77d3`, 132 045 jetons comptés) : l'omission `COVERAGE_ABSENT` a disparu et les candidats ADR
+  changent (ADR-105, 104, 028, 031, 048, scores 58 à 64), mais **aucun n'est retenu** : tous sont rejetés avec
+  `EVIDENCE_ITEM_BUDGET_EXCEEDED`. La cible documentaire de la Story 0329 reste non atteinte ; l'index seul ne suffit pas.
+- PR 522 : tâche `d53c001e`, 132 051 jetons comptés. L'estimation n'est pas enregistrée ; reconstruite à partir des
+  données stockées, elle est entre 132 792 et environ 158 000 (1,01 à 1,2 fois le compte).
+- Non vérifié : restauration de la sauvegarde `avant-ops47.age`.
