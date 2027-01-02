@@ -74,8 +74,10 @@ Un échec aux étapes 2 à 6 arrête le parcours pour revue.
   n'est retenu parmi les 60 éléments ; aucun `STORY_DOCUMENT` (`story-lexical.enabled=false`). Les index sémantiques de
   `trading-os` n'étaient pas démarrés.
 - Index ADR de `trading-os` lancé ensuite avec l'accord du propriétaire : `COMPLETE`, 119/119 documents, 361/361
-  fragments, aucun échec, environ 13 minutes avec des suspensions sur la limite de débit. Son effet sur la sélection des
-  ADR n'est pas vérifié.
+  fragments, aucun échec, environ 13 minutes avec des suspensions sur la limite de débit. Même question
+  rejouée ensuite (tâche `c3bc77d3`, 132 045 jetons comptés) : l'omission `COVERAGE_ABSENT` a disparu et les candidats ADR
+  changent (ADR-105, 104, 028, 031, 048, scores 58 à 64), mais **aucun n'est retenu** : tous sont rejetés avec
+  `EVIDENCE_ITEM_BUDGET_EXCEEDED`. La cible documentaire de la Story 0329 reste non atteinte ; l'index seul ne suffit pas.
 - PR 522 : tâche `d53c001e`, 132 051 jetons comptés. L'estimation n'est pas enregistrée ; reconstruite à partir des
   données stockées, elle est entre 132 792 et environ 158 000 (1,01 à 1,2 fois le compte).
 - Non vérifié : restauration de la sauvegarde `avant-ops47.age`.
