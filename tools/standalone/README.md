@@ -209,6 +209,9 @@ An added project belongs to the only person who already owns projects here, and 
 be public and answer over HTTPS. `projects agent` opens or withdraws that access without a restart. It does not change
 `KEYCLOAK_MCP_AGENT_PROJECTS`: a project listed there stays open until the list is edited.
 
+Search of Engineering Stories by the words of a question is off by default. `RETRIEVAL_STORY_LEXICAL_ENABLED=true` in
+`.env`, then recreating Core, turns it on for every project; it calls no provider.
+
 After installation, run Compose actions through `./compose.sh` so it loads
 secret values without putting them in the non-secret `.env` file. Do not run
 `docker compose config` or inspect container environment output where secrets
