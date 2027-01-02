@@ -70,3 +70,33 @@ Aucune Story pertinente n'est garantie : la pertinence des documents livrés n'e
 - L'installation conservée est le projet Compose `dlrestore-ccb816f60a504aa5` : ne jamais l'arrêter ni la supprimer
   comme une pile de test.
 - Avant l'étape 6, vérifier la mémoire libre : `succession_check.py` démarre cinq services.
+
+## Résultat (2027-01-02)
+
+| Élément | Valeur |
+|---|---|
+| Application | `v0.0.0-dev.53245983164`, source `76b78f65` |
+| Candidate | `a81c323ddb23f2afdd0ad4f040612dec69da00f4c26f68e680b4ad73d24a9930` |
+| Manifeste de version | `3a22ca0762b0df27516450c7a67d222407d753126549b090bd7e0c880bfefd4d` |
+| Gestionnaire | ops-48, `04249fd82e47c4ab5a542ebb139654b8fcc33485885b27ba5b0f7f65c4db1670` ([exécution](https://github.com/Hopeful117/devlog-ai/actions/runs/53249459714)) |
+| Mise à jour | Réussie en 10 min 29 s : cinq services sains, V119, aucune erreur de Core ni du moteur IA |
+| Recherche des Stories | `RETRIEVAL_STORY_LEXICAL_ENABLED=false` |
+
+- La première candidate ([53243278701](https://github.com/Hopeful117/devlog-ai/actions/runs/53243278701)) a échoué au
+  tirage de l'image pgvector épinglée ; relancée à l'identique, elle a réussi. La cause de l'échec n'est pas établie.
+- `succession_check.py` **n'a pas été lancé en local** (mémoire disponible insuffisante) ; le workflow d'ops-48 l'a exécuté
+  avant la signature. `continuity_check.py` réussi avec l'archive publiée, 27 transitions.
+- Répétition sur une copie jetable partie d'ops-47, réussie, activation de la recherche des Stories comprise (Core sain avec
+  `true`). La copie a été complétée à la main, comme pour ops-47.
+- `development-inspect` a été nécessaire avant `development-preflight`.
+- Non vérifié : nombre de lignes par table avant et après (pas de comptage avant), restauration de `avant-ops48.age`.
+
+### Question sur `trading-os` (`42f3e848`)
+
+- Lecture documentaire stricte (étape 10) : **non concluante**. Elle rend 21 des 60 éléments retenus, sans ADR parmi eux.
+- Story Agent (étape 11, tâche `f7c733f4-cf73-413c-a8ae-e04cf6913aff`) : **ADR-104 et ADR-105 retenus** avec
+  `SELECTED_BY_DOCUMENT_FLOOR` et cités par l'agent. ADR-028, 031 et 048 restent rejetés avec
+  `EVIDENCE_ITEM_BUDGET_EXCEEDED`, le plancher réservant au plus deux places aux ADR. Aucun `STORY_DOCUMENT`, la recherche
+  des Stories étant éteinte.
+- L'agent déclare les règles exactes d'autorisation `NOT_ESTABLISHED` : le contexte retenu n'a pas le texte complet des ADR
+  ni de la Story. La livraison des documents est acquise ; leur contenu ne suffit pas encore à répondre.
