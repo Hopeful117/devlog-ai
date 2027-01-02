@@ -38,7 +38,7 @@ préparation, et il faut la vraie candidate avant de publier).
 5. `continuity_check.py` avec l'historique réel et l'archive publiée.
 6. Répétition sur une copie jetable, de V118 à V119. À préparer d'emblée : références d'images dans `.env`, fichiers de
    stockage vides du moteur IA, la table vide manquante, les candidates locales (`development-candidates/`), ports 18084 et
-   18092 libres ou retirés.
+   18092 retirés.
 7. `install-operations`, puis `development-update` lancé par le propriétaire.
 8. Empreinte d'ops-47 dans `~/.claude.json` (`devlog`) et la configuration de Claude Desktop (`devlog-app`).
 9. Story 0329 sur `trading-os` : `set_source_document_roots`, synchronisation des Stories, sans modèle ni embedding.
@@ -49,6 +49,8 @@ Un échec aux étapes 2 à 6 arrête le parcours pour revue.
 
 ## À surveiller
 
-- Une pile `dlrestore-ccb816f60a504aa5`, créée le 2027-01-01 à 20:33 UTC depuis la version installée, tourne encore (ports
-  18084 et 18092, environ 1 Go de mémoire). Elle n'a pas été créée par cette préparation et n'a pas été touchée.
+- L'installation conservée est le projet Compose `dlrestore-ccb816f60a504aa5` (`permanent/.compose-project`), malgré son
+  nom : **ne jamais l'arrêter ni la supprimer comme une pile de test**. Les essais jetables créent aussi des projets
+  `dlrestore-…` : n'enlever que ceux qu'on a créés, identifiés par leur dossier de travail Compose.
+- Elle occupe les ports 18084 et 18092 : la répétition sur copie doit retirer les siens.
 - Disque : 50 Go libres ; une sauvegarde prend environ 2,3 Go.
