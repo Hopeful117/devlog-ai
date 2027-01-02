@@ -72,7 +72,10 @@ Un échec aux étapes 2 à 6 arrête le parcours pour revue.
   simple, 15 en double).
 - Story 0329, cible documentaire **non atteinte** : cinq `ADR_DOCUMENT` sous `docs/architecture/adr` sont candidats, aucun
   n'est retenu parmi les 60 éléments ; aucun `STORY_DOCUMENT` (`story-lexical.enabled=false`). Les index sémantiques de
-  `trading-os` n'ont pas été démarrés.
+  `trading-os` n'étaient pas démarrés.
+- Index ADR de `trading-os` lancé ensuite avec l'accord du propriétaire : `COMPLETE`, 119/119 documents, 361/361
+  fragments, aucun échec, environ 13 minutes avec des suspensions sur la limite de débit. Son effet sur la sélection des
+  ADR n'est pas vérifié.
 - PR 522 : tâche `d53c001e`, 132 051 jetons comptés. L'estimation n'est pas enregistrée ; reconstruite à partir des
   données stockées, elle est entre 132 792 et environ 158 000 (1,01 à 1,2 fois le compte).
 - Non vérifié : restauration de la sauvegarde `avant-ops47.age`.
